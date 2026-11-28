@@ -240,8 +240,9 @@ def test_indicator_snapshot_retains_the_same_cross_for_more_than_two_closed_cand
 
 
 def _retest_frame(*, confirmed_trigger=True):
-    frame = _frame([101.0] * 55 + [101.2, 101.6 if confirmed_trigger else 101.25])
-    frame.loc[55, ["open", "high", "low"]] = [101.0, 101.35, 100.9]
+    frame = _frame([101.0] * 55 + [101.1, 101.6 if confirmed_trigger else 101.25])
+    # Candle 55 actually dips into EMA9 and closes bullishly back above it.
+    frame.loc[55, ["open", "high", "low"]] = [100.95, 101.2, 100.85]
     if confirmed_trigger:
         frame.loc[56, ["open", "high", "low"]] = [101.2, 101.7, 101.1]
     else:
