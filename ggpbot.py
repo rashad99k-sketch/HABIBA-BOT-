@@ -10042,7 +10042,9 @@ function updateUI(d) {{
               <br><small>BUY hypothesis: ${{buyHyp.state || "NOT_ANALYZED"}} / ${{buyHyp.setup || "-"}} | SELL hypothesis: ${{sellHyp.state || "NOT_ANALYZED"}} / ${{sellHyp.setup || "-"}}</small>
               <br><small>Trend Engine: ${{instTrend.state || "UNKNOWN"}} / Health ${{instTrend.health ?? "?"}} | Trade State: ${{w.trade_state || "UNKNOWN"}}</small>
               <br><small>SL: ${{stopText}} | Data: ${{quality}} | Updated: ${{lastUpdate}}</small>
-              <br><small>EMA9/EMA50/VWAP: mandatory execution gate | Evidence: ${{reasonsStr || "None"}} | Rejection: ${{rejectStr || "None"}}</small>
+              <br><small>Cross: ${{w.cross_direction || "NONE"}} | Event age: ${{w.cross_age_bars ?? "-"}} / ${{w.cross_max_age_bars ?? 24}} candles | Lifecycle: ${{w.event_lifecycle_state || "DISCOVERED"}}</small>
+              <br><small>Retest: ${{w.retest_status || "WAITING"}} / ${{w.retest_type || "NOT_SEEN"}} | Retest quality: ${{w.retest_quality_score ?? 0}} | Candidate quality: ${{w.candidate_quality_score ?? 0}} | Trigger candle: ${{w.confirmation_timestamp || "-"}}</small>
+              <br><small>Entry rule: closed EMA9/Session VWAP cross → post-cross retest/pullback → later directional closed-candle confirmation → ADX ≥ 18 | Evidence: ${{reasonsStr || "None"}} | Rejection: ${{rejectStr || "None"}}</small>
             </div>`;
         }}
         document.getElementById("watchlist-panel").innerHTML = wHtml || "No active candidates";
@@ -12407,11 +12409,11 @@ def record_watchlist_entry(symbol, side, narrative, score, smart_money=None, mom
 
 def cleanup_watchlist(ttl=900):
     now=time.time(); wl=MEMORY.setdefault("watchlist", {})
-    # Keep active WAITING/ENTRY_READY setups until their own evidence expires.
+    # Keep active cross/retest lifecycle records until their event expires.
     # Snapshot before iteration: scanner threads may add/remove watchlist keys.
     for key, value in wl.copy().items():
         age=now-float(value.get("last_update", value.get("last_updated", now)) or now)
-        if age>ttl and value.get("decision_state") not in ("ENTRY_READY","WAITING_FOR_RETEST","WAITING_FOR_CONFIRMATION"):
+        if age>ttl and value.get("decision_state") not in ("ENTRY_READY","WAITING_FOR_RETEST","WAITING_FOR_CONFIRMATION","WAITING_FOR_LOCATION"):
             wl.pop(key,None)
     if INSTITUTIONAL_RESOURCE_MANAGER:
         INSTITUTIONAL_RESOURCE_MANAGER.cleanup(preserve_keys=())
@@ -12471,6 +12473,21 @@ def smart_opportunity_selection():
         -float(pair[1].get("cross_age_bars") or 0.0),
         float(pair[1].get("cross_candle_timestamp") or 0.0),
     ), reverse=True)
+    # Always revalidate the best ENTRY_READY events first, but rotate the waiting
+    # candidates so a large watchlist cannot starve the symbols lower in the queue.
+    ready_events = [pair for pair in ready if str(pair[1].get("decision_state") or "").upper() == "ENTRY_READY"]
+    waiting_events = [pair for pair in ready if str(pair[1].get("decision_state") or "").upper() != "ENTRY_READY"]
+    immediate_count = min(4, len(ready_events))
+    immediate = ready_events[:immediate_count]
+    waiting_budget = max(0, 8 - len(immediate))
+    if waiting_events and waiting_budget:
+        cursor = int(MEMORY.get("cross_event_watchlist_cursor", 0)) % len(waiting_events)
+        rotated_waiting = waiting_events[cursor:] + waiting_events[:cursor]
+        selected_waiting = rotated_waiting[:waiting_budget]
+        MEMORY["cross_event_watchlist_cursor"] = (cursor + len(selected_waiting)) % len(waiting_events)
+    else:
+        selected_waiting = []
+    ready = immediate + selected_waiting
     def _location_first_rank(pair):
         _, candidate = pair
         side_value = str(candidate.get("side") or "").upper()
@@ -12529,7 +12546,7 @@ def smart_opportunity_selection():
 
     ready.sort(key=_location_first_rank, reverse=True)
     # Bound entry revalidation work per loop; the rotating Watchlist analyzes the rest.
-    for queued_event_id, item in ready[:8]:
+    for queued_event_id, item in ready:
         canonical = roro_canonical_symbol(item.get("symbol") or item.get("exchange_symbol"))
         try:
             if not canonical or str(item.get("event_id") or "") != str(queued_event_id):
