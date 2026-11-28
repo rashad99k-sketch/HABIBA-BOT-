@@ -1163,7 +1163,7 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         state, reason = "WAITING_FOR_LOCATION", "structural_stop_unavailable_or_invalid"
     elif retest.get("status") == "EXPIRED":
         state, reason = "EXPIRED", str(retest.get("reason") or "cross_event_expired")
-    elif retest.get("status") == "NOT_FOUND":
+    elif retest.get("status") in {"NOT_FOUND", "WAITING_FOR_RETEST"}:
         state, reason = "WAITING_FOR_RETEST", str(retest.get("reason") or "waiting_for_post_cross_retest")
     elif retest.get("status") == "PENDING_TRIGGER":
         state, reason = "WAITING_FOR_CONFIRMATION", str(retest.get("reason") or "retest_seen_waiting_for_confirmation")
