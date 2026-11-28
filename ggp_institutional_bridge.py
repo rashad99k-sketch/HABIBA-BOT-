@@ -29,6 +29,9 @@ CONTINUATION = ContinuationEngine()
 AUTHORITY = UnifiedEntryAuthority()
 
 TIMEFRAME_SECONDS = 900
+# M15 cross events remain active for six hours (24 closed candles), giving the
+# market time to form a controlled retest without chasing a stale signal.
+CROSS_EVENT_MAX_AGE_BARS = 24
 
 
 def canonical_symbol(symbol: Any) -> str:
@@ -126,9 +129,11 @@ def _indicator_snapshot(closed: pd.DataFrame, *, now_ms: Optional[int] = None) -
     gaps = (ema9 - vwap).astype(float)
     cross_direction = None
     cross_index = None
-    # Keep a cross observable across the following closed candle. This avoids
-    # missing a valid event merely because the 15-second watchlist cycle ran late.
-    for idx in range(len(closed) - 1, max(0, len(closed) - 3), -1):
+    # The cross is a lifecycle event, not a one- or two-candle pulse. Retain the
+    # newest closed-candle crossover for 24 M15 bars while its direction remains
+    # intact. A later opposite crossover supersedes it and becomes a new event.
+    first_cross_idx = max(1, len(closed) - CROSS_EVENT_MAX_AGE_BARS)
+    for idx in range(len(closed) - 1, first_cross_idx - 1, -1):
         before, after = gaps.iloc[idx - 1], gaps.iloc[idx]
         if not (np.isfinite(before) and np.isfinite(after)):
             continue
@@ -136,7 +141,7 @@ def _indicator_snapshot(closed: pd.DataFrame, *, now_ms: Optional[int] = None) -
         if candidate is None:
             continue
         latest_gap = gaps.iloc[-1]
-        still_aligned = (latest_gap > 0) if candidate == "BULLISH" else (latest_gap < 0)
+        still_aligned = (latest_gap >= 0) if candidate == "BULLISH" else (latest_gap <= 0)
         if still_aligned:
             cross_direction, cross_index = candidate, idx
             break
@@ -165,10 +170,340 @@ def _indicator_snapshot(closed: pd.DataFrame, *, now_ms: Optional[int] = None) -
         "cross_candle_timestamp": cross_ts,
         "cross_age_bars": cross_age_bars,
         "cross_age_seconds": cross_age_seconds,
+        "cross_max_age_bars": CROSS_EVENT_MAX_AGE_BARS,
         "cross_distance": abs(current_gap) if current_gap is not None else None,
         "adx": dmi.get("adx"), "di_plus": dmi.get("di_plus"), "di_minus": dmi.get("di_minus"),
         "adx_slope": dmi.get("adx_slope"),
     }
+
+
+def evaluate_cross_retest(
+    frame: pd.DataFrame,
+    side: str,
+    cross_candle_timestamp: Any,
+    *,
+    context: Optional[Dict[str, Any]] = None,
+    now_ms: Optional[int] = None,
+    max_age_bars: int = CROSS_EVENT_MAX_AGE_BARS,
+) -> Dict[str, Any]:
+    """Find a post-cross retest/pullback and require a later closed-candle trigger.
+
+    Retest candidates include EMA9, canonical Session VWAP, EMA20, and validated
+    directional OB/FVG/confirmed-SR zones which existed before the retest candle.
+    The cross candle itself can never count as its own retest.
+    """
+    direction = str(side or "").upper()
+    result = {
+        "status": "NOT_FOUND", "decision_state": "WAITING_FOR_RETEST",
+        "reason": "post_cross_retest_not_seen", "retest_type": None,
+        "retest_timestamp": None, "retest_level": None,
+        "retest_distance_atr": None, "retest_quality_score": 0.0,
+        "confirmation_timestamp": None, "structural_extreme": None,
+        "retest_zone_low": None, "retest_zone_high": None,
+        "age_bars": None, "confirmation_body_ratio": None,
+    }
+    if direction not in {"BUY", "SELL"}:
+        result.update({"status": "INVALID", "reason": "invalid_side"})
+        return result
+    try:
+        cross_ts = int(cross_candle_timestamp)
+    except (TypeError, ValueError, OverflowError):
+        cross_ts = 0
+    if cross_ts <= 0:
+        result.update({"status": "INVALID", "reason": "cross_timestamp_missing"})
+        return result
+
+    effective_now = int(now_ms if now_ms is not None else time.time() * 1000)
+    x = validate_closed_frame(_frame(frame), now_ms=effective_now, timeframe_s=TIMEFRAME_SECONDS)
+    if len(x) < 55:
+        result.update({"status": "WAITING_DATA", "decision_state": "WAITING_FOR_CONFIRMATION",
+                       "reason": "insufficient_closed_candles_for_retest"})
+        return result
+    matches = np.flatnonzero(pd.to_numeric(x["timestamp"], errors="coerce").to_numpy(dtype=np.int64) == cross_ts)
+    if len(matches) == 0:
+        result.update({"status": "EXPIRED", "decision_state": "EXPIRED",
+                       "reason": "cross_candle_not_in_authoritative_frame"})
+        return result
+    cross_idx = int(matches[-1])
+    age_bars = len(x) - 1 - cross_idx
+    result["age_bars"] = age_bars
+    if age_bars > max(1, int(max_age_bars)):
+        result.update({"status": "EXPIRED", "decision_state": "EXPIRED",
+                       "reason": "cross_event_expired_after_maximum_closed_bars"})
+        return result
+    if age_bars < 2:
+        result.update({"status": "WAITING_FOR_RETEST", "reason": "waiting_for_post_cross_candles"})
+        return result
+
+    close = pd.to_numeric(x["close"], errors="coerce")
+    ema9 = close.ewm(span=9, adjust=False, min_periods=9).mean()
+    ema20 = close.ewm(span=20, adjust=False, min_periods=20).mean()
+    vwap = compute_session_vwap(x, timeframe_seconds=TIMEFRAME_SECONDS, now_ms=effective_now)
+    if vwap is None or len(vwap) != len(x) or not np.isfinite(pd.to_numeric(vwap, errors="coerce").to_numpy(dtype=float)).all():
+        result.update({"status": "WAITING_DATA", "decision_state": "WAITING_FOR_CONFIRMATION",
+                       "reason": "canonical_session_vwap_unavailable_for_retest"})
+        return result
+
+    previous = x.close.shift(1)
+    true_range = pd.concat([
+        (x.high - x.low).rename("hl"),
+        (x.high - previous).abs().rename("hc"),
+        (x.low - previous).abs().rename("lc"),
+    ], axis=1).max(axis=1)
+    atr_series = true_range.rolling(14, min_periods=14).mean()
+    ctx = context if isinstance(context, dict) else {}
+    ob = ctx.get("order_block") if isinstance(ctx.get("order_block"), dict) else None
+    fvg = ctx.get("fvg") if isinstance(ctx.get("fvg"), dict) else None
+    sr = ctx.get("support_resistance") if isinstance(ctx.get("support_resistance"), dict) else {}
+    zone_candidates: List[Dict[str, Any]] = []
+
+    if ob and ob.get("valid") is True and str(ob.get("status") or "").upper() not in {"MITIGATED", "INVALIDATED", "CANCELLED"}:
+        try:
+            available = int(ob.get("impulse_timestamp") or ob.get("timestamp") or 0)
+            low, high = float(ob.get("low")), float(ob.get("high"))
+            if available > 0 and 0 < low < high:
+                zone_candidates.append({"type": "ORDER_BLOCK", "low": low, "high": high,
+                                        "available_timestamp": available, "base_score": 96.0})
+        except (TypeError, ValueError, OverflowError):
+            pass
+    expected_fvg = "BULLISH" if direction == "BUY" else "BEARISH"
+    if (fvg and str(fvg.get("direction") or "").upper() == expected_fvg
+            and str(fvg.get("status") or "").upper() in {"UNFILLED", "PARTIALLY_FILLED"}):
+        try:
+            available = int(fvg.get("timestamp") or 0)
+            low, high = float(fvg.get("lower")), float(fvg.get("upper"))
+            if available > 0 and 0 < low < high:
+                zone_candidates.append({"type": "FVG", "low": low, "high": high,
+                                        "available_timestamp": available, "base_score": 94.0})
+        except (TypeError, ValueError, OverflowError):
+            pass
+    sr_key = "supports" if direction == "BUY" else "resistances"
+    for zone in sr.get(sr_key, []) if isinstance(sr.get(sr_key), list) else []:
+        if not isinstance(zone, dict) or str(zone.get("status") or "").upper() != "CONFIRMED":
+            continue
+        try:
+            available = int(zone.get("confirmed_at_timestamp") or 0)
+            low, high = float(zone.get("low")), float(zone.get("high"))
+            if available > 0 and 0 < low < high:
+                zone_candidates.append({"type": "CONFIRMED_SUPPORT" if direction == "BUY" else "CONFIRMED_RESISTANCE",
+                                        "low": low, "high": high, "available_timestamp": available,
+                                        "base_score": 90.0})
+        except (TypeError, ValueError, OverflowError):
+            continue
+
+    retests: List[Dict[str, Any]] = []
+    # Exclude the final candle: it is reserved as a distinct post-retest trigger.
+    for idx in range(cross_idx + 1, len(x) - 1):
+        atr_value = float(atr_series.iloc[idx]) if np.isfinite(atr_series.iloc[idx]) else float("nan")
+        if not np.isfinite(atr_value) or atr_value <= 0:
+            continue
+        candle = x.iloc[idx]
+        candle_low, candle_high = float(candle.low), float(candle.high)
+        candle_open, candle_close = float(candle.open), float(candle.close)
+        candle_range = max(candle_high - candle_low, 1e-12)
+        lower_wick = max(0.0, min(candle_open, candle_close) - candle_low)
+        upper_wick = max(0.0, candle_high - max(candle_open, candle_close))
+        wick_ratio = (lower_wick if direction == "BUY" else upper_wick) / candle_range
+        bullish_rejection = direction == "BUY" and candle_close > candle_open
+        bearish_rejection = direction == "SELL" and candle_close < candle_open
+        directional_rejection = bullish_rejection or bearish_rejection or wick_ratio >= 0.22
+        levels: List[Dict[str, Any]] = []
+        for name, series, base_score in (
+            ("EMA9_RETEST", ema9, 88.0),
+            ("SESSION_VWAP_RETEST", vwap, 92.0),
+            ("EMA20_PULLBACK", ema20, 78.0),
+        ):
+            try:
+                level = float(series.iloc[idx])
+            except (TypeError, ValueError, IndexError):
+                continue
+            if np.isfinite(level) and level > 0:
+                levels.append({"type": name, "low": level, "high": level,
+                               "level": level, "base_score": base_score,
+                               "available_timestamp": 0})
+        candle_ts = int(candle.timestamp)
+        for zone in zone_candidates:
+            # A zone discovered after this candle is look-ahead and cannot validate its retest.
+            if zone["available_timestamp"] < candle_ts:
+                levels.append({**zone, "level": (zone["low"] + zone["high"]) / 2.0})
+
+        for level_data in levels:
+            low_level = float(level_data["low"])
+            high_level = float(level_data["high"])
+            level_mid = float(level_data["level"])
+            if direction == "BUY":
+                touched = candle_low <= high_level + 0.18 * atr_value and candle_high >= low_level - 0.12 * atr_value
+                recovered = candle_close >= level_mid - 0.05 * atr_value
+                distance = max(low_level - candle_low, 0.0, candle_low - high_level) / atr_value
+                not_broken = candle_close >= low_level - 0.30 * atr_value
+            else:
+                touched = candle_high >= low_level - 0.18 * atr_value and candle_low <= high_level + 0.12 * atr_value
+                recovered = candle_close <= level_mid + 0.05 * atr_value
+                distance = max(low_level - candle_high, 0.0, candle_high - high_level) / atr_value
+                not_broken = candle_close <= high_level + 0.30 * atr_value
+            if not (touched and recovered and not_broken and directional_rejection):
+                continue
+            base_score = float(level_data["base_score"])
+            proximity_score = max(0.0, 1.0 - min(1.0, distance / 0.75)) * 6.0
+            wick_score = min(1.0, wick_ratio / 0.45) * 8.0
+            volume_base = float(x.volume.iloc[max(0, idx - 20):idx].mean()) if idx > 0 else 0.0
+            volume_ratio = float(candle.volume) / volume_base if volume_base > 0 else 0.0
+            volume_score = min(1.0, max(0.0, volume_ratio) / 1.5) * 4.0
+            quality_score = round(min(100.0, base_score + proximity_score + wick_score + volume_score), 2)
+            structural_extreme = candle_low if direction == "BUY" else candle_high
+            if direction == "BUY" and level_data.get("type") in {"ORDER_BLOCK", "FVG", "CONFIRMED_SUPPORT"}:
+                structural_extreme = min(structural_extreme, float(level_data["low"]))
+            elif direction == "SELL" and level_data.get("type") in {"ORDER_BLOCK", "FVG", "CONFIRMED_RESISTANCE"}:
+                structural_extreme = max(structural_extreme, float(level_data["high"]))
+            retests.append({
+                "type": level_data["type"], "timestamp": candle_ts, "index": idx,
+                "level": level_mid, "zone_low": low_level, "zone_high": high_level,
+                "distance_atr": round(float(distance), 4), "wick_ratio": round(float(wick_ratio), 4),
+                "volume_ratio": round(float(volume_ratio), 3), "quality_score": quality_score,
+                "candle_high": candle_high, "candle_low": candle_low,
+                "structural_extreme": structural_extreme,
+            })
+
+    if not retests:
+        result.update({"status": "NOT_FOUND", "decision_state": "WAITING_FOR_RETEST",
+                       "reason": "waiting_for_ema9_vwap_or_institutional_zone_retest"})
+        return result
+    # Prefer the latest valid retest; quality breaks ties when multiple zones were touched
+    # by the same candle. This prevents an old pullback from authorizing a late chase.
+    retests.sort(key=lambda row: (int(row["index"]), float(row["quality_score"])), reverse=True)
+    retest = retests[0]
+    latest = x.iloc[-1]
+    trigger_range = max(float(latest.high) - float(latest.low), 1e-12)
+    trigger_body_ratio = abs(float(latest.close) - float(latest.open)) / trigger_range
+    if direction == "BUY":
+        trigger = (
+            float(latest.close) > float(latest.open)
+            and float(latest.close) > float(retest["candle_high"])
+            and float(latest.close) > float(ema9.iloc[-1])
+            and float(latest.close) > float(vwap.iloc[-1])
+        )
+    else:
+        trigger = (
+            float(latest.close) < float(latest.open)
+            and float(latest.close) < float(retest["candle_low"])
+            and float(latest.close) < float(ema9.iloc[-1])
+            and float(latest.close) < float(vwap.iloc[-1])
+        )
+    age_since_retest = len(x) - 1 - int(retest["index"])
+    result.update({
+        "retest_type": retest["type"], "retest_timestamp": retest["timestamp"],
+        "retest_level": retest["level"], "retest_zone_low": retest["zone_low"],
+        "retest_zone_high": retest["zone_high"],
+        "retest_distance_atr": retest["distance_atr"], "retest_wick_ratio": retest["wick_ratio"],
+        "retest_volume_ratio": retest["volume_ratio"],
+        "retest_quality_score": retest["quality_score"],
+        "structural_extreme": retest["structural_extreme"],
+        "confirmation_timestamp": int(latest.timestamp) if trigger else None,
+        "confirmation_body_ratio": round(float(trigger_body_ratio), 4),
+        "bars_since_retest": age_since_retest,
+    })
+    if trigger:
+        result.update({"status": "CONFIRMED", "decision_state": "ENTRY_READY",
+                       "reason": "post_cross_retest_and_later_directional_close_confirmed"})
+    else:
+        result.update({"status": "PENDING_TRIGGER", "decision_state": "WAITING_FOR_CONFIRMATION",
+                       "reason": "retest_seen_waiting_for_later_directional_close"})
+    return result
+
+
+def validate_cross_retest_event(
+    symbol: str,
+    side: str,
+    frame: pd.DataFrame,
+    context: Dict[str, Any],
+    *,
+    now_ms: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Final execution-boundary validation for a persisted cross/retest event.
+
+    It confirms the original cross identity is still the newest directional event,
+    then replays the retest plus a later closed-candle trigger from the same frame.
+    It does not place orders or replace the separate position/risk/protection gates.
+    """
+    ctx = context if isinstance(context, dict) else {}
+    direction = str(side or "").upper()
+    expected_event_id = str(ctx.get("cross_event_id") or ctx.get("event_id") or "").strip()
+    result: Dict[str, Any] = {
+        "ready": False, "reason": "cross_retest_context_missing",
+        "durable_event_id": expected_event_id,
+        "cross_event_id": expected_event_id,
+        "frame_source": "CLOSED_CANDLE_FRAME",
+    }
+    if direction not in {"BUY", "SELL"} or not expected_event_id:
+        result["reason"] = "cross_retest_identity_or_side_missing"
+        return result
+    effective_now = int(now_ms if now_ms is not None else time.time() * 1000)
+    closed = validate_closed_frame(_frame(frame), now_ms=effective_now, timeframe_s=TIMEFRAME_SECONDS)
+    if len(closed) < 55:
+        result["reason"] = "cross_retest_insufficient_closed_candles"
+        return result
+    snapshot = _indicator_snapshot(closed, now_ms=effective_now)
+    if str(snapshot.get("quality") or "").upper() != "FRESH":
+        result.update({"reason": "cross_retest_market_data_stale", "indicator_snapshot": snapshot})
+        return result
+    expected_direction = "BULLISH" if direction == "BUY" else "BEARISH"
+    actual_direction = str(snapshot.get("cross_direction") or "").upper()
+    actual_ts = snapshot.get("cross_candle_timestamp")
+    actual_event_id = (
+        cross_event_id(symbol, actual_direction, actual_ts)
+        if str(snapshot.get("cross_status") or "").upper() == "CONFIRMED" else None
+    )
+    if actual_direction != expected_direction or actual_event_id != expected_event_id:
+        result.update({
+            "reason": "persisted_cross_was_superseded_or_expired",
+            "current_cross_event_id": actual_event_id,
+            "cross_direction": actual_direction,
+            "cross_candle_timestamp": actual_ts,
+            "indicator_snapshot": snapshot,
+        })
+        return result
+    if int(snapshot.get("cross_age_bars") or 0) > CROSS_EVENT_MAX_AGE_BARS:
+        result.update({"reason": "cross_event_expired_after_maximum_closed_bars",
+                       "indicator_snapshot": snapshot})
+        return result
+
+    retest = evaluate_cross_retest(
+        closed, direction, actual_ts, context=ctx, now_ms=effective_now,
+        max_age_bars=CROSS_EVENT_MAX_AGE_BARS,
+    )
+    adx_value = _dmi_components(closed).get("adx")
+    result.update({
+        "cross_event_id": actual_event_id, "durable_event_id": actual_event_id,
+        "cross_status": "CONFIRMED", "cross_direction": actual_direction,
+        "cross_candle_timestamp": actual_ts,
+        "cross_age_bars": snapshot.get("cross_age_bars"),
+        "cross_age_seconds": snapshot.get("cross_age_seconds"),
+        "ema9": snapshot.get("ema9"), "ema50": snapshot.get("ema50"),
+        "vwap": snapshot.get("vwap"), "latest_closed_timestamp": snapshot.get("latest_closed_timestamp"),
+        "adx": adx_value, "retest_status": retest.get("status"),
+        "retest_type": retest.get("retest_type"),
+        "retest_timestamp": retest.get("retest_timestamp"),
+        "retest_level": retest.get("retest_level"),
+        "retest_quality_score": retest.get("retest_quality_score"),
+        "confirmation_timestamp": retest.get("confirmation_timestamp"),
+        "indicator_snapshot": snapshot,
+    })
+    if adx_value is None or float(adx_value) < 18.0:
+        result["reason"] = f"BASE_ADX_BELOW_18:{adx_value if adx_value is not None else 'UNKNOWN'}"
+        return result
+    if (retest.get("status") != "CONFIRMED"
+            or not retest.get("retest_timestamp")
+            or not retest.get("confirmation_timestamp")
+            or int(retest["retest_timestamp"]) <= int(actual_ts)
+            or int(retest["confirmation_timestamp"]) <= int(retest["retest_timestamp"])):
+        result["reason"] = str(retest.get("reason") or "post_cross_retest_and_confirmation_not_valid")
+        return result
+    result.update({
+        "ready": True,
+        "reason": "persisted_cross_identity_retest_and_later_closed_trigger_verified",
+        "signal_candle_id": f"{expected_direction}:{int(actual_ts)}",
+    })
+    return result
 
 
 def _atr(df: pd.DataFrame, period: int = 14) -> float:
@@ -786,11 +1121,31 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
     side_matches = cross_status == "CONFIRMED" and cross_direction == expected_direction and bool(cross_id)
 
     location = _evaluate_cross_location(closed, side, context)
+    retest = evaluate_cross_retest(
+        closed, side, cross_timestamp, context=context, now_ms=effective_now_ms,
+        max_age_bars=CROSS_EVENT_MAX_AGE_BARS,
+    ) if side_matches else {
+        "status": "NOT_FOUND", "decision_state": "WAITING_FOR_RETEST",
+        "reason": "waiting_for_directional_cross_event", "retest_type": None,
+        "retest_timestamp": None, "retest_level": None, "retest_quality_score": 0.0,
+        "confirmation_timestamp": None, "structural_extreme": None,
+    }
     trade_mode, trade_mode_reason, trade_mode_evidence = _classify_cross_trade_mode(
         side, reg, indicators, context.get("volume_ratio")
     )
     adx_pass = adx_value is not None and float(adx_value) >= 18.0
     data_fresh = str(indicators.get("quality") or "UNKNOWN").upper() == "FRESH"
+    retest_stop = None
+    retest_stop_reason = "retest_not_confirmed"
+    if retest.get("status") == "CONFIRMED" and retest.get("structural_extreme") is not None:
+        try:
+            retest_stop, retest_stop_reason = StructuralStopLossEngine.calculate(
+                side, "EMA9_VWAP_RETEST_PULLBACK", float(context["price"]),
+                float(retest["structural_extreme"]), float(context["atr"]),
+                max_stop_distance_pct=1.50, max_stop_atr_multiple=2.50,
+            )
+        except (TypeError, ValueError, OverflowError):
+            retest_stop, retest_stop_reason = None, "invalid_retest_stop_inputs"
 
     if cross_status != "CONFIRMED":
         state, reason = "WAITING_FOR_CONFIRMATION", "ema9_session_vwap_cross_not_confirmed_on_closed_candle"
@@ -798,24 +1153,64 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         state, reason = "WAITING_FOR_CONFIRMATION", "confirmed_cross_direction_does_not_match_side"
     elif not data_fresh:
         state, reason = "WAITING_FOR_CONFIRMATION", "cross_or_market_data_is_stale"
+    elif int(indicators.get("cross_age_bars") or 0) > CROSS_EVENT_MAX_AGE_BARS:
+        state, reason = "EXPIRED", "cross_event_expired_after_maximum_closed_bars"
     elif not adx_pass:
-        state, reason = "REJECTED", f"BASE_ADX_BELOW_18:{adx_value if adx_value is not None else 'UNKNOWN'}"
+        state, reason = "WAITING_FOR_CONFIRMATION", f"BASE_ADX_BELOW_18_WAITING:{adx_value if adx_value is not None else 'UNKNOWN'}"
     elif location.get("status") not in {"EXCELLENT", "GOOD", "MODERATE"}:
-        state, reason = "WAITING_FOR_CONFIRMATION", "institutional_location_not_actionable_yet"
+        state, reason = "WAITING_FOR_LOCATION", "institutional_location_not_actionable_yet"
     elif location.get("structural_stop") is None:
-        state, reason = "REJECTED", "structural_stop_unavailable_or_invalid"
+        state, reason = "WAITING_FOR_LOCATION", "structural_stop_unavailable_or_invalid"
+    elif retest.get("status") == "EXPIRED":
+        state, reason = "EXPIRED", str(retest.get("reason") or "cross_event_expired")
+    elif retest.get("status") in {"NOT_FOUND", "WAITING_FOR_RETEST"}:
+        state, reason = "WAITING_FOR_RETEST", str(retest.get("reason") or "waiting_for_post_cross_retest")
+    elif retest.get("status") == "PENDING_TRIGGER":
+        state, reason = "WAITING_FOR_CONFIRMATION", str(retest.get("reason") or "retest_seen_waiting_for_confirmation")
+    elif retest.get("status") != "CONFIRMED":
+        state, reason = "WAITING_FOR_CONFIRMATION", str(retest.get("reason") or "retest_data_unavailable")
+    elif retest_stop is None:
+        state, reason = "WAITING_FOR_RETEST", f"retest_stop_not_acceptable_wait_for_better_pullback:{retest_stop_reason}"
     else:
-        state, reason = "ENTRY_READY", "confirmed_cross_adx_pass_and_location_approved"
+        state, reason = "ENTRY_READY", "confirmed_cross_plus_post_cross_retest_and_later_trigger"
+
+    location_score = {"EXCELLENT": 100.0, "GOOD": 82.0, "MODERATE": 66.0}.get(str(location.get("status") or "").upper(), 0.0)
+    adx_score = min(100.0, max(0.0, 60.0 + ((float(adx_value) - 18.0) * 2.5))) if adx_value is not None else 0.0
+    di_plus = indicators.get("di_plus")
+    di_minus = indicators.get("di_minus")
+    di_aligned = (di_plus is not None and di_minus is not None and
+                  ((float(di_plus) > float(di_minus)) if side == "BUY" else (float(di_minus) > float(di_plus))))
+    di_score = 100.0 if di_aligned else 45.0
+    volume_score = min(100.0, max(0.0, float(context.get("volume_ratio") or 0.0) * 55.0))
+    regime_score = 100.0 if str(reg.direction).upper() == expected_direction else 45.0
+    retest_score = float(retest.get("retest_quality_score") or 0.0)
+    candidate_quality_score = round(
+        0.35 * retest_score + 0.25 * location_score + 0.15 * adx_score
+        + 0.10 * di_score + 0.10 * volume_score + 0.05 * regime_score, 2
+    )
+    lifecycle_state = {
+        "ENTRY_READY": "ENTRY_READY",
+        "WAITING_FOR_RETEST": "WAITING_FOR_RETEST",
+        "WAITING_FOR_CONFIRMATION": "WAITING_FOR_CONFIRMATION",
+        "WAITING_FOR_LOCATION": "WAITING_FOR_LOCATION",
+        "EXPIRED": "EXPIRED",
+        "REJECTED": "REJECTED",
+    }.get(state, "DISCOVERED")
 
     evidence = [
         f"CLOSED_CANDLE_EMA9_SESSION_VWAP_CROSS={cross_status}",
         f"CROSS_DIRECTION={cross_direction or 'NONE'}",
+        f"CROSS_AGE_BARS={indicators.get('cross_age_bars')};MAX={CROSS_EVENT_MAX_AGE_BARS}",
         f"BASE_ADX={adx_value if adx_value is not None else 'UNKNOWN'};REQUIRED>=18",
         f"LOCATION_DECISION={location.get('status')}",
         *list(location.get("evidence") or []),
+        f"RETEST_STATUS={retest.get('status')}:{retest.get('reason')}",
+        f"RETEST_TYPE={retest.get('retest_type') or 'NONE'}",
+        f"RETEST_QUALITY={retest_score:.2f}",
         f"TRADE_MODE={trade_mode}:{trade_mode_reason}",
-        "OB_FVG_SR_VALUE_ZONE_ARE_LOCATION_EVIDENCE_ONLY",
-        "SWEEP_MSS_RETEST_ARE_NOT_UNIVERSAL_ENTRY_GATES",
+        "OB_FVG_SR_VALUE_ZONE_ARE_LOCATION_AND_RETEST_EVIDENCE",
+        "ENTRY_REQUIRES_POST_CROSS_RETEST_AND_A_LATER_CLOSED_CANDLE_TRIGGER",
+        "SWEEP_MSS_ARE_OPTIONAL_CONFLUENCE_NOT_UNIVERSAL_GATES",
     ]
     golden = context.get("golden_zone") if isinstance(context.get("golden_zone"), dict) else {}
     ob = context.get("order_block") if isinstance(context.get("order_block"), dict) else None
@@ -851,10 +1246,25 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         "cross_event_id": cross_id, "cross_status": cross_status,
         "cross_direction": cross_direction or None, "cross_candle_timestamp": cross_timestamp,
         "cross_age_bars": indicators.get("cross_age_bars"), "cross_age_seconds": indicators.get("cross_age_seconds"),
+        "cross_max_age_bars": CROSS_EVENT_MAX_AGE_BARS,
         "cross_distance": indicators.get("cross_distance"),
+        "event_lifecycle_state": lifecycle_state,
         "institutional_analysis_status": "INSTITUTIONAL_APPROVED" if location.get("status") in {"EXCELLENT", "GOOD", "MODERATE"} else "INSTITUTIONAL_ANALYSIS_PENDING",
-        "final_rejection_reason": reason if state == "REJECTED" else "",
-        "origin_timestamp": cross_timestamp, "structural_stop": location.get("structural_stop"),
+        "final_rejection_reason": reason if state in {"REJECTED", "EXPIRED"} else "",
+        "origin_timestamp": cross_timestamp,
+        "structural_stop": float(retest_stop) if retest_stop is not None else location.get("structural_stop"),
+        "retest_status": retest.get("status"), "retest_reason": retest.get("reason"),
+        "retest_type": retest.get("retest_type"), "pullback_type": retest.get("retest_type"),
+        "retest_timestamp": retest.get("retest_timestamp"), "retest_level": retest.get("retest_level"),
+        "retest_zone_low": retest.get("retest_zone_low"), "retest_zone_high": retest.get("retest_zone_high"),
+        "retest_distance_atr": retest.get("retest_distance_atr"),
+        "retest_wick_ratio": retest.get("retest_wick_ratio"),
+        "retest_volume_ratio": retest.get("retest_volume_ratio"),
+        "retest_quality_score": retest_score, "candidate_quality_score": candidate_quality_score,
+        "confirmation_timestamp": retest.get("confirmation_timestamp"),
+        "confirmation_body_ratio": retest.get("confirmation_body_ratio"),
+        "retest_structural_extreme": retest.get("structural_extreme"),
+        "retest_stop_reason": retest_stop_reason,
         "score": float(golden.get("score", 0) or 0),
         "last_updated": time.time(), "last_update": time.time(), "data_quality": "VALID_CLOSED_CANDLES",
         "liquidity": {"event": getattr(liq, "event", "UNKNOWN"), "direction": getattr(liq, "direction", "UNKNOWN"),
@@ -873,8 +1283,8 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         "signal_direction": side, "market_intelligence": _intelligence,
         "trading_mode": trade_mode, "trade_mode": trade_mode, "profit_mode": "RANGE_SCALP" if trade_mode == "SCALP" else "TREND_RIDE",
         "trade_mode_reason": trade_mode_reason, "trade_mode_evidence": trade_mode_evidence,
-        "entry_behavior": "CROSS_IMMEDIATE_LOCATION_CHECK", "entry_behavior_confidence": 1.0 if side_matches else 0.0,
-        "entry_behavior_reasons": [reason], "entry_zone_low": location.get("zone_low"),
+        "entry_behavior": "WAIT_FOR_CROSS_RETEST_PULLBACK", "entry_behavior_confidence": candidate_quality_score / 100.0,
+        "entry_behavior_reasons": [reason, str(retest.get("reason") or "")], "entry_zone_low": location.get("zone_low"),
         "entry_zone_high": location.get("zone_high"), "adx": adx_value,
         "di_plus": indicators.get("di_plus"), "di_minus": indicators.get("di_minus"),
         "location_status": location.get("status"), "location_decision": location.get("status"),
@@ -891,9 +1301,10 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             "ob": "🧱" if ob else "⚪", "fvg": "🟪" if fvg else "⚪",
             "golden_zone": "🌟" if golden.get("state") == "GOLDEN_CONFLUENCE" else "🟨" if golden.get("score", 0) >= 35 else "⚪",
             "volume": "📊" if context.get("volume_confirmed") else "⚪",
-            "setup": "🎯" if state == "ENTRY_READY" else "👁",
+            "setup": "🎯" if state == "ENTRY_READY" else "🔄" if state in {"WAITING_FOR_RETEST", "WAITING_FOR_CONFIRMATION"} else "👁",
             "stop": "🛑" if location.get("structural_stop") else "⚪",
-            "status": "✅" if state == "ENTRY_READY" else "🟡" if state.startswith("WAITING") else "⛔" if state == "REJECTED" else "⚪",
+            "pullback": "✅" if retest.get("status") == "CONFIRMED" else "🟡" if retest.get("status") == "PENDING_TRIGGER" else "⚪",
+            "status": "✅" if state == "ENTRY_READY" else "🟡" if state.startswith("WAITING") else "⛔" if state in {"REJECTED", "EXPIRED"} else "⚪",
         },
     }
 
@@ -942,7 +1353,8 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
                 return number if np.isfinite(number) else default
             except (TypeError, ValueError, OverflowError):
                 return default
-        state_bonus = {"ENTRY_READY": 3.0, "WAITING_FOR_CONFIRMATION": 1.8,
+        state_bonus = {"ENTRY_READY": 4.0, "WAITING_FOR_CONFIRMATION": 2.8,
+                       "WAITING_FOR_RETEST": 2.6, "WAITING_FOR_LOCATION": 2.2,
                        "REJECTED": 0.4, "EXPIRED": 0.0}.get(str(prior.get("decision_state", "")), 0.0)
         if str(prior.get("cross_status") or "").upper() == "CONFIRMED":
             state_bonus += 2.0
@@ -964,11 +1376,11 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
         cross_direction = str(proximity.get("cross_any") or "").upper()
         selected_side = str(prior.get("side") or "").upper()
         expected_cross = "BULLISH" if selected_side == "BUY" else "BEARISH" if selected_side == "SELL" else ""
-        # A previously observed cross is rankable only while its candle age is
-        # within two current timeframes. Unknown timestamps never earn a bonus.
+        # A previously observed cross remains rankable through its six-hour
+        # lifecycle. The event queue, not the ephemeral proximity row, owns it.
         cross_age = rank_number(proximity.get("cross_age_seconds"), float("inf"))
         timeframe_seconds = rank_number(proximity.get("timeframe_seconds"), 900.0)
-        cross_max_age = max(1.0, timeframe_seconds * 2.0)
+        cross_max_age = max(1.0, timeframe_seconds * CROSS_EVENT_MAX_AGE_BARS)
         cross_fresh = (
             0.0 <= cross_age <= cross_max_age
             and bool(proximity.get("cross_fresh", True))
@@ -1074,17 +1486,70 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
             + float((best.get("golden_zone") or {}).get("score", 0) or 0) * 0.15, 2)
         out[key] = {**previous, **best}
         # Cross Event is an independent lifecycle object; a later neutral scan
-        # must not overwrite or erase the event merely because the symbol row changed.
+        # must not overwrite or erase the active cross/retest state on the symbol row.
         event_id = str(best.get("event_id") or "")
+        event_queue = memory.setdefault("cross_event_watchlist", {})
         if best.get("cross_status") == "CONFIRMED" and event_id and best.get("side") in {"BUY", "SELL"}:
-            event_queue = memory.setdefault("cross_event_watchlist", {})
             prior_event = event_queue.get(event_id, {}) if isinstance(event_queue.get(event_id), dict) else {}
+            same_symbol_events = [
+                (old_id, old_event) for old_id, old_event in event_queue.items()
+                if old_id != event_id and isinstance(old_event, dict)
+                and canonical_symbol(old_event.get("symbol") or old_event.get("exchange_symbol")) == canonical_symbol(best.get("symbol"))
+                and str(old_event.get("event_lifecycle_state") or "").upper()
+                    not in {"CONSUMED", "EXPIRED", "INVALIDATED", "REJECTED"}
+            ]
+            for old_id, old_event in same_symbol_events:
+                old_event.update({
+                    "decision_state": "INVALIDATED", "entry_status": "INVALIDATED",
+                    "event_lifecycle_state": "INVALIDATED",
+                    "decision_reason": "superseded_by_newer_ema9_vwap_cross",
+                    "final_rejection_reason": "superseded_by_newer_ema9_vwap_cross",
+                })
+            lifecycle_for_state = {
+                "ENTRY_READY": "ENTRY_READY",
+                "WAITING_FOR_RETEST": "WAITING_FOR_RETEST",
+                "WAITING_FOR_CONFIRMATION": "WAITING_FOR_CONFIRMATION",
+                "WAITING_FOR_LOCATION": "WAITING_FOR_LOCATION",
+                "EXPIRED": "EXPIRED",
+            }.get(str(best.get("decision_state") or "").upper(), "DISCOVERED")
+            prior_lifecycle = str(prior_event.get("event_lifecycle_state") or "").upper()
+            if prior_lifecycle == "CONSUMED":
+                lifecycle_for_state = "CONSUMED"
             event_queue[event_id] = {
                 **prior_event, **best,
                 "event_id": event_id, "cross_event_id": event_id,
                 "first_seen": prior_event.get("first_seen", time.time()),
-                "event_lifecycle_state": prior_event.get("event_lifecycle_state", "DISCOVERED"),
+                "event_lifecycle_state": lifecycle_for_state,
             }
+        # The independent event queue is authoritative for the dashboard row.
+        # This keeps the original cross identity visible when a later scanner
+        # pass no longer sees a brand-new crossover on the latest candle.
+        active_for_symbol = [
+            event for event in event_queue.values()
+            if isinstance(event, dict)
+            and canonical_symbol(event.get("symbol") or event.get("exchange_symbol")) == canonical_symbol(key)
+            and str(event.get("event_lifecycle_state") or "").upper()
+                not in {"CONSUMED", "EXPIRED", "INVALIDATED", "REJECTED"}
+        ]
+        if active_for_symbol:
+            active_for_symbol.sort(key=lambda event: (
+                float(event.get("candidate_quality_score", 0) or 0),
+                float(event.get("cross_candle_timestamp", 0) or 0),
+            ), reverse=True)
+            active_event = active_for_symbol[0]
+            retained_fields = (
+                "event_id", "cross_event_id", "cross_status", "cross_direction",
+                "cross_candle_timestamp", "cross_age_bars", "cross_age_seconds",
+                "cross_max_age_bars", "event_lifecycle_state", "retest_status",
+                "retest_reason", "retest_type", "pullback_type", "retest_timestamp",
+                "retest_level", "retest_zone_low", "retest_zone_high",
+                "retest_distance_atr", "retest_quality_score", "candidate_quality_score",
+                "confirmation_timestamp", "confirmation_body_ratio", "structural_stop",
+                "decision_state", "decision_reason", "entry_status",
+            )
+            for field in retained_fields:
+                if field in active_event:
+                    out[key][field] = active_event[field]
     now = time.time()
     now_ms = int(now * 1000)
     event_queue = memory.setdefault("cross_event_watchlist", {})
@@ -1098,14 +1563,18 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
             try:
                 cross_ts = int(event.get("cross_candle_timestamp") or 0)
                 timeframe_ms = int(float(event.get("indicator_snapshot", {}).get("timeframe_seconds", TIMEFRAME_SECONDS)) * 1000)
-                stale = cross_ts <= 0 or now_ms - cross_ts > max(1, timeframe_ms * 2)
+                age_bars = max(0, int((now_ms - (cross_ts + timeframe_ms)) // timeframe_ms)) if cross_ts > 0 else CROSS_EVENT_MAX_AGE_BARS + 1
+                stale = cross_ts <= 0 or age_bars > CROSS_EVENT_MAX_AGE_BARS
+                event["cross_age_bars"] = age_bars
+                event["cross_max_age_bars"] = CROSS_EVENT_MAX_AGE_BARS
             except (TypeError, ValueError, AttributeError):
                 stale = True
+                age_bars = CROSS_EVENT_MAX_AGE_BARS + 1
             if stale:
                 event["decision_state"] = "EXPIRED"
                 event["entry_status"] = "EXPIRED"
                 event["event_lifecycle_state"] = "EXPIRED"
-                event["decision_reason"] = "cross_event_expired_after_two_closed_candles"
+                event["decision_reason"] = "cross_event_expired_after_24_closed_candles"
         # The durable trade journal is the long-term idempotency authority. Keep
         # the in-memory event queue bounded: retain active events, but age out
         # terminal Demo/Live lifecycle records after one day and cap leftovers.
@@ -1115,7 +1584,7 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
                 terminal.append((0.0, event_id))
                 continue
             lifecycle = str(event.get("event_lifecycle_state") or "").upper()
-            if lifecycle in {"CONSUMED", "EXPIRED", "REJECTED"}:
+            if lifecycle in {"CONSUMED", "EXPIRED", "INVALIDATED", "REJECTED"}:
                 seen_at = float(event.get("last_update", event.get("first_seen", 0.0)) or 0.0)
                 terminal.append((seen_at, event_id))
         retention_cutoff = now - 86_400.0
@@ -1127,12 +1596,12 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
                 ((float(event.get("last_update", event.get("first_seen", 0.0)) or 0.0), event_id)
                  for event_id, event in event_queue.items()
                  if isinstance(event, dict)
-                 and str(event.get("event_lifecycle_state") or "").upper() in {"CONSUMED", "EXPIRED", "REJECTED"}),
+                 and str(event.get("event_lifecycle_state") or "").upper() in {"CONSUMED", "EXPIRED", "INVALIDATED", "REJECTED"}),
                 key=lambda item: item[0],
             )
             for _, event_id in terminal[:max(0, len(event_queue) - 2000)]:
                 event_queue.pop(event_id, None)
-    protected = {"ENTRY_READY", "WAITING_FOR_RETEST", "WAITING_FOR_CONFIRMATION", "NO_CHASE"}
+    protected = {"ENTRY_READY", "WAITING_FOR_RETEST", "WAITING_FOR_CONFIRMATION", "WAITING_FOR_LOCATION", "NO_CHASE"}
     for key, value in list(out.items()):
         age = now - float(value.get("last_update", value.get("last_updated", now)) or now)
         if age > 1800 and value.get("decision_state") not in protected:

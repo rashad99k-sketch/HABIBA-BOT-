@@ -6875,15 +6875,30 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         if gate_frame is None:
             gate_frame = _integration_fetch_frame(symbol)
             gate_frame_source = "SHARED_SCANNER_FRAME_FALLBACK"
-        gate_result = _validate_dual_ema_vwap_entry_gate(
-            gate_frame, side, ema, timeframe_seconds=_roro_timeframe_seconds(gate_tf),
-            now_ms=int(time.time() * 1000), lookback_candles=2,
+        is_cross_lifecycle_setup = (
+            str(institutional_entry_ctx.get("setup_type") or "").upper() == "EMA9_VWAP_CROSS_LOCATION"
         )
+        if is_cross_lifecycle_setup:
+            # The original cross may be several closed candles old by the time
+            # its pullback completes. Verify that exact persisted event identity,
+            # then replay a later retest and trigger candle on the final frame.
+            gate_result = _validate_persisted_cross_retest_event(
+                symbol, side, gate_frame, institutional_entry_ctx,
+                now_ms=int(time.time() * 1000),
+            )
+        else:
+            # Compatibility path for other legacy institutional callers.
+            gate_result = _validate_dual_ema_vwap_entry_gate(
+                gate_frame, side, ema, timeframe_seconds=_roro_timeframe_seconds(gate_tf),
+                now_ms=int(time.time() * 1000), lookback_candles=2,
+            )
         gate_result["frame_source"] = gate_frame_source
     except Exception as gate_exc:
         gate_result = {"ready": False, "reason": f"gate_error:{type(gate_exc).__name__}"}
     raw_signal_id = str(gate_result.get("signal_candle_id") or "").strip()
-    if raw_signal_id:
+    # Cross-lifecycle entries already carry the canonical immutable cross event
+    # ID. Do not replace it with a new per-entry signal ID at the execution edge.
+    if raw_signal_id and not gate_result.get("cross_event_id"):
         try:
             event_symbol = normalize_symbol(symbol)
         except Exception:
@@ -10042,7 +10057,9 @@ function updateUI(d) {{
               <br><small>BUY hypothesis: ${{buyHyp.state || "NOT_ANALYZED"}} / ${{buyHyp.setup || "-"}} | SELL hypothesis: ${{sellHyp.state || "NOT_ANALYZED"}} / ${{sellHyp.setup || "-"}}</small>
               <br><small>Trend Engine: ${{instTrend.state || "UNKNOWN"}} / Health ${{instTrend.health ?? "?"}} | Trade State: ${{w.trade_state || "UNKNOWN"}}</small>
               <br><small>SL: ${{stopText}} | Data: ${{quality}} | Updated: ${{lastUpdate}}</small>
-              <br><small>EMA9/EMA50/VWAP: mandatory execution gate | Evidence: ${{reasonsStr || "None"}} | Rejection: ${{rejectStr || "None"}}</small>
+              <br><small>Cross: ${{w.cross_direction || "NONE"}} | Event age: ${{w.cross_age_bars ?? "-"}} / ${{w.cross_max_age_bars ?? 24}} candles | Lifecycle: ${{w.event_lifecycle_state || "DISCOVERED"}}</small>
+              <br><small>Retest: ${{w.retest_status || "WAITING"}} / ${{w.retest_type || "NOT_SEEN"}} | Retest quality: ${{w.retest_quality_score ?? 0}} | Candidate quality: ${{w.candidate_quality_score ?? 0}} | Trigger candle: ${{w.confirmation_timestamp || "-"}}</small>
+              <br><small>Entry rule: closed EMA9/Session VWAP cross → post-cross retest/pullback → later directional closed-candle confirmation → ADX ≥ 18 | Evidence: ${{reasonsStr || "None"}} | Rejection: ${{rejectStr || "None"}}</small>
             </div>`;
         }}
         document.getElementById("watchlist-panel").innerHTML = wHtml || "No active candidates";
@@ -12012,6 +12029,7 @@ from ggp_institutional_bridge import (
     validate_closed_frame as roro_validate_closed_frame,
     canonical_symbol as roro_canonical_symbol, exchange_symbol as roro_exchange_symbol,
     merge_candidates as roro_merge_candidates, AUTHORITY as RORO_ENTRY_AUTHORITY,
+    validate_cross_retest_event as _validate_persisted_cross_retest_event,
 )
 from ggp_discovery_scanner import professional_lightweight_scan as _professional_lightweight_scan
 from roro_confluence import (ema9_vwap_proximity as _roro_ema9_vwap_proximity,
@@ -12407,11 +12425,11 @@ def record_watchlist_entry(symbol, side, narrative, score, smart_money=None, mom
 
 def cleanup_watchlist(ttl=900):
     now=time.time(); wl=MEMORY.setdefault("watchlist", {})
-    # Keep active WAITING/ENTRY_READY setups until their own evidence expires.
+    # Keep active cross/retest lifecycle records until their event expires.
     # Snapshot before iteration: scanner threads may add/remove watchlist keys.
     for key, value in wl.copy().items():
         age=now-float(value.get("last_update", value.get("last_updated", now)) or now)
-        if age>ttl and value.get("decision_state") not in ("ENTRY_READY","WAITING_FOR_RETEST","WAITING_FOR_CONFIRMATION"):
+        if age>ttl and value.get("decision_state") not in ("ENTRY_READY","WAITING_FOR_RETEST","WAITING_FOR_CONFIRMATION","WAITING_FOR_LOCATION"):
             wl.pop(key,None)
     if INSTITUTIONAL_RESOURCE_MANAGER:
         INSTITUTIONAL_RESOURCE_MANAGER.cleanup(preserve_keys=())
@@ -12453,11 +12471,39 @@ def smart_opportunity_selection():
     # The cross event queue is the live source of truth. Symbol ranking rows are
     # diagnostic only and cannot erase or replace an independent event identity.
     cross_queue = MEMORY.setdefault("cross_event_watchlist", {})
+    active_lifecycle_states = {
+        "ENTRY_READY", "WAITING_FOR_RETEST", "WAITING_FOR_CONFIRMATION", "WAITING_FOR_LOCATION"
+    }
+    terminal_lifecycle_states = {"CONSUMED", "EXPIRED", "INVALIDATED", "REJECTED"}
     ready = [(event_id, item) for event_id, item in cross_queue.items()
-             if isinstance(item, dict) and item.get("decision_state") == "ENTRY_READY"
-             and str(item.get("event_lifecycle_state") or "DISCOVERED").upper() not in {"CONSUMED", "EXPIRED"}]
-    ready.sort(key=lambda pair: (float(pair[1].get("cross_candle_timestamp") or 0),
-                                 float(pair[1].get("location_factor_count") or 0)), reverse=True)
+             if isinstance(item, dict)
+             and str(item.get("decision_state") or "").upper() in active_lifecycle_states
+             and str(item.get("event_lifecycle_state") or "DISCOVERED").upper() not in terminal_lifecycle_states]
+    # Revalidate the best live opportunities first, while still rotating the
+    # waiting set through a bounded budget so a new retest is not starved.
+    ready.sort(key=lambda pair: (
+        str(pair[1].get("decision_state") or "").upper() == "ENTRY_READY",
+        str(pair[1].get("retest_status") or "").upper() == "CONFIRMED",
+        float(pair[1].get("candidate_quality_score") or 0.0),
+        float(pair[1].get("retest_quality_score") or 0.0),
+        -float(pair[1].get("cross_age_bars") or 0.0),
+        float(pair[1].get("cross_candle_timestamp") or 0.0),
+    ), reverse=True)
+    # Always revalidate the best ENTRY_READY events first, but rotate the waiting
+    # candidates so a large watchlist cannot starve the symbols lower in the queue.
+    ready_events = [pair for pair in ready if str(pair[1].get("decision_state") or "").upper() == "ENTRY_READY"]
+    waiting_events = [pair for pair in ready if str(pair[1].get("decision_state") or "").upper() != "ENTRY_READY"]
+    immediate_count = min(4, len(ready_events))
+    immediate = ready_events[:immediate_count]
+    waiting_budget = max(0, 8 - len(immediate))
+    if waiting_events and waiting_budget:
+        cursor = int(MEMORY.get("cross_event_watchlist_cursor", 0)) % len(waiting_events)
+        rotated_waiting = waiting_events[cursor:] + waiting_events[:cursor]
+        selected_waiting = rotated_waiting[:waiting_budget]
+        MEMORY["cross_event_watchlist_cursor"] = (cursor + len(selected_waiting)) % len(waiting_events)
+    else:
+        selected_waiting = []
+    ready = immediate + selected_waiting
     def _location_first_rank(pair):
         _, candidate = pair
         side_value = str(candidate.get("side") or "").upper()
@@ -12506,12 +12552,17 @@ def smart_opportunity_selection():
         location_distance = min(distances) if distances else 999.0
         location_quality = float(golden.get("score", 0) or 0)
         score = float(candidate.get("score", candidate.get("discovery_score", 0)) or 0)
-        # Location proximity and quality lead; score is only the final tie-breaker.
-        return (location_distance <= 1.5, -location_distance, location_quality, score)
+        candidate_quality = safe_float(candidate.get("candidate_quality_score"), 0.0)
+        retest_quality = safe_float(candidate.get("retest_quality_score"), 0.0)
+        ready_state = str(candidate.get("decision_state") or "").upper() == "ENTRY_READY"
+        # A confirmed post-cross retest is the strongest selection signal;
+        # institutional location and market quality rank candidates after it.
+        return (ready_state, retest_quality > 0, candidate_quality, retest_quality,
+                location_distance <= 1.5, -location_distance, location_quality, score)
 
     ready.sort(key=_location_first_rank, reverse=True)
     # Bound entry revalidation work per loop; the rotating Watchlist analyzes the rest.
-    for queued_event_id, item in ready[:8]:
+    for queued_event_id, item in ready:
         canonical = roro_canonical_symbol(item.get("symbol") or item.get("exchange_symbol"))
         try:
             if not canonical or str(item.get("event_id") or "") != str(queued_event_id):
@@ -12552,19 +12603,74 @@ def smart_opportunity_selection():
             fresh.update(_enrich_with_existing_gpp_engines(closed_df, fresh.get("side"), fresh))
             fresh_event_id = str(fresh.get("event_id") or "")
             if fresh_event_id != str(queued_event_id):
-                item["decision_state"] = "EXPIRED"
-                item["entry_status"] = "EXPIRED"
-                item["event_lifecycle_state"] = "EXPIRED"
-                item["rejection_reason"] = "cross_event_not_confirmed_on_fresh_revalidation"
+                # A newer opposite-direction cross supersedes the old setup.
+                # A temporarily absent cross does not erase the old event before
+                # its explicit 24-closed-candle lifecycle expires.
+                if fresh_event_id and str(fresh.get("cross_status") or "").upper() == "CONFIRMED":
+                    item.update({
+                        "decision_state": "INVALIDATED", "entry_status": "INVALIDATED",
+                        "event_lifecycle_state": "INVALIDATED",
+                        "decision_reason": "superseded_by_newer_ema9_vwap_cross",
+                        "rejection_reason": "superseded_by_newer_ema9_vwap_cross",
+                    })
+                    cross_queue.setdefault(str(queued_event_id), {}).update(item)
+                    fresh["event_id"] = fresh_event_id
+                    fresh["cross_event_id"] = fresh_event_id
+                    fresh["event_lifecycle_state"] = str(fresh.get("decision_state") or "WAITING_FOR_RETEST")
+                    cross_queue.setdefault(fresh_event_id, {}).update(fresh)
+                    MEMORY.setdefault("watchlist", {})[canonical] = {
+                        **MEMORY.get("watchlist", {}).get(canonical, {}), **fresh
+                    }
+                    continue
+                try:
+                    old_cross_ts = int(item.get("cross_candle_timestamp") or 0)
+                    latest_ts = int(closed_df["timestamp"].iloc[-1])
+                    timeframe_ms = int(_roro_timeframe_seconds(INTERVAL) * 1000)
+                    cross_age_bars = max(0, (latest_ts - old_cross_ts) // max(1, timeframe_ms))
+                except (TypeError, ValueError, IndexError):
+                    cross_age_bars = int(item.get("cross_age_bars") or 0)
+                if cross_age_bars > 24:
+                    item.update({
+                        "decision_state": "EXPIRED", "entry_status": "EXPIRED",
+                        "event_lifecycle_state": "EXPIRED",
+                        "decision_reason": "cross_event_expired_after_24_closed_candles",
+                        "cross_age_bars": cross_age_bars,
+                    })
+                else:
+                    item.update({
+                        "decision_state": "WAITING_FOR_CONFIRMATION",
+                        "entry_status": "WAITING_FOR_CONFIRMATION",
+                        "event_lifecycle_state": "WAITING_FOR_CONFIRMATION",
+                        "decision_reason": "preserving_cross_event_while_revalidation_waits",
+                        "cross_age_bars": cross_age_bars,
+                    })
+                cross_queue.setdefault(str(queued_event_id), {}).update(item)
+                MEMORY.setdefault("watchlist", {})[canonical] = {
+                    **MEMORY.get("watchlist", {}).get(canonical, {}), **item
+                }
                 continue
             item.update(fresh)
             item["event_id"] = str(queued_event_id)
             item["cross_event_id"] = str(queued_event_id)
-            item["event_lifecycle_state"] = "AUTHORIZING"
+            stage_map = {
+                "ENTRY_READY": "ENTRY_READY",
+                "WAITING_FOR_RETEST": "WAITING_FOR_RETEST",
+                "WAITING_FOR_CONFIRMATION": "WAITING_FOR_CONFIRMATION",
+                "WAITING_FOR_LOCATION": "WAITING_FOR_LOCATION",
+                "EXPIRED": "EXPIRED",
+            }
+            item["event_lifecycle_state"] = stage_map.get(
+                str(item.get("decision_state") or "").upper(), "DISCOVERED"
+            )
             item["source"] = item.get("source") or "unified_cross_event_queue"
-            MEMORY.setdefault("watchlist", {})[canonical] = {**MEMORY.get("watchlist", {}).get(canonical, {}), **item}
+            cross_queue.setdefault(str(queued_event_id), {}).update(item)
+            MEMORY.setdefault("watchlist", {})[canonical] = {
+                **MEMORY.get("watchlist", {}).get(canonical, {}), **item
+            }
             if item.get("decision_state") != "ENTRY_READY":
                 continue
+            item["event_lifecycle_state"] = "AUTHORIZING"
+            cross_queue.setdefault(str(queued_event_id), {}).update(item)
             side = str(item.get("side", "")).upper()
             if side not in ("BUY", "SELL"):
                 item["decision_state"] = "REJECTED"
@@ -12606,6 +12712,22 @@ def smart_opportunity_selection():
                 if int(item.get("cross_candle_timestamp") or 0) <= 0 or str(item.get("cross_event_id") or "") != str(queued_event_id):
                     item["decision_state"] = "REJECTED"
                     item["rejection_reason"] = "cross_event_identity_invalid"
+                    continue
+                cross_ts = int(item.get("cross_candle_timestamp") or 0)
+                retest_ts = int(item.get("retest_timestamp") or 0)
+                confirmation_ts = int(item.get("confirmation_timestamp") or 0)
+                if (str(item.get("retest_status") or "").upper() != "CONFIRMED"
+                        or retest_ts <= cross_ts or confirmation_ts <= retest_ts):
+                    item["decision_state"] = (
+                        "WAITING_FOR_CONFIRMATION" if retest_ts > cross_ts else "WAITING_FOR_RETEST"
+                    )
+                    item["entry_status"] = item["decision_state"]
+                    item["event_lifecycle_state"] = item["decision_state"]
+                    item["rejection_reason"] = "post_cross_retest_and_later_trigger_not_proven"
+                    cross_queue.setdefault(str(queued_event_id), {}).update(item)
+                    MEMORY.setdefault("watchlist", {})[canonical] = {
+                        **MEMORY.get("watchlist", {}).get(canonical, {}), **item
+                    }
                     continue
                 if safe_float(item.get("adx"), 0.0) < 18.0:
                     item["decision_state"] = "REJECTED"
@@ -12678,7 +12800,14 @@ def smart_opportunity_selection():
                 "cross_status": item.get("cross_status", "NONE"),
                 "cross_direction": item.get("cross_direction"),
                 "cross_candle_timestamp": item.get("cross_candle_timestamp"),
+                "cross_max_age_bars": item.get("cross_max_age_bars", 24),
                 "cross_distance": item.get("cross_distance"),
+                "retest_status": item.get("retest_status"),
+                "retest_type": item.get("retest_type"),
+                "retest_timestamp": item.get("retest_timestamp"),
+                "retest_level": item.get("retest_level"),
+                "retest_quality_score": item.get("retest_quality_score"),
+                "confirmation_timestamp": item.get("confirmation_timestamp"),
                 "institutional_analysis_status": item.get("institutional_analysis_status", "INSTITUTIONAL_APPROVED"),
                 "final_rejection_reason": item.get("final_rejection_reason", ""),
                 "location_status": item.get("location_status"),
@@ -12725,17 +12854,28 @@ def smart_opportunity_selection():
                                    classification=sizing_class)
             finally:
                 _INSTITUTIONAL_ENTRY_CONTEXT = None
+            if not ok:
+                # A failed authorization/execution attempt does not consume the cross.
+                # Return it to ENTRY_READY so a later verified cycle can revalidate it.
+                item["event_lifecycle_state"] = "ENTRY_READY"
+                item["entry_status"] = "ENTRY_READY"
+                cross_queue.setdefault(event_id, {}).update(item)
+                MEMORY.setdefault("watchlist", {})[canonical] = {
+                    **MEMORY.get("watchlist", {}).get(canonical, {}), **item
+                }
             if ok:
                 item["entry_status"] = "EXECUTED_VIA_GGP_EXECUTE_ENTRY"
                 item["entry_timestamp"] = time.time()
-                _persist_trade_journal_start(setup, item)
-                trade_id = str(STATE.get("trade_id") or "")
-                if INSTITUTIONAL_TRADE_JOURNAL and trade_id:
-                    INSTITUTIONAL_TRADE_JOURNAL.consume_event(event_id, trade_id)
+                # execute_entry's serialized journal wrapper is the single
+                # durable event-consumption authority. Do not consume the same
+                # event a second time here after the verified fill returns.
                 RORO_ENTRY_AUTHORITY.consume(event_id)
                 item["event_lifecycle_state"] = "CONSUMED"
                 item["entry_status"] = "EXECUTED_VIA_GGP_EXECUTE_ENTRY"
-                MEMORY.setdefault("cross_event_watchlist", {}).setdefault(event_id, {}).update(item)
+                cross_queue.setdefault(event_id, {}).update(item)
+                MEMORY.setdefault("watchlist", {})[canonical] = {
+                    **MEMORY.get("watchlist", {}).get(canonical, {}), **item
+                }
                 log_execution(f"[INSTITUTIONAL_ENTRY] {setup} {side} {exchange_sym} event={event_id} mode={classification}", "SUCCESS")
                 return True
         except Exception as exc:
