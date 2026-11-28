@@ -246,7 +246,7 @@ def _retest_frame(*, confirmed_trigger=True):
     if confirmed_trigger:
         frame.loc[56, ["open", "high", "low"]] = [101.2, 101.7, 101.1]
     else:
-        frame.loc[56, ["open", "high", "low"]] = [101.15, 101.32, 101.0]
+        frame.loc[56, ["open", "high", "low", "close"]] = [101.15, 101.32, 101.0, 101.18]
     return frame
 
 
