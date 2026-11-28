@@ -12711,6 +12711,22 @@ def smart_opportunity_selection():
                     item["decision_state"] = "REJECTED"
                     item["rejection_reason"] = "cross_event_identity_invalid"
                     continue
+                cross_ts = int(item.get("cross_candle_timestamp") or 0)
+                retest_ts = int(item.get("retest_timestamp") or 0)
+                confirmation_ts = int(item.get("confirmation_timestamp") or 0)
+                if (str(item.get("retest_status") or "").upper() != "CONFIRMED"
+                        or retest_ts <= cross_ts or confirmation_ts <= retest_ts):
+                    item["decision_state"] = (
+                        "WAITING_FOR_CONFIRMATION" if retest_ts > cross_ts else "WAITING_FOR_RETEST"
+                    )
+                    item["entry_status"] = item["decision_state"]
+                    item["event_lifecycle_state"] = item["decision_state"]
+                    item["rejection_reason"] = "post_cross_retest_and_later_trigger_not_proven"
+                    cross_queue.setdefault(str(queued_event_id), {}).update(item)
+                    MEMORY.setdefault("watchlist", {})[canonical] = {
+                        **MEMORY.get("watchlist", {}).get(canonical, {}), **item
+                    }
+                    continue
                 if safe_float(item.get("adx"), 0.0) < 18.0:
                     item["decision_state"] = "REJECTED"
                     item["rejection_reason"] = "BASE_ADX_BELOW_18"
