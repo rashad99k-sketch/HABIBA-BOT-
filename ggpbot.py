@@ -6875,10 +6875,23 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         if gate_frame is None:
             gate_frame = _integration_fetch_frame(symbol)
             gate_frame_source = "SHARED_SCANNER_FRAME_FALLBACK"
-        gate_result = _validate_dual_ema_vwap_entry_gate(
-            gate_frame, side, ema, timeframe_seconds=_roro_timeframe_seconds(gate_tf),
-            now_ms=int(time.time() * 1000), lookback_candles=2,
+        is_cross_lifecycle_setup = (
+            str(institutional_entry_ctx.get("setup_type") or "").upper() == "EMA9_VWAP_CROSS_LOCATION"
         )
+        if is_cross_lifecycle_setup:
+            # The original cross may be several closed candles old by the time
+            # its pullback completes. Verify that exact persisted event identity,
+            # then replay a later retest and trigger candle on the final frame.
+            gate_result = _validate_persisted_cross_retest_event(
+                symbol, side, gate_frame, institutional_entry_ctx,
+                now_ms=int(time.time() * 1000),
+            )
+        else:
+            # Compatibility path for other legacy institutional callers.
+            gate_result = _validate_dual_ema_vwap_entry_gate(
+                gate_frame, side, ema, timeframe_seconds=_roro_timeframe_seconds(gate_tf),
+                now_ms=int(time.time() * 1000), lookback_candles=2,
+            )
         gate_result["frame_source"] = gate_frame_source
     except Exception as gate_exc:
         gate_result = {"ready": False, "reason": f"gate_error:{type(gate_exc).__name__}"}
@@ -12014,6 +12027,7 @@ from ggp_institutional_bridge import (
     validate_closed_frame as roro_validate_closed_frame,
     canonical_symbol as roro_canonical_symbol, exchange_symbol as roro_exchange_symbol,
     merge_candidates as roro_merge_candidates, AUTHORITY as RORO_ENTRY_AUTHORITY,
+    validate_cross_retest_event as _validate_persisted_cross_retest_event,
 )
 from ggp_discovery_scanner import professional_lightweight_scan as _professional_lightweight_scan
 from roro_confluence import (ema9_vwap_proximity as _roro_ema9_vwap_proximity,
@@ -12768,7 +12782,14 @@ def smart_opportunity_selection():
                 "cross_status": item.get("cross_status", "NONE"),
                 "cross_direction": item.get("cross_direction"),
                 "cross_candle_timestamp": item.get("cross_candle_timestamp"),
+                "cross_max_age_bars": item.get("cross_max_age_bars", 24),
                 "cross_distance": item.get("cross_distance"),
+                "retest_status": item.get("retest_status"),
+                "retest_type": item.get("retest_type"),
+                "retest_timestamp": item.get("retest_timestamp"),
+                "retest_level": item.get("retest_level"),
+                "retest_quality_score": item.get("retest_quality_score"),
+                "confirmation_timestamp": item.get("confirmation_timestamp"),
                 "institutional_analysis_status": item.get("institutional_analysis_status", "INSTITUTIONAL_APPROVED"),
                 "final_rejection_reason": item.get("final_rejection_reason", ""),
                 "location_status": item.get("location_status"),
