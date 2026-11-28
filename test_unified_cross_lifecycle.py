@@ -316,3 +316,38 @@ def test_active_cross_retest_queue_includes_waiting_candidates_and_rotates_them(
     assert 'fresh_event_id != str(queued_event_id)' in source
     assert 'superseded_by_newer_ema9_vwap_cross' in source
     assert 'cross_event_expired_after_24_closed_candles' in source
+
+
+def test_final_execution_validator_preserves_original_cross_event_id(monkeypatch):
+    import ggp_institutional_bridge as bridge
+
+    frame = _frame([101.0] * 55 + [101.2, 101.1, 101.6])
+    frame.loc[56, ["open", "high", "low"]] = [100.95, 101.2, 100.85]
+    frame.loc[57, ["open", "high", "low"]] = [101.2, 101.7, 101.1]
+    monkeypatch.setattr(
+        bridge, "compute_session_vwap",
+        lambda closed, timeframe_seconds, now_ms=None: pd.Series([102.0] * 55 + [100.0] * 3, index=closed.index),
+    )
+    monkeypatch.setattr(bridge, "_dmi_components", lambda *a, **k: {
+        "adx": 20.0, "di_plus": 25.0, "di_minus": 12.0, "adx_slope": 1.0,
+    })
+    cross_ts = int(frame.timestamp.iloc[55])
+    expected_id = bridge.cross_event_id("ETH/USDT:USDT", "BULLISH", cross_ts)
+    result = bridge.validate_cross_retest_event(
+        "ETH/USDT:USDT", "BUY", frame,
+        {"cross_event_id": expected_id, "setup_type": "EMA9_VWAP_CROSS_LOCATION"},
+        now_ms=int(frame.timestamp.iloc[-1]) + 900_000,
+    )
+    assert result["ready"] is True
+    assert result["durable_event_id"] == expected_id
+    assert result["cross_event_id"] == expected_id
+    assert result["retest_timestamp"] < result["confirmation_timestamp"]
+
+
+def test_execution_boundary_does_not_replace_cross_event_id_with_trigger_identity():
+    from pathlib import Path
+
+    source = Path(__file__).with_name("ggpbot.py").read_text(encoding="utf-8")
+    assert 'if raw_signal_id and not gate_result.get("cross_event_id")' in source
+    assert '_validate_persisted_cross_retest_event(' in source
+    assert 'retest_ts <= cross_ts or confirmation_ts <= retest_ts' in source
