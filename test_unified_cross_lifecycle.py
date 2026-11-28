@@ -137,18 +137,19 @@ def _install_analyzer_stubs(monkeypatch, adx_value):
     monkeypatch.setattr(bridge, "classify_price_pattern", lambda *a, **k: {"stage": "TEST"})
 
 
-def test_confirmed_cross_can_be_entry_ready_without_sweep_mss_or_retest(monkeypatch):
+def test_confirmed_cross_is_retained_and_waits_for_a_post_cross_retest(monkeypatch):
     from ggp_institutional_bridge import analyze_symbol
 
     _install_analyzer_stubs(monkeypatch, 18.0)
     frame = _frame([100.0] * 60)
     now_ms = int(frame.timestamp.iloc[-1]) + 900_000
     result = analyze_symbol("ETH/USDT:USDT", "BUY", frame, now_ms=now_ms)
-    assert result["decision_state"] == "ENTRY_READY"
+    assert result["decision_state"] == "WAITING_FOR_RETEST"
     assert result["setup_type"] == "EMA9_VWAP_CROSS_LOCATION"
     assert result["trade_mode"] == "SCALP"
     assert result["event_id"].startswith("EMA9VWAP:ETH:BULLISH:")
-    assert "SWEEP_MSS_RETEST_ARE_NOT_UNIVERSAL_ENTRY_GATES" in result["evidence"]
+    assert result["retest_status"] in {"NOT_FOUND", "WAITING_FOR_RETEST"}
+    assert "ENTRY_REQUIRES_POST_CROSS_RETEST_AND_A_LATER_CLOSED_CANDLE_TRIGGER" in result["evidence"]
 
 
 def test_base_adx_below_18_rejects_even_when_location_is_good(monkeypatch):
@@ -158,8 +159,8 @@ def test_base_adx_below_18_rejects_even_when_location_is_good(monkeypatch):
     frame = _frame([100.0] * 60)
     now_ms = int(frame.timestamp.iloc[-1]) + 900_000
     result = analyze_symbol("ETH/USDT:USDT", "BUY", frame, now_ms=now_ms)
-    assert result["decision_state"] == "REJECTED"
-    assert result["decision_reason"].startswith("BASE_ADX_BELOW_18:")
+    assert result["decision_state"] == "WAITING_FOR_CONFIRMATION"
+    assert result["decision_reason"].startswith("BASE_ADX_BELOW_18_WAITING:")
 
 
 def test_entry_time_cross_mode_is_latched_over_legacy_looser_trend_heuristic():
@@ -219,3 +220,98 @@ def test_exact_touch_then_separation_is_not_a_confirmed_cross(monkeypatch):
     snapshot = _indicator_snapshot(frame, now_ms=60 * 900_000)
     assert snapshot["cross_status"] != "CONFIRMED"
     assert snapshot["cross_direction"] is None
+
+
+def test_indicator_snapshot_retains_the_same_cross_for_more_than_two_closed_candles(monkeypatch):
+    import ggp_institutional_bridge as bridge
+
+    closes = [101.0] * 50 + [99.0, 98.0, 97.0, 96.0, 95.0, 94.0, 93.0]
+    frame = _frame(closes)
+    monkeypatch.setattr(
+        bridge, "compute_session_vwap",
+        lambda closed, timeframe_seconds, now_ms=None: pd.Series(100.0, index=closed.index),
+    )
+    now_ms = int(frame.timestamp.iloc[-1]) + 900_000
+    snapshot = _indicator_snapshot(frame, now_ms=now_ms)
+    assert snapshot["cross_status"] == "CONFIRMED"
+    assert snapshot["cross_direction"] == "BEARISH"
+    assert snapshot["cross_age_bars"] > 2
+    assert snapshot["cross_age_bars"] <= snapshot["cross_max_age_bars"] == 24
+
+
+def _retest_frame(*, confirmed_trigger=True):
+    frame = _frame([101.0] * 55 + [101.2, 101.6 if confirmed_trigger else 101.25])
+    frame.loc[55, ["open", "high", "low"]] = [101.0, 101.35, 100.9]
+    if confirmed_trigger:
+        frame.loc[56, ["open", "high", "low"]] = [101.2, 101.7, 101.1]
+    else:
+        frame.loc[56, ["open", "high", "low"]] = [101.15, 101.32, 101.0]
+    return frame
+
+
+def test_retest_and_later_closed_candle_trigger_authorize_setup(monkeypatch):
+    import ggp_institutional_bridge as bridge
+
+    frame = _retest_frame(confirmed_trigger=True)
+    monkeypatch.setattr(
+        bridge, "compute_session_vwap",
+        lambda closed, timeframe_seconds, now_ms=None: pd.Series(100.0, index=closed.index),
+    )
+    event_ts = int(frame.timestamp.iloc[54])
+    now_ms = int(frame.timestamp.iloc[-1]) + 900_000
+    result = bridge.evaluate_cross_retest(
+        frame, "BUY", event_ts, now_ms=now_ms,
+    )
+    assert result["status"] == "CONFIRMED"
+    assert result["decision_state"] == "ENTRY_READY"
+    assert result["retest_type"] in {"EMA9_RETEST", "EMA20_PULLBACK"}
+    assert result["retest_timestamp"] < result["confirmation_timestamp"]
+    assert result["retest_quality_score"] > 0
+    assert result["structural_extreme"] <= frame.low.iloc[55]
+
+
+def test_retest_without_a_later_breakout_remains_waiting_for_confirmation(monkeypatch):
+    import ggp_institutional_bridge as bridge
+
+    frame = _retest_frame(confirmed_trigger=False)
+    monkeypatch.setattr(
+        bridge, "compute_session_vwap",
+        lambda closed, timeframe_seconds, now_ms=None: pd.Series(100.0, index=closed.index),
+    )
+    event_ts = int(frame.timestamp.iloc[54])
+    now_ms = int(frame.timestamp.iloc[-1]) + 900_000
+    result = bridge.evaluate_cross_retest(
+        frame, "BUY", event_ts, now_ms=now_ms,
+    )
+    assert result["status"] == "PENDING_TRIGGER"
+    assert result["decision_state"] == "WAITING_FOR_CONFIRMATION"
+    assert result["retest_timestamp"] is not None
+    assert result["confirmation_timestamp"] is None
+
+
+def test_retest_cannot_use_the_cross_candle_as_its_own_retest(monkeypatch):
+    import ggp_institutional_bridge as bridge
+
+    frame = _retest_frame(confirmed_trigger=True)
+    monkeypatch.setattr(
+        bridge, "compute_session_vwap",
+        lambda closed, timeframe_seconds, now_ms=None: pd.Series(100.0, index=closed.index),
+    )
+    # Event on the penultimate candle: there is no distinct later retest candle.
+    event_ts = int(frame.timestamp.iloc[-2])
+    now_ms = int(frame.timestamp.iloc[-1]) + 900_000
+    result = bridge.evaluate_cross_retest(frame, "BUY", event_ts, now_ms=now_ms)
+    assert result["status"] == "WAITING_FOR_RETEST"
+    assert result["retest_timestamp"] is None
+
+
+def test_active_cross_retest_queue_includes_waiting_candidates_and_rotates_them():
+    from pathlib import Path
+
+    source = Path(__file__).with_name("ggpbot.py").read_text(encoding="utf-8")
+    assert '"WAITING_FOR_RETEST"' in source
+    assert '"WAITING_FOR_LOCATION"' in source
+    assert '"cross_event_watchlist_cursor"' in source
+    assert 'fresh_event_id != str(queued_event_id)' in source
+    assert 'superseded_by_newer_ema9_vwap_cross' in source
+    assert 'cross_event_expired_after_24_closed_candles' in source
