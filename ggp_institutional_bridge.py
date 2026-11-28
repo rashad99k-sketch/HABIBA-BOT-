@@ -411,6 +411,101 @@ def evaluate_cross_retest(
     return result
 
 
+def validate_cross_retest_event(
+    symbol: str,
+    side: str,
+    frame: pd.DataFrame,
+    context: Dict[str, Any],
+    *,
+    now_ms: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Final execution-boundary validation for a persisted cross/retest event.
+
+    It confirms the original cross identity is still the newest directional event,
+    then replays the retest plus a later closed-candle trigger from the same frame.
+    It does not place orders or replace the separate position/risk/protection gates.
+    """
+    ctx = context if isinstance(context, dict) else {}
+    direction = str(side or "").upper()
+    expected_event_id = str(ctx.get("cross_event_id") or ctx.get("event_id") or "").strip()
+    result: Dict[str, Any] = {
+        "ready": False, "reason": "cross_retest_context_missing",
+        "durable_event_id": expected_event_id,
+        "cross_event_id": expected_event_id,
+        "frame_source": "CLOSED_CANDLE_FRAME",
+    }
+    if direction not in {"BUY", "SELL"} or not expected_event_id:
+        result["reason"] = "cross_retest_identity_or_side_missing"
+        return result
+    effective_now = int(now_ms if now_ms is not None else time.time() * 1000)
+    closed = validate_closed_frame(_frame(frame), now_ms=effective_now, timeframe_s=TIMEFRAME_SECONDS)
+    if len(closed) < 55:
+        result["reason"] = "cross_retest_insufficient_closed_candles"
+        return result
+    snapshot = _indicator_snapshot(closed, now_ms=effective_now)
+    if str(snapshot.get("quality") or "").upper() != "FRESH":
+        result.update({"reason": "cross_retest_market_data_stale", "indicator_snapshot": snapshot})
+        return result
+    expected_direction = "BULLISH" if direction == "BUY" else "BEARISH"
+    actual_direction = str(snapshot.get("cross_direction") or "").upper()
+    actual_ts = snapshot.get("cross_candle_timestamp")
+    actual_event_id = (
+        cross_event_id(symbol, actual_direction, actual_ts)
+        if str(snapshot.get("cross_status") or "").upper() == "CONFIRMED" else None
+    )
+    if actual_direction != expected_direction or actual_event_id != expected_event_id:
+        result.update({
+            "reason": "persisted_cross_was_superseded_or_expired",
+            "current_cross_event_id": actual_event_id,
+            "cross_direction": actual_direction,
+            "cross_candle_timestamp": actual_ts,
+            "indicator_snapshot": snapshot,
+        })
+        return result
+    if int(snapshot.get("cross_age_bars") or 0) > CROSS_EVENT_MAX_AGE_BARS:
+        result.update({"reason": "cross_event_expired_after_maximum_closed_bars",
+                       "indicator_snapshot": snapshot})
+        return result
+
+    retest = evaluate_cross_retest(
+        closed, direction, actual_ts, context=ctx, now_ms=effective_now,
+        max_age_bars=CROSS_EVENT_MAX_AGE_BARS,
+    )
+    adx_value = _dmi_components(closed).get("adx")
+    result.update({
+        "cross_event_id": actual_event_id, "durable_event_id": actual_event_id,
+        "cross_status": "CONFIRMED", "cross_direction": actual_direction,
+        "cross_candle_timestamp": actual_ts,
+        "cross_age_bars": snapshot.get("cross_age_bars"),
+        "cross_age_seconds": snapshot.get("cross_age_seconds"),
+        "ema9": snapshot.get("ema9"), "ema50": snapshot.get("ema50"),
+        "vwap": snapshot.get("vwap"), "latest_closed_timestamp": snapshot.get("latest_closed_timestamp"),
+        "adx": adx_value, "retest_status": retest.get("status"),
+        "retest_type": retest.get("retest_type"),
+        "retest_timestamp": retest.get("retest_timestamp"),
+        "retest_level": retest.get("retest_level"),
+        "retest_quality_score": retest.get("retest_quality_score"),
+        "confirmation_timestamp": retest.get("confirmation_timestamp"),
+        "indicator_snapshot": snapshot,
+    })
+    if adx_value is None or float(adx_value) < 18.0:
+        result["reason"] = f"BASE_ADX_BELOW_18:{adx_value if adx_value is not None else 'UNKNOWN'}"
+        return result
+    if (retest.get("status") != "CONFIRMED"
+            or not retest.get("retest_timestamp")
+            or not retest.get("confirmation_timestamp")
+            or int(retest["retest_timestamp"]) <= int(actual_ts)
+            or int(retest["confirmation_timestamp"]) <= int(retest["retest_timestamp"])):
+        result["reason"] = str(retest.get("reason") or "post_cross_retest_and_confirmation_not_valid")
+        return result
+    result.update({
+        "ready": True,
+        "reason": "persisted_cross_identity_retest_and_later_closed_trigger_verified",
+        "signal_candle_id": f"{expected_direction}:{int(actual_ts)}",
+    })
+    return result
+
+
 def _atr(df: pd.DataFrame, period: int = 14) -> float:
     if len(df) < period + 1:
         return float("nan")
