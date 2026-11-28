@@ -6896,7 +6896,9 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
     except Exception as gate_exc:
         gate_result = {"ready": False, "reason": f"gate_error:{type(gate_exc).__name__}"}
     raw_signal_id = str(gate_result.get("signal_candle_id") or "").strip()
-    if raw_signal_id:
+    # Cross-lifecycle entries already carry the canonical immutable cross event
+    # ID. Do not replace it with a new per-entry signal ID at the execution edge.
+    if raw_signal_id and not gate_result.get("cross_event_id"):
         try:
             event_symbol = normalize_symbol(symbol)
         except Exception:
