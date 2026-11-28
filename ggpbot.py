@@ -12866,10 +12866,9 @@ def smart_opportunity_selection():
             if ok:
                 item["entry_status"] = "EXECUTED_VIA_GGP_EXECUTE_ENTRY"
                 item["entry_timestamp"] = time.time()
-                _persist_trade_journal_start(setup, item)
-                trade_id = str(STATE.get("trade_id") or "")
-                if INSTITUTIONAL_TRADE_JOURNAL and trade_id:
-                    INSTITUTIONAL_TRADE_JOURNAL.consume_event(event_id, trade_id)
+                # execute_entry's serialized journal wrapper is the single
+                # durable event-consumption authority. Do not consume the same
+                # event a second time here after the verified fill returns.
                 RORO_ENTRY_AUTHORITY.consume(event_id)
                 item["event_lifecycle_state"] = "CONSUMED"
                 item["entry_status"] = "EXECUTED_VIA_GGP_EXECUTE_ENTRY"
