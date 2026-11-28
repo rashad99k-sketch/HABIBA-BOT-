@@ -1058,7 +1058,7 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         state, reason = "WAITING_FOR_CONFIRMATION", "confirmed_cross_direction_does_not_match_side"
     elif not data_fresh:
         state, reason = "WAITING_FOR_CONFIRMATION", "cross_or_market_data_is_stale"
-    elif safe_age := int(indicators.get("cross_age_bars") or 0) > CROSS_EVENT_MAX_AGE_BARS:
+    elif int(indicators.get("cross_age_bars") or 0) > CROSS_EVENT_MAX_AGE_BARS:
         state, reason = "EXPIRED", "cross_event_expired_after_maximum_closed_bars"
     elif not adx_pass:
         state, reason = "WAITING_FOR_CONFIRMATION", f"BASE_ADX_BELOW_18_WAITING:{adx_value if adx_value is not None else 'UNKNOWN'}"
