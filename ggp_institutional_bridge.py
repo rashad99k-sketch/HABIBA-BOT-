@@ -1258,7 +1258,8 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
                 return number if np.isfinite(number) else default
             except (TypeError, ValueError, OverflowError):
                 return default
-        state_bonus = {"ENTRY_READY": 3.0, "WAITING_FOR_CONFIRMATION": 1.8,
+        state_bonus = {"ENTRY_READY": 4.0, "WAITING_FOR_CONFIRMATION": 2.8,
+                       "WAITING_FOR_RETEST": 2.6, "WAITING_FOR_LOCATION": 2.2,
                        "REJECTED": 0.4, "EXPIRED": 0.0}.get(str(prior.get("decision_state", "")), 0.0)
         if str(prior.get("cross_status") or "").upper() == "CONFIRMED":
             state_bonus += 2.0
@@ -1280,11 +1281,11 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
         cross_direction = str(proximity.get("cross_any") or "").upper()
         selected_side = str(prior.get("side") or "").upper()
         expected_cross = "BULLISH" if selected_side == "BUY" else "BEARISH" if selected_side == "SELL" else ""
-        # A previously observed cross is rankable only while its candle age is
-        # within two current timeframes. Unknown timestamps never earn a bonus.
+        # A previously observed cross remains rankable through its six-hour
+        # lifecycle. The event queue, not the ephemeral proximity row, owns it.
         cross_age = rank_number(proximity.get("cross_age_seconds"), float("inf"))
         timeframe_seconds = rank_number(proximity.get("timeframe_seconds"), 900.0)
-        cross_max_age = max(1.0, timeframe_seconds * 2.0)
+        cross_max_age = max(1.0, timeframe_seconds * CROSS_EVENT_MAX_AGE_BARS)
         cross_fresh = (
             0.0 <= cross_age <= cross_max_age
             and bool(proximity.get("cross_fresh", True))
@@ -1390,17 +1391,70 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
             + float((best.get("golden_zone") or {}).get("score", 0) or 0) * 0.15, 2)
         out[key] = {**previous, **best}
         # Cross Event is an independent lifecycle object; a later neutral scan
-        # must not overwrite or erase the event merely because the symbol row changed.
+        # must not overwrite or erase the active cross/retest state on the symbol row.
         event_id = str(best.get("event_id") or "")
+        event_queue = memory.setdefault("cross_event_watchlist", {})
         if best.get("cross_status") == "CONFIRMED" and event_id and best.get("side") in {"BUY", "SELL"}:
-            event_queue = memory.setdefault("cross_event_watchlist", {})
             prior_event = event_queue.get(event_id, {}) if isinstance(event_queue.get(event_id), dict) else {}
+            same_symbol_events = [
+                (old_id, old_event) for old_id, old_event in event_queue.items()
+                if old_id != event_id and isinstance(old_event, dict)
+                and canonical_symbol(old_event.get("symbol") or old_event.get("exchange_symbol")) == canonical_symbol(best.get("symbol"))
+                and str(old_event.get("event_lifecycle_state") or "").upper()
+                    not in {"CONSUMED", "EXPIRED", "INVALIDATED", "REJECTED"}
+            ]
+            for old_id, old_event in same_symbol_events:
+                old_event.update({
+                    "decision_state": "INVALIDATED", "entry_status": "INVALIDATED",
+                    "event_lifecycle_state": "INVALIDATED",
+                    "decision_reason": "superseded_by_newer_ema9_vwap_cross",
+                    "final_rejection_reason": "superseded_by_newer_ema9_vwap_cross",
+                })
+            lifecycle_for_state = {
+                "ENTRY_READY": "ENTRY_READY",
+                "WAITING_FOR_RETEST": "WAITING_FOR_RETEST",
+                "WAITING_FOR_CONFIRMATION": "WAITING_FOR_CONFIRMATION",
+                "WAITING_FOR_LOCATION": "WAITING_FOR_LOCATION",
+                "EXPIRED": "EXPIRED",
+            }.get(str(best.get("decision_state") or "").upper(), "DISCOVERED")
+            prior_lifecycle = str(prior_event.get("event_lifecycle_state") or "").upper()
+            if prior_lifecycle == "CONSUMED":
+                lifecycle_for_state = "CONSUMED"
             event_queue[event_id] = {
                 **prior_event, **best,
                 "event_id": event_id, "cross_event_id": event_id,
                 "first_seen": prior_event.get("first_seen", time.time()),
-                "event_lifecycle_state": prior_event.get("event_lifecycle_state", "DISCOVERED"),
+                "event_lifecycle_state": lifecycle_for_state,
             }
+        # The independent event queue is authoritative for the dashboard row.
+        # This keeps the original cross identity visible when a later scanner
+        # pass no longer sees a brand-new crossover on the latest candle.
+        active_for_symbol = [
+            event for event in event_queue.values()
+            if isinstance(event, dict)
+            and canonical_symbol(event.get("symbol") or event.get("exchange_symbol")) == canonical_symbol(key)
+            and str(event.get("event_lifecycle_state") or "").upper()
+                not in {"CONSUMED", "EXPIRED", "INVALIDATED", "REJECTED"}
+        ]
+        if active_for_symbol:
+            active_for_symbol.sort(key=lambda event: (
+                float(event.get("candidate_quality_score", 0) or 0),
+                float(event.get("cross_candle_timestamp", 0) or 0),
+            ), reverse=True)
+            active_event = active_for_symbol[0]
+            retained_fields = (
+                "event_id", "cross_event_id", "cross_status", "cross_direction",
+                "cross_candle_timestamp", "cross_age_bars", "cross_age_seconds",
+                "cross_max_age_bars", "event_lifecycle_state", "retest_status",
+                "retest_reason", "retest_type", "pullback_type", "retest_timestamp",
+                "retest_level", "retest_zone_low", "retest_zone_high",
+                "retest_distance_atr", "retest_quality_score", "candidate_quality_score",
+                "confirmation_timestamp", "confirmation_body_ratio", "structural_stop",
+                "decision_state", "decision_reason", "entry_status",
+            )
+            for field in retained_fields:
+                if field in active_event:
+                    out[key][field] = active_event[field]
     now = time.time()
     now_ms = int(now * 1000)
     event_queue = memory.setdefault("cross_event_watchlist", {})
@@ -1414,14 +1468,18 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
             try:
                 cross_ts = int(event.get("cross_candle_timestamp") or 0)
                 timeframe_ms = int(float(event.get("indicator_snapshot", {}).get("timeframe_seconds", TIMEFRAME_SECONDS)) * 1000)
-                stale = cross_ts <= 0 or now_ms - cross_ts > max(1, timeframe_ms * 2)
+                age_bars = max(0, int((now_ms - (cross_ts + timeframe_ms)) // timeframe_ms)) if cross_ts > 0 else CROSS_EVENT_MAX_AGE_BARS + 1
+                stale = cross_ts <= 0 or age_bars > CROSS_EVENT_MAX_AGE_BARS
+                event["cross_age_bars"] = age_bars
+                event["cross_max_age_bars"] = CROSS_EVENT_MAX_AGE_BARS
             except (TypeError, ValueError, AttributeError):
                 stale = True
+                age_bars = CROSS_EVENT_MAX_AGE_BARS + 1
             if stale:
                 event["decision_state"] = "EXPIRED"
                 event["entry_status"] = "EXPIRED"
                 event["event_lifecycle_state"] = "EXPIRED"
-                event["decision_reason"] = "cross_event_expired_after_two_closed_candles"
+                event["decision_reason"] = "cross_event_expired_after_24_closed_candles"
         # The durable trade journal is the long-term idempotency authority. Keep
         # the in-memory event queue bounded: retain active events, but age out
         # terminal Demo/Live lifecycle records after one day and cap leftovers.
@@ -1431,7 +1489,7 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
                 terminal.append((0.0, event_id))
                 continue
             lifecycle = str(event.get("event_lifecycle_state") or "").upper()
-            if lifecycle in {"CONSUMED", "EXPIRED", "REJECTED"}:
+            if lifecycle in {"CONSUMED", "EXPIRED", "INVALIDATED", "REJECTED"}:
                 seen_at = float(event.get("last_update", event.get("first_seen", 0.0)) or 0.0)
                 terminal.append((seen_at, event_id))
         retention_cutoff = now - 86_400.0
@@ -1443,12 +1501,12 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
                 ((float(event.get("last_update", event.get("first_seen", 0.0)) or 0.0), event_id)
                  for event_id, event in event_queue.items()
                  if isinstance(event, dict)
-                 and str(event.get("event_lifecycle_state") or "").upper() in {"CONSUMED", "EXPIRED", "REJECTED"}),
+                 and str(event.get("event_lifecycle_state") or "").upper() in {"CONSUMED", "EXPIRED", "INVALIDATED", "REJECTED"}),
                 key=lambda item: item[0],
             )
             for _, event_id in terminal[:max(0, len(event_queue) - 2000)]:
                 event_queue.pop(event_id, None)
-    protected = {"ENTRY_READY", "WAITING_FOR_RETEST", "WAITING_FOR_CONFIRMATION", "NO_CHASE"}
+    protected = {"ENTRY_READY", "WAITING_FOR_RETEST", "WAITING_FOR_CONFIRMATION", "WAITING_FOR_LOCATION", "NO_CHASE"}
     for key, value in list(out.items()):
         age = now - float(value.get("last_update", value.get("last_updated", now)) or now)
         if age > 1800 and value.get("decision_state") not in protected:
