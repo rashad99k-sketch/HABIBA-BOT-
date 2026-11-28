@@ -1026,11 +1026,31 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
     side_matches = cross_status == "CONFIRMED" and cross_direction == expected_direction and bool(cross_id)
 
     location = _evaluate_cross_location(closed, side, context)
+    retest = evaluate_cross_retest(
+        closed, side, cross_timestamp, context=context, now_ms=effective_now_ms,
+        max_age_bars=CROSS_EVENT_MAX_AGE_BARS,
+    ) if side_matches else {
+        "status": "NOT_FOUND", "decision_state": "WAITING_FOR_RETEST",
+        "reason": "waiting_for_directional_cross_event", "retest_type": None,
+        "retest_timestamp": None, "retest_level": None, "retest_quality_score": 0.0,
+        "confirmation_timestamp": None, "structural_extreme": None,
+    }
     trade_mode, trade_mode_reason, trade_mode_evidence = _classify_cross_trade_mode(
         side, reg, indicators, context.get("volume_ratio")
     )
     adx_pass = adx_value is not None and float(adx_value) >= 18.0
     data_fresh = str(indicators.get("quality") or "UNKNOWN").upper() == "FRESH"
+    retest_stop = None
+    retest_stop_reason = "retest_not_confirmed"
+    if retest.get("status") == "CONFIRMED" and retest.get("structural_extreme") is not None:
+        try:
+            retest_stop, retest_stop_reason = StructuralStopLossEngine.calculate(
+                side, "EMA9_VWAP_RETEST_PULLBACK", float(context["price"]),
+                float(retest["structural_extreme"]), float(context["atr"]),
+                max_stop_distance_pct=1.50, max_stop_atr_multiple=2.50,
+            )
+        except (TypeError, ValueError, OverflowError):
+            retest_stop, retest_stop_reason = None, "invalid_retest_stop_inputs"
 
     if cross_status != "CONFIRMED":
         state, reason = "WAITING_FOR_CONFIRMATION", "ema9_session_vwap_cross_not_confirmed_on_closed_candle"
@@ -1038,24 +1058,64 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         state, reason = "WAITING_FOR_CONFIRMATION", "confirmed_cross_direction_does_not_match_side"
     elif not data_fresh:
         state, reason = "WAITING_FOR_CONFIRMATION", "cross_or_market_data_is_stale"
+    elif safe_age := int(indicators.get("cross_age_bars") or 0) > CROSS_EVENT_MAX_AGE_BARS:
+        state, reason = "EXPIRED", "cross_event_expired_after_maximum_closed_bars"
     elif not adx_pass:
-        state, reason = "REJECTED", f"BASE_ADX_BELOW_18:{adx_value if adx_value is not None else 'UNKNOWN'}"
+        state, reason = "WAITING_FOR_CONFIRMATION", f"BASE_ADX_BELOW_18_WAITING:{adx_value if adx_value is not None else 'UNKNOWN'}"
     elif location.get("status") not in {"EXCELLENT", "GOOD", "MODERATE"}:
-        state, reason = "WAITING_FOR_CONFIRMATION", "institutional_location_not_actionable_yet"
+        state, reason = "WAITING_FOR_LOCATION", "institutional_location_not_actionable_yet"
     elif location.get("structural_stop") is None:
-        state, reason = "REJECTED", "structural_stop_unavailable_or_invalid"
+        state, reason = "WAITING_FOR_LOCATION", "structural_stop_unavailable_or_invalid"
+    elif retest.get("status") == "EXPIRED":
+        state, reason = "EXPIRED", str(retest.get("reason") or "cross_event_expired")
+    elif retest.get("status") == "NOT_FOUND":
+        state, reason = "WAITING_FOR_RETEST", str(retest.get("reason") or "waiting_for_post_cross_retest")
+    elif retest.get("status") == "PENDING_TRIGGER":
+        state, reason = "WAITING_FOR_CONFIRMATION", str(retest.get("reason") or "retest_seen_waiting_for_confirmation")
+    elif retest.get("status") != "CONFIRMED":
+        state, reason = "WAITING_FOR_CONFIRMATION", str(retest.get("reason") or "retest_data_unavailable")
+    elif retest_stop is None:
+        state, reason = "WAITING_FOR_RETEST", f"retest_stop_not_acceptable_wait_for_better_pullback:{retest_stop_reason}"
     else:
-        state, reason = "ENTRY_READY", "confirmed_cross_adx_pass_and_location_approved"
+        state, reason = "ENTRY_READY", "confirmed_cross_plus_post_cross_retest_and_later_trigger"
+
+    location_score = {"EXCELLENT": 100.0, "GOOD": 82.0, "MODERATE": 66.0}.get(str(location.get("status") or "").upper(), 0.0)
+    adx_score = min(100.0, max(0.0, 60.0 + ((float(adx_value) - 18.0) * 2.5))) if adx_value is not None else 0.0
+    di_plus = indicators.get("di_plus")
+    di_minus = indicators.get("di_minus")
+    di_aligned = (di_plus is not None and di_minus is not None and
+                  ((float(di_plus) > float(di_minus)) if side == "BUY" else (float(di_minus) > float(di_plus))))
+    di_score = 100.0 if di_aligned else 45.0
+    volume_score = min(100.0, max(0.0, float(context.get("volume_ratio") or 0.0) * 55.0))
+    regime_score = 100.0 if str(reg.direction).upper() == expected_direction else 45.0
+    retest_score = float(retest.get("retest_quality_score") or 0.0)
+    candidate_quality_score = round(
+        0.35 * retest_score + 0.25 * location_score + 0.15 * adx_score
+        + 0.10 * di_score + 0.10 * volume_score + 0.05 * regime_score, 2
+    )
+    lifecycle_state = {
+        "ENTRY_READY": "ENTRY_READY",
+        "WAITING_FOR_RETEST": "WAITING_FOR_RETEST",
+        "WAITING_FOR_CONFIRMATION": "WAITING_FOR_CONFIRMATION",
+        "WAITING_FOR_LOCATION": "WAITING_FOR_LOCATION",
+        "EXPIRED": "EXPIRED",
+        "REJECTED": "REJECTED",
+    }.get(state, "DISCOVERED")
 
     evidence = [
         f"CLOSED_CANDLE_EMA9_SESSION_VWAP_CROSS={cross_status}",
         f"CROSS_DIRECTION={cross_direction or 'NONE'}",
+        f"CROSS_AGE_BARS={indicators.get('cross_age_bars')};MAX={CROSS_EVENT_MAX_AGE_BARS}",
         f"BASE_ADX={adx_value if adx_value is not None else 'UNKNOWN'};REQUIRED>=18",
         f"LOCATION_DECISION={location.get('status')}",
         *list(location.get("evidence") or []),
+        f"RETEST_STATUS={retest.get('status')}:{retest.get('reason')}",
+        f"RETEST_TYPE={retest.get('retest_type') or 'NONE'}",
+        f"RETEST_QUALITY={retest_score:.2f}",
         f"TRADE_MODE={trade_mode}:{trade_mode_reason}",
-        "OB_FVG_SR_VALUE_ZONE_ARE_LOCATION_EVIDENCE_ONLY",
-        "SWEEP_MSS_RETEST_ARE_NOT_UNIVERSAL_ENTRY_GATES",
+        "OB_FVG_SR_VALUE_ZONE_ARE_LOCATION_AND_RETEST_EVIDENCE",
+        "ENTRY_REQUIRES_POST_CROSS_RETEST_AND_A_LATER_CLOSED_CANDLE_TRIGGER",
+        "SWEEP_MSS_ARE_OPTIONAL_CONFLUENCE_NOT_UNIVERSAL_GATES",
     ]
     golden = context.get("golden_zone") if isinstance(context.get("golden_zone"), dict) else {}
     ob = context.get("order_block") if isinstance(context.get("order_block"), dict) else None
@@ -1091,10 +1151,25 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         "cross_event_id": cross_id, "cross_status": cross_status,
         "cross_direction": cross_direction or None, "cross_candle_timestamp": cross_timestamp,
         "cross_age_bars": indicators.get("cross_age_bars"), "cross_age_seconds": indicators.get("cross_age_seconds"),
+        "cross_max_age_bars": CROSS_EVENT_MAX_AGE_BARS,
         "cross_distance": indicators.get("cross_distance"),
+        "event_lifecycle_state": lifecycle_state,
         "institutional_analysis_status": "INSTITUTIONAL_APPROVED" if location.get("status") in {"EXCELLENT", "GOOD", "MODERATE"} else "INSTITUTIONAL_ANALYSIS_PENDING",
-        "final_rejection_reason": reason if state == "REJECTED" else "",
-        "origin_timestamp": cross_timestamp, "structural_stop": location.get("structural_stop"),
+        "final_rejection_reason": reason if state in {"REJECTED", "EXPIRED"} else "",
+        "origin_timestamp": cross_timestamp,
+        "structural_stop": float(retest_stop) if retest_stop is not None else location.get("structural_stop"),
+        "retest_status": retest.get("status"), "retest_reason": retest.get("reason"),
+        "retest_type": retest.get("retest_type"), "pullback_type": retest.get("retest_type"),
+        "retest_timestamp": retest.get("retest_timestamp"), "retest_level": retest.get("retest_level"),
+        "retest_zone_low": retest.get("retest_zone_low"), "retest_zone_high": retest.get("retest_zone_high"),
+        "retest_distance_atr": retest.get("retest_distance_atr"),
+        "retest_wick_ratio": retest.get("retest_wick_ratio"),
+        "retest_volume_ratio": retest.get("retest_volume_ratio"),
+        "retest_quality_score": retest_score, "candidate_quality_score": candidate_quality_score,
+        "confirmation_timestamp": retest.get("confirmation_timestamp"),
+        "confirmation_body_ratio": retest.get("confirmation_body_ratio"),
+        "retest_structural_extreme": retest.get("structural_extreme"),
+        "retest_stop_reason": retest_stop_reason,
         "score": float(golden.get("score", 0) or 0),
         "last_updated": time.time(), "last_update": time.time(), "data_quality": "VALID_CLOSED_CANDLES",
         "liquidity": {"event": getattr(liq, "event", "UNKNOWN"), "direction": getattr(liq, "direction", "UNKNOWN"),
@@ -1113,8 +1188,8 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         "signal_direction": side, "market_intelligence": _intelligence,
         "trading_mode": trade_mode, "trade_mode": trade_mode, "profit_mode": "RANGE_SCALP" if trade_mode == "SCALP" else "TREND_RIDE",
         "trade_mode_reason": trade_mode_reason, "trade_mode_evidence": trade_mode_evidence,
-        "entry_behavior": "CROSS_IMMEDIATE_LOCATION_CHECK", "entry_behavior_confidence": 1.0 if side_matches else 0.0,
-        "entry_behavior_reasons": [reason], "entry_zone_low": location.get("zone_low"),
+        "entry_behavior": "WAIT_FOR_CROSS_RETEST_PULLBACK", "entry_behavior_confidence": candidate_quality_score / 100.0,
+        "entry_behavior_reasons": [reason, str(retest.get("reason") or "")], "entry_zone_low": location.get("zone_low"),
         "entry_zone_high": location.get("zone_high"), "adx": adx_value,
         "di_plus": indicators.get("di_plus"), "di_minus": indicators.get("di_minus"),
         "location_status": location.get("status"), "location_decision": location.get("status"),
@@ -1131,9 +1206,10 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             "ob": "🧱" if ob else "⚪", "fvg": "🟪" if fvg else "⚪",
             "golden_zone": "🌟" if golden.get("state") == "GOLDEN_CONFLUENCE" else "🟨" if golden.get("score", 0) >= 35 else "⚪",
             "volume": "📊" if context.get("volume_confirmed") else "⚪",
-            "setup": "🎯" if state == "ENTRY_READY" else "👁",
+            "setup": "🎯" if state == "ENTRY_READY" else "🔄" if state in {"WAITING_FOR_RETEST", "WAITING_FOR_CONFIRMATION"} else "👁",
             "stop": "🛑" if location.get("structural_stop") else "⚪",
-            "status": "✅" if state == "ENTRY_READY" else "🟡" if state.startswith("WAITING") else "⛔" if state == "REJECTED" else "⚪",
+            "pullback": "✅" if retest.get("status") == "CONFIRMED" else "🟡" if retest.get("status") == "PENDING_TRIGGER" else "⚪",
+            "status": "✅" if state == "ENTRY_READY" else "🟡" if state.startswith("WAITING") else "⛔" if state in {"REJECTED", "EXPIRED"} else "⚪",
         },
     }
 
