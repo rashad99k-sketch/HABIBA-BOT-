@@ -324,7 +324,7 @@ def evaluate_cross_retest(
         candle_ts = int(candle.timestamp)
         for zone in zone_candidates:
             # A zone discovered after this candle is look-ahead and cannot validate its retest.
-            if zone["available_timestamp"] <= candle_ts:
+            if zone["available_timestamp"] < candle_ts:
                 levels.append({**zone, "level": (zone["low"] + zone["high"]) / 2.0})
 
         for level_data in levels:
