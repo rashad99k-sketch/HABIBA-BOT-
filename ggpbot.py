@@ -12903,9 +12903,11 @@ def _scanner_progress(name, phase, **extra):
         "cycle_id": _SCANNER_TASK_CYCLES.get(name, 0),
         "thread_name": f"ggp_{name}",
     }
+    lifecycle_state = str(extra.pop("state", "RUNNING")).upper()
+    if lifecycle_state not in {"RUNNING", "IDLE", "BLOCKED", "FAILED"}:
+        lifecycle_state = "RUNNING"
     details.update(extra)
-    beat_state = details.pop("state", "RUNNING")
-    watchdog.beat(f"scanner:{name}", state=beat_state, **details)
+    watchdog.beat(f"scanner:{name}", state=lifecycle_state, **details)
 
 
 def _scanner_cycle_active(name):
