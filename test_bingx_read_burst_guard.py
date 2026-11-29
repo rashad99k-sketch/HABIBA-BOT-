@@ -95,3 +95,15 @@ def test_unbound_conditional_read_alias_opens_shared_circuit():
         pass
     else:
         raise AssertionError("all BingX open-order aliases must share cooldown")
+
+
+
+def test_safe_api_call_records_read_failure_with_canonical_endpoint_key():
+    from pathlib import Path
+
+    source = Path(__file__).with_name("ggpbot.py").read_text(encoding="utf-8")
+    start = source.index("def safe_api_call(")
+    end = source.index("\ndef ", start + 5)
+    safe_call = source[start:end]
+    assert "endpoint_method = normalize_api_endpoint(method_name, args, kwargs)" in safe_call
+    assert "resilience.record_failure(endpoint_method, e)" in safe_call
