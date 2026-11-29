@@ -262,6 +262,32 @@ def _install_analyzer_stubs(monkeypatch, adx_value):
     monkeypatch.setattr(bridge, "classify_price_pattern", lambda *a, **k: {"stage": "TEST"})
 
 
+def test_macd_9_26_12_snapshot_is_side_aware_and_diagnostic_only():
+    import numpy as np
+    from ggp_institutional_bridge import _macd_confirmation_snapshot
+
+    rising = _frame(np.linspace(100.0, 130.0, 80))
+    falling = _frame(np.linspace(130.0, 100.0, 80))
+    buy = _macd_confirmation_snapshot(rising, side="BUY")
+    sell = _macd_confirmation_snapshot(falling, side="SELL")
+    counter = _macd_confirmation_snapshot(falling, side="BUY")
+
+    assert buy["available"] is True
+    assert (buy["fast_period"], buy["slow_period"], buy["signal_period"]) == (9, 26, 12)
+    assert buy["confirmation"] == "ALIGNED"
+    assert sell["confirmation"] == "ALIGNED"
+    assert counter["confirmation"] == "COUNTER"
+    assert buy["role"] == "ADDITIONAL_CONFIRMATION_ONLY_NOT_AN_ENTRY_GATE"
+
+
+def test_macd_unavailable_is_reported_without_throwing():
+    from ggp_institutional_bridge import _macd_confirmation_snapshot
+
+    result = _macd_confirmation_snapshot(_frame([100.0] * 30), side="BUY")
+    assert result["available"] is False
+    assert result["confirmation"] == "UNAVAILABLE"
+
+
 def test_confirmed_cross_is_retained_and_waits_for_a_post_cross_retest(monkeypatch):
     from ggp_institutional_bridge import analyze_symbol
 

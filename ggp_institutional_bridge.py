@@ -95,7 +95,51 @@ def _frame(df: Any) -> pd.DataFrame:
     return x[required].dropna().sort_values("timestamp").drop_duplicates("timestamp").reset_index(drop=True)
 
 
-def _indicator_snapshot(closed: pd.DataFrame, *, now_ms: Optional[int] = None) -> Dict[str, Any]:
+def _macd_confirmation_snapshot(closed: pd.DataFrame, side: Optional[str] = None) -> Dict[str, Any]:
+    """Closed-candle MACD(9,26,12) diagnostics; never an entry authorization gate."""
+    unavailable = {"available": False, "status": "UNAVAILABLE", "confirmation": "UNAVAILABLE",
+                   "fast_period": 9, "slow_period": 26, "signal_period": 12,
+                   "macd_line": None, "signal_line": None, "histogram": None,
+                   "histogram_change": None, "zero_line": "UNKNOWN"}
+    if not isinstance(closed, pd.DataFrame) or "close" not in closed or len(closed) < 39:
+        return unavailable
+    try:
+        close = pd.to_numeric(closed["close"], errors="coerce")
+        if not np.isfinite(close.to_numpy(dtype=float)).all():
+            return unavailable
+        fast = close.ewm(span=9, adjust=False, min_periods=9).mean()
+        slow = close.ewm(span=26, adjust=False, min_periods=26).mean()
+        line_series = fast - slow
+        signal_series = line_series.ewm(span=12, adjust=False, min_periods=12).mean()
+        hist_series = line_series - signal_series
+        values = (line_series.iloc[-1], signal_series.iloc[-1], hist_series.iloc[-1], hist_series.iloc[-2])
+        if not all(np.isfinite(float(value)) for value in values):
+            return unavailable
+        line, signal, hist, previous_hist = map(float, values)
+        momentum = "BULLISH" if line > signal and hist > 0 else "BEARISH" if line < signal and hist < 0 else "NEUTRAL"
+        direction = str(side or "").upper()
+        if direction == "BUY":
+            confirmation = "ALIGNED" if momentum == "BULLISH" else "COUNTER" if momentum == "BEARISH" else "NEUTRAL"
+        elif direction == "SELL":
+            confirmation = "ALIGNED" if momentum == "BEARISH" else "COUNTER" if momentum == "BULLISH" else "NEUTRAL"
+        else:
+            confirmation = "UNSPECIFIED_SIDE"
+        hist_change = hist - previous_hist
+        return {
+            "available": True, "status": momentum, "confirmation": confirmation,
+            "fast_period": 9, "slow_period": 26, "signal_period": 12,
+            "macd_line": line, "signal_line": signal, "histogram": hist,
+            "histogram_change": hist_change,
+            "histogram_momentum": "RISING" if hist_change > 0 else "FALLING" if hist_change < 0 else "FLAT",
+            "zero_line": "ABOVE" if line > 0 else "BELOW" if line < 0 else "AT",
+            "source": "CLOSED_CANDLE_FRAME",
+            "role": "ADDITIONAL_CONFIRMATION_ONLY_NOT_AN_ENTRY_GATE",
+        }
+    except (TypeError, ValueError, OverflowError, ZeroDivisionError):
+        return unavailable
+
+
+def _indicator_snapshot(closed: pd.DataFrame, *, now_ms: Optional[int] = None, side: Optional[str] = None) -> Dict[str, Any]:
     """Closed-candle EMA9/Session-VWAP event snapshot; never reads an open bar."""
     if closed is None or len(closed) < 55:
         return {"quality": "DATA_UNAVAILABLE", "source": "CLOSED_CANDLE_FRAME",
@@ -152,6 +196,7 @@ def _indicator_snapshot(closed: pd.DataFrame, *, now_ms: Optional[int] = None) -
         and abs(current_gap) < 0.25 * atr_value and abs(current_gap) < abs(previous_gap)
     )
     dmi = _dmi_components(closed)
+    macd = _macd_confirmation_snapshot(closed, side=side)
     cross_ts = int(float(closed["timestamp"].iloc[cross_index])) if cross_index is not None else None
     cross_age_bars = (len(closed) - 1 - cross_index) if cross_index is not None else None
     cross_age_seconds = (cross_age_bars or 0) * TIMEFRAME_SECONDS if cross_index is not None else None
@@ -173,7 +218,7 @@ def _indicator_snapshot(closed: pd.DataFrame, *, now_ms: Optional[int] = None) -
         "cross_max_age_bars": CROSS_EVENT_MAX_AGE_BARS,
         "cross_distance": abs(current_gap) if current_gap is not None else None,
         "adx": dmi.get("adx"), "di_plus": dmi.get("di_plus"), "di_minus": dmi.get("di_minus"),
-        "adx_slope": dmi.get("adx_slope"),
+        "adx_slope": dmi.get("adx_slope"), "macd": macd,
     }
 
 
@@ -442,7 +487,7 @@ def validate_cross_retest_event(
     if len(closed) < 55:
         result["reason"] = "cross_retest_insufficient_closed_candles"
         return result
-    snapshot = _indicator_snapshot(closed, now_ms=effective_now)
+    snapshot = _indicator_snapshot(closed, now_ms=effective_now, side=direction)
     if str(snapshot.get("quality") or "").upper() != "FRESH":
         result.update({"reason": "cross_retest_market_data_stale", "indicator_snapshot": snapshot})
         return result
@@ -1166,6 +1211,7 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
     context = _build_context(closed, side, now_ms=effective_now_ms)
     reg, liq = context["regime"], context["liquidity"]
     indicators = context.get("indicator_snapshot") or {}
+    indicators["macd"] = _macd_confirmation_snapshot(closed, side=side)
     dmi = _dmi_components(closed)
     adx_value = dmi.get("adx")
     # The indicator snapshot and the authorization snapshot use the same validated frame.
@@ -1260,6 +1306,7 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         f"CROSS_DIRECTION={cross_direction or 'NONE'}",
         f"CROSS_AGE_BARS={indicators.get('cross_age_bars')};MAX={CROSS_EVENT_MAX_AGE_BARS}",
         f"BASE_ADX={adx_value if adx_value is not None else 'UNKNOWN'};REQUIRED>=18",
+        f"MACD_9_26_12={indicators.get('macd', {}).get('confirmation', 'UNAVAILABLE')};ADDITIONAL_CONFIRMATION_ONLY",
         f"LOCATION_DECISION={location.get('status')}",
         *list(location.get("evidence") or []),
         f"RETEST_STATUS={retest.get('status')}:{retest.get('reason')}",
@@ -1337,6 +1384,7 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         "ema9_slope": indicators.get("ema9_slope_atr"), "vwap_position": indicators.get("vwap_position", "UNKNOWN"),
         "trend_direction": reg.direction, "zone_type": "DEMAND" if side == "BUY" else "SUPPLY",
         "zone_quality": golden.get("score"), "indicator_snapshot": indicators,
+        "macd": indicators.get("macd"),
         "data_freshness": indicators.get("quality", "DATA_UNAVAILABLE"),
         "signal_direction": side, "market_intelligence": _intelligence,
         "trading_mode": trade_mode, "trade_mode": trade_mode, "profit_mode": "RANGE_SCALP" if trade_mode == "SCALP" else "TREND_RIDE",
