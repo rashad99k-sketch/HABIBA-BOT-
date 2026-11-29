@@ -46,7 +46,12 @@ def test_scanner_progress_preserves_explicit_lifecycle_state_without_duplicate_k
 def test_scanner_progress_whitelists_lifecycle_state_at_runtime():
     import ast
 
-    fn = _function("_scanner_progress")
+    source = Path(__file__).with_name("ggpbot.py").read_text(encoding="utf-8")
+    module = ast.parse(source)
+    fn = next(
+        node for node in module.body
+        if isinstance(node, ast.FunctionDef) and node.name == "_scanner_progress"
+    )
     isolated = ast.Module(body=[fn], type_ignores=[])
     calls = []
 
@@ -58,7 +63,7 @@ def test_scanner_progress_whitelists_lifecycle_state_at_runtime():
         "NAISO_WATCHDOG": Watchdog(),
         "_SCANNER_TASK_CYCLES": {"global_discovery": 4},
     }
-    exec(compile(isolated, str(ROOT / "ggpbot.py"), "exec"), namespace)
+    exec(compile(isolated, str(Path(__file__).with_name("ggpbot.py")), "exec"), namespace)
     progress = namespace["_scanner_progress"]
 
     progress("global_discovery", "blocked", state="BLOCKED")
