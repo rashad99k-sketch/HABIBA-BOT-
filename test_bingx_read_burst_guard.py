@@ -121,3 +121,51 @@ def test_safe_api_call_uses_classified_rate_limit_without_falling_back_to_text_g
     assert "if failure_kind is None:" in safe_call
     assert 'is_rate_limited = ("rate limit" in str(e).lower() or "100410" in str(e))' in safe_call
     assert "failure_kind.kind == \"RATE_LIMITED\"" in safe_call
+
+
+def test_safe_api_call_fences_real_aliases_after_100410(monkeypatch):
+    import ggpbot
+    from naiso_api_resilience import ApiResilience, CircuitOpenError
+
+    clock = [100.0]
+    resilience = ApiResilience(
+        failure_threshold=10, cooldown_sec=30.0,
+        monotonic_fn=lambda: clock[0], sleep_fn=lambda _: None,
+    )
+    monkeypatch.setattr(ggpbot, "API_RESILIENCE", resilience)
+    monkeypatch.setattr(ggpbot, "rate_limit", lambda _func: None)
+    monkeypatch.setattr(ggpbot, "log_execution", lambda *args, **kwargs: None)
+
+    calls = {"raw": 0, "unified": 0}
+
+    def raw_read(params):
+        calls["raw"] += 1
+        raise RuntimeError(
+            "bingx code:100410:The endpoint trigger frequency limit rule "
+            "is currently in the disabled period"
+        )
+
+    raw_read.__name__ = "unbound_method"
+
+    def unified_read():
+        calls["unified"] += 1
+        return []
+
+    unified_read.__name__ = "fetch_open_orders"
+
+    try:
+        ggpbot.safe_api_call(raw_read, {"symbol": "ROSE-USDT", "type": "STOP_MARKET"})
+    except RuntimeError as exc:
+        assert "100410" in str(exc)
+    else:
+        raise AssertionError("100410 must propagate without retry")
+
+    # A different CCXT alias must hit the same circuit before reaching the exchange.
+    try:
+        ggpbot.safe_api_call(unified_read)
+    except CircuitOpenError:
+        pass
+    else:
+        raise AssertionError("unified alias must be blocked by raw conditional-read cooldown")
+
+    assert calls == {"raw": 1, "unified": 0}
