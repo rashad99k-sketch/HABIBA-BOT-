@@ -65,6 +65,58 @@ def test_active_cross_events_reenter_dynamic_analyzer_pool_after_scanner_disappe
         assert all(item["sides"] == ["BUY"] for item in candidates.values())
 
 
+def test_update_unified_watchlist_reanalyzes_active_event_without_scanner_candidate(monkeypatch):
+    import ggp_institutional_bridge as bridge
+
+    cross_ts = 1_700_000_000_000
+    event_id = bridge.cross_event_id("ETH/USDT:USDT", "BULLISH", cross_ts)
+    memory = {
+        "cross_event_watchlist": {
+            event_id: {
+                "event_id": event_id, "cross_event_id": event_id,
+                "symbol": "ETH", "exchange_symbol": "ETH/USDT:USDT", "side": "BUY",
+                "cross_status": "CONFIRMED", "cross_direction": "BULLISH",
+                "cross_candle_timestamp": cross_ts,
+                "decision_state": "WAITING_FOR_RETEST",
+                "event_lifecycle_state": "WAITING_FOR_RETEST",
+                "candidate_quality_score": 70.0,
+            }
+        },
+        "watchlist": {},
+    }
+    fetched = []
+
+    def fetch_frame(symbol):
+        fetched.append(symbol)
+        return object()
+
+    def analyze(symbol, side, frame):
+        direction = "BULLISH" if side == "BUY" else "BEARISH"
+        return {
+            "symbol": "ETH", "exchange_symbol": symbol, "side": side,
+            "decision_state": "WAITING_FOR_RETEST",
+            "entry_status": "WAITING_FOR_RETEST",
+            "cross_status": "CONFIRMED" if side == "BUY" else "NONE",
+            "cross_direction": direction if side == "BUY" else None,
+            "cross_candle_timestamp": cross_ts if side == "BUY" else None,
+            "event_id": event_id if side == "BUY" else None,
+            "candidate_quality_score": 70.0,
+            "location_status": "GOOD",
+            "last_update": 1_700_000_000.0,
+            "score": 70.0,
+        }
+
+    monkeypatch.setattr(bridge, "analyze_symbol", analyze)
+    result = bridge.update_unified_watchlist(
+        memory, fetch_frame, max_items=1, batch_size=1
+    )
+
+    assert fetched == ["ETH/USDT:USDT"]
+    assert "ETH" in result
+    assert memory["cross_event_watchlist"][event_id]["event_lifecycle_state"] == "WAITING_FOR_RETEST"
+    assert memory["cross_event_watchlist"][event_id]["cross_candle_timestamp"] == cross_ts
+
+
 def test_terminal_cross_events_are_not_reintroduced_into_dynamic_pool():
     from ggp_institutional_bridge import _include_active_cross_event_candidates
 
