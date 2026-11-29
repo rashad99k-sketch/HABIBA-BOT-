@@ -20,6 +20,27 @@ def _frame(closes):
     return pd.DataFrame(rows)
 
 
+def test_merge_candidates_includes_all_proximity_scanner_symbols_without_promoting_them():
+    from ggp_institutional_bridge import merge_candidates
+
+    memory = {
+        "ema9_vwap_proximity_scanner": [
+            {"symbol": "AAA/USDT:USDT", "direction": "BUY", "cross_any": "BULLISH"},
+            {"symbol": "BBB/USDT:USDT", "direction": "SELL", "cross_any": "BEARISH"},
+        ]
+    }
+    merged = merge_candidates(memory)
+
+    assert set(merged) == {"AAA", "BBB"}
+    assert merged["AAA"]["exchange_symbol"] == "AAA/USDT:USDT"
+    assert merged["BBB"]["exchange_symbol"] == "BBB/USDT:USDT"
+    assert "ema9_vwap_proximity_scanner" in merged["AAA"]["sources"]
+    # Proximity remains a soft discovery hint; the authoritative analyzer
+    # must derive the event from closed OHLCV candles.
+    assert merged["AAA"]["sides"] == []
+    assert merged["BBB"]["sides"] == []
+
+
 def test_bridge_indicator_snapshot_uses_canonical_session_vwap():
     frame = _frame([100.0] * 60)
     now_ms = 60 * 900_000
@@ -341,6 +362,8 @@ def test_final_execution_validator_preserves_original_cross_event_id(monkeypatch
     assert result["ready"] is True
     assert result["durable_event_id"] == expected_id
     assert result["cross_event_id"] == expected_id
+    assert result["ema9_cross_timestamp"] == cross_ts
+    assert result["cross_candle_timestamp"] == cross_ts
     assert result["retest_timestamp"] < result["confirmation_timestamp"]
 
 

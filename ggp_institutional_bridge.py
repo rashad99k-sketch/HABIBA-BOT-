@@ -476,6 +476,9 @@ def validate_cross_retest_event(
         "cross_event_id": actual_event_id, "durable_event_id": actual_event_id,
         "cross_status": "CONFIRMED", "cross_direction": actual_direction,
         "cross_candle_timestamp": actual_ts,
+        # Compatibility alias consumed by ggpbot.execute_entry final authorization.
+        # Keep it sourced from the same authoritative closed-candle event timestamp.
+        "ema9_cross_timestamp": actual_ts,
         "cross_age_bars": snapshot.get("cross_age_bars"),
         "cross_age_seconds": snapshot.get("cross_age_seconds"),
         "ema9": snapshot.get("ema9"), "ema50": snapshot.get("ema50"),
@@ -742,6 +745,10 @@ def merge_candidates(memory: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
         ("top_candidates", memory.get("top_candidates", []), None),
         ("candidates", memory.get("candidates", []), None),
         ("roro_watchlist", memory.get("roro_watchlist", {}), None),
+        # Preserve every proximity-scanner candidate for the authoritative
+        # closed-candle EMA9/Session-VWAP analyzer. Proximity is discovery only;
+        # it never supplies cross identity or authorizes an entry.
+        ("ema9_vwap_proximity_scanner", memory.get("ema9_vwap_proximity_scanner", []), None),
     )
     for source, values, implied_side in sources:
         values = list(values.values()) if isinstance(values, dict) else list(values or [])
