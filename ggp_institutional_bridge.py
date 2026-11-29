@@ -476,6 +476,9 @@ def validate_cross_retest_event(
         "cross_event_id": actual_event_id, "durable_event_id": actual_event_id,
         "cross_status": "CONFIRMED", "cross_direction": actual_direction,
         "cross_candle_timestamp": actual_ts,
+        # Compatibility alias consumed by ggpbot.execute_entry final authorization.
+        # Keep it sourced from the same authoritative closed-candle event timestamp.
+        "ema9_cross_timestamp": actual_ts,
         "cross_age_bars": snapshot.get("cross_age_bars"),
         "cross_age_seconds": snapshot.get("cross_age_seconds"),
         "ema9": snapshot.get("ema9"), "ema50": snapshot.get("ema50"),
