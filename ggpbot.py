@@ -12837,6 +12837,8 @@ def smart_opportunity_selection():
                 "entry_behavior_confidence": safe_float(item.get("entry_behavior_confidence", market_intelligence.get("confidence")), 0.0),
                 "entry_behavior_reasons": list(item.get("entry_behavior_reasons") or market_intelligence.get("reason_codes") or []),
                 "market_intelligence": dict(market_intelligence),
+                "indicator_snapshot": dict(item.get("indicator_snapshot") or {}),
+                "macd": dict(item.get("macd") or {}),
 
                 "pullback_type": next((x.split(":", 1)[0] for x in evidence
                                         if any(t in x.lower() for t in ("pullback:", "retest:", "micro_pullback:"))), None),
