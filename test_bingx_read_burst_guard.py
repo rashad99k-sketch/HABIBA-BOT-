@@ -45,3 +45,53 @@ def test_bingx_100410_opens_immediate_read_cooldown_without_retrying():
     resilience.before_call("swapV2PrivateGetTradeOpenOrders")
     metrics = resilience.metrics()
     assert metrics["endpoints"]["swapV2PrivateGetTradeOpenOrders"]["state"] == "HALF_OPEN"
+
+
+
+def test_bingx_open_order_aliases_share_one_cooldown():
+    from naiso_api_resilience import normalize_api_endpoint
+
+    canonical = normalize_api_endpoint("fetch_open_orders")
+    assert canonical == "bingx.swap.openOrders"
+    assert normalize_api_endpoint("swapV2PrivateGetTradeOpenOrders") == canonical
+    assert normalize_api_endpoint(
+        "unbound_method", ({"symbol": "ROSE-USDT", "type": "STOP_MARKET"},)
+    ) == canonical
+    assert normalize_api_endpoint(
+        "unbound_method", ({"symbol": "ROSE-USDT", "type": "TRIGGER_MARKET"},)
+    ) == canonical
+
+
+def test_bingx_frequency_disabled_period_is_rate_limited():
+    from naiso_api_resilience import classify_api_error
+
+    exc = RuntimeError(
+        "bingx code:100410:The endpoint trigger frequency limit rule "
+        "is currently in the disabled period"
+    )
+    result = classify_api_error(exc, method="bingx.swap.openOrders")
+    assert result.kind == "RATE_LIMITED"
+    assert result.retryable is True
+
+
+def test_unbound_conditional_read_alias_opens_shared_circuit():
+    from naiso_api_resilience import normalize_api_endpoint
+
+    clock = [100.0]
+    resilience = ApiResilience(
+        failure_threshold=10, cooldown_sec=30.0,
+        monotonic_fn=lambda: clock[0], sleep_fn=lambda _: None,
+    )
+    key = normalize_api_endpoint(
+        "unbound_method", ({"symbol": "ROSE-USDT", "type": "STOP_MARKET"},)
+    )
+    result = resilience.record_failure(
+        key, RuntimeError("bingx code:100410 frequency limit disabled period")
+    )
+    assert result.kind == "RATE_LIMITED"
+    try:
+        resilience.before_call(normalize_api_endpoint("fetch_open_orders"))
+    except CircuitOpenError:
+        pass
+    else:
+        raise AssertionError("all BingX open-order aliases must share cooldown")
