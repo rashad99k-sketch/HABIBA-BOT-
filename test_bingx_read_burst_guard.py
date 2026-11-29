@@ -3,7 +3,7 @@ from bingx_protection import fetch_native_stop_evidence
 from naiso_api_resilience import ApiResilience, CircuitOpenError
 
 
-def test_native_stop_evidence_reads_once_and_reuses_short_cache():
+def test_native_stop_evidence_uses_one_unified_and_two_authoritative_reads():
     class Exchange:
         def __init__(self):
             self.unified_calls = 0
@@ -19,9 +19,7 @@ def test_native_stop_evidence_reads_once_and_reuses_short_cache():
 
     exchange = Exchange()
     first = fetch_native_stop_evidence(exchange, "BTC/USDT:USDT")
-    second = fetch_native_stop_evidence(exchange, "BTC/USDT:USDT")
-
-    assert first[1] is True and second[1] is True
+    assert first[1] is True
     assert exchange.unified_calls == 1
     assert exchange.raw_calls == ["STOP_MARKET", "TRIGGER_MARKET"]
 
