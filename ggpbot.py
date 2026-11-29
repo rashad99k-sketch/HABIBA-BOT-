@@ -682,11 +682,10 @@ def safe_api_call(func, *args, **kwargs):
         "cancel_order", "cancel_all_orders", "swapV1PrivatePostTradeCancelReplace",
     }
     resilience = globals().get("API_RESILIENCE")
-    endpoint_method = method_name
+    from naiso_api_resilience import normalize_api_endpoint
+    endpoint_method = normalize_api_endpoint(method_name, args, kwargs)
     if resilience is not None:
         try:
-            from naiso_api_resilience import normalize_api_endpoint
-            endpoint_method = normalize_api_endpoint(method_name, args, kwargs)
             resilience.count_request()
             if not is_order_write:
                 resilience.before_call(endpoint_method)
