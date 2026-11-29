@@ -68,7 +68,7 @@ def test_active_cross_events_reenter_dynamic_analyzer_pool_after_scanner_disappe
 def test_update_unified_watchlist_reanalyzes_active_event_without_scanner_candidate(monkeypatch):
     import ggp_institutional_bridge as bridge
 
-    cross_ts = 1_700_000_000_000
+    cross_ts = int(__import__("time").time() * 1000) - 900_000
     event_id = bridge.cross_event_id("ETH/USDT:USDT", "BULLISH", cross_ts)
     memory = {
         "cross_event_watchlist": {
@@ -102,7 +102,7 @@ def test_update_unified_watchlist_reanalyzes_active_event_without_scanner_candid
             "event_id": event_id if side == "BUY" else None,
             "candidate_quality_score": 70.0,
             "location_status": "GOOD",
-            "last_update": 1_700_000_000.0,
+            "last_update": __import__("time").time(),
             "score": 70.0,
         }
 
