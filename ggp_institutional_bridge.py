@@ -476,6 +476,9 @@ def validate_cross_retest_event(
         "cross_event_id": actual_event_id, "durable_event_id": actual_event_id,
         "cross_status": "CONFIRMED", "cross_direction": actual_direction,
         "cross_candle_timestamp": actual_ts,
+        # Compatibility alias consumed by ggpbot.execute_entry final authorization.
+        # Keep it sourced from the same authoritative closed-candle event timestamp.
+        "ema9_cross_timestamp": actual_ts,
         "cross_age_bars": snapshot.get("cross_age_bars"),
         "cross_age_seconds": snapshot.get("cross_age_seconds"),
         "ema9": snapshot.get("ema9"), "ema50": snapshot.get("ema50"),
@@ -742,6 +745,10 @@ def merge_candidates(memory: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
         ("top_candidates", memory.get("top_candidates", []), None),
         ("candidates", memory.get("candidates", []), None),
         ("roro_watchlist", memory.get("roro_watchlist", {}), None),
+        # Preserve every proximity-scanner candidate for the authoritative
+        # closed-candle EMA9/Session-VWAP analyzer. Proximity is discovery only;
+        # it never supplies cross identity or authorizes an entry.
+        ("ema9_vwap_proximity_scanner", memory.get("ema9_vwap_proximity_scanner", []), None),
     )
     for source, values, implied_side in sources:
         values = list(values.values()) if isinstance(values, dict) else list(values or [])
@@ -780,6 +787,54 @@ def merge_candidates(memory: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
         entry["sides"] = sorted(entry["sides"])
         entry["source"] = ",".join(entry["sources"])
     return merged
+
+
+def _include_active_cross_event_candidates(memory: Dict[str, Any],
+                                           candidates: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """Re-feed live cross events into the rotating analyzer even after scanner rows disappear.
+
+    The event queue is authoritative for lifecycle retention; proximity rows are
+    diagnostics/discovery only. Terminal events are deliberately not reactivated.
+    """
+    queue = memory.get("cross_event_watchlist", {})
+    if not isinstance(queue, dict):
+        return candidates
+    terminal = {"CONSUMED", "EXPIRED", "INVALIDATED", "REJECTED"}
+    active_decisions = {
+        "ENTRY_READY", "WAITING_FOR_RETEST", "WAITING_FOR_CONFIRMATION",
+        "WAITING_FOR_LOCATION",
+    }
+    for event_id, event in queue.items():
+        if not isinstance(event, dict):
+            continue
+        lifecycle = str(event.get("event_lifecycle_state") or "").upper()
+        decision = str(event.get("decision_state") or "").upper()
+        if lifecycle in terminal or decision not in active_decisions:
+            continue
+        raw_symbol = event.get("exchange_symbol") or event.get("symbol")
+        key = canonical_symbol(raw_symbol)
+        exchange = exchange_symbol(raw_symbol)
+        if not key or not exchange:
+            continue
+        candidate = candidates.setdefault(key, {
+            "symbol": key, "exchange_symbol": exchange,
+            "sources": [], "sides": [], "score": 0.0,
+        })
+        if "active_cross_event" not in candidate.setdefault("sources", []):
+            candidate["sources"].append("active_cross_event")
+        side = str(event.get("side") or "").upper()
+        if side in {"BUY", "SELL"}:
+            sides = set(candidate.get("sides") or [])
+            sides.add(side)
+            candidate["sides"] = sorted(sides)
+        candidate.setdefault("active_cross_event_ids", []).append(str(event_id))
+        candidate["score"] = max(
+            float(candidate.get("score", 0.0) or 0.0),
+            float(event.get("candidate_quality_score", 0.0) or 0.0),
+        )
+    for candidate in candidates.values():
+        candidate["source"] = ",".join(candidate.get("sources", []))
+    return candidates
 
 
 def _sniper_evidence_matches_side(side: str, liquidity_event: str,
@@ -1343,7 +1398,7 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
                              max_items: int = 150, batch_size: int = 24, enrich=None) -> Dict[str, Dict[str, Any]]:
     """Rotate all discovery sources in bounded batches and analyze both BUY/SELL."""
     out = memory.setdefault("watchlist", {})
-    items = merge_candidates(memory)
+    items = _include_active_cross_event_candidates(memory, merge_candidates(memory))
     def candidate_rank(pair):
         key, item = pair
         prior = out.get(key, {}) if isinstance(out.get(key), dict) else {}

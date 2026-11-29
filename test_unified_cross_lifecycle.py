@@ -20,6 +20,131 @@ def _frame(closes):
     return pd.DataFrame(rows)
 
 
+def test_merge_candidates_includes_all_proximity_scanner_symbols_without_promoting_them():
+    from ggp_institutional_bridge import merge_candidates
+
+    memory = {
+        "ema9_vwap_proximity_scanner": [
+            {"symbol": "AAA/USDT:USDT", "direction": "BUY", "cross_any": "BULLISH"},
+            {"symbol": "BBB/USDT:USDT", "direction": "SELL", "cross_any": "BEARISH"},
+        ]
+    }
+    merged = merge_candidates(memory)
+
+    assert set(merged) == {"AAA", "BBB"}
+    assert merged["AAA"]["exchange_symbol"] == "AAA/USDT:USDT"
+    assert merged["BBB"]["exchange_symbol"] == "BBB/USDT:USDT"
+    assert "ema9_vwap_proximity_scanner" in merged["AAA"]["sources"]
+    # Proximity remains a soft discovery hint; the authoritative analyzer
+    # must derive the event from closed OHLCV candles.
+    assert merged["AAA"]["sides"] == []
+    assert merged["BBB"]["sides"] == []
+
+
+def test_active_cross_events_reenter_dynamic_analyzer_pool_after_scanner_disappears():
+    from ggp_institutional_bridge import _include_active_cross_event_candidates
+
+    for count in (15, 20, 30):
+        queue = {}
+        for index in range(count):
+            symbol = f"COIN{index}/USDT:USDT"
+            event_id = f"EMA9VWAP:COIN{index}:BULLISH:{1_700_000_000_000 + index}"
+            queue[event_id] = {
+                "symbol": f"COIN{index}", "exchange_symbol": symbol, "side": "BUY",
+                "decision_state": "WAITING_FOR_RETEST",
+                "event_lifecycle_state": "WAITING_FOR_RETEST",
+                "cross_candle_timestamp": 1_700_000_000_000 + index,
+            }
+        # The scanner has returned no symbols on this cycle. Live events must
+        # remain candidates and be rotated through the institutional analyzer.
+        candidates = _include_active_cross_event_candidates(
+            {"cross_event_watchlist": queue}, {}
+        )
+        assert len(candidates) == count
+        assert all("active_cross_event" in item["sources"] for item in candidates.values())
+        assert all(item["sides"] == ["BUY"] for item in candidates.values())
+
+
+def test_update_unified_watchlist_reanalyzes_active_event_without_scanner_candidate(monkeypatch):
+    import ggp_institutional_bridge as bridge
+
+    cross_ts = int(__import__("time").time() * 1000) - 900_000
+    event_id = bridge.cross_event_id("ETH/USDT:USDT", "BULLISH", cross_ts)
+    memory = {
+        "cross_event_watchlist": {
+            event_id: {
+                "event_id": event_id, "cross_event_id": event_id,
+                "symbol": "ETH", "exchange_symbol": "ETH/USDT:USDT", "side": "BUY",
+                "cross_status": "CONFIRMED", "cross_direction": "BULLISH",
+                "cross_candle_timestamp": cross_ts,
+                "decision_state": "WAITING_FOR_RETEST",
+                "event_lifecycle_state": "WAITING_FOR_RETEST",
+                "candidate_quality_score": 70.0,
+            }
+        },
+        "watchlist": {},
+    }
+    fetched = []
+
+    def fetch_frame(symbol):
+        fetched.append(symbol)
+        return object()
+
+    def analyze(symbol, side, frame):
+        direction = "BULLISH" if side == "BUY" else "BEARISH"
+        return {
+            "symbol": "ETH", "exchange_symbol": symbol, "side": side,
+            "decision_state": "WAITING_FOR_RETEST",
+            "entry_status": "WAITING_FOR_RETEST",
+            "cross_status": "CONFIRMED" if side == "BUY" else "NONE",
+            "cross_direction": direction if side == "BUY" else None,
+            "cross_candle_timestamp": cross_ts if side == "BUY" else None,
+            "event_id": event_id if side == "BUY" else None,
+            "candidate_quality_score": 70.0,
+            "location_status": "GOOD",
+            "last_update": __import__("time").time(),
+            "score": 70.0,
+        }
+
+    monkeypatch.setattr(bridge, "analyze_symbol", analyze)
+    result = bridge.update_unified_watchlist(
+        memory, fetch_frame, max_items=1, batch_size=1
+    )
+
+    assert fetched == ["ETH/USDT:USDT"]
+    assert "ETH" in result
+    assert memory["cross_event_watchlist"][event_id]["event_lifecycle_state"] == "WAITING_FOR_RETEST"
+    assert memory["cross_event_watchlist"][event_id]["cross_candle_timestamp"] == cross_ts
+
+
+def test_terminal_cross_events_are_not_reintroduced_into_dynamic_pool():
+    from ggp_institutional_bridge import _include_active_cross_event_candidates
+
+    queue = {
+        "active": {
+            "symbol": "ACTIVE", "exchange_symbol": "ACTIVE/USDT:USDT", "side": "BUY",
+            "decision_state": "WAITING_FOR_CONFIRMATION",
+            "event_lifecycle_state": "WAITING_FOR_CONFIRMATION",
+        },
+        "rejected": {
+            "symbol": "REJECTED", "exchange_symbol": "REJECTED/USDT:USDT", "side": "SELL",
+            "decision_state": "REJECTED", "event_lifecycle_state": "REJECTED",
+        },
+        "expired": {
+            "symbol": "EXPIRED", "exchange_symbol": "EXPIRED/USDT:USDT", "side": "BUY",
+            "decision_state": "EXPIRED", "event_lifecycle_state": "EXPIRED",
+        },
+        "consumed": {
+            "symbol": "CONSUMED", "exchange_symbol": "CONSUMED/USDT:USDT", "side": "BUY",
+            "decision_state": "ENTRY_READY", "event_lifecycle_state": "CONSUMED",
+        },
+    }
+    candidates = _include_active_cross_event_candidates(
+        {"cross_event_watchlist": queue}, {}
+    )
+    assert set(candidates) == {"ACTIVE"}
+
+
 def test_bridge_indicator_snapshot_uses_canonical_session_vwap():
     frame = _frame([100.0] * 60)
     now_ms = 60 * 900_000
@@ -341,6 +466,8 @@ def test_final_execution_validator_preserves_original_cross_event_id(monkeypatch
     assert result["ready"] is True
     assert result["durable_event_id"] == expected_id
     assert result["cross_event_id"] == expected_id
+    assert result["ema9_cross_timestamp"] == cross_ts
+    assert result["cross_candle_timestamp"] == cross_ts
     assert result["retest_timestamp"] < result["confirmation_timestamp"]
 
 
