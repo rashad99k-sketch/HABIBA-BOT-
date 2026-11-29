@@ -41,6 +41,58 @@ def test_merge_candidates_includes_all_proximity_scanner_symbols_without_promoti
     assert merged["BBB"]["sides"] == []
 
 
+def test_active_cross_events_reenter_dynamic_analyzer_pool_after_scanner_disappears():
+    from ggp_institutional_bridge import _include_active_cross_event_candidates
+
+    for count in (15, 20, 30):
+        queue = {}
+        for index in range(count):
+            symbol = f"COIN{index}/USDT:USDT"
+            event_id = f"EMA9VWAP:COIN{index}:BULLISH:{1_700_000_000_000 + index}"
+            queue[event_id] = {
+                "symbol": f"COIN{index}", "exchange_symbol": symbol, "side": "BUY",
+                "decision_state": "WAITING_FOR_RETEST",
+                "event_lifecycle_state": "WAITING_FOR_RETEST",
+                "cross_candle_timestamp": 1_700_000_000_000 + index,
+            }
+        # The scanner has returned no symbols on this cycle. Live events must
+        # remain candidates and be rotated through the institutional analyzer.
+        candidates = _include_active_cross_event_candidates(
+            {"cross_event_watchlist": queue}, {}
+        )
+        assert len(candidates) == count
+        assert all("active_cross_event" in item["sources"] for item in candidates.values())
+        assert all(item["sides"] == ["BUY"] for item in candidates.values())
+
+
+def test_terminal_cross_events_are_not_reintroduced_into_dynamic_pool():
+    from ggp_institutional_bridge import _include_active_cross_event_candidates
+
+    queue = {
+        "active": {
+            "symbol": "ACTIVE", "exchange_symbol": "ACTIVE/USDT:USDT", "side": "BUY",
+            "decision_state": "WAITING_FOR_CONFIRMATION",
+            "event_lifecycle_state": "WAITING_FOR_CONFIRMATION",
+        },
+        "rejected": {
+            "symbol": "REJECTED", "exchange_symbol": "REJECTED/USDT:USDT", "side": "SELL",
+            "decision_state": "REJECTED", "event_lifecycle_state": "REJECTED",
+        },
+        "expired": {
+            "symbol": "EXPIRED", "exchange_symbol": "EXPIRED/USDT:USDT", "side": "BUY",
+            "decision_state": "EXPIRED", "event_lifecycle_state": "EXPIRED",
+        },
+        "consumed": {
+            "symbol": "CONSUMED", "exchange_symbol": "CONSUMED/USDT:USDT", "side": "BUY",
+            "decision_state": "ENTRY_READY", "event_lifecycle_state": "CONSUMED",
+        },
+    }
+    candidates = _include_active_cross_event_candidates(
+        {"cross_event_watchlist": queue}, {}
+    )
+    assert set(candidates) == {"ACTIVE"}
+
+
 def test_bridge_indicator_snapshot_uses_canonical_session_vwap():
     frame = _frame([100.0] * 60)
     now_ms = 60 * 900_000
