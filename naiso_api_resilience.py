@@ -46,9 +46,25 @@ NON_RETRYABLE_PATTERNS = (
 CIRCUIT_FAILURE_KINDS = frozenset({"RATE_LIMITED", "TIMEOUT", "NETWORK", "SERVER_TRANSIENT"})
 # BingX conditional/open-order reads must stop immediately after 100410/429.
 # These are read-only endpoints; a cooldown is safer than retry amplification.
-RATE_LIMIT_COOLDOWN_METHODS = frozenset({
-    "fetch_open_orders", "swapV2PrivateGetTradeOpenOrders",
-})
+BINGX_OPEN_ORDERS_ENDPOINT = "bingx.swap.openOrders"
+BINGX_CONDITIONAL_ORDER_TYPES = frozenset({"STOP_MARKET", "TRIGGER_MARKET"})
+RATE_LIMIT_COOLDOWN_METHODS = frozenset({BINGX_OPEN_ORDERS_ENDPOINT})
+
+
+def normalize_api_endpoint(method: str, args=(), kwargs=None) -> str:
+    """Collapse CCXT aliases for BingX open/conditional-order reads."""
+    name = str(method or "")
+    params = {}
+    if args and isinstance(args[0], dict):
+        params = args[0]
+    elif isinstance(kwargs, dict):
+        params = kwargs.get("params") if isinstance(kwargs.get("params"), dict) else {}
+    native_type = str(params.get("type") or "").upper()
+    if name in {"fetch_open_orders", "swapV2PrivateGetTradeOpenOrders"}:
+        return BINGX_OPEN_ORDERS_ENDPOINT
+    if name == "unbound_method" and native_type in BINGX_CONDITIONAL_ORDER_TYPES:
+        return BINGX_OPEN_ORDERS_ENDPOINT
+    return name
 
 TRANSIENT_PATTERNS = (
     "429", "100410", "rate limit", "too many request", "timeout", "timedout",
@@ -175,6 +191,11 @@ def classify_api_error(exc: BaseException, *, method: str = "") -> ApiFailureCla
 
     structured = _structured_error_text(exc).lower()
     business_text = f"{structured} {lowered}"
+    # BingX 100410 may arrive as a generic OperationFailed/RuntimeError with
+    # only its endpoint-frequency disabled-period message retained by CCXT.
+    if ("100410" in business_text or
+            ("frequency limit" in business_text and "disabled period" in business_text)):
+        return ApiFailureClass("RATE_LIMITED", True, detail)
     if any(pattern in business_text for pattern in NON_RETRYABLE_PATTERNS):
         return ApiFailureClass("NON_RETRYABLE_BUSINESS", False, detail)
     if any(pattern in business_text for pattern in TRANSIENT_PATTERNS[:4]):
@@ -257,6 +278,7 @@ class ApiResilience:
         """Fail fast when an endpoint circuit is open; hand off half-open probes."""
         if not self._enabled:
             return
+        method = normalize_api_endpoint(method)
         with self._lock:
             state = self._endpoints.setdefault(str(method), _EndpointState())
             now = float(self._monotonic())
@@ -273,6 +295,7 @@ class ApiResilience:
                 state.half_open_inflight = 1
 
     def record_success(self, method: str) -> None:
+        method = normalize_api_endpoint(method)
         with self._lock:
             state = self._endpoints.setdefault(str(method), _EndpointState())
             self._counters["successes"] += 1
@@ -284,6 +307,7 @@ class ApiResilience:
             state.last_failure_kind = ""
 
     def record_failure(self, method: str, exc: BaseException) -> ApiFailureClass:
+        method = normalize_api_endpoint(method)
         kind = classify_api_error(exc, method=str(method))
         counts_toward_circuit = kind.kind in CIRCUIT_FAILURE_KINDS
         with self._lock:

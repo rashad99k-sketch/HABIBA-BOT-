@@ -682,11 +682,13 @@ def safe_api_call(func, *args, **kwargs):
         "cancel_order", "cancel_all_orders", "swapV1PrivatePostTradeCancelReplace",
     }
     resilience = globals().get("API_RESILIENCE")
+    from naiso_api_resilience import normalize_api_endpoint
+    endpoint_method = normalize_api_endpoint(method_name, args, kwargs)
     if resilience is not None:
         try:
             resilience.count_request()
             if not is_order_write:
-                resilience.before_call(method_name)
+                resilience.before_call(endpoint_method)
         except CircuitOpenError:
             if "MEMORY" in globals():
                 MEMORY["api_circuit_state"] = "OPEN"
@@ -699,7 +701,7 @@ def safe_api_call(func, *args, **kwargs):
             result = func(*args, **kwargs)
         except Exception as exc:
             if resilience is not None:
-                resilience.record_failure(method_name, exc)
+                resilience.record_failure(endpoint_method, exc)
             try:
                 if "STATE" in globals():
                     STATE["execution_unresolved"] = True
@@ -713,7 +715,7 @@ def safe_api_call(func, *args, **kwargs):
                 pass
             raise
         if resilience is not None:
-            resilience.record_success(method_name)
+            resilience.record_success(endpoint_method)
         return result
     attempts = int(getattr(resilience, "max_attempts", 3) or 3) if resilience is not None else 3
     for attempt in range(attempts):
@@ -721,14 +723,16 @@ def safe_api_call(func, *args, **kwargs):
             rate_limit(func)
             result = func(*args, **kwargs)
             if resilience is not None:
-                resilience.record_success(method_name)
+                resilience.record_success(endpoint_method)
             return result
         except Exception as e:
             failure_kind = None
             if resilience is not None:
-                failure_kind = resilience.record_failure(method_name, e)
-            is_rate_limited = (("rate limit" in str(e).lower() or "100410" in str(e))
-                               if failure_kind is None else failure_kind.kind == "RATE_LIMITED")
+                failure_kind = resilience.record_failure(endpoint_method, e)
+            if failure_kind is None:
+                is_rate_limited = ("rate limit" in str(e).lower() or "100410" in str(e))
+            else:
+                is_rate_limited = failure_kind.kind == "RATE_LIMITED"
             if is_rate_limited:
                 _LAST_API_RATE_LIMIT.update({
                     "ts": time.time(),
@@ -745,7 +749,7 @@ def safe_api_call(func, *args, **kwargs):
                 # Do not retry BingX conditional/open-order reads after 100410/429.
                 # ApiResilience has opened the endpoint cooldown; retrying here
                 # would only add another request or log a misleading business error.
-                if method_name in {"fetch_open_orders", "swapV2PrivateGetTradeOpenOrders"}:
+                if endpoint_method == "bingx.swap.openOrders":
                     raise
             if failure_kind is not None and not failure_kind.retryable:
                 try:
@@ -11767,20 +11771,9 @@ def _verify_engine_recovery(symbol=None):
         _recovery_hold(reason, symbol=sym, trade_id=STATE.get("trade_id"),
                        details={"matched_positions": len(matches)})
         return False, reason, context
-    try:
-        from bingx_protection import fetch_native_stop_evidence
-        records, authoritative_ok, query_details = fetch_native_stop_evidence(
-            ex, sym, api_call=safe_api_call,
-            logger=lambda message: log_execution(f"[ENGINE_RECOVERY] {message}", "WARN"))
-    except Exception as exc:
-        reason = f"engine_recovery_orders_query_unknown:{type(exc).__name__}"
-        _recovery_hold(reason, symbol=sym, trade_id=STATE.get("trade_id"))
-        return False, reason, context
-    if not authoritative_ok:
-        reason = "engine_recovery_orders_unknown"
-        _recovery_hold(reason, symbol=sym, trade_id=STATE.get("trade_id"),
-                       details={"query": query_details, "records": len(records)})
-        return False, reason, context
+    # Native-stop verification below performs the authoritative conditional
+    # reads. Do not fetch the same evidence here and then fetch it again inside
+    # verify_native_stop_loss_detailed: one recovery pass must make one evidence set.
     journal = globals().get("INSTITUTIONAL_TRADE_JOURNAL")
     saved_state = {}
     if journal is not None and STATE.get("trade_id"):
@@ -12910,8 +12903,11 @@ def _scanner_progress(name, phase, **extra):
         "cycle_id": _SCANNER_TASK_CYCLES.get(name, 0),
         "thread_name": f"ggp_{name}",
     }
+    lifecycle_state = str(extra.pop("state", "RUNNING")).upper()
+    if lifecycle_state not in {"RUNNING", "IDLE", "BLOCKED", "FAILED"}:
+        lifecycle_state = "RUNNING"
     details.update(extra)
-    watchdog.beat(f"scanner:{name}", state="RUNNING", **details)
+    watchdog.beat(f"scanner:{name}", state=lifecycle_state, **details)
 
 
 def _scanner_cycle_active(name):

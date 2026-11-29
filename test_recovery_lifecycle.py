@@ -1120,3 +1120,61 @@ def test_restart_hedge_short_position_restores(tmp_path, monkeypatch):
     assert ggpbot.startup_trade_recovery() is True
     assert ggpbot.STATE["side"] == "SELL"
     assert ggpbot.STATE["native_sl_status"] == "VERIFIED"
+
+
+
+def test_startup_recovery_live_position_native_sl_unknown_stays_held(tmp_path, monkeypatch):
+    """Exercise startup -> journal restore -> native-stop UNKNOWN, not just the entry gate."""
+    journal, trade_id = _seed_journal(tmp_path)
+    exchange = MockExchange(position=_long_position(), open_orders=[])
+    monkeypatch.setattr(ggpbot, "INSTITUTIONAL_TRADE_JOURNAL", journal)
+    monkeypatch.setattr(ggpbot, "ex", exchange)
+    import bingx_protection
+    evidence_calls = []
+
+    def unknown_conditional_evidence(*args, **kwargs):
+        evidence_calls.append((args, kwargs))
+        return [], False, {"fetch_open_orders": "RATE_LIMITED", "conditional_orders": "UNKNOWN"}
+
+    monkeypatch.setattr(
+        bingx_protection, "fetch_native_stop_evidence", unknown_conditional_evidence
+    )
+    _fresh_state()
+
+    recovered = ggpbot.startup_trade_recovery()
+
+    assert recovered is False
+    assert len(evidence_calls) == 1, "native-stop evidence must be collected once in this recovery pass"
+    assert ggpbot.STATE["open"] is True
+    assert ggpbot.STATE["current_symbol"] == "BTC/USDT:USDT"
+    assert ggpbot.STATE["trade_id"] == trade_id
+    assert ggpbot.STATE["native_sl_status"] == "UNKNOWN"
+    assert ggpbot.STATE["native_sl_verified"] is False
+    assert ggpbot.STATE["recovery_hold"] is True
+    assert ggpbot.STATE["execution_unresolved"] is not True
+    assert ggpbot.RECOVERY_BLOCK_ENTRIES is True
+    assert ggpbot.MEMORY["position_status"] == "OPEN_RECOVERY_PENDING"
+    assert ggpbot.MEMORY["recovery_status"] == "RECOVERY_HOLD"
+    assert exchange.create_calls == [], "UNKNOWN protection must never trigger replacement SL creation"
+    assert ggpbot.smart_opportunity_selection() is False
+    assert ggpbot.STATE["recovery_hold"] is True
+    assert ggpbot.STATE["native_sl_status"] == "UNKNOWN"
+
+def test_unknown_native_stop_with_live_exposure_keeps_entry_gate_closed(monkeypatch):
+    monkeypatch.setattr(ggpbot, "refresh_unified_institutional_watchlist", lambda: None)
+    ggpbot.STATE.update({
+        "open": True,
+        "recovery_hold": True,
+        "native_sl_verified": False,
+        "native_sl_status": "UNKNOWN",
+        "execution_unresolved": True,
+    })
+    ggpbot.MEMORY["position_status"] = "UNKNOWN"
+    ggpbot.RECOVERY_BLOCK_ENTRIES = False
+    try:
+        assert ggpbot.smart_opportunity_selection() is False
+        assert ggpbot.STATE["open"] is True
+        assert ggpbot.STATE["recovery_hold"] is True
+        assert ggpbot.STATE["native_sl_verified"] is False
+    finally:
+        ggpbot.MEMORY["position_status"] = "FLAT"
