@@ -1120,3 +1120,23 @@ def test_restart_hedge_short_position_restores(tmp_path, monkeypatch):
     assert ggpbot.startup_trade_recovery() is True
     assert ggpbot.STATE["side"] == "SELL"
     assert ggpbot.STATE["native_sl_status"] == "VERIFIED"
+
+
+def test_unknown_native_stop_with_live_exposure_keeps_entry_gate_closed(monkeypatch):
+    monkeypatch.setattr(ggpbot, "refresh_unified_institutional_watchlist", lambda: None)
+    ggpbot.STATE.update({
+        "open": True,
+        "recovery_hold": True,
+        "native_sl_verified": False,
+        "native_sl_status": "UNKNOWN",
+        "execution_unresolved": True,
+    })
+    ggpbot.MEMORY["position_status"] = "UNKNOWN"
+    ggpbot.RECOVERY_BLOCK_ENTRIES = False
+    try:
+        assert ggpbot.smart_opportunity_selection() is False
+        assert ggpbot.STATE["open"] is True
+        assert ggpbot.STATE["recovery_hold"] is True
+        assert ggpbot.STATE["native_sl_verified"] is False
+    finally:
+        ggpbot.MEMORY["position_status"] = "FLAT"
