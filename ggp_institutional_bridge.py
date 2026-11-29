@@ -85,8 +85,28 @@ def _macd_confirmation_snapshot(closed: pd.DataFrame, side: str) -> Dict[str, An
         expected = "BULLISH" if direction == "BUY" else "BEARISH"
         cross_age = (latest - macd_cross_idx) if macd_cross_idx is not None else None
         cross_ts = int(float(closed["timestamp"].iloc[macd_cross_idx])) if macd_cross_idx is not None else None
-        ema_snapshot = _indicator_snapshot(closed)
-        ema_cross_age = ema_snapshot.get("cross_age_bars")
+        # Derive the EMA9/VWAP cross age locally. Calling _indicator_snapshot here
+        # would recurse because that snapshot also carries this MACD diagnostic.
+        ema_close = pd.to_numeric(closed["close"], errors="coerce")
+        ema9_series = ema_close.ewm(span=9, adjust=False, min_periods=9).mean()
+        vwap_series = compute_session_vwap(
+            closed, timeframe_seconds=TIMEFRAME_SECONDS
+        )
+        ema_cross_age = None
+        if vwap_series is not None and len(vwap_series) == len(closed):
+            gap = ema9_series - pd.to_numeric(vwap_series, errors="coerce")
+            first_cross = max(1, len(closed) - CROSS_EVENT_MAX_AGE_BARS)
+            for cross_idx in range(len(closed) - 1, first_cross - 1, -1):
+                before, after = gap.iloc[cross_idx - 1], gap.iloc[cross_idx]
+                if not (np.isfinite(before) and np.isfinite(after)):
+                    continue
+                candidate = "BULLISH" if before < 0 < after else "BEARISH" if before > 0 > after else None
+                if candidate is None:
+                    continue
+                still_aligned = (gap.iloc[-1] >= 0) if candidate == "BULLISH" else (gap.iloc[-1] <= 0)
+                if still_aligned:
+                    ema_cross_age = len(closed) - 1 - cross_idx
+                    break
         separation = abs(int(ema_cross_age) - int(cross_age)) if ema_cross_age is not None and cross_age is not None else None
         cross_aligned = (
             macd_cross_direction == expected and separation is not None
