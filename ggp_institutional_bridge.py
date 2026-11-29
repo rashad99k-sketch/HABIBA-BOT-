@@ -745,6 +745,10 @@ def merge_candidates(memory: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
         ("top_candidates", memory.get("top_candidates", []), None),
         ("candidates", memory.get("candidates", []), None),
         ("roro_watchlist", memory.get("roro_watchlist", {}), None),
+        # Preserve every proximity-scanner candidate for the authoritative
+        # closed-candle EMA9/Session-VWAP analyzer. Proximity is discovery only;
+        # it never supplies cross identity or authorizes an entry.
+        ("ema9_vwap_proximity_scanner", memory.get("ema9_vwap_proximity_scanner", []), None),
     )
     for source, values, implied_side in sources:
         values = list(values.values()) if isinstance(values, dict) else list(values or [])
