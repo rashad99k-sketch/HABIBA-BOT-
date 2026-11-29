@@ -107,3 +107,17 @@ def test_safe_api_call_records_read_failure_with_canonical_endpoint_key():
     safe_call = source[start:end]
     assert "endpoint_method = normalize_api_endpoint(method_name, args, kwargs)" in safe_call
     assert "resilience.record_failure(endpoint_method, e)" in safe_call
+
+
+
+def test_safe_api_call_uses_classified_rate_limit_without_falling_back_to_text_guess():
+    from pathlib import Path
+
+    source = Path(__file__).with_name("ggpbot.py").read_text(encoding="utf-8")
+    start = source.index("def safe_api_call(")
+    end = source.index("\n# ========== TELEGRAM", start)
+    safe_call = source[start:end]
+    assert "failure_kind = resilience.record_failure(endpoint_method, e)" in safe_call
+    assert "if failure_kind is None:" in safe_call
+    assert 'is_rate_limited = ("rate limit" in str(e).lower() or "100410" in str(e))' in safe_call
+    assert "failure_kind.kind == \"RATE_LIMITED\"" in safe_call
