@@ -1129,15 +1129,22 @@ def test_startup_recovery_live_position_native_sl_unknown_stays_held(tmp_path, m
     exchange = MockExchange(position=_long_position(), open_orders=[])
     monkeypatch.setattr(ggpbot, "INSTITUTIONAL_TRADE_JOURNAL", journal)
     monkeypatch.setattr(ggpbot, "ex", exchange)
+    import bingx_protection
+    evidence_calls = []
+
+    def unknown_conditional_evidence(*args, **kwargs):
+        evidence_calls.append((args, kwargs))
+        return [], False, {"fetch_open_orders": "RATE_LIMITED", "conditional_orders": "UNKNOWN"}
+
     monkeypatch.setattr(
-        ggpbot, "verify_native_stop_loss_detailed",
-        lambda *args, **kwargs: ("UNKNOWN", None, None),
+        bingx_protection, "fetch_native_stop_evidence", unknown_conditional_evidence
     )
     _fresh_state()
 
     recovered = ggpbot.startup_trade_recovery()
 
     assert recovered is False
+    assert len(evidence_calls) == 1, "native-stop evidence must be collected once in this recovery pass"
     assert ggpbot.STATE["open"] is True
     assert ggpbot.STATE["current_symbol"] == "BTC/USDT:USDT"
     assert ggpbot.STATE["trade_id"] == trade_id
