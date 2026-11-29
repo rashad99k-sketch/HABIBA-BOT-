@@ -12800,6 +12800,8 @@ def smart_opportunity_selection():
                 "cross_candle_timestamp": item.get("cross_candle_timestamp"),
                 "cross_max_age_bars": item.get("cross_max_age_bars", 24),
                 "cross_distance": item.get("cross_distance"),
+                "indicator_snapshot": dict(item.get("indicator_snapshot") or {}),
+                "macd": dict((item.get("indicator_snapshot") or {}).get("macd") or {}),
                 "retest_status": item.get("retest_status"),
                 "retest_type": item.get("retest_type"),
                 "retest_timestamp": item.get("retest_timestamp"),
