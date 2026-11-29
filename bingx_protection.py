@@ -11,8 +11,6 @@ from __future__ import annotations
 
 import json
 import math
-import threading
-import time
 from typing import Any, Dict, Iterable, List, Optional
 
 
@@ -336,13 +334,7 @@ def _raw_query_succeeded(payload: Any) -> bool:
     return bool(extract_open_order_records(obj))
 
 
-_NATIVE_STOP_EVIDENCE_LOCK = threading.RLock()
-_NATIVE_STOP_EVIDENCE_CACHE: Dict[tuple, tuple] = {}
-_NATIVE_STOP_EVIDENCE_CACHE_TTL_SEC = 1.0
-_NATIVE_STOP_EVIDENCE_CACHE_MAX_ITEMS = 256
-
-
-def _fetch_native_stop_evidence_uncached(exchange: Any, symbol: str, *, api_call=None, logger=None):
+def fetch_native_stop_evidence(exchange: Any, symbol: str, *, api_call=None, logger=None):
     """Collect conditional-order evidence without treating an empty list as absence.
 
     Returns ``(records, authoritative_ok, details)``. ``authoritative_ok`` is True
@@ -421,29 +413,3 @@ def _fetch_native_stop_evidence_uncached(exchange: Any, symbol: str, *, api_call
     }
 
 
-
-def fetch_native_stop_evidence(exchange: Any, symbol: str, *, api_call=None, logger=None):
-    """Return short-lived, serialized native-stop evidence for one exchange/symbol.
-
-    A one-second cache collapses overlapping verification passes into one
-    exchange read set. UNKNOWN results are cached only for this short window too,
-    preventing a burst during an outage without converting UNKNOWN into absence.
-    """
-    key = (id(exchange), str(symbol or "").upper())
-    now = time.monotonic()
-    with _NATIVE_STOP_EVIDENCE_LOCK:
-        cached = _NATIVE_STOP_EVIDENCE_CACHE.get(key)
-        if cached and now - cached[0] < _NATIVE_STOP_EVIDENCE_CACHE_TTL_SEC:
-            records, authoritative_ok, details = cached[1]
-            return [dict(row) for row in records], authoritative_ok, dict(details)
-
-        result = _fetch_native_stop_evidence_uncached(
-            exchange, symbol, api_call=api_call, logger=logger
-        )
-        _NATIVE_STOP_EVIDENCE_CACHE[key] = (time.monotonic(), result)
-        if len(_NATIVE_STOP_EVIDENCE_CACHE) > _NATIVE_STOP_EVIDENCE_CACHE_MAX_ITEMS:
-            oldest = sorted(_NATIVE_STOP_EVIDENCE_CACHE.items(), key=lambda item: item[1][0])
-            for old_key, _ in oldest[:len(_NATIVE_STOP_EVIDENCE_CACHE) - _NATIVE_STOP_EVIDENCE_CACHE_MAX_ITEMS]:
-                _NATIVE_STOP_EVIDENCE_CACHE.pop(old_key, None)
-        records, authoritative_ok, details = result
-        return [dict(row) for row in records], authoritative_ok, dict(details)
