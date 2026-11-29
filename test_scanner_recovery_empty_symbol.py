@@ -39,3 +39,29 @@ def test_scanner_progress_preserves_explicit_lifecycle_state_without_duplicate_k
     progress = source[start:end]
     assert 'beat_state = details.pop("state", "RUNNING")' in progress
     assert 'watchdog.beat(f"scanner:{name}", state=beat_state, **details)' in progress
+
+
+
+def test_scanner_progress_whitelists_lifecycle_state_at_runtime():
+    import ast
+
+    fn = _function("_scanner_progress")
+    isolated = ast.Module(body=[fn], type_ignores=[])
+    calls = []
+
+    class Watchdog:
+        def beat(self, name, **diagnostics):
+            calls.append((name, diagnostics))
+
+    namespace = {
+        "NAISO_WATCHDOG": Watchdog(),
+        "_SCANNER_TASK_CYCLES": {"global_discovery": 4},
+    }
+    exec(compile(isolated, str(ROOT / "ggpbot.py"), "exec"), namespace)
+    progress = namespace["_scanner_progress"]
+
+    progress("global_discovery", "blocked", state="BLOCKED")
+    progress("global_discovery", "invalid", state="CORRUPT_STATE")
+
+    assert calls[0][1]["state"] == "BLOCKED"
+    assert calls[1][1]["state"] == "RUNNING"
