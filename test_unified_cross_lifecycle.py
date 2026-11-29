@@ -466,6 +466,8 @@ def test_final_execution_validator_preserves_original_cross_event_id(monkeypatch
     assert result["ready"] is True
     assert result["durable_event_id"] == expected_id
     assert result["cross_event_id"] == expected_id
+    assert result["ema9_cross"] == "BULLISH"
+    assert result["cross_direction"] == "BULLISH"
     assert result["ema9_cross_timestamp"] == cross_ts
     assert result["cross_candle_timestamp"] == cross_ts
     assert result["retest_timestamp"] < result["confirmation_timestamp"]
