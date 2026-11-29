@@ -37,8 +37,9 @@ def test_scanner_progress_preserves_explicit_lifecycle_state_without_duplicate_k
     start = source.index("def _scanner_progress(")
     end = source.index("\ndef _scanner_cycle_active", start)
     progress = source[start:end]
-    assert 'beat_state = details.pop("state", "RUNNING")' in progress
-    assert 'watchdog.beat(f"scanner:{name}", state=beat_state, **details)' in progress
+    assert 'lifecycle_state = str(extra.pop("state", "RUNNING")).upper()' in progress
+    assert 'lifecycle_state not in {"RUNNING", "IDLE", "BLOCKED", "FAILED"}' in progress
+    assert 'watchdog.beat(f"scanner:{name}", state=lifecycle_state, **details)' in progress
 
 
 
