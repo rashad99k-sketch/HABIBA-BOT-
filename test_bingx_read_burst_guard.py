@@ -44,7 +44,7 @@ def test_bingx_100410_opens_immediate_read_cooldown_without_retrying():
     clock[0] += 31.0
     resilience.before_call("swapV2PrivateGetTradeOpenOrders")
     metrics = resilience.metrics()
-    assert metrics["endpoints"]["swapV2PrivateGetTradeOpenOrders"]["state"] == "HALF_OPEN"
+    assert metrics["endpoints"]["bingx.swap.openOrders"]["state"] == "HALF_OPEN"
 
 
 
