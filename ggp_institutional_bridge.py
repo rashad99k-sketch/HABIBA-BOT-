@@ -334,6 +334,19 @@ def evaluate_cross_retest(
         (x.low - previous).abs().rename("lc"),
     ], axis=1).max(axis=1)
     atr_series = true_range.rolling(14, min_periods=14).mean()
+    # The retest must return to the original EMA9/VWAP cross-price zone.
+    # This prevents a technically valid but materially delayed/far-away pullback.
+    cross_atr = float(atr_series.iloc[cross_idx]) if np.isfinite(atr_series.iloc[cross_idx]) else float("nan")
+    cross_ema9 = float(ema9.iloc[cross_idx]) if np.isfinite(ema9.iloc[cross_idx]) else float("nan")
+    cross_vwap = float(vwap.iloc[cross_idx]) if np.isfinite(vwap.iloc[cross_idx]) else float("nan")
+    if not all(np.isfinite(v) and v > 0 for v in (cross_atr, cross_ema9, cross_vwap)):
+        result.update({"status": "WAITING_DATA", "decision_state": "WAITING_FOR_CONFIRMATION",
+                       "reason": "cross_zone_anchor_unavailable"})
+        return result
+    cross_zone_low = min(cross_ema9, cross_vwap) - 0.25 * cross_atr
+    cross_zone_high = max(cross_ema9, cross_vwap) + 0.25 * cross_atr
+    result.update({"cross_zone_low": cross_zone_low, "cross_zone_high": cross_zone_high,
+                   "cross_zone_mid": (cross_zone_low + cross_zone_high) / 2.0})
     ctx = context if isinstance(context, dict) else {}
     ob = ctx.get("order_block") if isinstance(ctx.get("order_block"), dict) else None
     fvg = ctx.get("fvg") if isinstance(ctx.get("fvg"), dict) else None
@@ -382,6 +395,9 @@ def evaluate_cross_retest(
             continue
         candle = x.iloc[idx]
         candle_low, candle_high = float(candle.low), float(candle.high)
+        # Allow a small ATR buffer around the original cross zone, not a remote EMA20/OB touch.
+        if candle_high < cross_zone_low - 0.15 * atr_value or candle_low > cross_zone_high + 0.15 * atr_value:
+            continue
         candle_open, candle_close = float(candle.open), float(candle.close)
         candle_range = max(candle_high - candle_low, 1e-12)
         lower_wick = max(0.0, min(candle_open, candle_close) - candle_low)
