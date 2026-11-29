@@ -475,6 +475,9 @@ def validate_cross_retest_event(
     result.update({
         "cross_event_id": actual_event_id, "durable_event_id": actual_event_id,
         "cross_status": "CONFIRMED", "cross_direction": actual_direction,
+        # The execution boundary consumes ema9_cross as its canonical directional
+        # token. Keep this alias sourced from the same validated closed-candle event.
+        "ema9_cross": actual_direction,
         "cross_candle_timestamp": actual_ts,
         # Compatibility alias consumed by ggpbot.execute_entry final authorization.
         # Keep it sourced from the same authoritative closed-candle event timestamp.
