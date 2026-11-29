@@ -253,7 +253,6 @@ def _indicator_snapshot(closed: pd.DataFrame, *, now_ms: Optional[int] = None) -
         "cross_age_seconds": cross_age_seconds,
         "cross_max_age_bars": CROSS_EVENT_MAX_AGE_BARS,
         "cross_entry_max_age_bars": CROSS_ENTRY_MAX_AGE_BARS,
-        "macd": macd,
         "cross_distance": abs(current_gap) if current_gap is not None else None,
         "adx": dmi.get("adx"), "di_plus": dmi.get("di_plus"), "di_minus": dmi.get("di_minus"),
         "adx_slope": dmi.get("adx_slope"),
