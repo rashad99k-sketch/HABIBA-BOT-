@@ -169,3 +169,32 @@ def test_safe_api_call_fences_real_aliases_after_100410(monkeypatch):
         raise AssertionError("unified alias must be blocked by raw conditional-read cooldown")
 
     assert calls == {"raw": 1, "unified": 0}
+
+
+
+def test_safe_api_call_does_not_retry_conditional_read_without_resilience(monkeypatch):
+    import ggpbot
+
+    monkeypatch.setattr(ggpbot, "API_RESILIENCE", None)
+    monkeypatch.setattr(ggpbot, "rate_limit", lambda _func: None)
+    monkeypatch.setattr(ggpbot, "log_execution", lambda *args, **kwargs: None)
+    calls = []
+
+    def raw_read(params):
+        calls.append(dict(params))
+        raise RuntimeError(
+            "bingx code:100410:The endpoint trigger frequency limit rule "
+            "is currently in the disabled period"
+        )
+
+    raw_read.__name__ = "unbound_method"
+    try:
+        ggpbot.safe_api_call(
+            raw_read, {"symbol": "ROSE-USDT", "type": "STOP_MARKET"}
+        )
+    except RuntimeError as exc:
+        assert "100410" in str(exc)
+    else:
+        raise AssertionError("conditional read must fail without retry after 100410")
+
+    assert len(calls) == 1
