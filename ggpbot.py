@@ -729,7 +729,7 @@ def safe_api_call(func, *args, **kwargs):
         except Exception as e:
             failure_kind = None
             if resilience is not None:
-                failure_kind = resilience.record_failure(method_name, e)
+                failure_kind = resilience.record_failure(endpoint_method, e)
             is_rate_limited = (("rate limit" in str(e).lower() or "100410" in str(e))
                                if failure_kind is None else failure_kind.kind == "RATE_LIMITED")
             if is_rate_limited:
