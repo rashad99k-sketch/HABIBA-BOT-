@@ -742,6 +742,11 @@ def safe_api_call(func, *args, **kwargs):
                     )
                 except Exception:
                     pass
+                # Do not retry BingX conditional/open-order reads after 100410/429.
+                # ApiResilience has opened the endpoint cooldown; retrying here
+                # would only add another request or log a misleading business error.
+                if method_name in {"fetch_open_orders", "swapV2PrivateGetTradeOpenOrders"}:
+                    raise
             if failure_kind is not None and not failure_kind.retryable:
                 try:
                     log_execution(

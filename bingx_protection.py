@@ -368,14 +368,14 @@ def fetch_native_stop_evidence(exchange: Any, symbol: str, *, api_call=None, log
     unified_seen = False
     fetch_open = getattr(exchange, "fetch_open_orders", None)
     if callable(fetch_open):
-        for args in ((symbol,), (symbol, None, None, {"type": "STOP_MARKET"})):
-            try:
-                payload = call(fetch_open, *args)
-            except TypeError:
-                continue
-            except Exception as exc:
-                _warn(f"unified open-order query failed: {type(exc).__name__}: {exc}")
-                continue
+        # One canonical unified read is enough for supplemental evidence.
+        # The two raw conditional reads below remain authoritative; issuing a
+        # second unified query with params only doubles endpoint pressure.
+        try:
+            payload = call(fetch_open, symbol)
+        except Exception as exc:
+            _warn(f"unified open-order query failed: {type(exc).__name__}: {exc}")
+        else:
             if payload is not None:
                 unified_seen = True
                 _add_records(payload)
@@ -411,3 +411,5 @@ def fetch_native_stop_evidence(exchange: Any, symbol: str, *, api_call=None, log
         "conditional_ok": conditional_ok,
         "authoritative_ok": authoritative_ok,
     }
+
+

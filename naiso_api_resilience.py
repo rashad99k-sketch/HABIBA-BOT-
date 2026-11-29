@@ -44,6 +44,11 @@ NON_RETRYABLE_PATTERNS = (
 # configuration and unknown application failures are surfaced but never treated
 # as evidence that the exchange endpoint is down.
 CIRCUIT_FAILURE_KINDS = frozenset({"RATE_LIMITED", "TIMEOUT", "NETWORK", "SERVER_TRANSIENT"})
+# BingX conditional/open-order reads must stop immediately after 100410/429.
+# These are read-only endpoints; a cooldown is safer than retry amplification.
+RATE_LIMIT_COOLDOWN_METHODS = frozenset({
+    "fetch_open_orders", "swapV2PrivateGetTradeOpenOrders",
+})
 
 TRANSIENT_PATTERNS = (
     "429", "100410", "rate limit", "too many request", "timeout", "timedout",
@@ -297,7 +302,13 @@ class ApiResilience:
             # transport error, or is rejected by a business rule.
             state.half_open_inflight = 0
             if counts_toward_circuit:
-                state.failures += 1
+                if kind.kind == "RATE_LIMITED" and str(method) in RATE_LIMIT_COOLDOWN_METHODS:
+                    # Open immediately for these high-frequency read endpoints.
+                    # The next caller is fenced before network I/O for cooldown_sec.
+                    state.failures = max(state.failures, self.failure_threshold)
+                    state.opened_at = now
+                else:
+                    state.failures += 1
                 if state.failures >= self.failure_threshold and state.opened_at <= 0:
                     state.opened_at = now
                     self._counters["circuit_opens"] += 1

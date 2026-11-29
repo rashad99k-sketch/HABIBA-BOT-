@@ -359,6 +359,8 @@ def test_native_stop_verification_uses_bingx_raw_conditional_open_orders():
             return {"id": "BTC-USDT"}
         def swapV2PrivateGetTradeOpenOrders(self, params=None):
             assert params["symbol"] == "BTC-USDT"
+            if params["type"] == "TRIGGER_MARKET":
+                return {"code": 0, "data": {"orders": []}}
             assert params["type"] == "STOP_MARKET"
             return {"code": 0, "data": {"orders": [{
                 "orderId": "sl-1", "symbol": "BTC-USDT", "type": "STOP_MARKET",
