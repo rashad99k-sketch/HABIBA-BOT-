@@ -20,3 +20,22 @@ def test_institutional_flow_is_not_registered_as_global_discovery_recovery_worke
     assert 'recovery_verifier=_verify_scanner_recovery if is_global_discovery else None' in source
     assert 'restart_fn=_resume_scanner_after_flat_verification if is_global_discovery else None' in source
     assert 'and not (STATE.get("open") or TRADE_STATE.get("in_position"))' in source
+
+
+
+def test_engine_recovery_collects_native_stop_evidence_only_once_per_pass():
+    source = Path(__file__).with_name("ggpbot.py").read_text(encoding="utf-8")
+    start = source.index("def _verify_engine_recovery(symbol=None):")
+    end = source.index("\ndef _scanner_recovery_hard_blocked", start)
+    recovery = source[start:end]
+    assert "fetch_native_stop_evidence(" not in recovery
+    assert "verify_native_stop_loss_detailed(" in recovery
+
+
+def test_scanner_progress_preserves_explicit_lifecycle_state_without_duplicate_kwargs():
+    source = Path(__file__).with_name("ggpbot.py").read_text(encoding="utf-8")
+    start = source.index("def _scanner_progress(")
+    end = source.index("\ndef _scanner_cycle_active", start)
+    progress = source[start:end]
+    assert 'beat_state = details.pop("state", "RUNNING")' in progress
+    assert 'watchdog.beat(f"scanner:{name}", state=beat_state, **details)' in progress
