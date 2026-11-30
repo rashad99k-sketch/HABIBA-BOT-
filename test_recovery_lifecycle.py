@@ -171,8 +171,8 @@ def _fresh_state():
     for key in template:
         ggpbot.STATE[key] = None
     for flag in ("open", "recovery_hold", "execution_unresolved", "close_reconciliation_required",
-                 "close_verified", "native_sl_verified", "tp1_hit", "tp2_hit", "be_done",
-                 "trail_activated", "partial_closed"):
+                 "entry_submission_in_progress", "close_verified", "native_sl_verified",
+                 "tp1_hit", "tp2_hit", "be_done", "trail_activated", "partial_closed"):
         ggpbot.STATE[flag] = False
     ggpbot.RECOVERY_BLOCK_ENTRIES = True
 
@@ -834,6 +834,41 @@ def test_open_position_reports_held_trade_lock_without_releasing_it(monkeypatch)
     assert any("[ENTRY_LOCKED]" in message for message in messages)
 
 
+def test_confirmed_exchange_flat_releases_orphaned_recovery_lock(monkeypatch):
+    _fresh_state()
+    monkeypatch.setattr(ggpbot, "_ACTIVE_TRADE", True)
+    ggpbot.MEMORY["position_status"] = "UNKNOWN"
+    ggpbot.STATE.update({
+        "open": False, "entry_submission_in_progress": False,
+        "recovery_hold": True, "execution_unresolved": True,
+        "close_reconciliation_required": True,
+    })
+    ggpbot.RECOVERY_BLOCK_ENTRIES = True
+    assert ggpbot._clear_confirmed_flat("BTC/USDT:USDT", reason="TEST_EXCHANGE_FLAT") is True
+    assert ggpbot.MEMORY["position_status"] == "FLAT"
+    assert ggpbot.STATE["recovery_hold"] is False
+    assert ggpbot.STATE["execution_unresolved"] is False
+    assert ggpbot.STATE["close_reconciliation_required"] is False
+    assert ggpbot.RECOVERY_BLOCK_ENTRIES is False
+    assert ggpbot._ACTIVE_TRADE is False
+
+
+def test_confirmed_exchange_flat_does_not_release_inflight_entry_reservation(monkeypatch):
+    _fresh_state()
+    monkeypatch.setattr(ggpbot, "_ACTIVE_TRADE", True)
+    ggpbot.MEMORY["position_status"] = "UNKNOWN"
+    ggpbot.STATE.update({
+        "open": False, "entry_submission_in_progress": True,
+        "recovery_hold": False, "execution_unresolved": False,
+        "close_reconciliation_required": False,
+    })
+    ggpbot.RECOVERY_BLOCK_ENTRIES = False
+    assert ggpbot._clear_confirmed_flat("BTC/USDT:USDT", reason="TEST_DURING_ENTRY") is True
+    assert ggpbot.MEMORY["position_status"] == "FLAT"
+    assert ggpbot.STATE["entry_submission_in_progress"] is True
+    assert ggpbot._ACTIVE_TRADE is True
+
+
 def test_post_submission_exception_keeps_lock_and_requires_reconciliation(monkeypatch):
     _fresh_state()
     exchange = MockExchange(balance=1000.0, position=_long_position(qty=1.0, entry=100.0, mark=100.0))
@@ -844,6 +879,8 @@ def test_post_submission_exception_keeps_lock_and_requires_reconciliation(monkey
     monkeypatch.setattr(ggpbot, "get_spread_bps", lambda _symbol: 0.0)
     monkeypatch.setattr(ggpbot, "log_execution", lambda *args, **kwargs: None)
     monkeypatch.setattr(ggpbot, "_ACTIVE_TRADE", False)
+    ggpbot.RECOVERY_BLOCK_ENTRIES = False
+    ggpbot.MEMORY["position_status"] = "FLAT"
 
     class FilledThenStopFailure:
         def __init__(self, *_args, **_kwargs):
@@ -867,15 +904,67 @@ def test_post_submission_exception_keeps_lock_and_requires_reconciliation(monkey
             raise RuntimeError("simulated stop verification failure")
 
     monkeypatch.setattr(ggpbot, "TradeExecutionService", FilledThenStopFailure)
+    ggpbot._ENTRY_AUTH_CONTEXT.authorization = {
+        "source": "EXECUTE_ENTRY", "symbol": "BTC/USDT:USDT",
+        "side": "BUY", "trade_id": "trade-1",
+        "issued_at": time.time(), "consumed": False,
+    }
     try:
-        assert ggpbot.open_position("BUY", 1.0, "BTC/USDT:USDT", stop_loss=95.0) is None
+        assert ggpbot.open_position("BUY", 1.0, "BTC/USDT:USDT", stop_loss=95.0,
+                                   trade_id="trade-1") is None
         assert ggpbot.STATE["execution_unresolved"] is True
         assert ggpbot.STATE["recovery_hold"] is True
         assert ggpbot.STATE["entry_execution_state"] == ExecutionState.EXECUTION_UNCERTAIN.value
         assert ggpbot._ACTIVE_TRADE is True
     finally:
+        ggpbot._ENTRY_AUTH_CONTEXT.authorization = None
         ggpbot._ACTIVE_TRADE = False
         ggpbot.RECOVERY_BLOCK_ENTRIES = False
+
+
+@pytest.mark.parametrize("blocked_gate", [
+    "recovery_hold",
+    "execution_unresolved",
+    "close_reconciliation_required",
+    "local_position_open",
+    "recovery_block_entries",
+    "exchange_position_unknown",
+])
+def test_low_level_entry_boundary_blocks_every_recovery_or_nonflat_state(monkeypatch, blocked_gate):
+    _fresh_state()
+    monkeypatch.setattr(ggpbot, "_ACTIVE_TRADE", False)
+    monkeypatch.setattr(ggpbot, "log_execution", lambda *args, **kwargs: None)
+    ggpbot.RECOVERY_BLOCK_ENTRIES = False
+    ggpbot.MEMORY["position_status"] = "FLAT"
+    ggpbot.STATE.update({
+        "open": False, "recovery_hold": False, "execution_unresolved": False,
+        "close_reconciliation_required": False,
+    })
+    if blocked_gate in {"recovery_hold", "execution_unresolved", "close_reconciliation_required"}:
+        ggpbot.STATE[blocked_gate] = True
+    elif blocked_gate == "local_position_open":
+        ggpbot.STATE["open"] = True
+        ggpbot.MEMORY["position_status"] = "OPEN"
+    elif blocked_gate == "recovery_block_entries":
+        ggpbot.RECOVERY_BLOCK_ENTRIES = True
+    else:
+        ggpbot.MEMORY["position_status"] = "UNKNOWN"
+
+    auth = {
+        "source": "EXECUTE_ENTRY", "symbol": "BTC/USDT:USDT", "side": "BUY",
+        "trade_id": "recovery-gate-test", "issued_at": time.time(), "consumed": False,
+    }
+    ggpbot._ENTRY_AUTH_CONTEXT.authorization = auth
+    try:
+        assert ggpbot.open_position("BUY", 1.0, "BTC/USDT:USDT", stop_loss=95.0,
+                                    trade_id="recovery-gate-test") is None
+        assert auth["consumed"] is False
+        assert ggpbot._ACTIVE_TRADE is False
+    finally:
+        ggpbot._ENTRY_AUTH_CONTEXT.authorization = None
+        ggpbot.RECOVERY_BLOCK_ENTRIES = False
+        ggpbot.MEMORY["position_status"] = "FLAT"
+        ggpbot._ACTIVE_TRADE = False
 
 
 # --------------------------------------------------------------------------- #
