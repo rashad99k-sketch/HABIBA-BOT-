@@ -903,7 +903,7 @@ def test_trade_management_board_uses_validated_scalp_target_and_strict_close_pat
     assert 'else (scalp_target if scalp_target_status == "VALID" and scalp_target > 0 else 0.0)' in board
     assert '"RANGE_SCALP_SINGLE_SHOT_FULL_CLOSE"' in board
     assert 'range_scalp_waiting_for_single_target' in board
-    scalp_start = board.index('if profit_mode == "RANGE_SCALP":')
+    scalp_start = board.index('range_mode = profit_mode == "RANGE_SCALP"')
     scalp_end = board.index("# Canonical TP1:", scalp_start)
     scalp_policy = board[scalp_start:scalp_end]
     assert 'TradeDecisionType.FULL_CLOSE' in scalp_policy
