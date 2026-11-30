@@ -885,6 +885,51 @@ def test_post_submission_exception_keeps_lock_and_requires_reconciliation(monkey
         ggpbot.RECOVERY_BLOCK_ENTRIES = False
 
 
+@pytest.mark.parametrize("blocked_gate", [
+    "recovery_hold",
+    "execution_unresolved",
+    "close_reconciliation_required",
+    "local_position_open",
+    "recovery_block_entries",
+    "exchange_position_unknown",
+])
+def test_low_level_entry_boundary_blocks_every_recovery_or_nonflat_state(monkeypatch, blocked_gate):
+    _fresh_state()
+    monkeypatch.setattr(ggpbot, "_ACTIVE_TRADE", False)
+    monkeypatch.setattr(ggpbot, "log_execution", lambda *args, **kwargs: None)
+    ggpbot.RECOVERY_BLOCK_ENTRIES = False
+    ggpbot.MEMORY["position_status"] = "FLAT"
+    ggpbot.STATE.update({
+        "open": False, "recovery_hold": False, "execution_unresolved": False,
+        "close_reconciliation_required": False,
+    })
+    if blocked_gate in {"recovery_hold", "execution_unresolved", "close_reconciliation_required"}:
+        ggpbot.STATE[blocked_gate] = True
+    elif blocked_gate == "local_position_open":
+        ggpbot.STATE["open"] = True
+        ggpbot.MEMORY["position_status"] = "OPEN"
+    elif blocked_gate == "recovery_block_entries":
+        ggpbot.RECOVERY_BLOCK_ENTRIES = True
+    else:
+        ggpbot.MEMORY["position_status"] = "UNKNOWN"
+
+    auth = {
+        "source": "EXECUTE_ENTRY", "symbol": "BTC/USDT:USDT", "side": "BUY",
+        "trade_id": "recovery-gate-test", "issued_at": time.time(), "consumed": False,
+    }
+    ggpbot._ENTRY_AUTH_CONTEXT.authorization = auth
+    try:
+        assert ggpbot.open_position("BUY", 1.0, "BTC/USDT:USDT", stop_loss=95.0,
+                                    trade_id="recovery-gate-test") is None
+        assert auth["consumed"] is False
+        assert ggpbot._ACTIVE_TRADE is False
+    finally:
+        ggpbot._ENTRY_AUTH_CONTEXT.authorization = None
+        ggpbot.RECOVERY_BLOCK_ENTRIES = False
+        ggpbot.MEMORY["position_status"] = "FLAT"
+        ggpbot._ACTIVE_TRADE = False
+
+
 # --------------------------------------------------------------------------- #
 # 16: no new entries while Recovery Hold is active
 # --------------------------------------------------------------------------- #

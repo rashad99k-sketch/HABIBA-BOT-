@@ -6486,6 +6486,24 @@ def update_stats(pnl_pct):
     total = DASHBOARD_STATE["stats"]["trades"]
     DASHBOARD_STATE["stats"]["win_rate"] = (DASHBOARD_STATE["stats"]["wins"] / total * 100) if total else 0
 
+def _entry_safety_block_reason():
+    """Return a fail-closed reason whenever exchange/local state is not proven flat."""
+    if STATE.get("open"):
+        return "LOCAL_POSITION_OPEN"
+    if STATE.get("recovery_hold"):
+        return "RECOVERY_HOLD"
+    if STATE.get("execution_unresolved"):
+        return "EXECUTION_UNRESOLVED"
+    if STATE.get("close_reconciliation_required"):
+        return "CLOSE_RECONCILIATION_REQUIRED"
+    if globals().get("RECOVERY_BLOCK_ENTRIES", False):
+        return "RECOVERY_BLOCK_ENTRIES"
+    position_status = str(MEMORY.get("position_status") or "UNKNOWN").strip().upper()
+    if position_status not in {"FLAT", "CLOSED", "PAPER_RECONCILED_FLAT", "RECONCILED_FLAT"}:
+        return f"POSITION_STATUS_{position_status}"
+    return None
+
+
 def open_position(side, amount, symbol, stop_loss=None, trade_id=None, management_state=None):
     global _ACTIVE_TRADE
     sym = normalize_symbol(symbol)
@@ -6510,6 +6528,15 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
                 debounce_sec=10,
             )
             return None
+        block_reason = _entry_safety_block_reason()
+        if block_reason:
+            log_execution(
+                f"[ENTRY_LOCKED] {sym}: exchange/local state is not entry-safe ({block_reason})",
+                "ERROR",
+                debounce_key=f"entry_safety_block:{sym}:{block_reason}",
+                debounce_sec=10,
+            )
+            return None
         _ACTIVE_TRADE = True
     # Hard execution boundary after the active-position lock check: only
     # execute_entry may mint a fresh, matching one-shot authorization.
@@ -6530,7 +6557,9 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
     )
     if not auth_ok:
         with _TRADE_LOCK:
-            _ACTIVE_TRADE = False
+            # Do not release a reservation if recovery/position state became
+            # unsafe while this call was validating its one-shot capability.
+            _ACTIVE_TRADE = _entry_safety_block_reason() is not None
         log_execution(
             f"[ENTRY_AUTHORITY] BLOCKED direct open_position call for {sym} {side}; "
             "no fresh execute_entry authorization",
@@ -6598,10 +6627,13 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
             )
             if result.state not in {ExecutionState.FILLED}:
                 STATE.update({"execution_unresolved": result.state is ExecutionState.EXECUTION_UNCERTAIN,
-                              "recovery_hold": result.state is not ExecutionState.FILLED,
+                              "recovery_hold": True,
                               "entry_execution_state": result.state.value,
                               "entry_client_order_id": result.client_order_id,
                               "entry_exchange_order_id": result.exchange_order_id})
+                # A non-FILLED execution is not permission to start another entry.
+                # Reconciliation must explicitly prove the account safe again.
+                globals()["RECOVERY_BLOCK_ENTRIES"] = True
                 log_execution(f"[LIVE_SAFETY] Entry not fully verified: {result.state.value} ({result.reason})", "ERROR")
                 return None
             native_sl_id = service.place_and_verify_native_stop(
@@ -6624,6 +6656,7 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
                               "position_mode": result.position_mode,
                               "position_side": result.position_side,
                               "trade_id": str(trade_id or STATE.get("trade_id") or result.trade_id)})
+                globals()["RECOVERY_BLOCK_ENTRIES"] = True
                 log_execution("[LIVE_SAFETY] Native STOP_MARKET could not be verified; filled exposure retained in RECOVERY_HOLD", "ERROR")
         else:
             # PAPER_MODE is simulated state only; it must not submit exchange
@@ -6642,6 +6675,7 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
         if entry_submission_attempted:
             STATE.update({"execution_unresolved": True, "recovery_hold": True,
                           "entry_execution_state": ExecutionState.EXECUTION_UNCERTAIN.value})
+            globals()["RECOVERY_BLOCK_ENTRIES"] = True
             log_execution(
                 "[LIVE_SAFETY] Exception after entry submission attempt; retaining "
                 "entry lock and requiring exchange reconciliation: "
@@ -6651,9 +6685,13 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
         # Keep the entry lock held after a returned order; execute_entry adopts the
         # position state immediately after this function returns. Do not create a
         # concurrency window where a second entry can race the state update.
-        if order is None and not STATE.get("execution_unresolved"):
+        if order is None:
             with _TRADE_LOCK:
-                _ACTIVE_TRADE = False
+                # A returned failure can still represent an ambiguous exchange
+                # state. Release only after every recovery gate proves safe/flat.
+                _ACTIVE_TRADE = _entry_safety_block_reason() is not None
+                if _entry_safety_block_reason() is None:
+                    _ACTIVE_TRADE = False
     return None
 
 
