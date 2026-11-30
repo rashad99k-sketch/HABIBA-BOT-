@@ -180,6 +180,39 @@ def _weighted_trade_average(trades: Iterable[Dict[str, Any]]) -> Optional[float]
     return total_value / total_qty if total_qty > 0 else None
 
 
+def fetch_order_by_identity(
+    exchange: Any,
+    symbol: str,
+    *,
+    order_id: Optional[str] = None,
+    client_order_id: Optional[str] = None,
+    api_call: Optional[Callable] = None,
+) -> Any:
+    """Fetch one BingX order using exactly one supported identity per request.
+
+    CCXT's BingX adapter selects clientOrderId from params and then omits orderId.
+    Therefore an exchange order id must be queried without clientOrderId params;
+    the client id is a separate fallback and must be passed explicitly in params.
+    """
+    fetch = getattr(exchange, "fetch_order", None)
+    if not callable(fetch) or not str(symbol or "").strip():
+        return None
+    caller = api_call or (lambda func, *args, **kwargs: func(*args, **kwargs))
+    attempts = []
+    if order_id not in (None, ""):
+        attempts.append((str(order_id), symbol, None))
+    if client_order_id not in (None, ""):
+        attempts.append((str(client_order_id), symbol, {"clientOrderId": str(client_order_id)}))
+    for order_ref, market_symbol, params in attempts:
+        try:
+            result = caller(fetch, order_ref, market_symbol, *(() if params is None else (params,)))
+        except Exception:
+            continue
+        if isinstance(result, dict) and result:
+            return result
+    return None
+
+
 class BingXPositionModeAdapter:
     """Read-only account-mode adapter; it never calls set_position_mode."""
 
@@ -269,19 +302,13 @@ class TradeExecutionService:
             self.journal.persist_entry_pending(**fields)
 
     def _find_order(self, symbol: str, order_id: Optional[str], client_order_id: str) -> Any:
-        fetch = getattr(self.exchange, "fetch_order", None)
-        if not callable(fetch):
-            return None
-        try:
-            return self.api_call(fetch, order_id or client_order_id, symbol,
-                                 {"clientOrderId": client_order_id})
-        except TypeError:
-            try:
-                return self.api_call(fetch, order_id or client_order_id, symbol)
-            except Exception:
-                return None
-        except Exception:
-            return None
+        # Prefer BingX's exchange order id. Passing clientOrderId in params even
+        # when order_id exists makes CCXT choose the client id and omit orderId.
+        # Only use the client id as a fallback, through CCXT's explicit params.
+        return fetch_order_by_identity(
+            self.exchange, symbol, order_id=order_id,
+            client_order_id=client_order_id, api_call=self.api_call,
+        )
 
     def _position(self, symbol: str, position_side: str, expected_side: str) -> Any:
         fetch = getattr(self.exchange, "fetch_positions", None)
