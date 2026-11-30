@@ -68,6 +68,7 @@ from ggp_position_sizing import (
     effective_sizing_classification,
     extract_leverage_value,
     is_strong_candidate,
+    POLICY_MAX_TRADE_RISK_PCT,
     validate_trade_geometry,
     validate_execution_size,
 )
@@ -745,19 +746,32 @@ print(f"[MODE] {'LIVE' if MODE_LIVE else 'PAPER'} | {_MODE_REASON}")
 DEFAULT_SYMBOL = os.getenv("SYMBOL", "BTC/USDT")
 INTERVAL = os.getenv("INTERVAL", "15m")
 try:
-    LEVERAGE = int(os.getenv("LEVERAGE", "20"))
-except (TypeError, ValueError):
-    LEVERAGE = 20
-if LEVERAGE != 20:
-    print(f"[CONFIG] Requested LEVERAGE={LEVERAGE} rejected; GGP policy is fixed at 20x")
-    LEVERAGE = 20  # Fixed policy: all LIVE entries require verified 20x on BingX.
+    _requested_leverage = float(os.getenv("LEVERAGE", "20"))
+except (TypeError, ValueError, OverflowError):
+    _requested_leverage = float("nan")
+if not math.isfinite(_requested_leverage) or not math.isclose(
+    _requested_leverage, 20.0, rel_tol=0.0, abs_tol=1e-9
+):
+    print(f"[CONFIG] Requested LEVERAGE={_requested_leverage!r} rejected; GGP policy is fixed at 20x")
+LEVERAGE = 20  # Fixed policy: all LIVE entries require verified 20x on BingX.
+
+# Fixed policy: stop-risk budget is 1.5% of the authoritative sizing balance.
+# Older Render/.env values (for example 0.9%, 10% or 10.0) must not silently
+# shrink or expand position size across deployments. Keep the variable for
+# backwards-compatible configuration visibility, but do not let it override policy.
 try:
-    MAX_TRADE_RISK_PCT = float(os.getenv("MAX_TRADE_RISK_PCT", "1.5"))
-except (TypeError, ValueError):
-    MAX_TRADE_RISK_PCT = 1.5
-if not math.isfinite(MAX_TRADE_RISK_PCT) or not (0.1 <= MAX_TRADE_RISK_PCT <= 5.0):
-    print("[RISK] Invalid MAX_TRADE_RISK_PCT; safe default 1.5% of sizing balance applied")
-    MAX_TRADE_RISK_PCT = 1.5
+    _requested_risk_pct = float(os.getenv("MAX_TRADE_RISK_PCT", str(POLICY_MAX_TRADE_RISK_PCT)))
+except (TypeError, ValueError, OverflowError):
+    _requested_risk_pct = float("nan")
+MAX_TRADE_RISK_PCT = POLICY_MAX_TRADE_RISK_PCT
+if not math.isfinite(_requested_risk_pct) or not math.isclose(
+    _requested_risk_pct, POLICY_MAX_TRADE_RISK_PCT, rel_tol=0.0, abs_tol=1e-9
+):
+    print(
+        f"[RISK_CONFIG_OVERRIDE_REJECTED] requested={_requested_risk_pct!r}% "
+        f"policy_fixed={POLICY_MAX_TRADE_RISK_PCT:.2f}% of sizing balance; "
+        "deployment override ignored"
+    )
 try:
     STOP_EXECUTION_BUFFER_PCT = float(os.getenv("STOP_EXECUTION_BUFFER_PCT", "0.05"))
 except (TypeError, ValueError):
@@ -825,10 +839,14 @@ def set_leverage(symbol, leverage, position_side=None):
         return True
     sym = normalize_symbol(symbol)
     try:
-        requested = int(leverage)
-    except (TypeError, ValueError):
-        requested = 0
-    if requested != 20 or not callable(getattr(ex, "set_leverage", None)):
+        requested = float(leverage)
+    except (TypeError, ValueError, OverflowError):
+        requested = float("nan")
+    if (
+        not math.isfinite(requested)
+        or not math.isclose(requested, 20.0, rel_tol=0.0, abs_tol=1e-9)
+        or not callable(getattr(ex, "set_leverage", None))
+    ):
         log_execution(f"[LEVERAGE] Refusing LIVE entry: requested={leverage!r}; policy requires 20x and set_leverage support", "ERROR")
         return False
     fetch_method = getattr(ex, "fetch_leverage", None)
