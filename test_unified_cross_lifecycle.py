@@ -701,3 +701,103 @@ def test_explicit_range_regime_cannot_be_authorized_as_trend_mode():
     mode, _, _ = _classify_cross_trade_mode("BUY", regime, indicators, 1.4)
     assert phase == "RANGE"
     assert mode == "SCALP"
+
+
+def test_buy_bullish_macd_cross_above_zero_blocks_late_entry():
+    from ggp_institutional_bridge import _apply_macd_entry_policy
+
+    result = _apply_macd_entry_policy({
+        "status": "ALIGNED_EXPANDING", "macd_cross_direction": "BULLISH",
+        "cross_zero_line_location": "ABOVE_ZERO", "cross_location_fit": "LATE_CROSS",
+        "current_alignment": "WITH_TRADE", "histogram_expanding_with_trade": True,
+        "macd_score": 70.0,
+    }, "BUY", {"adx": 27.0, "adx_slope": 0.8, "di_plus": 29.0, "di_minus": 14.0})
+
+    assert result["late_macd_cross"] is True
+    assert result["entry_blocked"] is True
+    assert result["entry_confirmed"] is False
+    assert result["entry_gate"] == "BLOCKED_MACD_LATE_CROSS"
+    assert result["status"] == "LATE_CROSS_BLOCKED"
+
+
+def test_sell_bearish_macd_cross_below_zero_blocks_late_entry():
+    from ggp_institutional_bridge import _apply_macd_entry_policy
+
+    result = _apply_macd_entry_policy({
+        "status": "ALIGNED_EXPANDING", "macd_cross_direction": "BEARISH",
+        "cross_zero_line_location": "BELOW_ZERO", "cross_location_fit": "LATE_CROSS",
+        "current_alignment": "WITH_TRADE", "histogram_expanding_with_trade": True,
+        "macd_score": 70.0,
+    }, "SELL", {"adx": 27.0, "adx_slope": 0.8, "di_plus": 14.0, "di_minus": 29.0})
+
+    assert result["late_macd_cross"] is True
+    assert result["entry_blocked"] is True
+    assert result["entry_gate"] == "BLOCKED_MACD_LATE_CROSS"
+
+
+def test_favorable_early_macd_cross_remains_eligible():
+    from ggp_institutional_bridge import _apply_macd_entry_policy
+
+    result = _apply_macd_entry_policy({
+        "status": "FAVORABLE_EARLY_CROSS", "macd_cross_direction": "BULLISH",
+        "cross_zero_line_location": "BELOW_ZERO",
+        "cross_location_fit": "FAVORABLE_EARLY_CROSS",
+        "current_alignment": "WITH_TRADE", "histogram_expanding_with_trade": True,
+        "macd_score": 80.0,
+    }, "BUY", {"adx": 23.0, "adx_slope": 0.5, "di_plus": 28.0, "di_minus": 12.0})
+
+    assert result["late_macd_cross"] is False
+    assert result["entry_blocked"] is False
+    assert result["entry_confirmed"] is True
+
+
+def test_macd_without_recent_cross_is_not_misclassified_as_late():
+    from ggp_institutional_bridge import _apply_macd_entry_policy
+
+    result = _apply_macd_entry_policy({
+        "status": "MIXED", "macd_cross_direction": None,
+        "cross_location_fit": "NO_RECENT_CROSS", "macd_score": 0.0,
+    }, "BUY", {"adx": 22.0, "adx_slope": 0.2, "di_plus": 25.0, "di_minus": 13.0})
+
+    assert result["late_macd_cross"] is False
+    assert result["entry_blocked"] is False
+
+
+def test_final_execution_validator_blocks_late_macd_cross_even_after_valid_retest(monkeypatch):
+    import ggp_institutional_bridge as bridge
+
+    frame = _frame([100.0] * 60)
+    now_ms = int(frame.timestamp.iloc[-1]) + 900_000
+    cross_ts = int(frame.timestamp.iloc[55])
+    event_id = bridge.cross_event_id("ETH/USDT:USDT", "BULLISH", cross_ts)
+    monkeypatch.setattr(bridge, "_indicator_snapshot", lambda *a, **k: {
+        "quality": "FRESH", "cross_status": "CONFIRMED",
+        "cross_direction": "BULLISH", "cross_candle_timestamp": cross_ts,
+        "cross_age_bars": 4, "cross_age_seconds": 3600,
+        "ema9": 100.2, "ema50": 99.8, "vwap": 100.0,
+        "latest_closed_timestamp": int(frame.timestamp.iloc[-1]),
+    })
+    monkeypatch.setattr(bridge, "_dmi_components", lambda *a, **k: {
+        "adx": 24.0, "di_plus": 25.0, "di_minus": 12.0, "adx_slope": 0.5,
+    })
+    monkeypatch.setattr(bridge, "_macd_confirmation_snapshot", lambda *a, **k: {
+        "status": "ALIGNED_EXPANDING", "macd_cross_direction": "BULLISH",
+        "cross_location_fit": "LATE_CROSS", "cross_zero_line_location": "ABOVE_ZERO",
+        "current_alignment": "WITH_TRADE", "histogram_expanding_with_trade": True,
+        "macd_score": 70.0,
+    })
+    monkeypatch.setattr(bridge, "evaluate_cross_retest", lambda *a, **k: {
+        "status": "CONFIRMED", "retest_type": "EMA9_RETEST",
+        "retest_timestamp": cross_ts + 900_000,
+        "confirmation_timestamp": cross_ts + 1_800_000,
+        "retest_quality_score": 90.0,
+    })
+
+    result = bridge.validate_cross_retest_event(
+        "ETH/USDT:USDT", "BUY", frame, {"cross_event_id": event_id},
+        now_ms=now_ms,
+    )
+    assert result["ready"] is False
+    assert result["reason"] == "MACD_LATE_CROSS_LOCATION"
+    assert result["macd"]["entry_gate"] == "BLOCKED_MACD_LATE_CROSS"
+
