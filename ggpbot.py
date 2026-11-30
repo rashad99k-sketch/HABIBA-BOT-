@@ -4427,6 +4427,8 @@ class LiveTradeManager:
                                     and _lower_wick / _sr_range >= 0.35
                                 )
                         STATE["opposing_zone_rejection"] = bool(_sr_rejection)
+                        STATE["opposing_rejection_candle_confirmed"] = False
+                        STATE["opposing_rejection_candle_ts"] = 0.0
                         # Closed-candle rejection quality used by Profit Harvest.
                         # Reject malformed/zero-range candles and require a decisive
                         # close back through the opposing zone with a meaningful wick.
