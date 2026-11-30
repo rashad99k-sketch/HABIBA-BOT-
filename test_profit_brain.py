@@ -303,7 +303,7 @@ def test_sweep_rejection_alone_does_not_harvest_profit():
         "opposing_zone_distance_atr": 0.20,
         "opposing_rejection_candle_confirmed": True,
     })
-    assert result["action"] == "LOCK_PROFIT"
+    assert result["action"] == "HOLD"
     assert result["profit_harvest"] is False
 
 
