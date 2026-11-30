@@ -258,6 +258,11 @@ def _install_analyzer_stubs(monkeypatch, adx_value):
     monkeypatch.setattr(bridge, "_dmi_components", lambda *a, **k: {
         "adx": adx_value, "di_plus": 28.0, "di_minus": 12.0, "adx_slope": 1.0,
     })
+    monkeypatch.setattr(bridge, "_macd_confirmation_snapshot", lambda frame, side: {
+        "status": "ALIGNED", "entry_confirmed": True, "reason": "test_macd_aligned",
+        "direction": side, "macd_cross_direction": "BULLISH" if side == "BUY" else "BEARISH",
+        "cross_separation_bars": 0, "fast": 9, "slow": 26, "signal": 12,
+    })
     monkeypatch.setattr(bridge, "build_intelligence_decision", lambda **k: _Decision())
     monkeypatch.setattr(bridge, "classify_price_pattern", lambda *a, **k: {"stage": "TEST"})
 
@@ -362,6 +367,7 @@ def test_indicator_snapshot_retains_the_same_cross_for_more_than_two_closed_cand
     assert snapshot["cross_direction"] == "BEARISH"
     assert snapshot["cross_age_bars"] > 2
     assert snapshot["cross_age_bars"] <= snapshot["cross_max_age_bars"] == 24
+    assert bridge.CROSS_ENTRY_MAX_AGE_BARS == 24
 
 
 def _retest_frame(*, confirmed_trigger=True):
@@ -456,6 +462,11 @@ def test_final_execution_validator_preserves_original_cross_event_id(monkeypatch
     monkeypatch.setattr(bridge, "_dmi_components", lambda *a, **k: {
         "adx": 20.0, "di_plus": 25.0, "di_minus": 12.0, "adx_slope": 1.0,
     })
+    monkeypatch.setattr(bridge, "_macd_confirmation_snapshot", lambda frame, side: {
+        "status": "ALIGNED", "entry_confirmed": True, "reason": "test_macd_aligned",
+        "direction": side, "macd_cross_direction": "BULLISH",
+        "cross_separation_bars": 0, "fast": 9, "slow": 26, "signal": 12,
+    })
     cross_ts = int(frame.timestamp.iloc[55])
     expected_id = bridge.cross_event_id("ETH/USDT:USDT", "BULLISH", cross_ts)
     result = bridge.validate_cross_retest_event(
@@ -480,3 +491,23 @@ def test_execution_boundary_does_not_replace_cross_event_id_with_trigger_identit
     assert 'if raw_signal_id and not gate_result.get("cross_event_id")' in source
     assert '_validate_persisted_cross_retest_event(' in source
     assert 'retest_ts <= cross_ts or confirmation_ts <= retest_ts' in source
+
+
+def test_macd_counter_alignment_blocks_candidate_before_retest_authorization(monkeypatch):
+    from ggp_institutional_bridge import analyze_symbol
+    import ggp_institutional_bridge as bridge
+
+    _install_analyzer_stubs(monkeypatch, 20.0)
+    monkeypatch.setattr(bridge, "_macd_confirmation_snapshot", lambda frame, side: {
+        "status": "COUNTER", "entry_confirmed": False,
+        "reason": "macd_momentum_not_directionally_aligned",
+        "direction": side, "fast": 9, "slow": 26, "signal": 12,
+    })
+    frame = _frame([100.0] * 60)
+    now_ms = int(frame.timestamp.iloc[-1]) + 900_000
+    result = analyze_symbol("ETH/USDT:USDT", "BUY", frame, now_ms=now_ms)
+    assert result["decision_state"] == "WAITING_FOR_CONFIRMATION"
+    assert result["decision_reason"] == "macd_momentum_not_directionally_aligned"
+    assert result["indicator_snapshot"]["macd"]["entry_confirmed"] is False
+    assert result["macd"]["status"] == "COUNTER"
+    assert result["watchlist_stage"] == "WAITING_FOR_MACD_CONFIRMATION"
