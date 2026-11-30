@@ -10144,7 +10144,7 @@ function updateUI(d) {{
             let macdIcon = ["FAVORABLE_EARLY_CROSS","ALIGNED_EXPANDING","ALIGNED_SOFTENING"].includes(macdStatus) ? "🟢" : macdStatus === "STRONG_COUNTER" ? "🔴" : ["COUNTER_SOFT","COUNTER","MIXED","CROSS_WITHOUT_CURRENT_MOMENTUM"].includes(macdStatus) ? "🟡" : "⚪";
             let crossIcon = w.cross_status === "CONFIRMED" ? (w.cross_direction === "BULLISH" ? "🟢" : "🔴") : "⚪";
             let stage = w.watchlist_stage || w.event_lifecycle_state || state;
-            let stageLabel = ({{WAITING_FOR_MACD_CONFIRMATION:"تحليل MACD",WAITING_FOR_MACD_DI_CONFLUENCE:"ضغط معاكس مؤكد من MACD + DI",WAITING_FOR_RETEST:"انتظار Retest",WAITING_FOR_PULLBACK_CONFIRMATION:"انتظار Pullback / تأكيد",WAITING_FOR_LOCATION:"تحليل المنطقة المؤسسية",ENTRY_READY:"جاهزة للدخول",EXPIRED:"انتهت صلاحية التقاطع",INVALIDATED:"أُبطلت بإشارة عكسية",CONSUMED:"تم استهلاك الإشارة"}})[stage] || stage;
+            let stageLabel = ({{WAITING_FOR_MACD_CONFIRMATION:"تحليل MACD",WAITING_FOR_MACD_DI_CONFLUENCE:"ضغط معاكس مؤكد من MACD + DI",WAITING_FOR_MACD_EARLY_CROSS:"تقاطع MACD متأخر — انتظار فرصة مبكرة",WAITING_FOR_RETEST:"انتظار Retest",WAITING_FOR_PULLBACK_CONFIRMATION:"انتظار Pullback / تأكيد",WAITING_FOR_LOCATION:"تحليل المنطقة المؤسسية",ENTRY_READY:"جاهزة للدخول",EXPIRED:"انتهت صلاحية التقاطع",INVALIDATED:"أُبطلت بإشارة عكسية",CONSUMED:"تم استهلاك الإشارة"}})[stage] || stage;
             let instTrend = w.institutional_trend || {{}};
             let golden = w.golden_zone || {{}};
             let sideAnalyses = w.side_analyses || {{}};
