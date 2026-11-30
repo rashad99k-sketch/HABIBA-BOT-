@@ -266,16 +266,60 @@ def test_exit_risk_locks_profitable_trade_on_multi_engine_warning_until_thesis_c
     assert confirmed["action"] == "HARD_EXIT"
 
 
-def test_hbar_style_sweep_and_rejection_does_not_close_entire_profitable_position():
+def test_opposing_sweep_rejection_with_weak_direction_and_continuation_harvests_profit():
+    from ggp_profit_brain import evaluate_exit_risk
+    cases = (
+        {
+            "side": "BUY", "roe": 0.50,
+            "liquidity": {"event": "SWEEP", "direction": "BEARISH"},
+            "opposing_zone_rejection": True, "opposing_zone_distance_atr": 0.20,
+            "opposing_rejection_candle_confirmed": True,
+            "di_plus": 12, "di_minus": 28,
+            "continuation_probability": 0.35,
+            "adx_trade_monitor": {"directional_alignment": "AGAINST_TRADE"},
+        },
+        {
+            "side": "SELL", "roe": 1.00,
+            "liquidity": {"event": "GRAB", "direction": "BULLISH"},
+            "opposing_zone_rejection": True, "opposing_zone_distance_atr": 0.20,
+            "opposing_rejection_candle_confirmed": True,
+            "di_plus": 29, "di_minus": 12,
+            "continuation_probability": 0.40,
+            "adx_trade_monitor": {"directional_alignment": "AGAINST_TRADE"},
+        },
+    )
+    for context in cases:
+        result = evaluate_exit_risk(context)
+        assert result["action"] == "CLOSE_PROFIT"
+        assert result["profit_harvest"] is True
+
+
+def test_sweep_rejection_alone_does_not_harvest_profit():
     from ggp_profit_brain import evaluate_exit_risk
     result = evaluate_exit_risk({
         "side": "SELL", "roe": 1.135,
         "liquidity": {"event": "SWEEP", "direction": "BULLISH"},
         "opposing_zone_rejection": True,
         "opposing_zone_distance_atr": 0.20,
+        "opposing_rejection_candle_confirmed": True,
     })
-    assert result["action"] == "HOLD"
-    assert result["group_count"] == 1
+    assert result["action"] == "LOCK_PROFIT"
+    assert result["profit_harvest"] is False
+
+
+def test_harvest_requires_minimum_positive_roe_and_closed_candle_confirmation():
+    from ggp_profit_brain import evaluate_exit_risk
+    base = {
+        "side": "BUY", "roe": 0.20,
+        "liquidity": {"event": "SWEEP", "direction": "BEARISH"},
+        "opposing_zone_rejection": True, "opposing_zone_distance_atr": 0.20,
+        "opposing_rejection_candle_confirmed": True,
+        "di_plus": 12, "di_minus": 28,
+        "continuation_probability": 0.35,
+        "adx_trade_monitor": {"directional_alignment": "AGAINST_TRADE"},
+    }
+    assert evaluate_exit_risk(base)["action"] != "CLOSE_PROFIT"
+    assert evaluate_exit_risk({**base, "roe": 0.50, "opposing_rejection_candle_confirmed": False})["action"] != "CLOSE_PROFIT"
 
 
 def test_exit_risk_does_not_close_profitable_trade_on_one_warning():
