@@ -711,6 +711,40 @@ def evaluate_exit_risk(context: Dict[str, Any]) -> Dict[str, Any]:
             groups.add("SUPPORT_RESISTANCE")
             reasons.append("confirmed_rejection_at_opposing_sr")
 
+    # Profit-harvest path: close the entire remaining position only when a
+    # closed-candle opposing sweep/rejection is corroborated by deterioration
+    # in a separate directional/continuation evidence group. A lone wick,
+    # sweep, or DI flip is not enough. This is a profit-taking decision, not a
+    # generic stop/exit override.
+    harvest_min_roe = _number(ctx.get("profit_harvest_min_roe"), 0.25)
+    harvest_min_roe = max(0.0, harvest_min_roe if harvest_min_roe is not None else 0.25)
+    candle_confirmed = bool(ctx.get("opposing_rejection_candle_confirmed", False))
+    adx_monitor = ctx.get("adx_trade_monitor") if isinstance(ctx.get("adx_trade_monitor"), dict) else {}
+    adx_alignment = str(adx_monitor.get("directional_alignment") or "").upper()
+    adx_opposed = adx_alignment == "AGAINST_TRADE"
+    direction_weak = (
+        di_opposed or flow_opposed or smart_flow_opposed
+        or adx_opposed
+    )
+    continuation_weak = (
+        (continuation is not None and continuation <= 0.50)
+        or (counter is not None and counter >= 0.55)
+        or (reclaim is not None and reclaim >= 0.55)
+        or momentum_decay or exhaustion >= 55
+    )
+    adverse_candle_evidence = (
+        opposing_sweep and nearby_sr_rejection and candle_confirmed
+    )
+    profit_harvest = (
+        roe >= harvest_min_roe
+        and adverse_candle_evidence
+        and direction_weak
+        and continuation_weak
+    )
+    if profit_harvest:
+        groups.add("PROFIT_HARVEST_CONFIRMATION")
+        reasons.append("closed_candle_opposing_sweep_rejection_with_direction_and_continuation_failure")
+
     hard_exit = (
         structural
         or trade_state in hard_states
@@ -720,6 +754,8 @@ def evaluate_exit_risk(context: Dict[str, Any]) -> Dict[str, Any]:
     group_count = len(groups)
     if hard_exit:
         action = "HARD_EXIT"
+    elif profit_harvest:
+        action = "CLOSE_PROFIT"
     elif roe > 0 and score >= 6 and group_count >= 3 and thesis_failure_confirmed:
         action = "CLOSE_PROFIT"
     elif roe > 0 and score >= 2 and group_count >= 2:
@@ -730,4 +766,6 @@ def evaluate_exit_risk(context: Dict[str, Any]) -> Dict[str, Any]:
         "action": action, "score": score, "group_count": group_count,
         "groups": tuple(sorted(groups)), "reasons": tuple(reasons),
         "roe": roe, "hard_exit": hard_exit,
+        "profit_harvest": profit_harvest,
+        "profit_harvest_min_roe": harvest_min_roe,
     }

@@ -3837,6 +3837,12 @@ class LiveTradeManager:
             phase = "🥇 WAITING TP1"
         native_sl = "VERIFIED" if STATE.get("native_sl_verified") else str(STATE.get("native_sl_status") or "PENDING")
         state_str = str(STATE.get("trade_state") or self.brain.current_trade_state)
+        _adx_monitor_state = STATE.get("adx_trade_monitor") or {}
+        _adx_baseline_delta = _adx_monitor_state.get("adx_delta_from_baseline")
+        _adx_baseline_delta_label = (
+            f"{float(_adx_baseline_delta):+.2f}"
+            if _adx_baseline_delta is not None else "N/A"
+        )
         log_execution(
             f"[🧠 PROFIT BRAIN] 📊 STATUS | {symbol} {side} | phase={phase} | mode={mode} | "
             f"Entry={entry:.8f} Mark={mark:.8f} ROE={roe:+.2f}% PnL={pnl_usdt:+.4f} USDT Margin={margin:.4f} | "
@@ -3845,6 +3851,8 @@ class LiveTradeManager:
             f"TargetSource={target_source} | "
             f"ADX={safe_float(STATE.get('adx_live')):.1f} DI+={safe_float(STATE.get('di_plus_live')):.1f} "
             f"DI-={safe_float(STATE.get('di_minus_live')):.1f} Continuation={safe_float(STATE.get('continuation_probability'),0.5):.2f} | "
+            f"ADX Monitor={str((STATE.get('adx_trade_monitor') or {}).get('status') or 'UNAVAILABLE')} "
+            f"BaselineΔ={_adx_baseline_delta_label} | "
             f"VWAPCross={STATE.get('vwap_cross_trigger', 'UNKNOWN')} Direction={STATE.get('vwap_cross_direction', 'UNKNOWN')} | "
             f"State={state_str} RecoveryHold={bool(STATE.get('recovery_hold'))}",
             "INFO", debounce_key=f"profit_brain_status_{symbol}", debounce_sec=15
@@ -4059,10 +4067,61 @@ class LiveTradeManager:
                     "WARN", debounce_key=f"ema_vwap_cross_{symbol}", debounce_sec=60
                 )
             plus_di, minus_di, adx_now, adx_slope = get_di_components(df_live)
+            raw_plus_di, raw_minus_di, raw_adx_now, raw_adx_slope = plus_di, minus_di, adx_now, adx_slope
             if plus_di is None: plus_di = 20.0
             if minus_di is None: minus_di = 20.0
             if adx_now is None: adx_now = 20.0
             if adx_slope is None: adx_slope = 0.0
+
+            # Independent ADX/DI trade-management voice. It is diagnostic only:
+            # ADX measures strength; DI+/DI- determine whether pressure aligns with this position.
+            try:
+                from ggp_adx_trade_monitor import evaluate_adx_trade_monitor
+                _adx_trade_id = str(STATE.get("trade_id") or f"{symbol}:{STATE.get('entry_time', 0)}")
+                from ggp_adx_trade_monitor import capture_adx_trade_baseline
+                _adx_baseline_state = capture_adx_trade_baseline(
+                    _adx_trade_id,
+                    STATE.get("adx_trade_baseline"),
+                    raw_adx_now, raw_plus_di, raw_minus_di,
+                    captured_at=time.time(),
+                    closed_candle_timestamp=(
+                        safe_float(df_live['timestamp'].iloc[-1])
+                        if 'timestamp' in df_live.columns else 0.0
+                    ),
+                )
+                STATE["adx_trade_baseline"] = (
+                    dict(_adx_baseline_state) if _adx_baseline_state is not None else None
+                )
+                _adx_monitor = evaluate_adx_trade_monitor(
+                    side, raw_adx_now, raw_adx_slope, raw_plus_di, raw_minus_di, _adx_baseline_state
+                )
+                STATE["adx_trade_monitor"] = dict(_adx_monitor)
+                _adx_monitor_ts = safe_float(df_live['timestamp'].iloc[-1]) if 'timestamp' in df_live.columns else 0.0
+                if _adx_monitor_ts > 1e12:
+                    _adx_monitor_ts /= 1000.0
+                _adx_monitor_event_key = f"{_adx_trade_id}:{_adx_monitor_ts}"
+                if _adx_monitor_ts and _adx_monitor_event_key != STATE.get("adx_trade_monitor_last_event_key"):
+                    record_trade_management_event(
+                        "ADX_TRADE_MONITOR", _adx_monitor.get("status", "UNAVAILABLE"),
+                        dedupe_key=f"adx_trade_monitor:{_adx_trade_id}:{_adx_monitor_ts}",
+                        dedupe_seconds=0, symbol=symbol, side=side,
+                        adx=_adx_monitor.get("adx"), adx_slope=_adx_monitor.get("adx_slope"),
+                        di_plus=_adx_monitor.get("di_plus"), di_minus=_adx_monitor.get("di_minus"),
+                        directional_alignment=_adx_monitor.get("directional_alignment"),
+                        adx_delta_from_baseline=_adx_monitor.get("adx_delta_from_baseline"),
+                        management_only=True, exit_authority=False,
+                    )
+                    STATE["adx_trade_monitor_last_event_key"] = _adx_monitor_event_key
+                    STATE["adx_trade_monitor_last_event_ts"] = _adx_monitor_ts
+            except Exception as _adx_monitor_error:
+                STATE["adx_trade_monitor"] = {
+                    "status": "UNAVAILABLE", "reason": type(_adx_monitor_error).__name__,
+                    "management_only": True, "exit_authority": False,
+                }
+                log_execution(
+                    f"[ADX_TRADE_MONITOR] {symbol} unavailable: {type(_adx_monitor_error).__name__}: {_adx_monitor_error}",
+                    "WARN", debounce_key=f"adx_trade_monitor_error:{symbol}", debounce_sec=60,
+                )
 
             # Pullback intelligence
             pullback_type = trend_engine.analyze_pullback(df_live, side, atr)
@@ -4368,6 +4427,39 @@ class LiveTradeManager:
                                     and _lower_wick / _sr_range >= 0.35
                                 )
                         STATE["opposing_zone_rejection"] = bool(_sr_rejection)
+                        STATE["opposing_rejection_candle_confirmed"] = False
+                        STATE["opposing_rejection_candle_ts"] = 0.0
+                        # Closed-candle rejection quality used by Profit Harvest.
+                        # Reject malformed/zero-range candles and require a decisive
+                        # close back through the opposing zone with a meaningful wick.
+                        _harvest_open = safe_float(_last_sr_candle.get("open"), 0.0) if _sr_nearest else 0.0
+                        _harvest_high = safe_float(_last_sr_candle.get("high"), 0.0) if _sr_nearest else 0.0
+                        _harvest_low = safe_float(_last_sr_candle.get("low"), 0.0) if _sr_nearest else 0.0
+                        _harvest_close = safe_float(_last_sr_candle.get("close"), 0.0) if _sr_nearest else 0.0
+                        _harvest_range = max(0.0, _harvest_high - _harvest_low)
+                        _harvest_body = abs(_harvest_close - _harvest_open)
+                        _harvest_upper_wick = max(0.0, _harvest_high - max(_harvest_open, _harvest_close))
+                        _harvest_lower_wick = max(0.0, min(_harvest_open, _harvest_close) - _harvest_low)
+                        _harvest_wick = _harvest_upper_wick if side == "BUY" else _harvest_lower_wick
+                        _harvest_zone_edge = (
+                            safe_float(_sr_nearest.get("low"), 0.0) if side == "BUY"
+                            else safe_float(_sr_nearest.get("high"), 0.0)
+                        ) if _sr_nearest else 0.0
+                        _harvest_close_rejected = (
+                            _harvest_close < _harvest_zone_edge if side == "BUY"
+                            else _harvest_close > _harvest_zone_edge
+                        ) if _harvest_zone_edge > 0 else False
+                        # last_closed_ts is the exchange-confirmed closed OHLCV
+                        # timestamp selected by the management fetch path.
+                        _harvest_candle_confirmed = bool(
+                            _sr_rejection and _harvest_range > 0
+                            and _harvest_wick / _harvest_range >= 0.35
+                            and _harvest_close_rejected
+                            and _harvest_body / _harvest_range <= 0.65
+                            and last_closed_ts is not None and last_closed_ts > 0
+                        )
+                        STATE["opposing_rejection_candle_confirmed"] = _harvest_candle_confirmed
+                        STATE["opposing_rejection_candle_ts"] = float(last_closed_ts or 0.0) if _harvest_candle_confirmed else 0.0
                         record_trade_management_event(
                             "OPPOSING_LIQUIDITY_REFRESH", "OBSERVED",
                             dedupe_key=f"opposing_pool:{symbol}:{side}:{closed_candle_ts}",
@@ -4687,6 +4779,8 @@ class LiveTradeManager:
             "management_support_resistance": dict(STATE.get("management_support_resistance") or {"status": "UNKNOWN", "supports": [], "resistances": []}),
             "opposing_zone_level": safe_float(STATE.get("opposing_zone_level"), 0.0),
             "opposing_zone_rejection": bool(STATE.get("opposing_zone_rejection", False)),
+            "opposing_rejection_candle_confirmed": bool(STATE.get("opposing_rejection_candle_confirmed", False)),
+            "profit_harvest_min_roe": safe_float(os.getenv("PROFIT_HARVEST_MIN_ROE", "0.25"), 0.25),
             "liquidity": dict(STATE.get("management_liquidity") or STATE.get("entry_liquidity") or {}),
             "zone_event": str((STATE.get("market_intelligence") or {}).get("zone_event") or "UNKNOWN"),
             "adx": adx_now, "adx_slope": safe_float(STATE.get("adx_slope")),
