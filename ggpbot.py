@@ -10044,6 +10044,13 @@ function updateUI(d) {{
             let sm = w.smart_money || {{}};
             let mom = w.momentum || {{}};
             let adxdi = w.adx_di || {{}};
+            let snapshot = w.indicator_snapshot || {{}};
+            let macd = w.macd || snapshot.macd || {{}};
+            let macdStatus = macd.status || "UNAVAILABLE";
+            let macdIcon = macdStatus === "ALIGNED" ? "🟢" : macdStatus === "COUNTER" ? "🔴" : macdStatus === "CROSS_NOT_SYNCHRONIZED" ? "🟡" : "⚪";
+            let crossIcon = w.cross_status === "CONFIRMED" ? (w.cross_direction === "BULLISH" ? "🟢" : "🔴") : "⚪";
+            let stage = w.watchlist_stage || w.event_lifecycle_state || state;
+            let stageLabel = ({WAITING_FOR_MACD_CONFIRMATION:"تحليل MACD",WAITING_FOR_RETEST:"انتظار Retest",WAITING_FOR_PULLBACK_CONFIRMATION:"انتظار Pullback / تأكيد",WAITING_FOR_LOCATION:"تحليل المنطقة المؤسسية",ENTRY_READY:"جاهزة للدخول",EXPIRED:"انتهت صلاحية التقاطع",INVALIDATED:"أُبطلت بإشارة عكسية",CONSUMED:"تم استهلاك الإشارة"})[stage] || stage;
             let instTrend = w.institutional_trend || {{}};
             let golden = w.golden_zone || {{}};
             let sideAnalyses = w.side_analyses || {{}};
@@ -10066,9 +10073,10 @@ function updateUI(d) {{
               <br><small>BUY hypothesis: ${{buyHyp.state || "NOT_ANALYZED"}} / ${{buyHyp.setup || "-"}} | SELL hypothesis: ${{sellHyp.state || "NOT_ANALYZED"}} / ${{sellHyp.setup || "-"}}</small>
               <br><small>Trend Engine: ${{instTrend.state || "UNKNOWN"}} / Health ${{instTrend.health ?? "?"}} | Trade State: ${{w.trade_state || "UNKNOWN"}}</small>
               <br><small>SL: ${{stopText}} | Data: ${{quality}} | Updated: ${{lastUpdate}}</small>
-              <br><small>Cross: ${{w.cross_direction || "NONE"}} | Event age: ${{w.cross_age_bars ?? "-"}} / ${{w.cross_max_age_bars ?? 24}} candles | Lifecycle: ${{w.event_lifecycle_state || "DISCOVERED"}}</small>
-              <br><small>Retest: ${{w.retest_status || "WAITING"}} / ${{w.retest_type || "NOT_SEEN"}} | Retest quality: ${{w.retest_quality_score ?? 0}} | Candidate quality: ${{w.candidate_quality_score ?? 0}} | Trigger candle: ${{w.confirmation_timestamp || "-"}}</small>
-              <br><small>Entry rule: closed EMA9/Session VWAP cross → post-cross retest/pullback → later directional closed-candle confirmation → ADX ≥ 18 | Evidence: ${{reasonsStr || "None"}} | Rejection: ${{rejectStr || "None"}}</small>
+              <br><small>${{crossIcon}} EMA9 / Session VWAP: ${{w.cross_status || "NO_CROSS"}} · ${{w.cross_direction || "-"}} | عمر التقاطع: ${{w.cross_age_bars ?? "-"}} / ${{w.cross_max_age_bars ?? 24}} شمعة</small>
+              <br><small>${{macdIcon}} MACD (9/26/12): ${{macdStatus}} · Cross: ${{macd.macd_cross_direction || "-"}} · Separation: ${{macd.cross_separation_bars ?? "-"}} candles · Histogram: ${{macd.histogram ?? "-"}} · ${{macd.reason || "No MACD confirmation data"}}</small>
+              <br><small>📍 حالة الفرصة: <b>${{stageLabel}}</b> | Retest: ${{w.retest_status || "WAITING"}} / ${{w.retest_type || "NOT_SEEN"}} | Retest quality: ${{w.retest_quality_score ?? 0}} | Trigger candle: ${{w.confirmation_timestamp || "-"}}</small>
+              <br><small>Entry rule: closed EMA9/Session VWAP cross → MACD 9/26/12 aligned near cross → retest/pullback → later directional closed-candle confirmation → ADX ≥ 18 | Evidence: ${{reasonsStr || "None"}} | Rejection: ${{rejectStr || "None"}}</small>
             </div>`;
         }}
         document.getElementById("watchlist-panel").innerHTML = wHtml || "No active candidates";
