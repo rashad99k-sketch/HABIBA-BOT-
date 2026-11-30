@@ -4061,6 +4061,7 @@ class LiveTradeManager:
                     "WARN", debounce_key=f"ema_vwap_cross_{symbol}", debounce_sec=60
                 )
             plus_di, minus_di, adx_now, adx_slope = get_di_components(df_live)
+            raw_plus_di, raw_minus_di, raw_adx_now, raw_adx_slope = plus_di, minus_di, adx_now, adx_slope
             if plus_di is None: plus_di = 20.0
             if minus_di is None: minus_di = 20.0
             if adx_now is None: adx_now = 20.0
@@ -4074,14 +4075,14 @@ class LiveTradeManager:
                 _adx_baseline_state = STATE.get("adx_trade_baseline")
                 if not isinstance(_adx_baseline_state, dict) or _adx_baseline_state.get("trade_id") != _adx_trade_id:
                     _adx_baseline_state = {
-                        "trade_id": _adx_trade_id, "adx": adx_now,
-                        "di_plus": plus_di, "di_minus": minus_di,
+                        "trade_id": _adx_trade_id, "adx": raw_adx_now,
+                        "di_plus": raw_plus_di, "di_minus": raw_minus_di,
                         "captured_at": time.time(),
                         "closed_candle_timestamp": safe_float(df_live['timestamp'].iloc[-1]) if 'timestamp' in df_live.columns else 0.0,
                     }
                     STATE["adx_trade_baseline"] = dict(_adx_baseline_state)
                 _adx_monitor = evaluate_adx_trade_monitor(
-                    side, adx_now, adx_slope, plus_di, minus_di, _adx_baseline_state
+                    side, raw_adx_now, raw_adx_slope, raw_plus_di, raw_minus_di, _adx_baseline_state
                 )
                 STATE["adx_trade_monitor"] = dict(_adx_monitor)
                 _adx_monitor_ts = safe_float(df_live['timestamp'].iloc[-1]) if 'timestamp' in df_live.columns else 0.0
