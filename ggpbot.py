@@ -4427,6 +4427,45 @@ class LiveTradeManager:
                                     and _lower_wick / _sr_range >= 0.35
                                 )
                         STATE["opposing_zone_rejection"] = bool(_sr_rejection)
+                        # Closed-candle rejection quality used by Profit Harvest.
+                        # Reject malformed/zero-range candles and require a decisive
+                        # close back through the opposing zone with a meaningful wick.
+                        _harvest_open = safe_float(_last_sr_candle.get("open"), 0.0) if _sr_nearest else 0.0
+                        _harvest_high = safe_float(_last_sr_candle.get("high"), 0.0) if _sr_nearest else 0.0
+                        _harvest_low = safe_float(_last_sr_candle.get("low"), 0.0) if _sr_nearest else 0.0
+                        _harvest_close = safe_float(_last_sr_candle.get("close"), 0.0) if _sr_nearest else 0.0
+                        _harvest_range = max(0.0, _harvest_high - _harvest_low)
+                        _harvest_body = abs(_harvest_close - _harvest_open)
+                        _harvest_upper_wick = max(0.0, _harvest_high - max(_harvest_open, _harvest_close))
+                        _harvest_lower_wick = max(0.0, min(_harvest_open, _harvest_close) - _harvest_low)
+                        _harvest_wick = _harvest_upper_wick if side == "BUY" else _harvest_lower_wick
+                        _harvest_zone_edge = (
+                            safe_float(_sr_nearest.get("low"), 0.0) if side == "BUY"
+                            else safe_float(_sr_nearest.get("high"), 0.0)
+                        ) if _sr_nearest else 0.0
+                        _harvest_close_rejected = (
+                            _harvest_close < _harvest_zone_edge if side == "BUY"
+                            else _harvest_close > _harvest_zone_edge
+                        ) if _harvest_zone_edge > 0 else False
+                        _harvest_candle_confirmed = bool(
+                            _sr_rejection and _harvest_range > 0
+                            and _harvest_wick / _harvest_range >= 0.35
+                            and _harvest_close_rejected
+                            and _harvest_body / _harvest_range <= 0.65
+                            and last_closed_ts is not None
+                            and _freshness if False else False
+                        )
+                        # last_closed_ts is the exchange-confirmed closed OHLCV
+                        # timestamp selected by the management fetch path.
+                        _harvest_candle_confirmed = bool(
+                            _sr_rejection and _harvest_range > 0
+                            and _harvest_wick / _harvest_range >= 0.35
+                            and _harvest_close_rejected
+                            and _harvest_body / _harvest_range <= 0.65
+                            and last_closed_ts is not None and last_closed_ts > 0
+                        )
+                        STATE["opposing_rejection_candle_confirmed"] = _harvest_candle_confirmed
+                        STATE["opposing_rejection_candle_ts"] = float(last_closed_ts or 0.0) if _harvest_candle_confirmed else 0.0
                         record_trade_management_event(
                             "OPPOSING_LIQUIDITY_REFRESH", "OBSERVED",
                             dedupe_key=f"opposing_pool:{symbol}:{side}:{closed_candle_ts}",
@@ -4746,6 +4785,8 @@ class LiveTradeManager:
             "management_support_resistance": dict(STATE.get("management_support_resistance") or {"status": "UNKNOWN", "supports": [], "resistances": []}),
             "opposing_zone_level": safe_float(STATE.get("opposing_zone_level"), 0.0),
             "opposing_zone_rejection": bool(STATE.get("opposing_zone_rejection", False)),
+            "opposing_rejection_candle_confirmed": bool(STATE.get("opposing_rejection_candle_confirmed", False)),
+            "profit_harvest_min_roe": safe_float(os.getenv("PROFIT_HARVEST_MIN_ROE", "0.25"), 0.25),
             "liquidity": dict(STATE.get("management_liquidity") or STATE.get("entry_liquidity") or {}),
             "zone_event": str((STATE.get("market_intelligence") or {}).get("zone_event") or "UNKNOWN"),
             "adx": adx_now, "adx_slope": safe_float(STATE.get("adx_slope")),
