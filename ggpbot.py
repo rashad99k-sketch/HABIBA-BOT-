@@ -6487,6 +6487,30 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
     global _ACTIVE_TRADE
     sym = normalize_symbol(symbol)
     side = str(side or "").upper()
+    # Hard execution boundary: this low-level helper is not a strategy entry
+    # gateway. Only execute_entry may mint this one-shot authorization after
+    # closed-candle EMA9/VWAP + MACD-location + ADX + institutional checks.
+    authorization = globals().get("_ENTRY_ORDER_AUTHORIZATION")
+    auth_now = time.time()
+    auth_ok = bool(
+        isinstance(authorization, dict)
+        and authorization.get("consumed") is False
+        and authorization.get("side") == side
+        and authorization.get("symbol") == sym
+        and authorization.get("trade_id") == str(trade_id or "")
+        and auth_now - float(authorization.get("issued_at") or 0.0) <= 5.0
+        and authorization.get("source") == "EXECUTE_ENTRY"
+    )
+    if not auth_ok:
+        log_execution(
+            f"[ENTRY_AUTHORITY] BLOCKED direct open_position call for {sym} {side}; "
+            "no fresh execute_entry authorization",
+            "ERROR",
+            debounce_key=f"direct_open_position_block:{sym}:{side}",
+            debounce_sec=5,
+        )
+        return None
+    authorization["consumed"] = True
     if side not in ("BUY", "SELL"):
         log_execution(f"[ENTRY] Invalid order side: {side!r}", "ERROR")
         return None
@@ -6594,7 +6618,11 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
                               "trade_id": str(trade_id or STATE.get("trade_id") or result.trade_id)})
                 log_execution("[LIVE_SAFETY] Native STOP_MARKET could not be verified; filled exposure retained in RECOVERY_HOLD", "ERROR")
         else:
-            order = safe_api_call(ex.create_order, sym, "market", side.lower(), amount, params={})
+            # PAPER_MODE is simulated state only; it must not submit exchange
+            # orders. The PAPER branch in execute_entry creates the simulation.
+            log_execution("[ENTRY_AUTHORITY] exchange order blocked from non-LIVE open_position branch",
+                          "ERROR")
+            return None
         if order:
             log_execution(
                 f"Order submitted: {side} {amount} {sym} @ reference={price:.8f} "
@@ -7503,8 +7531,19 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
     if daily_loss_cooldown_active():
         log_execution(f"[ENTRY_BLOCKED] cooldown activated during validation; order not submitted for {symbol}", "WARN")
         return False
-    order = open_position(side, qty, symbol, stop_loss=sl, trade_id=trade_id,
-                          management_state=pending_management_state)
+    # Mint a one-shot, short-lived capability only after all strategy,
+    # EMA9/VWAP, MACD, ADX/DI, retest, location and risk checks have passed.
+    globals()["_ENTRY_ORDER_AUTHORIZATION"] = {
+        "source": "EXECUTE_ENTRY", "symbol": normalize_symbol(symbol),
+        "side": side, "trade_id": str(trade_id), "issued_at": time.time(),
+        "consumed": False,
+        "cross_event_id": str(gate_result.get("cross_event_id") or gate_result.get("durable_event_id") or ""),
+    }
+    try:
+        order = open_position(side, qty, symbol, stop_loss=sl, trade_id=trade_id,
+                              management_state=pending_management_state)
+    finally:
+        globals()["_ENTRY_ORDER_AUTHORIZATION"] = None
     if order:
         actual_filled_qty = safe_float(order.get("filled"), 0.0)
         actual_entry_price = safe_float(order.get("average"), 0.0)
@@ -9275,6 +9314,12 @@ def manage_take_profit(price, atr):
     return "HOLD"
 
 def scaling_logic(symbol, df, ind):
+    # Add-on entries are disabled until they can carry a fresh EMA9/VWAP +
+    # MACD-location authorization. Never reopen/add exposure through the
+    # legacy direct open_position path.
+    log_execution("[ENTRY_AUTHORITY] scaling/add-on entry blocked: fresh cross lifecycle authorization required",
+                  "WARN", debounce_key="scaling_logic_disabled_authority", debounce_sec=60)
+    return False
     if not STATE["open"] or STATE.get("scale_ins", 0) >= MAX_SCALE_INS:
         return False
     pnl_pct = (df['close'].iloc[-1] - STATE["entry"])/STATE["entry"]*100 if STATE["side"]=="BUY" else (STATE["entry"]-df['close'].iloc[-1])/STATE["entry"]*100
