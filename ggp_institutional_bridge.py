@@ -1737,8 +1737,8 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         "cross_distance": indicators.get("cross_distance"),
         "macd": macd, "macd_score": macd_score,
         "watchlist_stage": (
-            "WAITING_FOR_MACD_EARLY_CROSS" if side_matches and macd.get("late_macd_cross") else
-            "WAITING_FOR_MACD_DI_CONFLUENCE" if side_matches and macd_blocked else
+            "WAITING_FOR_MACD_EARLY_CROSS" if side_matches and macd.get("macd_location_blocked") and not macd.get("strong_counter_pressure") else
+            "WAITING_FOR_MACD_DI_CONFLUENCE" if side_matches and macd.get("strong_counter_pressure") else
             "WAITING_FOR_RETEST" if side_matches and retest.get("status") in {"NOT_FOUND", "WAITING_FOR_RETEST"} else
             "WAITING_FOR_PULLBACK_CONFIRMATION" if side_matches and retest.get("status") == "PENDING_TRIGGER" else
             "ENTRY_READY" if state == "ENTRY_READY" else lifecycle_state
