@@ -867,13 +867,20 @@ def test_post_submission_exception_keeps_lock_and_requires_reconciliation(monkey
             raise RuntimeError("simulated stop verification failure")
 
     monkeypatch.setattr(ggpbot, "TradeExecutionService", FilledThenStopFailure)
+    ggpbot._ENTRY_AUTH_CONTEXT.authorization = {
+        "source": "EXECUTE_ENTRY", "symbol": "BTC/USDT:USDT",
+        "side": "BUY", "trade_id": "trade-1",
+        "issued_at": time.time(), "consumed": False,
+    }
     try:
-        assert ggpbot.open_position("BUY", 1.0, "BTC/USDT:USDT", stop_loss=95.0) is None
+        assert ggpbot.open_position("BUY", 1.0, "BTC/USDT:USDT", stop_loss=95.0,
+                                   trade_id="trade-1") is None
         assert ggpbot.STATE["execution_unresolved"] is True
         assert ggpbot.STATE["recovery_hold"] is True
         assert ggpbot.STATE["entry_execution_state"] == ExecutionState.EXECUTION_UNCERTAIN.value
         assert ggpbot._ACTIVE_TRADE is True
     finally:
+        ggpbot._ENTRY_AUTH_CONTEXT.authorization = None
         ggpbot._ACTIVE_TRADE = False
         ggpbot.RECOVERY_BLOCK_ENTRIES = False
 
