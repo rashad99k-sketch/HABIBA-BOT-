@@ -186,7 +186,7 @@ def test_confirmed_cross_is_persisted_as_independent_watchlist_event_and_survive
     event_id = "EMA9VWAP:ETH:BULLISH:" + str(cross_ts)
     assert event_id in memory["cross_event_watchlist"]
     assert memory["cross_event_watchlist"][event_id]["side"] == "BUY"
-    assert memory["cross_event_watchlist"][event_id]["event_lifecycle_state"] == "DISCOVERED"
+    assert memory["cross_event_watchlist"][event_id]["event_lifecycle_state"] == "ENTRY_READY"
 
     enabled[0] = False
     bridge.update_unified_watchlist(memory, lambda _: frame(), max_items=10, batch_size=10)
