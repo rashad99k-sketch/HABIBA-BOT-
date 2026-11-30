@@ -835,6 +835,38 @@ def test_open_position_consumes_only_matching_fresh_one_shot_authorization(monke
     except Exception:
         pass
     assert auth["consumed"] is True
+    ggpbot._ENTRY_AUTH_CONTEXT.authorization = None
+
+
+def test_entry_authorization_cannot_be_borrowed_by_another_thread(monkeypatch):
+    import threading
+    import ggpbot
+
+    monkeypatch.setattr(ggpbot, "log_execution", lambda *a, **k: None)
+    monkeypatch.setattr(ggpbot, "normalize_symbol", lambda value: str(value).upper())
+    monkeypatch.setattr(ggpbot, "_ACTIVE_TRADE", False)
+    auth = {
+        "source": "EXECUTE_ENTRY", "symbol": "SOL/USDT:USDT",
+        "side": "BUY", "trade_id": "thread-isolation",
+        "issued_at": __import__("time").time(), "consumed": False,
+    }
+    # The main thread owns a valid capability. A worker must not see or use it.
+    ggpbot._ENTRY_AUTH_CONTEXT.authorization = auth
+    result = []
+    worker = threading.Thread(
+        target=lambda: result.append(
+            ggpbot.open_position("BUY", 1.0, "SOL/USDT:USDT",
+                                 stop_loss=90.0, trade_id="thread-isolation")
+        )
+    )
+    try:
+        worker.start()
+        worker.join(timeout=5)
+        assert not worker.is_alive(), "entry worker did not finish"
+        assert result == [None]
+        assert auth["consumed"] is False
+    finally:
+        ggpbot._ENTRY_AUTH_CONTEXT.authorization = None
 
 
 def test_open_position_checks_active_trade_lock_before_authorization_guard(monkeypatch):
