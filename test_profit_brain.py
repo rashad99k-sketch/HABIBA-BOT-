@@ -596,3 +596,37 @@ def test_range_status_log_reports_the_same_effective_targets_as_board():
     assert "TP2={effective_tp2:.8f}" in logger
     assert "TargetSource={target_source}" in logger
     assert 'TP1={tp1:.8f}' not in logger
+
+
+def test_profit_harvest_does_not_trigger_without_opposing_di_or_continuation_deterioration():
+    from ggp_profit_brain import evaluate_exit_risk
+    base = {
+        "side": "BUY", "roe": 0.80,
+        "liquidity": {"event": "SWEEP", "direction": "BEARISH"},
+        "opposing_zone_rejection": True, "opposing_zone_distance_atr": 0.20,
+        "opposing_rejection_candle_confirmed": True,
+        "continuation_probability": 0.35,
+    }
+    # Weak continuation alone is insufficient without adverse directional pressure.
+    assert evaluate_exit_risk(base)["action"] != "CLOSE_PROFIT"
+    # DI pressure alone is insufficient while continuation remains healthy.
+    assert evaluate_exit_risk({
+        **base, "di_plus": 28, "di_minus": 12,
+        "continuation_probability": 0.80,
+        "adx_trade_monitor": {"directional_alignment": "WITH_TRADE"},
+    })["action"] != "CLOSE_PROFIT"
+
+
+def test_profit_harvest_disabled_for_zero_or_negative_minimum_or_invalid_roe():
+    from ggp_profit_brain import evaluate_exit_risk
+    base = {
+        "side": "SELL", "roe": -0.10,
+        "liquidity": {"event": "SWEEP", "direction": "BULLISH"},
+        "opposing_zone_rejection": True, "opposing_zone_distance_atr": 0.20,
+        "opposing_rejection_candle_confirmed": True,
+        "di_plus": 29, "di_minus": 12,
+        "continuation_probability": 0.30,
+        "adx_trade_monitor": {"directional_alignment": "AGAINST_TRADE"},
+    }
+    assert evaluate_exit_risk(base)["profit_harvest"] is False
+    assert evaluate_exit_risk({**base, "roe": 0.60, "profit_harvest_min_roe": 1.0})["profit_harvest"] is False
