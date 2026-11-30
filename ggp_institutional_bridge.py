@@ -342,6 +342,7 @@ def _apply_macd_entry_policy(macd: Dict[str, Any], side: str, dmi: Dict[str, Any
         "entry_confirmed": not entry_blocked,
         "entry_gate": "BLOCKED_MACD_DI_CONFIRMED_OPPOSITION" if strong_counter else
                       "BLOCKED_MACD_LOCATION_UNAVAILABLE" if unavailable else
+                      "BLOCKED_MACD_LATE_CROSS" if late_cross else
                       "BLOCKED_MACD_EARLY_CROSS_REQUIRED" if macd_location_blocked else
                       "SOFT_PASS_EARLY_CROSS_CONFIRMED",
         "entry_gate_reason": "macd_and_di_confirmed_strong_opposing_momentum" if strong_counter else
@@ -355,6 +356,8 @@ def _apply_macd_entry_policy(macd: Dict[str, Any], side: str, dmi: Dict[str, Any
         snapshot["status"] = "STRONG_COUNTER"
     elif unavailable:
         snapshot["status"] = "MACD_UNAVAILABLE_BLOCKED"
+    elif late_cross:
+        snapshot["status"] = "LATE_CROSS_BLOCKED"
     elif macd_location_blocked:
         snapshot["status"] = "MACD_EARLY_CROSS_REQUIRED"
     elif snapshot.get("status") == "COUNTER":
