@@ -10141,10 +10141,10 @@ function updateUI(d) {{
             let snapshot = w.indicator_snapshot || {{}};
             let macd = w.macd || snapshot.macd || {{}};
             let macdStatus = macd.status || "UNAVAILABLE";
-            let macdIcon = macdStatus === "ALIGNED" ? "🟢" : macdStatus === "COUNTER" ? "🔴" : macdStatus === "CROSS_NOT_SYNCHRONIZED" ? "🟡" : "⚪";
+            let macdIcon = ["FAVORABLE_EARLY_CROSS","ALIGNED_EXPANDING","ALIGNED_SOFTENING"].includes(macdStatus) ? "🟢" : macdStatus === "STRONG_COUNTER" ? "🔴" : ["COUNTER_SOFT","COUNTER","MIXED","CROSS_WITHOUT_CURRENT_MOMENTUM"].includes(macdStatus) ? "🟡" : "⚪";
             let crossIcon = w.cross_status === "CONFIRMED" ? (w.cross_direction === "BULLISH" ? "🟢" : "🔴") : "⚪";
             let stage = w.watchlist_stage || w.event_lifecycle_state || state;
-            let stageLabel = ({{WAITING_FOR_MACD_CONFIRMATION:"تحليل MACD",WAITING_FOR_RETEST:"انتظار Retest",WAITING_FOR_PULLBACK_CONFIRMATION:"انتظار Pullback / تأكيد",WAITING_FOR_LOCATION:"تحليل المنطقة المؤسسية",ENTRY_READY:"جاهزة للدخول",EXPIRED:"انتهت صلاحية التقاطع",INVALIDATED:"أُبطلت بإشارة عكسية",CONSUMED:"تم استهلاك الإشارة"}})[stage] || stage;
+            let stageLabel = ({{WAITING_FOR_MACD_CONFIRMATION:"تحليل MACD",WAITING_FOR_MACD_DI_CONFLUENCE:"ضغط معاكس مؤكد من MACD + DI",WAITING_FOR_RETEST:"انتظار Retest",WAITING_FOR_PULLBACK_CONFIRMATION:"انتظار Pullback / تأكيد",WAITING_FOR_LOCATION:"تحليل المنطقة المؤسسية",ENTRY_READY:"جاهزة للدخول",EXPIRED:"انتهت صلاحية التقاطع",INVALIDATED:"أُبطلت بإشارة عكسية",CONSUMED:"تم استهلاك الإشارة"}})[stage] || stage;
             let instTrend = w.institutional_trend || {{}};
             let golden = w.golden_zone || {{}};
             let sideAnalyses = w.side_analyses || {{}};
@@ -10165,12 +10165,12 @@ function updateUI(d) {{
               <br><small>Volume ratio: ${{w.volume_ratio ?? "UNKNOWN"}} | Smart Money: ${{sm.institutional_bias_detailed || "UNKNOWN"}} | Momentum: ${{mom.flow_bias || "UNKNOWN"}} / ${{mom.continuation_strength ?? "?"}} | ADX: ${{adxdi.adx ?? "?"}} (${{adxdi.adx_state || "UNKNOWN"}}) | DI: ${{adxdi.di_dominant || "UNKNOWN"}}</small>
               <br><small>Golden Zone: ${{golden.state || "UNKNOWN"}} | Confluence: ${{golden.score ?? "?"}}/100 | OB/FVG overlap: ${{golden.ob_fvg_overlap ? "YES" : "NO"}} | FVG fill: ${{fvg.fill_pct ?? "?"}}%</small>
               <br><small>BUY hypothesis: ${{buyHyp.state || "NOT_ANALYZED"}} / ${{buyHyp.setup || "-"}} | SELL hypothesis: ${{sellHyp.state || "NOT_ANALYZED"}} / ${{sellHyp.setup || "-"}}</small>
-              <br><small>Trend Engine: ${{instTrend.state || "UNKNOWN"}} / Health ${{instTrend.health ?? "?"}} | Trade State: ${{w.trade_state || "UNKNOWN"}}</small>
+              <br><small>Market Phase: <b>${{w.market_phase || "UNKNOWN"}}</b> · Execution Style: ${{w.trade_mode || "UNKNOWN"}} · Profit Plan: ${{w.profit_mode || "UNKNOWN"}} | Trend Engine: ${{instTrend.state || "UNKNOWN"}} / Health ${{instTrend.health ?? "?"}} | Trade State: ${{w.trade_state || "UNKNOWN"}}</small>
               <br><small>SL: ${{stopText}} | Data: ${{quality}} | Updated: ${{lastUpdate}}</small>
               <br><small>${{crossIcon}} EMA9 / Session VWAP: ${{w.cross_status || "NO_CROSS"}} · ${{w.cross_direction || "-"}} | عمر التقاطع: ${{w.cross_age_bars ?? "-"}} / ${{w.cross_max_age_bars ?? 24}} شمعة</small>
-              <br><small>${{macdIcon}} MACD (9/26/12): ${{macdStatus}} · Cross: ${{macd.macd_cross_direction || "-"}} · Separation: ${{macd.cross_separation_bars ?? "-"}} candles · Histogram: ${{macd.histogram ?? "-"}} · ${{macd.reason || "No MACD confirmation data"}}</small>
+              <br><small>${{macdIcon}} MACD (9/26/12): ${{macdStatus}} · Signal cross: ${{macd.macd_cross_direction || "-"}} @ ${{macd.cross_zero_line_location || "UNKNOWN"}} · Depth: ${{macd.cross_depth_atr ?? "-"}} ATR (relative x${{macd.cross_depth_vs_rolling_median ?? "-"}}) · Cross age to EMA9/VWAP: ${{macd.cross_separation_bars ?? "-"}} bars · Momentum: ${{macd.momentum_state || "UNKNOWN"}} · Histogram Δ: ${{macd.histogram_delta ?? "-"}} · Score: ${{macd.macd_score ?? 0}}/100 · Gate: ${{macd.entry_gate || "UNKNOWN"}}</small>
               <br><small>📍 حالة الفرصة: <b>${{stageLabel}}</b> | Retest: ${{w.retest_status || "WAITING"}} / ${{w.retest_type || "NOT_SEEN"}} | Retest quality: ${{w.retest_quality_score ?? 0}} | Trigger candle: ${{w.confirmation_timestamp || "-"}}</small>
-              <br><small>Entry rule: closed EMA9/Session VWAP cross → MACD 9/26/12 aligned near cross → retest/pullback → later directional closed-candle confirmation → ADX ≥ 18 | Evidence: ${{reasonsStr || "None"}} | Rejection: ${{rejectStr || "None"}}</small>
+              <br><small>Entry rule: closed EMA9/Session VWAP cross → MACD cross-location/depth + current momentum scoring → retest/pullback → later directional closed-candle confirmation → ADX ≥ 18. MACD blocks only with expanding counter-momentum + opposing DI + ADX confirmation. | Evidence: ${{reasonsStr || "None"}} | Rejection: ${{rejectStr || "None"}}</small>
             </div>`;
         }}
         document.getElementById("watchlist-panel").innerHTML = wHtml || "No active candidates";
@@ -10214,8 +10214,9 @@ async function loadDecision() {{
     const list = Array.isArray(json.data) ? json.data : [];
     const active = json.active_trade || {{open:false}};
     if (summary) {{
+      const monitor = active.adx_trade_monitor || {{}};
       summary.textContent = active.open
-        ? `🧠 ${{json.authority || 'Unified Manager'}} | ${{json.mode || '-'}} | ${{active.symbol || '-'}} ${{active.side || ''}} | ${{active.profit_mode || '-'}} | TP1: ${{active.tp1_hit ? '✅' : '⏳'}} | TP2: ${{active.tp2_hit ? '✅' : '⏳'}} | SL: ${{active.native_sl_status || 'UNKNOWN'}}`
+        ? `🧠 ${{json.authority || 'Unified Manager'}} | ${{json.mode || '-'}} | ${{active.symbol || '-'}} ${{active.side || ''}} | ${{active.profit_mode || '-'}} | ADX/DI: ${{monitor.status || 'UNKNOWN'}} (${{monitor.directional_alignment || 'UNKNOWN'}}) | TP1: ${{active.tp1_hit ? '✅' : '⏳'}} | TP2: ${{active.tp2_hit ? '✅' : '⏳'}} | SL: ${{active.native_sl_status || 'UNKNOWN'}}`
         : `🧠 ${{json.authority || 'Unified Manager'}} | ${{json.mode || '-'}} | No active trade`;
     }}
     container.replaceChildren();
@@ -10247,6 +10248,10 @@ async function loadDecision() {{
       if (item.fill_price) parts.push(`Fill: ${{item.fill_price}}`);
       if (item.order_id) parts.push(`Order: ${{item.order_id}}`);
       if (item.confidence) parts.push(`Confidence: ${{item.confidence}}`);
+      if (item.adx !== undefined && item.adx !== null) parts.push(`ADX: ${{item.adx}} (slope ${{item.adx_slope ?? '-'}})`);
+      if (item.di_plus !== undefined && item.di_plus !== null) parts.push(`DI+: ${{item.di_plus}}`);
+      if (item.di_minus !== undefined && item.di_minus !== null) parts.push(`DI-: ${{item.di_minus}}`);
+      if (item.directional_alignment) parts.push(`DI alignment: ${{item.directional_alignment}}`);
       details.textContent = parts.join(' | ');
       const reason = document.createElement('div');
       reason.style.fontSize = '12px';
@@ -10300,6 +10305,7 @@ def decision_feed():
                 "tp2_hit": bool(STATE.get("tp2_hit")),
                 "remaining_qty": safe_float(STATE.get("remaining_qty")),
                 "native_sl_status": STATE.get("native_sl_status", "UNKNOWN"),
+                "adx_trade_monitor": dict(STATE.get("adx_trade_monitor") or {}),
                 "recovery_hold": bool(STATE.get("recovery_hold")),
             } if active else {"open": False},
         }
