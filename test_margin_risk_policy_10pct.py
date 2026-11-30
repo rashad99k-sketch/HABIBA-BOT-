@@ -1,6 +1,6 @@
 """Legacy filename retained for ZIP path compatibility; tests the current 1.5% wallet-risk policy."""
 import pytest
-from ggp_position_sizing import calculate_position_size
+from ggp_position_sizing import POLICY_MAX_TRADE_RISK_PCT, calculate_position_size
 
 
 @pytest.mark.parametrize("classification,allocation", [("TREND", 0.20), ("STRONG", 0.30)])
@@ -112,3 +112,62 @@ def test_execution_recheck_accounts_for_contract_size_and_sell_side():
     )
     assert check.required_margin == pytest.approx(0.5)
     assert check.estimated_stop_loss == pytest.approx(0.1)
+
+
+
+def test_screenshot_trade_size_respects_fixed_wallet_risk_budget():
+    # BingX screenshot: 21.8842 USDT wallet, entry 4.685, SL 4.593, 20x.
+    balance = 21.8842
+    result = calculate_position_size(
+        classification="TREND",
+        available_balance=balance,
+        entry_price=4.685,
+        stop_price=4.593,
+        side="BUY",
+        leverage=20,
+        stop_execution_buffer_pct=0.05,
+    )
+    assert POLICY_MAX_TRADE_RISK_PCT == pytest.approx(1.5)
+    assert result.target_margin == pytest.approx(4.37684)
+    assert result.max_risk_usdt == pytest.approx(0.328263)
+    assert result.binding_constraint == "RISK_GATE"
+    assert result.margin_required == pytest.approx(0.8150685826, rel=1e-8)
+    assert result.estimated_loss_at_stop == pytest.approx(0.328263)
+    assert result.estimated_risk_pct == pytest.approx(1.5)
+
+
+def test_screenshot_existing_position_was_below_fixed_risk_ceiling():
+    # Existing screenshot: position notional ≈9.56 USDT and leverage=20x.
+    # This is ≈0.478 USDT margin and ≈0.88% stop-risk at the displayed SL.
+    balance = 21.8842
+    entry = 4.685
+    stop = 4.593
+    observed_notional = 9.56
+    buffered_stop_distance = abs(entry - stop) + entry * 0.0005
+    observed_loss = (observed_notional / entry) * buffered_stop_distance
+    observed_risk_pct = observed_loss / balance * 100.0
+    assert observed_notional / 20.0 == pytest.approx(0.478)
+    assert observed_risk_pct == pytest.approx(0.87968, abs=0.001)
+    expected = calculate_position_size(
+        classification="TREND",
+        available_balance=balance,
+        entry_price=entry,
+        stop_price=stop,
+        side="BUY",
+        leverage=20,
+        stop_execution_buffer_pct=0.05,
+    )
+    assert expected.margin_required > observed_notional / 20.0
+    assert expected.estimated_risk_pct <= POLICY_MAX_TRADE_RISK_PCT + 1e-9
+
+
+def test_fractional_leverage_is_rejected_by_position_sizing():
+    with pytest.raises(ValueError, match="exactly 20x"):
+        calculate_position_size(
+            classification="TREND",
+            available_balance=100.0,
+            entry_price=100.0,
+            stop_price=99.0,
+            side="BUY",
+            leverage=20.9,
+        )

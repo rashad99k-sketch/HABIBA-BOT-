@@ -28,6 +28,8 @@ TRADE_ALLOCATION_PCT = 0.20
 STRONG_TRADE_ALLOCATION_PCT = 0.30
 # Fixed policy leverage.
 POLICY_LEVERAGE = 20
+# Owner-approved stop-risk ceiling; deployment variables cannot shadow it.
+POLICY_MAX_TRADE_RISK_PCT = 1.5
 
 STRONG_CLASSIFICATIONS = {
     "SNIPER",
@@ -114,7 +116,7 @@ def calculate_position_size(
     side: str,
     leverage: int = 20,
     contract_size: float = 1.0,
-    max_trade_risk_pct: float = 1.5,
+    max_trade_risk_pct: float = POLICY_MAX_TRADE_RISK_PCT,
     stop_execution_buffer_pct: float = 0.05,
 ) -> PositionSize:
     """Calculate a linear USDT-contract position from margin ceiling and SL risk.
