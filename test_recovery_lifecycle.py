@@ -1278,10 +1278,13 @@ def test_verified_native_stop_flat_releases_only_matching_execution_uncertainty(
         "reason": "NATIVE_STOP_LOSS",
         "confidence": "HIGH",
         "exchange_flat_confirmed": True,
+        "order_id": "stop-1",
+        "evidence": ["filled_stop_market_order", "trigger_matches_saved_sl"],
     }
     state = {
         "entry_execution_state": "FILLED",
         "actual_filled_qty": 1.48,
+        "native_sl_order_id": "stop-1",
         "entry_submission_in_progress": False,
         "pending_close_order_id": None,
     }
@@ -1309,12 +1312,15 @@ def test_terminal_native_stop_proof_fails_closed_without_complete_identity(
         "reason": "NATIVE_STOP_LOSS",
         "confidence": "HIGH",
         "exchange_flat_confirmed": True,
+        "order_id": "stop-1",
+        "evidence": ["filled_stop_market_order", "trigger_matches_saved_sl"],
     }
     diagnostic.update(diagnostic_overrides)
     state = {
         "entry_execution_state": "FILLED",
         "actual_filled_qty": 1.48,
         "initial_qty": 1.48,
+        "native_sl_order_id": "stop-1",
         "entry_submission_in_progress": False,
         "pending_close_order_id": None,
     }
@@ -1329,14 +1335,38 @@ def test_terminal_native_stop_proof_uses_verified_initial_qty_when_actual_fill_m
         "reason": "NATIVE_STOP_LOSS",
         "confidence": "HIGH",
         "exchange_flat_confirmed": True,
+        "order_id": "stop-1",
+        "evidence": ["filled_stop_market_order", "trigger_matches_saved_sl"],
     }
     state = {
         "entry_execution_state": "FILLED",
         "actual_filled_qty": 0.0,
         "initial_qty": 1.48,
+        "native_sl_order_id": "stop-1",
         "entry_submission_in_progress": False,
         "pending_close_order_id": None,
     }
     assert ggpbot._verified_native_stop_flat_resolves_execution_uncertainty(
         diagnostic, state
     ) is True
+
+
+
+def test_terminal_native_stop_proof_rejects_mismatched_stop_order_identity():
+    diagnostic = {
+        "reason": "NATIVE_STOP_LOSS",
+        "confidence": "HIGH",
+        "exchange_flat_confirmed": True,
+        "order_id": "different-stop",
+        "evidence": ["filled_stop_market_order", "trigger_matches_saved_sl"],
+    }
+    state = {
+        "entry_execution_state": "FILLED",
+        "actual_filled_qty": 1.48,
+        "native_sl_order_id": "expected-stop",
+        "entry_submission_in_progress": False,
+        "pending_close_order_id": None,
+    }
+    assert ggpbot._verified_native_stop_flat_resolves_execution_uncertainty(
+        diagnostic, state
+    ) is False
