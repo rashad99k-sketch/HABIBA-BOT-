@@ -261,6 +261,8 @@ def _install_analyzer_stubs(monkeypatch, adx_value):
     monkeypatch.setattr(bridge, "_macd_confirmation_snapshot", lambda frame, side: {
         "status": "ALIGNED", "entry_confirmed": True, "reason": "test_macd_aligned",
         "direction": side, "macd_cross_direction": "BULLISH" if side == "BUY" else "BEARISH",
+        "cross_zero_line_location": "BELOW_ZERO" if side == "BUY" else "ABOVE_ZERO",
+        "cross_location_fit": "FAVORABLE_EARLY_CROSS",
         "cross_separation_bars": 0, "fast": 9, "slow": 26, "signal": 12,
     })
     monkeypatch.setattr(bridge, "build_intelligence_decision", lambda **k: _Decision())
@@ -465,6 +467,7 @@ def test_final_execution_validator_preserves_original_cross_event_id(monkeypatch
     monkeypatch.setattr(bridge, "_macd_confirmation_snapshot", lambda frame, side: {
         "status": "ALIGNED", "entry_confirmed": True, "reason": "test_macd_aligned",
         "direction": side, "macd_cross_direction": "BULLISH",
+        "cross_zero_line_location": "BELOW_ZERO", "cross_location_fit": "FAVORABLE_EARLY_CROSS",
         "cross_separation_bars": 0, "fast": 9, "slow": 26, "signal": 12,
     })
     cross_ts = int(frame.timestamp.iloc[55])
@@ -500,6 +503,8 @@ def test_macd_counter_without_di_confluence_is_soft_not_a_hard_veto(monkeypatch)
     _install_analyzer_stubs(monkeypatch, 20.0)
     monkeypatch.setattr(bridge, "_macd_confirmation_snapshot", lambda frame, side: {
         "status": "COUNTER", "entry_confirmed": False,
+        "macd_cross_direction": "BULLISH", "cross_zero_line_location": "BELOW_ZERO",
+        "cross_location_fit": "FAVORABLE_EARLY_CROSS",
         "current_alignment": "AGAINST_TRADE", "histogram_expanding_against_trade": True,
         "reason": "macd_counter_pressure_without_confirming_di",
         "direction": side, "fast": 9, "slow": 26, "signal": 12,
@@ -523,7 +528,9 @@ def test_macd_counter_with_expanding_histogram_opposing_di_and_adx_blocks(monkey
         "adx": 24.0, "di_plus": 11.0, "di_minus": 28.0, "adx_slope": 1.2,
     })
     monkeypatch.setattr(bridge, "_macd_confirmation_snapshot", lambda frame, side: {
-        "status": "COUNTER", "current_alignment": "AGAINST_TRADE",
+        "status": "COUNTER", "macd_cross_direction": "BULLISH",
+        "cross_zero_line_location": "BELOW_ZERO", "cross_location_fit": "FAVORABLE_EARLY_CROSS",
+        "current_alignment": "AGAINST_TRADE",
         "histogram_expanding_against_trade": True, "macd_score": 8.0,
         "direction": side, "fast": 9, "slow": 26, "signal": 12,
     })
@@ -663,16 +670,16 @@ def test_final_execution_validator_blocks_only_macd_di_adverse_confluence(monkey
 
 
 
-def test_macd_unavailable_remains_transparent_and_does_not_add_a_quality_bonus():
+def test_macd_unavailable_is_transparent_and_blocks_entry_without_location_proof():
     from ggp_institutional_bridge import _apply_macd_entry_policy
 
     result = _apply_macd_entry_policy({
         "status": "UNAVAILABLE", "entry_confirmed": True, "macd_score": 0.0,
         "reason": "macd_insufficient_or_invalid_closed_data",
     }, "BUY", {"adx": 22.0, "adx_slope": 1.0, "di_plus": 25.0, "di_minus": 12.0})
-    assert result["entry_confirmed"] is True
-    assert result["entry_gate"] == "SOFT_UNAVAILABLE_NO_MACD_BONUS"
-    assert result["entry_gate_reason"] == "macd_data_unavailable_no_quality_bonus_existing_gates_remain"
+    assert result["entry_confirmed"] is False
+    assert result["entry_blocked"] is True
+    assert result["entry_gate"] == "BLOCKED_MACD_LOCATION_UNAVAILABLE"
     assert result["macd_score"] == 0.0
 
 
@@ -680,12 +687,14 @@ def test_opposing_macd_and_di_do_not_block_when_adx_is_fading():
     from ggp_institutional_bridge import _apply_macd_entry_policy
 
     result = _apply_macd_entry_policy({
-        "status": "COUNTER", "current_alignment": "AGAINST_TRADE",
+        "status": "COUNTER", "macd_cross_direction": "BULLISH",
+        "cross_zero_line_location": "BELOW_ZERO", "cross_location_fit": "FAVORABLE_EARLY_CROSS",
+        "current_alignment": "AGAINST_TRADE",
         "histogram_expanding_against_trade": True, "macd_score": 5.0,
     }, "BUY", {"adx": 24.0, "adx_slope": -0.4, "di_plus": 11.0, "di_minus": 28.0})
     assert result["strong_counter_pressure"] is False
     assert result["entry_confirmed"] is True
-    assert result["entry_gate"] == "SOFT_PASS_NO_STRONG_OPPOSITION"
+    assert result["entry_gate"] == "SOFT_PASS_EARLY_CROSS_CONFIRMED"
 
 
 def test_explicit_range_regime_cannot_be_authorized_as_trend_mode():
@@ -751,16 +760,18 @@ def test_favorable_early_macd_cross_remains_eligible():
     assert result["entry_confirmed"] is True
 
 
-def test_macd_without_recent_cross_is_not_misclassified_as_late():
+def test_macd_without_recent_directional_early_cross_is_blocked():
     from ggp_institutional_bridge import _apply_macd_entry_policy
 
     result = _apply_macd_entry_policy({
         "status": "MIXED", "macd_cross_direction": None,
-        "cross_location_fit": "NO_RECENT_CROSS", "macd_score": 0.0,
+        "cross_location_fit": "NO_RECENT_CROSS", "cross_zero_line_location": "UNKNOWN",
+        "macd_score": 0.0,
     }, "BUY", {"adx": 22.0, "adx_slope": 0.2, "di_plus": 25.0, "di_minus": 13.0})
 
     assert result["late_macd_cross"] is False
-    assert result["entry_blocked"] is False
+    assert result["entry_blocked"] is True
+    assert result["entry_gate"] == "BLOCKED_MACD_EARLY_CROSS_REQUIRED"
 
 
 def test_final_execution_validator_blocks_late_macd_cross_even_after_valid_retest(monkeypatch):
@@ -801,3 +812,16 @@ def test_final_execution_validator_blocks_late_macd_cross_even_after_valid_retes
     assert result["reason"] == "MACD_LATE_CROSS_LOCATION"
     assert result["macd"]["entry_gate"] == "BLOCKED_MACD_LATE_CROSS"
 
+
+
+def test_execute_entry_has_one_unified_cross_lifecycle_authority():
+    from pathlib import Path
+
+    source = Path(__file__).with_name("ggpbot.py").read_text(encoding="utf-8")
+    gate_start = source.index("def execute_entry(side, symbol, price, sl, tp1, tp2")
+    gate_end = source.index("# ========== ", gate_start)
+    gate_source = source[gate_start:gate_end]
+    assert "UNIFIED_EMA9_VWAP_MACD_RETEST_ENTRY_REQUIRED" in gate_source
+    assert "EMA9_VWAP_CROSS_LOCATION_ONLY" in gate_source
+    assert "_validate_persisted_cross_retest_event(" in gate_source
+    assert "_validate_dual_ema_vwap_entry_gate(" not in gate_source

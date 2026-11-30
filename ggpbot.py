@@ -6973,29 +6973,28 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
     gate_frame_source = institutional_entry_ctx.get("closed_candle_source") or "ENTRY_CONTEXT"
     gate_tf = str(institutional_entry_ctx.get("candle_timeframe") or INTERVAL)
     try:
-        # Legacy callers may not carry the RORO frame in their context. Re-fetch
-        # through the existing shared scanner-frame cache; missing data never bypasses the gate.
-        if gate_frame is None:
-            gate_frame = _integration_fetch_frame(symbol)
-            gate_frame_source = "SHARED_SCANNER_FRAME_FALLBACK"
         is_cross_lifecycle_setup = (
             str(institutional_entry_ctx.get("setup_type") or "").upper() == "EMA9_VWAP_CROSS_LOCATION"
         )
-        if is_cross_lifecycle_setup:
-            # The original cross may be several closed candles old by the time
-            # its pullback completes. Verify that exact persisted event identity,
-            # then replay a later retest and trigger candle on the final frame.
+        if not is_cross_lifecycle_setup:
+            # One live entry authority only. Legacy RF/Radar/Sniper/DECISION/manual
+            # callers may still calculate candidates, but cannot submit orders.
+            gate_result = {
+                "ready": False,
+                "reason": "UNIFIED_EMA9_VWAP_MACD_RETEST_ENTRY_REQUIRED",
+                "entry_authority": "EMA9_VWAP_CROSS_LOCATION_ONLY",
+            }
+        else:
+            # Re-fetch only when the authoritative event context lacks its frame.
+            # Missing data fails closed; the persisted cross identity is never guessed.
+            if gate_frame is None:
+                gate_frame = _integration_fetch_frame(symbol)
+                gate_frame_source = "SHARED_SCANNER_FRAME_FALLBACK"
             gate_result = _validate_persisted_cross_retest_event(
                 symbol, side, gate_frame, institutional_entry_ctx,
                 now_ms=int(time.time() * 1000),
             )
-        else:
-            # Compatibility path for other legacy institutional callers.
-            gate_result = _validate_dual_ema_vwap_entry_gate(
-                gate_frame, side, ema, timeframe_seconds=_roro_timeframe_seconds(gate_tf),
-                now_ms=int(time.time() * 1000), lookback_candles=2,
-            )
-        gate_result["frame_source"] = gate_frame_source
+            gate_result["frame_source"] = gate_frame_source
     except Exception as gate_exc:
         gate_result = {"ready": False, "reason": f"gate_error:{type(gate_exc).__name__}"}
     raw_signal_id = str(gate_result.get("signal_candle_id") or "").strip()
