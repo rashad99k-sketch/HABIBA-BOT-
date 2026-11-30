@@ -3845,6 +3845,8 @@ class LiveTradeManager:
             f"TargetSource={target_source} | "
             f"ADX={safe_float(STATE.get('adx_live')):.1f} DI+={safe_float(STATE.get('di_plus_live')):.1f} "
             f"DI-={safe_float(STATE.get('di_minus_live')):.1f} Continuation={safe_float(STATE.get('continuation_probability'),0.5):.2f} | "
+            f"ADX Monitor={str((STATE.get('adx_trade_monitor') or {}).get('status') or 'UNAVAILABLE')} "
+            f"BaselineΔ={safe_float((STATE.get('adx_trade_monitor') or {}).get('adx_delta_from_baseline'), 0.0):+.2f} | "
             f"VWAPCross={STATE.get('vwap_cross_trigger', 'UNKNOWN')} Direction={STATE.get('vwap_cross_direction', 'UNKNOWN')} | "
             f"State={state_str} RecoveryHold={bool(STATE.get('recovery_hold'))}",
             "INFO", debounce_key=f"profit_brain_status_{symbol}", debounce_sec=15
@@ -4063,6 +4065,49 @@ class LiveTradeManager:
             if minus_di is None: minus_di = 20.0
             if adx_now is None: adx_now = 20.0
             if adx_slope is None: adx_slope = 0.0
+
+            # Independent ADX/DI trade-management voice. It is diagnostic only:
+            # ADX measures strength; DI+/DI- determine whether pressure aligns with this position.
+            try:
+                from ggp_adx_trade_monitor import evaluate_adx_trade_monitor
+                _adx_trade_id = str(STATE.get("trade_id") or f"{symbol}:{STATE.get('entry_time', 0)}")
+                _adx_baseline_state = STATE.get("adx_trade_baseline")
+                if not isinstance(_adx_baseline_state, dict) or _adx_baseline_state.get("trade_id") != _adx_trade_id:
+                    _adx_baseline_state = {
+                        "trade_id": _adx_trade_id, "adx": adx_now,
+                        "di_plus": plus_di, "di_minus": minus_di,
+                        "captured_at": time.time(),
+                        "closed_candle_timestamp": safe_float(df_live['timestamp'].iloc[-1]) if 'timestamp' in df_live.columns else 0.0,
+                    }
+                    STATE["adx_trade_baseline"] = dict(_adx_baseline_state)
+                _adx_monitor = evaluate_adx_trade_monitor(
+                    side, adx_now, adx_slope, plus_di, minus_di, _adx_baseline_state
+                )
+                STATE["adx_trade_monitor"] = dict(_adx_monitor)
+                _adx_monitor_ts = safe_float(df_live['timestamp'].iloc[-1]) if 'timestamp' in df_live.columns else 0.0
+                if _adx_monitor_ts > 1e12:
+                    _adx_monitor_ts /= 1000.0
+                if _adx_monitor_ts and _adx_monitor_ts != safe_float(STATE.get("adx_trade_monitor_last_event_ts"), 0.0):
+                    record_trade_management_event(
+                        "ADX_TRADE_MONITOR", _adx_monitor.get("status", "UNAVAILABLE"),
+                        dedupe_key=f"adx_trade_monitor:{_adx_trade_id}:{_adx_monitor_ts}",
+                        dedupe_seconds=0, symbol=symbol, side=side,
+                        adx=_adx_monitor.get("adx"), adx_slope=_adx_monitor.get("adx_slope"),
+                        di_plus=_adx_monitor.get("di_plus"), di_minus=_adx_monitor.get("di_minus"),
+                        directional_alignment=_adx_monitor.get("directional_alignment"),
+                        adx_delta_from_baseline=_adx_monitor.get("adx_delta_from_baseline"),
+                        management_only=True, exit_authority=False,
+                    )
+                    STATE["adx_trade_monitor_last_event_ts"] = _adx_monitor_ts
+            except Exception as _adx_monitor_error:
+                STATE["adx_trade_monitor"] = {
+                    "status": "UNAVAILABLE", "reason": type(_adx_monitor_error).__name__,
+                    "management_only": True, "exit_authority": False,
+                }
+                log_execution(
+                    f"[ADX_TRADE_MONITOR] {symbol} unavailable: {type(_adx_monitor_error).__name__}: {_adx_monitor_error}",
+                    "WARN", debounce_key=f"adx_trade_monitor_error:{symbol}", debounce_sec=60,
+                )
 
             # Pullback intelligence
             pullback_type = trend_engine.analyze_pullback(df_live, side, atr)
