@@ -6579,6 +6579,8 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
     # that BingX is flat.  Keep the entry lock and force exchange reconciliation
     # instead of allowing the caller to interpret None as "not opened".
     entry_submission_attempted = False
+    entry_result_received = False
+    entry_result = None
     try:
         market = ex.market(sym)
         contract_size = safe_float(market.get("contractSize"), 0.0)
@@ -6630,6 +6632,8 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
                 structural_stop=stop_value, trade_id=str(trade_id or STATE.get("trade_id") or uuid.uuid4().hex),
                 management_state=management_state,
             )
+            entry_result = result
+            entry_result_received = True
             if result.state not in {ExecutionState.FILLED}:
                 # A REJECTED result without an exchange order id is a proven
                 # pre-submission rejection (for example leverage validation).
@@ -6696,6 +6700,20 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
         # position state immediately after this function returns. Do not create a
         # concurrency window where a second entry can race the state update.
         if order is None:
+            # BaseException/cancellation during the non-idempotent MARKET request
+            # has no trustworthy response. Fence it exactly like a network timeout.
+            safe_pre_submission_rejection = bool(
+                entry_result_received
+                and getattr(entry_result, "state", None) is ExecutionState.REJECTED
+                and not getattr(entry_result, "exchange_order_id", None)
+            )
+            if entry_submission_attempted and not safe_pre_submission_rejection and not STATE.get("recovery_hold"):
+                STATE.update({
+                    "execution_unresolved": True, "recovery_hold": True,
+                    "entry_execution_state": ExecutionState.EXECUTION_UNCERTAIN.value,
+                })
+                globals()["RECOVERY_BLOCK_ENTRIES"] = True
+                log_execution("[LIVE_SAFETY] Entry call ended without a verified order result; retaining Recovery Hold", "ERROR")
             STATE["entry_submission_in_progress"] = False
             with _TRADE_LOCK:
                 # A returned failure can still represent an ambiguous exchange
