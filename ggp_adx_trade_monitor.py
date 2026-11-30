@@ -17,6 +17,47 @@ def _finite(value: Any) -> Optional[float]:
         return None
 
 
+
+def capture_adx_trade_baseline(
+    trade_id: str,
+    existing: Optional[Dict[str, Any]],
+    adx: Any,
+    di_plus: Any,
+    di_minus: Any,
+    *,
+    captured_at: float,
+    closed_candle_timestamp: float,
+) -> Optional[Dict[str, Any]]:
+    """Keep a valid baseline for this trade; never lock in missing/invalid data."""
+    key = str(trade_id or "").strip()
+    if not key:
+        return None
+
+    if isinstance(existing, dict) and str(existing.get("trade_id") or "") == key:
+        prior = {
+            "adx": _finite(existing.get("adx")),
+            "di_plus": _finite(existing.get("di_plus")),
+            "di_minus": _finite(existing.get("di_minus")),
+        }
+        if all(value is not None for value in prior.values()):
+            return dict(existing)
+
+    values = {
+        "adx": _finite(adx),
+        "di_plus": _finite(di_plus),
+        "di_minus": _finite(di_minus),
+    }
+    if any(value is None for value in values.values()):
+        return None
+
+    return {
+        "trade_id": key,
+        **values,
+        "captured_at": float(captured_at),
+        "closed_candle_timestamp": float(closed_candle_timestamp or 0.0),
+    }
+
+
 def evaluate_adx_trade_monitor(
     side: str,
     adx: Any,
