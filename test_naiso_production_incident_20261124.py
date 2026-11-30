@@ -121,7 +121,7 @@ def test_invalid_symbol_never_reaches_bingx_position_read(monkeypatch):
     exchange = StrictExchange()
     ggpbot = _runtime(monkeypatch, exchange)
 
-    verified, reason, context = ggpbot._verify_engine_recovery("")
+    verified, reason, context = ggpbot._verify_engine_recovery(":USDT")
     assert verified is False
     assert "invalid_base_asset" in reason
     assert context["open_position_verified"] is False
