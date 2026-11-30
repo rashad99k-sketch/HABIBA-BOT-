@@ -660,3 +660,44 @@ def test_final_execution_validator_blocks_only_macd_di_adverse_confluence(monkey
     assert result["ready"] is False
     assert result["reason"] == "MACD_DI_CONFIRMED_STRONG_OPPOSING_MOMENTUM"
     assert result["macd"]["strong_counter_pressure"] is True
+
+
+
+def test_macd_unavailable_remains_transparent_and_does_not_add_a_quality_bonus():
+    from ggp_institutional_bridge import _apply_macd_entry_policy
+
+    result = _apply_macd_entry_policy({
+        "status": "UNAVAILABLE", "entry_confirmed": True, "macd_score": 0.0,
+        "reason": "macd_insufficient_or_invalid_closed_data",
+    }, "BUY", {"adx": 22.0, "adx_slope": 1.0, "di_plus": 25.0, "di_minus": 12.0})
+    assert result["entry_confirmed"] is True
+    assert result["entry_gate"] == "SOFT_UNAVAILABLE_NO_MACD_BONUS"
+    assert result["entry_gate_reason"] == "macd_data_unavailable_no_quality_bonus_existing_gates_remain"
+    assert result["macd_score"] == 0.0
+
+
+def test_opposing_macd_and_di_do_not_block_when_adx_is_fading():
+    from ggp_institutional_bridge import _apply_macd_entry_policy
+
+    result = _apply_macd_entry_policy({
+        "status": "COUNTER", "current_alignment": "AGAINST_TRADE",
+        "histogram_expanding_against_trade": True, "macd_score": 5.0,
+    }, "BUY", {"adx": 24.0, "adx_slope": -0.4, "di_plus": 11.0, "di_minus": 28.0})
+    assert result["strong_counter_pressure"] is False
+    assert result["entry_confirmed"] is True
+    assert result["entry_gate"] == "SOFT_PASS_NO_STRONG_OPPOSITION"
+
+
+def test_explicit_range_regime_cannot_be_authorized_as_trend_mode():
+    from types import SimpleNamespace
+    from ggp_institutional_bridge import _classify_cross_trade_mode, _classify_cross_market_phase
+
+    regime = SimpleNamespace(state="RANGE_CHOP", direction="BULLISH")
+    indicators = {
+        "adx": 29.0, "di_plus": 34.0, "di_minus": 12.0,
+        "ema9_slope_atr": 0.5,
+    }
+    phase, _, _ = _classify_cross_market_phase("BUY", regime, indicators, 1.4)
+    mode, _, _ = _classify_cross_trade_mode("BUY", regime, indicators, 1.4)
+    assert phase == "RANGE"
+    assert mode == "SCALP"

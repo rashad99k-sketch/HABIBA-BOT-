@@ -296,6 +296,7 @@ def _apply_macd_entry_policy(macd: Dict[str, Any], side: str, dmi: Dict[str, Any
     plus = finite((dmi or {}).get("di_plus"))
     minus = finite((dmi or {}).get("di_minus"))
     adx = finite((dmi or {}).get("adx"))
+    adx_slope = finite((dmi or {}).get("adx_slope"))
     di_spread = abs(plus - minus) if plus is not None and minus is not None else None
     di_opposed = (
         (direction == "BUY" and minus is not None and plus is not None and minus > plus)
@@ -306,18 +307,22 @@ def _apply_macd_entry_policy(macd: Dict[str, Any], side: str, dmi: Dict[str, Any
         and snapshot.get("histogram_expanding_against_trade") is True
         and di_opposed and di_spread is not None and di_spread >= 3.0
         and adx is not None and adx >= 18.0
+        and adx_slope is not None and adx_slope > 0.0
     )
+    unavailable = str(snapshot.get("status") or "").upper() == "UNAVAILABLE"
     snapshot.update({
         "strong_counter_pressure": strong_counter,
         "di_alignment": "AGAINST_TRADE" if di_opposed else
                         "WITH_TRADE" if plus is not None and minus is not None and
                         ((plus > minus) if direction == "BUY" else (minus > plus)) else "UNKNOWN",
         "di_spread": round(float(di_spread), 4) if di_spread is not None else None,
-        "adx_at_assessment": adx,
+        "adx_at_assessment": adx, "adx_slope_at_assessment": adx_slope,
         "entry_confirmed": not strong_counter,
-        "entry_gate": "BLOCKED_MACD_DI_CONFIRMED_OPPOSITION" if strong_counter else
+        "entry_gate": "SOFT_UNAVAILABLE_NO_MACD_BONUS" if unavailable else
+                      "BLOCKED_MACD_DI_CONFIRMED_OPPOSITION" if strong_counter else
                       "SOFT_PASS_NO_STRONG_OPPOSITION",
-        "entry_gate_reason": "macd_and_di_confirmed_strong_opposing_momentum" if strong_counter else
+        "entry_gate_reason": "macd_data_unavailable_no_quality_bonus_existing_gates_remain" if unavailable else
+                             "macd_and_di_confirmed_strong_opposing_momentum" if strong_counter else
                              "macd_is_soft_quality_evidence_no_strong_counter_confluence",
         "role": "SOFT_LOCATION_MOMENTUM_AND_COUNTER_PRESSURE_GUARD",
     })
@@ -1461,8 +1466,10 @@ def _classify_cross_trade_mode(side: str, regime: Any, indicators: Dict[str, Any
                   ((plus > minus) if side == "BUY" else (minus > plus)))
     slope_aligned = (slope is not None and ((slope > 0.05) if side == "BUY" else (slope < -0.05)))
     volume_ok = volume_ratio is not None and float(volume_ratio) >= 0.90
-    strong = (adx is not None and float(adx) >= 25.0 and reg_direction == expected
-              and di_aligned and slope_aligned and volume_ok)
+    reg_state = str(getattr(regime, "state", "UNKNOWN") or "UNKNOWN").upper()
+    range_states = {"RANGE_OR_UNCLEAR", "RANGE", "RANGE_CHOP", "CHOP", "CHOPPY", "COMPRESSION"}
+    strong = (reg_state not in range_states and adx is not None and float(adx) >= 25.0
+              and reg_direction == expected and di_aligned and slope_aligned and volume_ok)
     evidence = [f"ADX={float(adx):.2f}" if adx is not None else "ADX_UNKNOWN",
                 f"REGIME={reg_direction}", f"DI_ALIGNED={di_aligned}",
                 f"EMA9_SLOPE_ALIGNED={slope_aligned}", f"VOLUME_RATIO={volume_ratio}"]
