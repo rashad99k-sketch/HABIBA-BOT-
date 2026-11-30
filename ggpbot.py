@@ -3754,11 +3754,13 @@ class LiveTradeManager:
                     self._log_live_status()
                     return
         if STATE.get("execution_unresolved"):
-            if now - self.last_position_sync_ts >= 2:
+            # Reconciliation itself is throttled to 10s; do not hammer it every
+            # 2s while the unresolved write remains fenced.
+            if now - self.last_position_sync_ts >= 10:
                 self.exchange_sync.reconcile(symbol, STATE)
                 self.last_position_sync_ts = now
             log_execution(f"[EXECUTION_UNRESOLVED] {symbol}: management actions paused until exchange order outcome is reconciled", "ERROR",
-                          debounce_key=f"execution_unresolved_{symbol}", debounce_sec=30)
+                          debounce_key=f"execution_unresolved_{symbol}", debounce_sec=300)
             return
         if not PAPER_MODE and (STATE.get("recovery_hold") or not STATE.get("native_sl_verified")):
             log_execution(f"[MANAGEMENT_BLOCKED] {symbol}: Recovery Hold / Native SL verification is not complete; no TP or synthetic close actions", "CRITICAL",
@@ -13615,6 +13617,34 @@ def _fetch_external_close_diagnostic(symbol, side, entry_time=None, stop_order_i
                                    bot_close_order_ids=bot_close_order_ids or [])
 
 
+def _verified_native_stop_flat_resolves_execution_uncertainty(diagnostic, state):
+    """Return true only when a filled native stop proves a completed, fully identified trade is flat.
+
+    A FLAT position alone is not enough to dismiss an unknown entry/close write.
+    The native stop fill, completed entry state, and absence of a pending bot
+    close must all agree before the stale execution gate can be released.
+    """
+    if not isinstance(diagnostic, dict) or not isinstance(state, dict):
+        return False
+    if str(diagnostic.get("reason") or "").upper() != "NATIVE_STOP_LOSS":
+        return False
+    if str(diagnostic.get("confidence") or "").upper() != "HIGH":
+        return False
+    if not bool(diagnostic.get("exchange_flat_confirmed")):
+        return False
+    if bool(state.get("entry_submission_in_progress")):
+        return False
+    if state.get("pending_close_order_id"):
+        return False
+    if str(state.get("entry_execution_state") or "").upper() != "FILLED":
+        return False
+    filled_qty = safe_float(
+        state.get("actual_filled_qty"),
+        safe_float(state.get("initial_qty"), state.get("qty", 0.0)),
+    )
+    return filled_qty > 0.0
+
+
 def _clear_confirmed_flat_unlocked(symbol, reason="EXCHANGE_FLAT_CONFIRMED"):
     """Clear exposure only after BingX FLAT; classify close cause from exchange evidence."""
     global RECOVERY_BLOCK_ENTRIES, _ACTIVE_TRADE
@@ -13669,6 +13699,20 @@ def _clear_confirmed_flat_unlocked(symbol, reason="EXCHANGE_FLAT_CONFIRMED"):
     # Preserve UNKNOWN as UNKNOWN. The supplied `reason` describes the detection path,
     # not proof of why the exchange position closed.
     final_reason = classified_reason
+    # A verified native STOP fill is terminal evidence for this completed trade.
+    # Clear only the matching stale execution flags before finalization, and only
+    # when the original entry was fully reconciled and no bot close remains pending.
+    terminal_native_stop_flat = _verified_native_stop_flat_resolves_execution_uncertainty(
+        diagnostic, STATE
+    )
+    if terminal_native_stop_flat:
+        STATE["execution_unresolved"] = False
+        STATE["close_reconciliation_required"] = False
+        if str(MEMORY.get("recovery_status") or "").upper() in {
+            "ORDER_SUBMISSION_UNCERTAIN", "CLOSE_EXECUTION_UNRESOLVED"
+        } and not STATE.get("recovery_hold"):
+            RECOVERY_BLOCK_ENTRIES = False
+            MEMORY["recovery_status"] = "NATIVE_STOP_FLAT_RECONCILED"
     close_price = safe_float(diagnostic.get("close_price"), 0.0) or None
     realized = diagnostic.get("realized_pnl")
     realized_known = realized is not None
@@ -13721,18 +13765,22 @@ def _clear_confirmed_flat_unlocked(symbol, reason="EXCHANGE_FLAT_CONFIRMED"):
 
     with _TRADE_LOCK:
         # Finalizer normally clears these fields; enforce the exchange-confirmed flat invariant.
+        # Preserve unresolved gates unless the terminal native-stop proof above
+        # explicitly resolved them before finalization. Never clear a safety gate
+        # merely because the position endpoint currently reports FLAT.
         STATE.update({"open": False, "remaining_qty": 0.0, "exchange_qty": 0.0,
-                      "close_verified": False, "execution_unresolved": False,
-                      "close_reconciliation_required": False, "recovery_hold": False})
+                      "close_verified": False})
         TRADE_STATE["in_position"] = False
         TRADE_STATE["qty"] = 0.0
         _live_manager.lifecycle_state = TradeLifecycleState.CLOSED
-        _ACTIVE_TRADE = False
         DASHBOARD_STATE["live_trade_mode"] = False
     MEMORY["position_status"] = "FLAT"
     MEMORY["current_position"] = None
-    MEMORY["recovery_status"] = "RECONCILED_FLAT"
-    RECOVERY_BLOCK_ENTRIES = False
+    if not (STATE.get("execution_unresolved") or STATE.get("close_reconciliation_required")
+            or STATE.get("recovery_hold") or RECOVERY_BLOCK_ENTRIES):
+        MEMORY["recovery_status"] = "RECONCILED_FLAT"
+    else:
+        MEMORY["recovery_status"] = "FLAT_EXECUTION_HOLD"
     clear_position_dashboard()
     STATE["last_close_verified"] = True
     STATE["last_close_exchange_flat_confirmed"] = True
