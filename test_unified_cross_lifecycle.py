@@ -801,3 +801,36 @@ def test_final_execution_validator_blocks_late_macd_cross_even_after_valid_retes
     assert result["reason"] == "MACD_LATE_CROSS_LOCATION"
     assert result["macd"]["entry_gate"] == "BLOCKED_MACD_LATE_CROSS"
 
+
+def test_open_position_rejects_direct_call_without_one_shot_execute_entry_authorization(monkeypatch):
+    import ggpbot
+
+    monkeypatch.setattr(ggpbot, "log_execution", lambda *a, **k: None)
+    monkeypatch.setattr(ggpbot, "normalize_symbol", lambda value: str(value).upper())
+    ggpbot._ENTRY_ORDER_AUTHORIZATION = None
+    result = ggpbot.open_position("BUY", 1.0, "SOL/USDT:USDT", stop_loss=90.0,
+                                  trade_id="direct-bypass-test")
+    assert result is None
+
+
+def test_open_position_consumes_only_matching_fresh_one_shot_authorization(monkeypatch):
+    import ggpbot
+
+    monkeypatch.setattr(ggpbot, "log_execution", lambda *a, **k: None)
+    monkeypatch.setattr(ggpbot, "normalize_symbol", lambda value: str(value).upper())
+    auth = {
+        "source": "EXECUTE_ENTRY", "symbol": "SOL/USDT:USDT",
+        "side": "BUY", "trade_id": "authorized-test",
+        "issued_at": 1000.0, "consumed": False,
+    }
+    ggpbot._ENTRY_ORDER_AUTHORIZATION = auth
+    monkeypatch.setattr(ggpbot.time, "time", lambda: 1002.0)
+    # Consume the capability at the entry boundary; exchange work must not start
+    # until all checks have succeeded and the one-shot authorization is matched.
+    try:
+        ggpbot.open_position("BUY", 1.0, "SOL/USDT:USDT", stop_loss=90.0,
+                             trade_id="authorized-test")
+    except Exception:
+        pass
+    assert auth["consumed"] is True
+
