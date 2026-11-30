@@ -602,7 +602,7 @@ def test_trade_management_context_exposes_entry_mode_separately_from_profit_mode
     assert 'management_mode={current_mode}' in source
 
 
-def test_bridge_adx_matches_ggp_rma_calculation():
+def test_bridge_adx_uses_sma_seeded_wilder_smoothing():
     import numpy as np
     import pandas as pd
     from ggp_institutional_bridge import _adx
@@ -617,20 +617,28 @@ def test_bridge_adx_matches_ggp_rma_calculation():
                             0.9, 0.6, 0.8, 0.5, 0.7, 0.9, 0.6, 0.8, 0.5, 0.7, 0.9])
     frame = pd.DataFrame({"high": high, "low": low, "close": close})
 
-    rma = lambda values: values.ewm(alpha=1.0 / period, adjust=False).mean()
-    tr = pd.concat([
-        (frame.high - frame.low).rename("hl"),
-        (frame.high - frame.close.shift(1)).abs().rename("hc"),
-        (frame.low - frame.close.shift(1)).abs().rename("lc"),
-    ], axis=1).max(axis=1)
-    atr = rma(tr) + 1e-9
-    up_move, down_move = frame.high.diff(), -frame.low.diff()
-    plus_dm = pd.Series(np.where((up_move > down_move) & (up_move > 0), up_move, 0.0), index=frame.index)
-    minus_dm = pd.Series(np.where((down_move > up_move) & (down_move > 0), down_move, 0.0), index=frame.index)
-    plus_di = 100.0 * rma(plus_dm) / (atr + 1e-9)
-    minus_di = 100.0 * rma(minus_dm) / (atr + 1e-9)
-    dx = (abs(plus_di - minus_di) / (plus_di + minus_di + 1e-9)) * 100.0
-    expected = rma(dx).bfill().ffill().fillna(0.0).clip(0.0, 100.0).iloc[-1]
+    def rma(values):
+        out = np.full(len(values), np.nan)
+        valid = np.flatnonzero(np.isfinite(values))
+        first = int(valid[0])
+        seed = first + period - 1
+        out[seed] = np.mean(values[first:seed + 1])
+        for idx in range(seed + 1, len(values)):
+            out[idx] = (out[idx - 1] * (period - 1) + values[idx]) / period
+        return out
+
+    up = np.diff(high, prepend=np.nan)
+    down = -np.diff(low, prepend=np.nan)
+    plus_dm = np.where((up > down) & (up > 0), up, 0.0)
+    minus_dm = np.where((down > up) & (down > 0), down, 0.0)
+    prev_close = np.roll(close, 1)
+    prev_close[0] = np.nan
+    tr = np.nanmax(np.column_stack((high-low, abs(high-prev_close), abs(low-prev_close))), axis=1)
+    atr = rma(tr)
+    pdi = 100 * rma(plus_dm) / atr
+    mdi = 100 * rma(minus_dm) / atr
+    dx = 100 * abs(pdi-mdi) / (pdi+mdi)
+    expected = rma(dx)[-1]
     assert np.isfinite(expected)
     assert _adx(frame, period=period) == pytest.approx(expected, rel=1e-10, abs=1e-10)
 
@@ -707,7 +715,7 @@ def test_select_opposing_liquidity_pool_fails_closed_on_missing_or_wrong_side_le
 
 def test_scalp_target_stays_before_opposing_liquidity():
     assert select_scalp_target_pct(0.80) == (0.5, "largest_target_before_opposing_pool_0.5pct")
-    assert select_scalp_target_pct(2.20) == (0.5, "largest_target_before_opposing_pool_0.5pct")
+    assert select_scalp_target_pct(2.20) == (2.0, "largest_target_before_opposing_pool_2pct")
     assert select_scalp_target_pct(0.20)[0] == 0.0
     assert select_scalp_target_pct(None)[0] == 0.0
 
@@ -875,14 +883,14 @@ def test_build_scalp_target_is_entry_anchored_for_buy_and_sell():
     assert buy["status"] == "VALID"
     assert buy["target_pct"] == 0.5
     assert buy["target_price"] == 100.5
-    assert buy["tp1_target_price"] == 0.0
+    assert buy["tp1_target_price"] == 100.25
     assert buy["target_price"] < 100.90
 
     sell = build_scalp_target("SELL", 100.0, 99.10)
     assert sell["status"] == "VALID"
     assert sell["target_pct"] == 0.5
     assert sell["target_price"] == 99.5
-    assert sell["tp1_target_price"] == 0.0
+    assert sell["tp1_target_price"] == 99.75
     assert sell["target_price"] > 99.10
 
 
@@ -900,15 +908,11 @@ def test_trade_management_board_uses_validated_scalp_target_and_strict_close_pat
     board_end = source.index("# ========== REAL EXCHANGE ORDERS (SAFE) ==========", board_start)
     board = source[board_start:board_end]
     assert 'scalp_target_status = str(ctx.get("scalp_target_status") or "UNKNOWN").upper()' in board
-    assert 'else (scalp_target if scalp_target_status == "VALID" and scalp_target > 0 else 0.0)' in board
-    assert '"RANGE_SCALP_SINGLE_SHOT_FULL_CLOSE"' in board
-    assert 'range_scalp_waiting_for_single_target' in board
-    scalp_start = board.index('range_mode = profit_mode == "RANGE_SCALP"')
-    scalp_end = board.index("# Canonical trend/standard TP1:", scalp_start)
-    scalp_policy = board[scalp_start:scalp_end]
-    assert 'TradeDecisionType.FULL_CLOSE' in scalp_policy
-    assert 'TradeDecisionType.PARTIAL_CLOSE' not in scalp_policy
-    assert 'target_reached(side, current, range_target)' in scalp_policy
+    assert 'scalp_target if scalp_target_status == "VALID" and scalp_target > 0' in board
+    assert 'range_scalp_{target_source}_tp1_50pct' in board
+    assert 'range_scalp_{target_source}_tp2_runner_exit' in board
+    assert 'TradeDecisionType.PARTIAL_CLOSE' in board
+    assert 'target_reached(side, current, range_target)' in board
 
     execute_start = source.index("    def _execute_decision(self, decision: TradeDecision, symbol: str):")
     execute_end = source.index("class ExchangeReconciliationSupervisor:", execute_start)
@@ -1054,22 +1058,15 @@ def test_fvg_direction_gate_is_explicit_and_fails_closed_for_both_sides():
     assert not _fvg_matches_side(bullish, "UNKNOWN")
 
 
-def test_cross_analyzer_uses_location_quality_not_legacy_setup_gates():
+def test_institutional_analyzer_uses_local_side_aware_fvg_gate():
     from pathlib import Path
 
     source = Path("ggp_institutional_bridge.py").read_text(encoding="utf-8")
     start = source.index("def analyze_symbol(")
     end = source.index("\ndef analyze_symbol_both(", start)
     analyzer_source = source[start:end]
-    location_start = source.index("def _evaluate_cross_location(")
-    location_end = source.index("\ndef _classify_cross_trade_mode(", location_start)
-    location_source = source[location_start:location_end]
-
-    assert '"SWEEP_MSS_RETEST_ARE_NOT_UNIVERSAL_ENTRY_GATES"' in analyzer_source
-    assert 'location.get("status") not in {"EXCELLENT", "GOOD", "MODERATE"}' in analyzer_source
-    assert 'fvg.get("direction")' in location_source
-    assert '"universal_sweep_mss_retest_gate": False' in location_source
-    assert "_sniper_evidence_matches_side" not in analyzer_source
+    assert "fvg_ok = _fvg_matches_side(fvg, side)" in analyzer_source
+    assert "fvg.get(\"direction\") == expected" not in analyzer_source
 
 
 def test_bingx_ohlcv_rate_limit_uses_endpoint_specific_pacing(monkeypatch):
@@ -1240,22 +1237,18 @@ def test_institutional_engine_consumes_directional_confirmed_sr_for_retests():
     assert 'levels.append((low, high, expected_type, available_ts))' in helper
 
 
-def test_cross_location_uses_authoritative_ob_validation_and_directional_zone():
+def test_institutional_bridge_uses_one_authoritative_ob_validation_state():
     from pathlib import Path
 
     source = Path("ggp_institutional_bridge.py").read_text(encoding="utf-8")
-    context_start = source.index("def _build_context(")
-    context_end = source.index("\ndef _fvg_matches_side(", context_start)
-    context_builder = source[context_start:context_end]
-    location_start = source.index("def _evaluate_cross_location(")
-    location_end = source.index("\ndef _classify_cross_trade_mode(", location_start)
-    location = source[location_start:location_end]
-    assert 'ob["valid"] = bool(ob_validation.get("valid"))' in context_builder
-    assert 'ob["status"] = ob_validation.get("status", "UNKNOWN")' in context_builder
-    assert 'ob.get("valid") is True' in location
-    assert 'expected = "BULLISH" if side == "BUY" else "BEARISH"' in location
-    assert "post_impulse.low.min()" not in source
-    assert "post_impulse.high.max()" not in source
+    analyze_start = source.index("def analyze_symbol(")
+    analyze_end = source.index("\ndef analyze_symbol_both(", analyze_start)
+    analyzer = source[analyze_start:analyze_end]
+    assert 'validation.get("valid") is True' in analyzer
+    assert 'validation.get("status")' in analyzer
+    assert 'ob["status"] = ob_state' in analyzer
+    assert "post_impulse.low.min()" not in analyzer
+    assert "post_impulse.high.max()" not in analyzer
 
 
 def test_legacy_scanner_support_resistance_wrapper_uses_confirmed_zone_engine():
@@ -1268,25 +1261,3 @@ def test_legacy_scanner_support_resistance_wrapper_uses_confirmed_zone_engine():
     assert "build_support_resistance_zones(" in wrapper
     assert 'z.get("status") == "CONFIRMED"' in wrapper
     assert "return supports, resistances" in wrapper
-
-
-
-def test_impulse_trading_mode_returns_singleton_reason_tuple():
-    mode, confidence, reasons = classify_trading_mode(
-        regime="TRANSITION", displacement_atr=1.3,
-        continuation_probability=0.70, data_quality="VALID_CLOSED_CANDLES",
-    )
-    assert mode == TradingMode.TREND.value
-    assert confidence == pytest.approx(0.68)
-    assert reasons == ("impulse_and_continuation",)
-    assert isinstance(reasons, tuple)
-
-
-def test_build_intelligence_decision_handles_impulse_mode_reason():
-    decision = build_intelligence_decision(
-        regime="TRANSITION", displacement_atr=1.3,
-        continuation_probability=0.70, data_quality="VALID_CLOSED_CANDLES",
-    )
-    assert decision.mode == TradingMode.TREND.value
-    assert "impulse_and_continuation" in decision.reason_codes
-    assert isinstance(decision.reason_codes, tuple)

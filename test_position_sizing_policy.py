@@ -1,8 +1,8 @@
-"""Position sizing regression: exact account-balance allocation at 20x.
+"""Position sizing regression: 20% of real available balance at 20x.
 
 Proves the capital-allocation policy end to end from the available balance to the
 final exchange quantity, including the mandatory DOGE/USDT example, BUY/SELL
-symmetry, the mandatory ADX gate, and the fail-closed balance rules.
+symmetry, the independent stop-risk gate, and the fail-closed balance rules.
 No network or live keys are used.
 """
 import math
@@ -21,7 +21,6 @@ from ggp_position_sizing import (
     TRADE_ALLOCATION_PCT,
     allocation_for_classification,
     calculate_position_size,
-    entry_adx_allowed,
     effective_sizing_classification,
 )
 
@@ -53,7 +52,7 @@ def test_leverage_20_target_notional_400():
 def test_doge_raw_quantity_6666_666666():
     # This tight stop needs >2% of target margin to allow the 400 USDT allocation.
     r = _size(100.0, 0.06, 0.05, risk_pct=2.1)
-    # Quantity is derived directly from the allocation target.
+    # raw quantity from the allocation target (before risk gate would reduce it)
     raw = r.target_notional / 0.06
     assert raw == pytest.approx(6666.666666, rel=1e-9)
     assert r.binding_constraint == "ALLOCATION"
@@ -102,13 +101,13 @@ def test_only_20_and_30_allocation_exist():
         effective_sizing_classification("SNIPER", strong_tier_authorized=False))[0] == pytest.approx(0.20)
 
 
-# 10) A wide stop must not silently shrink the requested allocation
-def test_wide_stop_does_not_change_exact_allocation():
-    r = _size(33.35, 0.06, 20.0, risk_pct=0.1)
-    assert r.binding_constraint == "ALLOCATION"
-    assert r.final_notional == pytest.approx(r.target_notional)
-    assert r.margin_achieved_ratio == pytest.approx(1.0)
-    assert r.margin_required == pytest.approx(r.target_margin)
+# 10) Reduction below the allocation target is explicit, not silent
+def test_reduction_below_target_is_explicit():
+    r = _size(33.35, 0.06, 2.4, risk_pct=1.5)  # wide stop -> risk gate binds
+    assert r.binding_constraint == "RISK_GATE"
+    assert r.final_notional < r.target_notional
+    assert r.margin_achieved_ratio < 1.0
+    assert r.margin_required < r.target_margin
 
 
 # 11) Unreadable / zero balance blocks the entry (fail closed at the sizing layer)
@@ -145,10 +144,12 @@ def test_contract_size_and_precision_applied():
     assert r.final_notional == pytest.approx(r.target_notional)
 
 
-# 14) Stop distance is informational and never changes the formula
-def test_stop_distance_never_changes_quantity():
-    sizes = [_size(100.0, 0.06, stop_pct, risk_pct=0.1).quantity for stop_pct in (0.5, 1.0, 2.4, 5.0, 10.0)]
-    assert sizes == pytest.approx([6666.666666666667] * 5)
+# 14) Risk gate prevents any size beyond the approved loss budget
+def test_risk_gate_caps_loss():
+    for stop_pct in (0.5, 1.0, 2.4, 5.0, 10.0):
+        r = _size(100.0, 0.06, stop_pct, risk_pct=1.5)
+        assert r.estimated_risk_pct <= 1.5 + 1e-9
+        assert r.estimated_loss_at_stop <= r.max_risk_usdt * 1.000001
 
 
 # 15) LIVE order without a verified native stop is not the sizing layer's call,
@@ -156,8 +157,8 @@ def test_stop_distance_never_changes_quantity():
 def test_sizing_always_reports_binding_constraint():
     for stop_pct in (0.2, 1.0, 3.0, 8.0):
         r = _size(50.0, 0.06, stop_pct, risk_pct=1.0)
-        assert r.binding_constraint == "ALLOCATION"
-        assert r.margin_achieved_ratio == pytest.approx(1.0)
+        assert r.binding_constraint in {"ALLOCATION", "RISK_GATE"}
+        assert 0.0 < r.margin_achieved_ratio <= 1.0 + 1e-9
 
 
 # 16) Executed quantity consistency: the quantity sent equals notional / (price*cs)
@@ -186,7 +187,7 @@ def test_doge_example_33_35_sell_allocation_binding():
 # Integration: the REAL execute_entry sizing path emits [POSITION_SIZING_AUDIT]
 # proving the 20% allocation reached the order, and BUY/SELL use the same size.
 # --------------------------------------------------------------------------- #
-def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05, adx=25.0):
+def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05):
     """Drive ggpbot.execute_entry in PAPER mode and return captured logs + STATE."""
     import numpy as np
     import pandas as pd
@@ -213,19 +214,6 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05,
         "low": base * 0.996, "close": base, "volume": np.full(n, 1000.0),
     })
     monkeypatch.setattr(ggpbot, "get_ohlcv_safe", lambda *a, **k: frame)
-    monkeypatch.setattr(ggpbot, "compute_adx", lambda *a, **k: pd.Series([adx]))
-    # This test isolates the sizing/order path. The dual-cross entry gate is
-    # covered by its own tests; provide an explicitly valid gate result here.
-    monkeypatch.setattr(
-        ggpbot, "_validate_dual_ema_vwap_entry_gate",
-        lambda *a, **k: {
-            "ready": True, "reason": "test_valid_dual_cross",
-            "ema9_cross": "BULLISH", "ema50_cross": "BULLISH",
-            "ema9_cross_timestamp": ts[-2], "ema50_cross_timestamp": ts[-2],
-            "ema9": price * 1.001, "ema50": price, "vwap": price * 0.999,
-            "latest_closed_timestamp": ts[-1],
-        },
-    )
     monkeypatch.setattr(ggpbot, "get_ticker_safe", lambda *a, **k: price)
     monkeypatch.setattr(ggpbot, "update_position_dashboard", lambda *a, **k: None)
     monkeypatch.setattr(ggpbot, "tg_entry", lambda *a, **k: None)
@@ -251,7 +239,7 @@ def test_execute_entry_audit_proves_20pct_reached_the_order(monkeypatch):
     audit = [m for m in logs if "POSITION_SIZING_AUDIT" in m]
     assert audit, "the position sizing audit block must be emitted"
     block = audit[-1]
-    assert "Sizing Balance Basis: ACCOUNT_TOTAL" in block
+    assert "Sizing Balance Basis: AVAILABLE_FREE" in block
     assert "Sizing Balance: 100.0000 USDT" in block
     assert "Allocation Percentage: 20%" in block
     assert "Target Margin: 20.0000 USDT" in block
@@ -272,51 +260,9 @@ def test_execute_entry_buy_and_sell_same_quantity(monkeypatch):
     assert qty_b == pytest.approx(qty_s, rel=1e-9), "direction must not change the size"
 
 
-def test_execute_entry_wide_stop_keeps_exact_allocation(monkeypatch):
-    # Wide stop must not reduce the balance-allocation formula.
+def test_execute_entry_risk_gate_logged_not_silent(monkeypatch):
+    # Wide stop: the risk gate binds and the reduction must be logged explicitly.
     ok, logs, state = _run_execute_entry(monkeypatch, side="BUY", balance=33.35, stop_pct=2.4)
+    assert any("SIZING_RISK_GATE" in m for m in logs), "a risk-gate reduction must be logged"
     audit = [m for m in logs if "POSITION_SIZING_AUDIT" in m]
-    assert audit and "Binding Constraint: ALLOCATION" in audit[-1]
-    assert state["qty"] == pytest.approx((33.35 * 0.20 * 20.0) / 0.06, rel=1e-9)
-
-
-def test_execute_entry_blocks_adx_below_18_before_sizing(monkeypatch):
-    ok, logs, state = _run_execute_entry(monkeypatch, side="BUY", balance=40.0, adx=17.99)
-    assert ok is False
-    assert any("[ADX_ENTRY_FILTER] BLOCKED" in message for message in logs)
-    assert state.get("open") is False
-
-
-def test_compounding_recalculates_margin_and_risk_from_fresh_available_balance():
-    first = _size(50.0, 0.06, 0.05, risk_pct=10.0)
-    after_realized_profit = _size(60.0, 0.06, 0.05, risk_pct=10.0)
-    assert first.target_margin == pytest.approx(10.0)
-    assert after_realized_profit.target_margin == pytest.approx(12.0)
-    assert first.max_risk_usdt == pytest.approx(10.0)
-    assert after_realized_profit.max_risk_usdt == pytest.approx(12.0)
-
-
-def test_adx_entry_filter_blocks_below_18_and_missing_values():
-    assert entry_adx_allowed(18.0) is True
-    assert entry_adx_allowed(17.99) is False
-    assert entry_adx_allowed(None) is False
-    assert entry_adx_allowed(float("nan")) is False
-
-
-def test_execute_entry_enforces_stop_risk_budget_without_resizing_quantity():
-    from pathlib import Path
-    source = Path(__file__).with_name("ggpbot.py").read_text(encoding="utf-8")
-    gate = source.index("estimated_stop_risk_pct = validate_stop_risk_budget(")
-    sizing = source.index("qty = sizing.quantity", gate - 5000)
-    assert sizing < gate
-    block = source[gate:gate + 400]
-    assert "estimated_loss_usdt=estimated_stop_loss" in block
-    assert "available_balance=balance" in block
-    assert "max_risk_pct=MAX_TRADE_RISK_PCT" in block
-    assert "MAX_TRADE_RISK_PCT = 10.0" in source
-
-
-def test_structural_stop_estimate_includes_execution_buffer():
-    from pathlib import Path
-    source = Path(__file__).with_name("ggpbot.py").read_text(encoding="utf-8")
-    assert "effective_stop_distance = abs(reference_price - structural_stop) + reference_price * (STOP_EXECUTION_BUFFER_PCT / 100.0)" in source
+    assert audit and "Binding Constraint: RISK_GATE" in audit[-1]

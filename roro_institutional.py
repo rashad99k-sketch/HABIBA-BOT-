@@ -15,7 +15,6 @@ from typing import Any, Dict, Optional, Tuple
 import pandas as pd
 
 from location_authority import validate_location_zone
-from roro_trend_timing import evaluate_early_trend_timing
 
 
 class DecisionState(str, Enum):
@@ -96,37 +95,22 @@ def _closed(df: pd.DataFrame, now_ms: Optional[int] = None, timeframe_ms: int = 
 class StructuralStopLossEngine:
     @staticmethod
     def calculate(side: str, setup_type: str, entry: float, extreme: float, atr: float,
-                  tick_size: Optional[float] = None, max_risk_pct: Optional[float] = None,
-                  max_stop_distance_pct: float = 1.50,
-                  max_stop_atr_multiple: float = 2.50) -> Tuple[Optional[float], str]:
+                  tick_size: Optional[float] = None, max_risk_pct: Optional[float] = None) -> Tuple[Optional[float], str]:
         side = str(side).upper()
-        if side not in {"BUY", "SELL"} or not all(math.isfinite(float(v)) for v in (entry, extreme, atr)) or entry <= 0 or atr <= 0:
+        if side not in {"BUY", "SELL"} or not all(math.isfinite(float(v)) for v in (entry, extreme, atr)) or atr <= 0:
             return None, "invalid_stop_inputs"
-        # Preserve the structural invalidation level, but reject setups whose
-        # required stop is too far away. Never pull a stop inside its invalidation zone.
-        buffer = max(atr * 0.50, abs(entry) * 0.0020)
+        # A small volatility-aware buffer protects the invalidation point without
+        # widening the stop to rescue an invalid trade.
+        buffer = max(atr * 0.10, abs(entry) * 0.0002)
         stop = float(extreme) - buffer if side == "BUY" else float(extreme) + buffer
         if tick_size and tick_size > 0:
             stop = math.floor(stop / tick_size) * tick_size if side == "BUY" else math.ceil(stop / tick_size) * tick_size
         if (side == "BUY" and stop >= entry) or (side == "SELL" and stop <= entry):
             return None, "stop_wrong_side"
-        distance = abs(entry - stop)
-        risk_pct = distance / entry * 100.0
-        # The volatility allowance includes the protective buffer itself;
-        # otherwise the minimum 0.20% clearance could exceed the ATR cap in
-        # unusually quiet markets and reject every otherwise-valid setup.
-        max_distance = min(
-            abs(entry) * max(0.0, float(max_stop_distance_pct)) / 100.0,
-            atr * max(0.0, float(max_stop_atr_multiple)) + buffer,
-        )
-        if max_distance <= 0 or distance > max_distance + 1e-12:
-            return None, (
-                f"structural_stop_too_wide:risk_pct={risk_pct:.4f}:"
-                f"max_pct={max_stop_distance_pct:.4f}:max_atr={max_stop_atr_multiple:.2f}"
-            )
+        risk_pct = abs(entry - stop) / entry * 100.0
         if max_risk_pct is not None and risk_pct > float(max_risk_pct):
             return None, "structural_risk_exceeds_limit"
-        return stop, f"structural_stop:{setup_type}:risk_pct={risk_pct:.4f}:atr_distance={distance / atr:.3f}"
+        return stop, f"structural_stop:{setup_type}:risk_pct={risk_pct:.4f}"
 
 
 def _confirmed_pivots(df: pd.DataFrame, end: Optional[int] = None, left_right: int = 2):
@@ -463,20 +447,7 @@ class ContinuationEngine:
         e20 = x.close.ewm(span=20, adjust=False).mean()
         e50 = x.close.ewm(span=50, adjust=False).mean()
         bullish = side == "BUY"
-        legacy_aligned = (
-            float(e20.iloc[-1]) > float(e50.iloc[-1])
-            and float(e20.iloc[-1]) > float(e20.iloc[-4])
-            and float(last.close) >= float(e20.iloc[-1])
-        ) if bullish else (
-            float(e20.iloc[-1]) < float(e50.iloc[-1])
-            and float(e20.iloc[-1]) < float(e20.iloc[-4])
-            and float(last.close) <= float(e20.iloc[-1])
-        )
-        # Permit a genuinely early trend before EMA20/EMA50 cross only when
-        # the faster EMA9/EMA20, session VWAP, Wilder ADX and directional DI
-        # already confirm the move on closed candles.
-        early_timing = evaluate_early_trend_timing(x, side)
-        aligned = bool(legacy_aligned or early_timing.get("valid"))
+        aligned = (float(e20.iloc[-1]) > float(e50.iloc[-1]) and float(e20.iloc[-1]) > float(e20.iloc[-4]) and float(last.close) >= float(e20.iloc[-1])) if bullish else (float(e20.iloc[-1]) < float(e50.iloc[-1]) and float(e20.iloc[-1]) < float(e20.iloc[-4]) and float(last.close) <= float(e20.iloc[-1]))
         if not aligned:
             return InstitutionalDecision(DecisionState.REJECTED.value, "TREND_CONTINUATION_RETEST", side,
                                          "trend_regime_not_aligned", rejection_reasons=("trend_regime_not_aligned",))
@@ -499,17 +470,6 @@ class ContinuationEngine:
             return InstitutionalDecision(DecisionState.WAITING_FOR_CONFIRMATION.value, "TREND_CONTINUATION_RETEST", side,
                                          "waiting_for_closed_bos_and_displacement", rejection_reasons=("closed_bos_pending",))
         bos_idx, broken_level, bos_name = bos_event
-        # A valid BOS is not an evergreen entry event. On M15, expire its
-        # continuation retest window after eight closed candles.
-        bos_age_bars = (len(x) - 1) - bos_idx
-        if bos_age_bars > 8:
-            return InstitutionalDecision(
-                DecisionState.WAITING_FOR_RETEST.value, "TREND_CONTINUATION_RETEST", side,
-                "bos_event_stale_wait_for_new_structure", (bos_name,),
-                ("bos_retest_window_expired",),
-                _event_id(symbol, side, "TREND_CONTINUATION_RETEST", int(x.timestamp.iloc[bos_idx])),
-                int(x.timestamp.iloc[bos_idx]), broken_level, None, 40.0,
-            )
         volume_base = float(x.volume.iloc[max(0, bos_idx - 20):bos_idx].mean())
         volume_ratio = float(x.volume.iloc[bos_idx]) / volume_base if volume_base > 0 else 0.0
         if volume_ratio < 0.85:
@@ -534,8 +494,6 @@ class ContinuationEngine:
             zones.insert(0, (float(causal_level), float(causal_level), "CAUSAL_LEVEL", int(x.timestamp.iloc[bos_idx])))
         retest_idx = None; pullback_type = None; retest_zone = None; retest_zone_ts = None
         for r in range(bos_idx + 1, len(x) - 1):
-            if r - bos_idx > 8:
-                break
             candle = x.iloc[r]
             candle_ts = int(candle.timestamp)
             for zlow, zhigh, zname, available_ts in zones:
@@ -549,13 +507,6 @@ class ContinuationEngine:
                     break
             if retest_idx is not None:
                 break
-        # A retest that happened too long before the trigger is stale. Do
-        # not reuse it to authorize a late continuation entry.
-        if retest_idx is not None and (len(x) - 1 - retest_idx) > 3:
-            retest_idx = None
-            pullback_type = None
-            retest_zone = None
-            retest_zone_ts = None
         if retest_idx is None and not context.get("location_first_required"):
             # Legacy micro-pullback fallback remains available only outside strict location-first mode.
             begin = max(bos_idx + 1, len(x) - 4)
@@ -605,34 +556,8 @@ class ContinuationEngine:
         if stop is None:
             return InstitutionalDecision(DecisionState.REJECTED.value, "TREND_CONTINUATION_RETEST", side,
                                          stop_reason, rejection_reasons=(stop_reason,))
-        timing = early_timing
+        evidence = (bos_name, "displacement", f"{pullback_type}:{retest_zone}", "post_retest_trigger", "trend_ema20_ema50_alignment", f"bos_volume_ratio:{volume_ratio:.2f}")
         ts = int(x.timestamp.iloc[bos_idx])
-        if not timing.get("valid"):
-            timing_state = (
-                DecisionState.NO_CHASE.value
-                if timing.get("status") == "NO_CHASE"
-                else DecisionState.WAITING_FOR_CONFIRMATION.value
-            )
-            timing_reason = str(timing.get("reason") or "trend_timing_not_confirmed")
-            timing_evidence = (
-                bos_name, "displacement", f"{pullback_type}:{retest_zone}",
-                "post_retest_trigger", "trend_ema20_ema50_alignment",
-            )
-            return InstitutionalDecision(
-                timing_state, "TREND_CONTINUATION_RETEST", side, timing_reason,
-                timing_evidence, (timing_reason,),
-                _event_id(symbol, side, "TREND_CONTINUATION_RETEST", ts),
-                ts, broken_level, None, 55.0,
-            )
-        evidence = (
-            bos_name, "displacement", f"{pullback_type}:{retest_zone}",
-            "post_retest_trigger",
-            ("trend_ema20_ema50_alignment" if legacy_aligned else "ema9_ema20_early_alignment"),
-            f"timing_phase:{timing.get('phase')}",
-            f"adx_rising:{timing.get('adx')}",
-            f"ema9_extension_atr:{timing.get('ema9_extension_atr')}",
-            f"vwap_extension_atr:{timing.get('vwap_extension_atr')}",
-        )
         score = 70.0 + (10.0 if context.get("volume_confirmed") else 0.0) + (5.0 if context.get("order_block") else 0.0)
         location_event_id = (
             _location_event_id(symbol, side, retest_zone, retest_zone_ts, ts)

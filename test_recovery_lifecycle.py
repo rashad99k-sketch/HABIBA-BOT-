@@ -171,8 +171,8 @@ def _fresh_state():
     for key in template:
         ggpbot.STATE[key] = None
     for flag in ("open", "recovery_hold", "execution_unresolved", "close_reconciliation_required",
-                 "entry_submission_in_progress", "close_verified", "native_sl_verified",
-                 "tp1_hit", "tp2_hit", "be_done", "trail_activated", "partial_closed"):
+                 "close_verified", "native_sl_verified", "tp1_hit", "tp2_hit", "be_done",
+                 "trail_activated", "partial_closed"):
         ggpbot.STATE[flag] = False
     ggpbot.RECOVERY_BLOCK_ENTRIES = True
 
@@ -479,134 +479,6 @@ def test_runtime_recovery_is_idempotent_on_repeat_call(tmp_path, monkeypatch):
 # --------------------------------------------------------------------------- #
 # 12 & 13: timeout after close and accepted-but-still-open close
 # --------------------------------------------------------------------------- #
-
-def test_tp1_invalid_order_falls_back_to_one_verified_full_close(tmp_path, monkeypatch):
-    journal, trade_id = _seed_journal(tmp_path, filled=0.018)
-    monkeypatch.setattr(ggpbot, "INSTITUTIONAL_TRADE_JOURNAL", journal)
-    persisted_close_ids = []
-    persist_snapshot = ggpbot._persist_trade_journal_snapshot
-
-    def capture_close_order_snapshot(*args, **kwargs):
-        ids = ggpbot.STATE.get("bot_close_order_ids")
-        if isinstance(ids, list) and ids:
-            persisted_close_ids.append(list(ids))
-        return persist_snapshot(*args, **kwargs)
-
-    monkeypatch.setattr(ggpbot, "_persist_trade_journal_snapshot", capture_close_order_snapshot)
-
-    class MinAmountExchange(MockExchange):
-        def __init__(self, **kw):
-            super().__init__(**kw)
-            self._markets["ZEC/USDT:USDT"] = {
-                "id": "ZEC-USDT", "contractSize": 1.0,
-                "limits": {"amount": {"min": 0.001}, "cost": {"min": 1.0}},
-            }
-
-        def create_order(self, symbol, kind, side, amount, price=None, params=None):
-            self.create_calls.append((symbol, kind, side, amount, params or {}))
-            if kind == "market" and amount < 0.001:
-                class InvalidOrder(Exception):
-                    pass
-                raise InvalidOrder("amount below exchange minimum 0.001")
-            if kind == "market":
-                self.position = None
-                return {"id": "zec-full-close", "status": "closed",
-                        "filled": amount, "remaining": 0.0, "average": 920.0}
-            return super().create_order(symbol, kind, side, amount, price, params)
-
-    position = _long_position(qty=0.018, entry=900.0, mark=920.0)
-    position["symbol"] = "ZEC/USDT:USDT"
-    ex = MinAmountExchange(position=position, open_orders=[])
-    monkeypatch.setattr(ggpbot, "ex", ex)
-    _fresh_state()
-    ggpbot.RECOVERY_BLOCK_ENTRIES = False
-    ggpbot.STATE.update({"open": True, "side": "BUY", "current_symbol": "ZEC/USDT:USDT",
-                         "entry": 900.0, "qty": 0.018, "initial_qty": 0.018,
-                         "remaining_qty": 0.018, "trade_id": trade_id})
-    ggpbot.MEMORY["position_status"] = "OPEN"
-    ggpbot.MEMORY["current_position"] = {"symbol": "ZEC/USDT:USDT", "qty": 0.018}
-
-    assert ggpbot.safe_close_partial("ZEC/USDT:USDT", 0.05, close_reason="TP1") is True
-    market_orders = [call for call in ex.create_calls if call[1] == "market"]
-    assert len(market_orders) == 2
-    assert market_orders[0][3] == pytest.approx(0.0009)
-    assert market_orders[1][3] == pytest.approx(0.018)
-    assert ggpbot.STATE["execution_unresolved"] is False
-    assert ggpbot.STATE["close_reconciliation_required"] is False
-    assert ggpbot.STATE["open"] is False
-    assert ggpbot.MEMORY["position_status"] == "FLAT"
-    assert ggpbot.MEMORY["current_position"] is None
-    assert any(ids.count("zec-full-close") == 1 for ids in persisted_close_ids)
-    # Finalization intentionally clears the transient close-order ID buffer.
-
-
-def test_tp1_non_minimum_invalid_order_does_not_force_full_close(tmp_path, monkeypatch):
-    journal, trade_id = _seed_journal(tmp_path, filled=0.018)
-    monkeypatch.setattr(ggpbot, "INSTITUTIONAL_TRADE_JOURNAL", journal)
-
-    class WrongParameterExchange(MockExchange):
-        def create_order(self, symbol, kind, side, amount, price=None, params=None):
-            self.create_calls.append((symbol, kind, side, amount, params or {}))
-            if kind == "market":
-                class InvalidOrder(Exception):
-                    pass
-                raise InvalidOrder("invalid position side parameter")
-            return super().create_order(symbol, kind, side, amount, price, params)
-
-    position = _long_position(qty=0.018, entry=900.0, mark=920.0)
-    position["symbol"] = "ZEC/USDT:USDT"
-    ex = WrongParameterExchange(position=position, open_orders=[])
-    monkeypatch.setattr(ggpbot, "ex", ex)
-    _fresh_state()
-    ggpbot.RECOVERY_BLOCK_ENTRIES = False
-    ggpbot.STATE.update({"open": True, "side": "BUY", "current_symbol": "ZEC/USDT:USDT",
-                         "entry": 900.0, "qty": 0.018, "initial_qty": 0.018,
-                         "remaining_qty": 0.018, "trade_id": trade_id})
-
-    assert ggpbot.safe_close_partial("ZEC/USDT:USDT", 0.05, close_reason="TP1") is False
-    assert len([call for call in ex.create_calls if call[1] == "market"]) == 1
-    assert ggpbot.STATE["open"] is True
-    assert ggpbot.STATE["execution_unresolved"] is False
-    assert ggpbot.STATE["close_reconciliation_required"] is False
-
-
-def test_tp1_invalid_order_with_full_position_below_minimum_is_not_unresolved(tmp_path, monkeypatch):
-    journal, trade_id = _seed_journal(tmp_path, filled=0.0008)
-    monkeypatch.setattr(ggpbot, "INSTITUTIONAL_TRADE_JOURNAL", journal)
-
-    class DustExchange(MockExchange):
-        def __init__(self, **kw):
-            super().__init__(**kw)
-            self._markets["ZEC/USDT:USDT"] = {
-                "id": "ZEC-USDT", "contractSize": 1.0,
-                "limits": {"amount": {"min": 0.001}, "cost": {"min": 1.0}},
-            }
-
-        def create_order(self, symbol, kind, side, amount, price=None, params=None):
-            self.create_calls.append((symbol, kind, side, amount, params or {}))
-            if kind == "market":
-                class InvalidOrder(Exception):
-                    pass
-                raise InvalidOrder("amount below exchange minimum 0.001")
-            return super().create_order(symbol, kind, side, amount, price, params)
-
-    position = _long_position(qty=0.0008)
-    position["symbol"] = "ZEC/USDT:USDT"
-    ex = DustExchange(position=position, open_orders=[])
-    monkeypatch.setattr(ggpbot, "ex", ex)
-    _fresh_state()
-    ggpbot.STATE.update({"open": True, "side": "BUY", "current_symbol": "ZEC/USDT:USDT",
-                         "entry": 900.0, "qty": 0.0008, "initial_qty": 0.0008,
-                         "remaining_qty": 0.0008, "trade_id": trade_id})
-
-    assert ggpbot.safe_close_partial("ZEC/USDT:USDT", 0.5, close_reason="TP1") is False
-    assert len([call for call in ex.create_calls if call[1] == "market"]) == 2
-    assert ggpbot.STATE["execution_unresolved"] is False
-    assert ggpbot.STATE["close_reconciliation_required"] is False
-    assert ggpbot.STATE["open"] is True
-
-
-
 def test_close_timeout_blocks_and_does_not_resubmit(tmp_path, monkeypatch):
     journal, trade_id = _seed_journal(tmp_path)
     monkeypatch.setattr(ggpbot, "INSTITUTIONAL_TRADE_JOURNAL", journal)
@@ -834,139 +706,6 @@ def test_open_position_reports_held_trade_lock_without_releasing_it(monkeypatch)
     assert any("[ENTRY_LOCKED]" in message for message in messages)
 
 
-def test_confirmed_exchange_flat_releases_orphaned_recovery_lock(monkeypatch):
-    _fresh_state()
-    monkeypatch.setattr(ggpbot, "_ACTIVE_TRADE", True)
-    ggpbot.MEMORY["position_status"] = "UNKNOWN"
-    ggpbot.STATE.update({
-        "open": False, "entry_submission_in_progress": False,
-        "recovery_hold": True, "execution_unresolved": True,
-        "close_reconciliation_required": True,
-    })
-    ggpbot.RECOVERY_BLOCK_ENTRIES = True
-    assert ggpbot._clear_confirmed_flat("BTC/USDT:USDT", reason="TEST_EXCHANGE_FLAT") is True
-    assert ggpbot.MEMORY["position_status"] == "FLAT"
-    assert ggpbot.STATE["recovery_hold"] is False
-    assert ggpbot.STATE["execution_unresolved"] is False
-    assert ggpbot.STATE["close_reconciliation_required"] is False
-    assert ggpbot.RECOVERY_BLOCK_ENTRIES is False
-    assert ggpbot._ACTIVE_TRADE is False
-
-
-def test_confirmed_exchange_flat_does_not_release_inflight_entry_reservation(monkeypatch):
-    _fresh_state()
-    monkeypatch.setattr(ggpbot, "_ACTIVE_TRADE", True)
-    ggpbot.MEMORY["position_status"] = "UNKNOWN"
-    ggpbot.STATE.update({
-        "open": False, "entry_submission_in_progress": True,
-        "recovery_hold": False, "execution_unresolved": False,
-        "close_reconciliation_required": False,
-    })
-    ggpbot.RECOVERY_BLOCK_ENTRIES = False
-    assert ggpbot._clear_confirmed_flat("BTC/USDT:USDT", reason="TEST_DURING_ENTRY") is True
-    assert ggpbot.MEMORY["position_status"] == "FLAT"
-    assert ggpbot.STATE["entry_submission_in_progress"] is True
-    assert ggpbot._ACTIVE_TRADE is True
-
-
-def test_post_submission_exception_keeps_lock_and_requires_reconciliation(monkeypatch):
-    _fresh_state()
-    exchange = MockExchange(balance=1000.0, position=_long_position(qty=1.0, entry=100.0, mark=100.0))
-    monkeypatch.setattr(ggpbot, "ex", exchange)
-    monkeypatch.setattr(ggpbot, "PAPER_MODE", False)
-    monkeypatch.setattr(ggpbot, "MODE_LIVE", True)
-    monkeypatch.setattr(ggpbot, "dynamic_spread_tolerance", lambda _symbol: 1000.0)
-    monkeypatch.setattr(ggpbot, "get_spread_bps", lambda _symbol: 0.0)
-    monkeypatch.setattr(ggpbot, "log_execution", lambda *args, **kwargs: None)
-    monkeypatch.setattr(ggpbot, "_ACTIVE_TRADE", False)
-    ggpbot.RECOVERY_BLOCK_ENTRIES = False
-    ggpbot.MEMORY["position_status"] = "FLAT"
-
-    class FilledThenStopFailure:
-        def __init__(self, *_args, **_kwargs):
-            pass
-
-        def submit_market_entry(self, **_kwargs):
-            return SimpleNamespace(
-                state=ExecutionState.FILLED,
-                filled_qty=1.0,
-                remaining_qty=0.0,
-                average_fill_price=100.0,
-                exchange_order_id="entry-1",
-                client_order_id="client-1",
-                position_mode=PositionMode.HEDGE.value,
-                position_side="LONG",
-                trade_id="trade-1",
-                raw_order={"id": "entry-1"},
-            )
-
-        def place_and_verify_native_stop(self, **_kwargs):
-            raise RuntimeError("simulated stop verification failure")
-
-    monkeypatch.setattr(ggpbot, "TradeExecutionService", FilledThenStopFailure)
-    ggpbot._ENTRY_AUTH_CONTEXT.authorization = {
-        "source": "EXECUTE_ENTRY", "symbol": "BTC/USDT:USDT",
-        "side": "BUY", "trade_id": "trade-1",
-        "issued_at": time.time(), "consumed": False,
-    }
-    try:
-        assert ggpbot.open_position("BUY", 1.0, "BTC/USDT:USDT", stop_loss=95.0,
-                                   trade_id="trade-1") is None
-        assert ggpbot.STATE["execution_unresolved"] is True
-        assert ggpbot.STATE["recovery_hold"] is True
-        assert ggpbot.STATE["entry_execution_state"] == ExecutionState.EXECUTION_UNCERTAIN.value
-        assert ggpbot._ACTIVE_TRADE is True
-    finally:
-        ggpbot._ENTRY_AUTH_CONTEXT.authorization = None
-        ggpbot._ACTIVE_TRADE = False
-        ggpbot.RECOVERY_BLOCK_ENTRIES = False
-
-
-@pytest.mark.parametrize("blocked_gate", [
-    "recovery_hold",
-    "execution_unresolved",
-    "close_reconciliation_required",
-    "local_position_open",
-    "recovery_block_entries",
-    "exchange_position_unknown",
-])
-def test_low_level_entry_boundary_blocks_every_recovery_or_nonflat_state(monkeypatch, blocked_gate):
-    _fresh_state()
-    monkeypatch.setattr(ggpbot, "_ACTIVE_TRADE", False)
-    monkeypatch.setattr(ggpbot, "log_execution", lambda *args, **kwargs: None)
-    ggpbot.RECOVERY_BLOCK_ENTRIES = False
-    ggpbot.MEMORY["position_status"] = "FLAT"
-    ggpbot.STATE.update({
-        "open": False, "recovery_hold": False, "execution_unresolved": False,
-        "close_reconciliation_required": False,
-    })
-    if blocked_gate in {"recovery_hold", "execution_unresolved", "close_reconciliation_required"}:
-        ggpbot.STATE[blocked_gate] = True
-    elif blocked_gate == "local_position_open":
-        ggpbot.STATE["open"] = True
-        ggpbot.MEMORY["position_status"] = "OPEN"
-    elif blocked_gate == "recovery_block_entries":
-        ggpbot.RECOVERY_BLOCK_ENTRIES = True
-    else:
-        ggpbot.MEMORY["position_status"] = "UNKNOWN"
-
-    auth = {
-        "source": "EXECUTE_ENTRY", "symbol": "BTC/USDT:USDT", "side": "BUY",
-        "trade_id": "recovery-gate-test", "issued_at": time.time(), "consumed": False,
-    }
-    ggpbot._ENTRY_AUTH_CONTEXT.authorization = auth
-    try:
-        assert ggpbot.open_position("BUY", 1.0, "BTC/USDT:USDT", stop_loss=95.0,
-                                    trade_id="recovery-gate-test") is None
-        assert auth["consumed"] is False
-        assert ggpbot._ACTIVE_TRADE is False
-    finally:
-        ggpbot._ENTRY_AUTH_CONTEXT.authorization = None
-        ggpbot.RECOVERY_BLOCK_ENTRIES = False
-        ggpbot.MEMORY["position_status"] = "FLAT"
-        ggpbot._ACTIVE_TRADE = False
-
-
 # --------------------------------------------------------------------------- #
 # 16: no new entries while Recovery Hold is active
 # --------------------------------------------------------------------------- #
@@ -1026,7 +765,7 @@ def test_strong_tier_requires_independent_evidence_not_label():
 
 
 # --------------------------------------------------------------------------- #
-# 19 & 20: contract size / precision respected and exact allocation preserved
+# 19 & 20: contract size / precision respected and risk cap never exceeded
 # --------------------------------------------------------------------------- #
 def test_contract_size_and_precision_are_respected():
     result = calculate_position_size(
@@ -1034,17 +773,19 @@ def test_contract_size_and_precision_are_respected():
         stop_price=100.01, side="SELL", leverage=20, contract_size=0.01,
         max_trade_risk_pct=1.0, stop_execution_buffer_pct=0.0)
     assert result.quantity * result.contract_size * 100 == pytest.approx(result.final_notional)
-    # Contract size affects quantity conversion, not the requested allocation.
+    # The notional is the min of the margin ceiling and the risk-permitted size.
     assert result.final_notional <= result.target_notional + 1e-9
 
 
-def test_wide_stop_does_not_reduce_strong_allocation():
+def test_risk_cap_is_authoritative_and_never_raised_for_margin():
     result = calculate_position_size(
         classification="SNIPER", available_balance=10.0, entry_price=100.0,
         stop_price=99.0, side="BUY", leverage=20, contract_size=1.0,
         max_trade_risk_pct=1.0, stop_execution_buffer_pct=0.0)
-    assert result.margin_required == pytest.approx(result.target_margin)
-    assert result.final_notional == pytest.approx(result.target_notional)
+    # Wide stop forces the size down below the 30% margin ceiling.
+    assert result.margin_required < result.target_margin
+    assert result.estimated_risk_pct <= 1.0 + 1e-9
+    assert result.estimated_loss_at_stop <= result.max_risk_usdt + 1e-9
 
 
 # --------------------------------------------------------------------------- #
@@ -1209,61 +950,3 @@ def test_restart_hedge_short_position_restores(tmp_path, monkeypatch):
     assert ggpbot.startup_trade_recovery() is True
     assert ggpbot.STATE["side"] == "SELL"
     assert ggpbot.STATE["native_sl_status"] == "VERIFIED"
-
-
-
-def test_startup_recovery_live_position_native_sl_unknown_stays_held(tmp_path, monkeypatch):
-    """Exercise startup -> journal restore -> native-stop UNKNOWN, not just the entry gate."""
-    journal, trade_id = _seed_journal(tmp_path)
-    exchange = MockExchange(position=_long_position(), open_orders=[])
-    monkeypatch.setattr(ggpbot, "INSTITUTIONAL_TRADE_JOURNAL", journal)
-    monkeypatch.setattr(ggpbot, "ex", exchange)
-    import bingx_protection
-    evidence_calls = []
-
-    def unknown_conditional_evidence(*args, **kwargs):
-        evidence_calls.append((args, kwargs))
-        return [], False, {"fetch_open_orders": "RATE_LIMITED", "conditional_orders": "UNKNOWN"}
-
-    monkeypatch.setattr(
-        bingx_protection, "fetch_native_stop_evidence", unknown_conditional_evidence
-    )
-    _fresh_state()
-
-    recovered = ggpbot.startup_trade_recovery()
-
-    assert recovered is False
-    assert len(evidence_calls) == 1, "native-stop evidence must be collected once in this recovery pass"
-    assert ggpbot.STATE["open"] is True
-    assert ggpbot.STATE["current_symbol"] == "BTC/USDT:USDT"
-    assert ggpbot.STATE["trade_id"] == trade_id
-    assert ggpbot.STATE["native_sl_status"] == "UNKNOWN"
-    assert ggpbot.STATE["native_sl_verified"] is False
-    assert ggpbot.STATE["recovery_hold"] is True
-    assert ggpbot.STATE["execution_unresolved"] is not True
-    assert ggpbot.RECOVERY_BLOCK_ENTRIES is True
-    assert ggpbot.MEMORY["position_status"] == "OPEN_RECOVERY_PENDING"
-    assert ggpbot.MEMORY["recovery_status"] == "RECOVERY_HOLD"
-    assert exchange.create_calls == [], "UNKNOWN protection must never trigger replacement SL creation"
-    assert ggpbot.smart_opportunity_selection() is False
-    assert ggpbot.STATE["recovery_hold"] is True
-    assert ggpbot.STATE["native_sl_status"] == "UNKNOWN"
-
-def test_unknown_native_stop_with_live_exposure_keeps_entry_gate_closed(monkeypatch):
-    monkeypatch.setattr(ggpbot, "refresh_unified_institutional_watchlist", lambda: None)
-    ggpbot.STATE.update({
-        "open": True,
-        "recovery_hold": True,
-        "native_sl_verified": False,
-        "native_sl_status": "UNKNOWN",
-        "execution_unresolved": True,
-    })
-    ggpbot.MEMORY["position_status"] = "UNKNOWN"
-    ggpbot.RECOVERY_BLOCK_ENTRIES = False
-    try:
-        assert ggpbot.smart_opportunity_selection() is False
-        assert ggpbot.STATE["open"] is True
-        assert ggpbot.STATE["recovery_hold"] is True
-        assert ggpbot.STATE["native_sl_verified"] is False
-    finally:
-        ggpbot.MEMORY["position_status"] = "FLAT"

@@ -67,7 +67,7 @@ def test_sniper_v2_uses_twenty_percent_wallet_target_at_twenty_x():
         side="BUY",
         leverage=20,
         contract_size=1.0,
-        max_trade_risk_pct=10.0,
+        max_trade_risk_pct=1.5,
         stop_execution_buffer_pct=0.0,
     )
     assert sizing.target_margin == pytest.approx(20.0)
@@ -76,7 +76,7 @@ def test_sniper_v2_uses_twenty_percent_wallet_target_at_twenty_x():
     assert sizing.final_notional == pytest.approx(400.0)
 
 
-def test_sniper_v2_uses_exact_medium_allocation_even_with_wide_stop():
+def test_sniper_v2_risk_gate_can_still_reduce_target_position():
     from ggp_position_sizing import calculate_position_size
 
     sizing = calculate_position_size(
@@ -87,14 +87,12 @@ def test_sniper_v2_uses_exact_medium_allocation_even_with_wide_stop():
         side="BUY",
         leverage=20,
         contract_size=1.0,
-        max_trade_risk_pct=10.0,
+        max_trade_risk_pct=1.5,
         stop_execution_buffer_pct=0.0,
     )
     assert sizing.target_margin == pytest.approx(20.0)
-    assert sizing.binding_constraint == "ALLOCATION"
-    assert sizing.final_notional == pytest.approx(sizing.target_notional)
-    assert sizing.margin_required == pytest.approx(sizing.target_margin)
-    assert sizing.quantity == pytest.approx(4.0)
+    assert sizing.binding_constraint == "RISK_GATE"
+    assert sizing.margin_required < sizing.target_margin
 
 
 def _closed_zone_frame(ts_base, *, previous_close=100.0, last_open=100.0,
@@ -171,14 +169,14 @@ def test_sniper_v2_structural_stop_stays_beyond_the_pivot_zone():
     assert ggpbot._sniper_v2_structural_stop("BUY", bottom, 2.0, 98.5) == pytest.approx(98.2)
 
 
-def test_sniper_v2_sizing_basis_uses_free_wallet_balance():
+def test_sniper_v2_sizing_uses_total_wallet_and_only_uses_free_as_feasibility():
     total, free, source = ggpbot._sniper_v2_wallet_balances(
         wallet_snapshot={"total": {"USDT": 100.0}, "free": {"USDT": 7.0}},
         paper_mode=False,
     )
     assert total == pytest.approx(100.0)
     assert free == pytest.approx(7.0)
-    assert source == "BINGX_FUTURES_FREE_USDT"
+    assert source == "BINGX_WALLET_TOTAL_USDT"
 
 
 def test_sniper_v2_paper_wallet_balance_is_used_as_total():
