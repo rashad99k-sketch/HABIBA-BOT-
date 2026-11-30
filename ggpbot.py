@@ -3837,6 +3837,12 @@ class LiveTradeManager:
             phase = "🥇 WAITING TP1"
         native_sl = "VERIFIED" if STATE.get("native_sl_verified") else str(STATE.get("native_sl_status") or "PENDING")
         state_str = str(STATE.get("trade_state") or self.brain.current_trade_state)
+        _adx_monitor_state = STATE.get("adx_trade_monitor") or {}
+        _adx_baseline_delta = _adx_monitor_state.get("adx_delta_from_baseline")
+        _adx_baseline_delta_label = (
+            f"{float(_adx_baseline_delta):+.2f}"
+            if _adx_baseline_delta is not None else "N/A"
+        )
         log_execution(
             f"[🧠 PROFIT BRAIN] 📊 STATUS | {symbol} {side} | phase={phase} | mode={mode} | "
             f"Entry={entry:.8f} Mark={mark:.8f} ROE={roe:+.2f}% PnL={pnl_usdt:+.4f} USDT Margin={margin:.4f} | "
@@ -3846,7 +3852,7 @@ class LiveTradeManager:
             f"ADX={safe_float(STATE.get('adx_live')):.1f} DI+={safe_float(STATE.get('di_plus_live')):.1f} "
             f"DI-={safe_float(STATE.get('di_minus_live')):.1f} Continuation={safe_float(STATE.get('continuation_probability'),0.5):.2f} | "
             f"ADX Monitor={str((STATE.get('adx_trade_monitor') or {}).get('status') or 'UNAVAILABLE')} "
-            f"BaselineΔ={safe_float((STATE.get('adx_trade_monitor') or {}).get('adx_delta_from_baseline'), 0.0):+.2f} | "
+            f"BaselineΔ={_adx_baseline_delta_label} | "
             f"VWAPCross={STATE.get('vwap_cross_trigger', 'UNKNOWN')} Direction={STATE.get('vwap_cross_direction', 'UNKNOWN')} | "
             f"State={state_str} RecoveryHold={bool(STATE.get('recovery_hold'))}",
             "INFO", debounce_key=f"profit_brain_status_{symbol}", debounce_sec=15
