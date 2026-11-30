@@ -503,6 +503,8 @@ def test_macd_counter_without_di_confluence_is_soft_not_a_hard_veto(monkeypatch)
     _install_analyzer_stubs(monkeypatch, 20.0)
     monkeypatch.setattr(bridge, "_macd_confirmation_snapshot", lambda frame, side: {
         "status": "COUNTER", "entry_confirmed": False,
+        "macd_cross_direction": "BULLISH", "cross_zero_line_location": "BELOW_ZERO",
+        "cross_location_fit": "FAVORABLE_EARLY_CROSS",
         "current_alignment": "AGAINST_TRADE", "histogram_expanding_against_trade": True,
         "reason": "macd_counter_pressure_without_confirming_di",
         "direction": side, "fast": 9, "slow": 26, "signal": 12,
@@ -692,7 +694,7 @@ def test_opposing_macd_and_di_do_not_block_when_adx_is_fading():
     }, "BUY", {"adx": 24.0, "adx_slope": -0.4, "di_plus": 11.0, "di_minus": 28.0})
     assert result["strong_counter_pressure"] is False
     assert result["entry_confirmed"] is True
-    assert result["entry_gate"] == "SOFT_PASS_NO_STRONG_OPPOSITION"
+    assert result["entry_gate"] == "SOFT_PASS_EARLY_CROSS_CONFIRMED"
 
 
 def test_explicit_range_regime_cannot_be_authorized_as_trend_mode():
