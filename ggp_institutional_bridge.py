@@ -41,97 +41,296 @@ CROSS_ENTRY_MAX_AGE_BARS = CROSS_EVENT_MAX_AGE_BARS  # retain and revalidate a c
 
 
 def _macd_confirmation_snapshot(closed: pd.DataFrame, side: str) -> Dict[str, Any]:
-    """Side-aware MACD crossover confirmation from authoritative closed candles."""
+    """Describe MACD signal-cross location at/before the EMA9/VWAP event and current momentum.
+
+    MACD is deliberately a soft quality input. A crossover after the EMA9/VWAP event is
+    never used to rewrite the event's historical context (no look-ahead).
+    """
     direction = str(side or "").upper()
     unavailable = {
-        "status": "UNAVAILABLE", "entry_confirmed": False,
+        "status": "UNAVAILABLE", "entry_confirmed": True,
+        "entry_gate": "SOFT_UNAVAILABLE_NO_MACD_BONUS",
         "reason": "macd_insufficient_or_invalid_closed_data",
-        "role": "REQUIRED_DIRECTIONAL_CONFIRMATION",
-        "fast": MACD_FAST, "slow": MACD_SLOW, "signal": MACD_SIGNAL,
+        "role": "SOFT_LOCATION_MOMENTUM_AND_COUNTER_PRESSURE_GUARD",
+        "direction": direction, "fast": MACD_FAST, "slow": MACD_SLOW, "signal": MACD_SIGNAL,
+        "macd_cross_direction": None, "macd_cross_timestamp": None,
+        "cross_zero_line_location": "UNKNOWN", "cross_location_fit": "NO_RECENT_CROSS",
+        "cross_depth_atr": None, "cross_depth_vs_rolling_median": None,
+        "cross_separation_bars": None, "macd_score": 0.0,
+        "current_alignment": "UNKNOWN", "momentum_state": "UNAVAILABLE",
+        "histogram_expanding_with_trade": False, "histogram_expanding_against_trade": False,
+        "strong_counter_pressure": False,
     }
-    if direction not in {"BUY", "SELL"} or not isinstance(closed, pd.DataFrame) or len(closed) < 40:
+    if direction not in {"BUY", "SELL", "NEUTRAL"} or not isinstance(closed, pd.DataFrame) or len(closed) < 40:
+        return unavailable
+    required = {"timestamp", "high", "low", "close"}
+    if not required.issubset(closed.columns):
         return unavailable
     try:
         close = pd.to_numeric(closed["close"], errors="coerce")
-        if close.isna().any() or not np.isfinite(close.to_numpy(dtype=float)).all():
+        high = pd.to_numeric(closed["high"], errors="coerce")
+        low = pd.to_numeric(closed["low"], errors="coerce")
+        if not (np.isfinite(close.to_numpy(dtype=float)).all()
+                and np.isfinite(high.to_numpy(dtype=float)).all()
+                and np.isfinite(low.to_numpy(dtype=float)).all()):
             return unavailable
+
         fast = close.ewm(span=MACD_FAST, adjust=False, min_periods=MACD_FAST).mean()
         slow = close.ewm(span=MACD_SLOW, adjust=False, min_periods=MACD_SLOW).mean()
         line = fast - slow
         signal_line = line.ewm(span=MACD_SIGNAL, adjust=False, min_periods=MACD_SIGNAL).mean()
         hist = line - signal_line
         valid = line.notna() & signal_line.notna() & hist.notna()
-        indices = np.flatnonzero(valid.to_numpy())
-        if len(indices) < 2:
+        valid_indices = np.flatnonzero(valid.to_numpy())
+        if len(valid_indices) < 3:
             return unavailable
-        latest = int(indices[-1])
-        prior = int(indices[-2])
-        line_now, signal_now = float(line.iloc[latest]), float(signal_line.iloc[latest])
-        hist_now, hist_prev = float(hist.iloc[latest]), float(hist.iloc[prior])
-        if not all(np.isfinite(v) for v in (line_now, signal_now, hist_now, hist_prev)):
+
+        latest = int(valid_indices[-1])
+        prior = int(valid_indices[-2])
+        prior2 = int(valid_indices[-3])
+        line_now = float(line.iloc[latest])
+        signal_now = float(signal_line.iloc[latest])
+        hist_now = float(hist.iloc[latest])
+        hist_prev = float(hist.iloc[prior])
+        hist_prev2 = float(hist.iloc[prior2])
+        if not all(np.isfinite(v) for v in (line_now, signal_now, hist_now, hist_prev, hist_prev2)):
             return unavailable
+
+        expected_cross = "BULLISH" if direction == "BUY" else "BEARISH" if direction == "SELL" else None
+        ema_cross_idx = None
+        ema9_vwap_cross_timestamp = None
+        ema9_vwap_cross_age = None
+        if expected_cross:
+            ema9_series = close.ewm(span=9, adjust=False, min_periods=9).mean()
+            vwap_series = compute_session_vwap(closed, timeframe_seconds=TIMEFRAME_SECONDS)
+            if vwap_series is not None and len(vwap_series) == len(closed):
+                gap = ema9_series - pd.to_numeric(vwap_series, errors="coerce")
+                first_cross = max(1, latest - CROSS_EVENT_MAX_AGE_BARS)
+                for idx in range(latest, first_cross - 1, -1):
+                    before, after = gap.iloc[idx - 1], gap.iloc[idx]
+                    if not (np.isfinite(before) and np.isfinite(after)):
+                        continue
+                    candidate = "BULLISH" if before < 0 < after else "BEARISH" if before > 0 > after else None
+                    if candidate != expected_cross:
+                        continue
+                    still_aligned = (gap.iloc[-1] >= 0) if candidate == "BULLISH" else (gap.iloc[-1] <= 0)
+                    if still_aligned:
+                        ema_cross_idx = idx
+                        ema9_vwap_cross_timestamp = int(float(closed["timestamp"].iloc[idx]))
+                        ema9_vwap_cross_age = latest - idx
+                        break
+
+        # Anchor the MACD question to the EMA9/VWAP cross candle. A later MACD
+        # crossover cannot be used to claim that MACD was already aligned at entry.
+        reference_idx = ema_cross_idx if ema_cross_idx is not None else latest
+        first_macd_cross = max(1, reference_idx - CROSS_EVENT_MAX_AGE_BARS)
         macd_cross_idx = None
         macd_cross_direction = None
-        for idx in range(latest, max(0, latest - CROSS_EVENT_MAX_AGE_BARS - 2), -1):
-            if idx <= 0 or not (np.isfinite(line.iloc[idx-1]) and np.isfinite(signal_line.iloc[idx-1])):
+        for idx in range(reference_idx, first_macd_cross - 1, -1):
+            before_value = line.iloc[idx - 1] - signal_line.iloc[idx - 1]
+            after_value = line.iloc[idx] - signal_line.iloc[idx]
+            if not (np.isfinite(before_value) and np.isfinite(after_value)):
                 continue
-            before = float(line.iloc[idx-1] - signal_line.iloc[idx-1])
-            after = float(line.iloc[idx] - signal_line.iloc[idx])
-            candidate = "BULLISH" if before <= 0 < after else "BEARISH" if before >= 0 > after else None
+            candidate = "BULLISH" if before_value <= 0 < after_value else "BEARISH" if before_value >= 0 > after_value else None
             if candidate:
-                macd_cross_idx, macd_cross_direction = idx, candidate
+                macd_cross_idx = idx
+                macd_cross_direction = candidate
                 break
-        aligned = line_now > signal_now and hist_now > hist_prev if direction == "BUY" else line_now < signal_now and hist_now < hist_prev
-        expected = "BULLISH" if direction == "BUY" else "BEARISH"
-        cross_age = (latest - macd_cross_idx) if macd_cross_idx is not None else None
+
+        # ATR-normalize MACD depth so readings are comparable across symbols/prices.
+        previous_close = close.shift(1)
+        true_range = pd.concat([
+            (high - low).rename("hl"),
+            (high - previous_close).abs().rename("hc"),
+            (low - previous_close).abs().rename("lc"),
+        ], axis=1).max(axis=1)
+        atr_series = true_range.rolling(14, min_periods=14).mean()
+        depth_series = (line.abs() / atr_series.replace(0, np.nan)).replace([np.inf, -np.inf], np.nan)
+
+        cross_line = float(line.iloc[macd_cross_idx]) if macd_cross_idx is not None else None
+        cross_signal = float(signal_line.iloc[macd_cross_idx]) if macd_cross_idx is not None else None
+        cross_hist = float(hist.iloc[macd_cross_idx]) if macd_cross_idx is not None else None
         cross_ts = int(float(closed["timestamp"].iloc[macd_cross_idx])) if macd_cross_idx is not None else None
-        # Derive the EMA9/VWAP cross age locally. Calling _indicator_snapshot here
-        # would recurse because that snapshot also carries this MACD diagnostic.
-        ema_close = pd.to_numeric(closed["close"], errors="coerce")
-        ema9_series = ema_close.ewm(span=9, adjust=False, min_periods=9).mean()
-        vwap_series = compute_session_vwap(
-            closed, timeframe_seconds=TIMEFRAME_SECONDS
+        cross_age = reference_idx - macd_cross_idx if macd_cross_idx is not None else None
+        cross_separation = cross_age if ema_cross_idx is not None else None
+        cross_depth = None
+        depth_multiple = None
+        cross_zero_location = "UNKNOWN"
+        cross_location_fit = "NO_RECENT_CROSS"
+        if macd_cross_idx is not None and cross_line is not None:
+            cross_zero_location = "BELOW_ZERO" if cross_line < 0 else "ABOVE_ZERO" if cross_line > 0 else "AT_ZERO"
+            atr_at_cross = float(atr_series.iloc[macd_cross_idx]) if np.isfinite(atr_series.iloc[macd_cross_idx]) else None
+            if atr_at_cross is not None and atr_at_cross > 0:
+                cross_depth = abs(cross_line) / atr_at_cross
+            history_start = max(0, macd_cross_idx - 48)
+            prior_depths = depth_series.iloc[history_start:macd_cross_idx].dropna()
+            if prior_depths.empty:
+                prior_depths = depth_series.iloc[max(0, reference_idx - 48):reference_idx + 1].dropna()
+            median_depth = float(prior_depths.median()) if not prior_depths.empty else None
+            if cross_depth is not None and median_depth is not None and median_depth > 0:
+                depth_multiple = cross_depth / median_depth
+            if macd_cross_direction != expected_cross:
+                cross_location_fit = "OPPOSITE_CROSS"
+            elif direction == "BUY" and cross_zero_location == "BELOW_ZERO":
+                cross_location_fit = "FAVORABLE_EARLY_CROSS"
+            elif direction == "SELL" and cross_zero_location == "ABOVE_ZERO":
+                cross_location_fit = "FAVORABLE_EARLY_CROSS"
+            elif cross_zero_location == "AT_ZERO":
+                cross_location_fit = "NEAR_ZERO_CROSS"
+            else:
+                cross_location_fit = "LATE_CROSS"
+
+        if direction == "BUY":
+            aligned = line_now > signal_now
+            improving = hist_now > hist_prev
+            expanding_with = hist_now > hist_prev > hist_prev2
+            expanding_against = hist_now < hist_prev < hist_prev2
+        elif direction == "SELL":
+            aligned = line_now < signal_now
+            improving = hist_now < hist_prev
+            expanding_with = hist_now < hist_prev < hist_prev2
+            expanding_against = hist_now > hist_prev > hist_prev2
+        else:
+            aligned = False
+            improving = False
+            expanding_with = False
+            expanding_against = False
+
+        if direction == "NEUTRAL":
+            current_alignment = "UNKNOWN"
+        elif abs(line_now - signal_now) <= 1e-12:
+            current_alignment = "NEUTRAL"
+        else:
+            current_alignment = "WITH_TRADE" if aligned else "AGAINST_TRADE"
+
+        if current_alignment == "AGAINST_TRADE" and expanding_against:
+            momentum_state = "OPPOSING_EXPANDING"
+        elif current_alignment == "AGAINST_TRADE":
+            momentum_state = "OPPOSING_MOMENTUM"
+        elif current_alignment == "WITH_TRADE" and expanding_with:
+            momentum_state = "EXPANDING_WITH_TRADE"
+        elif current_alignment == "WITH_TRADE" and improving:
+            momentum_state = "RECOVERING_WITH_TRADE"
+        elif current_alignment == "WITH_TRADE":
+            momentum_state = "ALIGNED_BUT_FADING"
+        else:
+            momentum_state = "MIXED_OR_NEUTRAL"
+
+        location_points = (
+            35.0 if cross_location_fit == "FAVORABLE_EARLY_CROSS" else
+            18.0 if cross_location_fit == "NEAR_ZERO_CROSS" else
+            4.0 if cross_location_fit == "LATE_CROSS" else 0.0
         )
-        ema_cross_age = None
-        if vwap_series is not None and len(vwap_series) == len(closed):
-            gap = ema9_series - pd.to_numeric(vwap_series, errors="coerce")
-            first_cross = max(1, len(closed) - CROSS_EVENT_MAX_AGE_BARS)
-            for cross_idx in range(len(closed) - 1, first_cross - 1, -1):
-                before, after = gap.iloc[cross_idx - 1], gap.iloc[cross_idx]
-                if not (np.isfinite(before) and np.isfinite(after)):
-                    continue
-                candidate = "BULLISH" if before < 0 < after else "BEARISH" if before > 0 > after else None
-                if candidate is None:
-                    continue
-                still_aligned = (gap.iloc[-1] >= 0) if candidate == "BULLISH" else (gap.iloc[-1] <= 0)
-                if still_aligned:
-                    ema_cross_age = len(closed) - 1 - cross_idx
-                    break
-        separation = abs(int(ema_cross_age) - int(cross_age)) if ema_cross_age is not None and cross_age is not None else None
-        cross_aligned = (
-            macd_cross_direction == expected and separation is not None
-            and separation <= MACD_CROSS_MAX_SEPARATION_BARS
+        depth_points = (
+            20.0 * min(1.0, max(0.0, float(depth_multiple or 0.0)) / 2.0)
+            if cross_location_fit == "FAVORABLE_EARLY_CROSS" else 0.0
         )
-        confirmed = bool(aligned and cross_aligned)
+        recency_points = (
+            15.0 * max(0.0, 1.0 - float(cross_age) / float(CROSS_EVENT_MAX_AGE_BARS))
+            if cross_age is not None and macd_cross_direction == expected_cross else 0.0
+        )
+        alignment_points = 20.0 if current_alignment == "WITH_TRADE" else 0.0
+        histogram_points = 10.0 if expanding_with else 5.0 if improving else 0.0
+        macd_score = round(min(100.0, location_points + depth_points + recency_points
+                               + alignment_points + histogram_points), 2)
+
+        if current_alignment == "AGAINST_TRADE":
+            status = "COUNTER"
+        elif cross_location_fit == "FAVORABLE_EARLY_CROSS" and expanding_with:
+            status = "FAVORABLE_EARLY_CROSS"
+        elif current_alignment == "WITH_TRADE" and expanding_with:
+            status = "ALIGNED_EXPANDING"
+        elif current_alignment == "WITH_TRADE":
+            status = "ALIGNED_SOFTENING"
+        elif macd_cross_direction == expected_cross:
+            status = "CROSS_WITHOUT_CURRENT_MOMENTUM"
+        else:
+            status = "MIXED"
+
+        current_zero = "ABOVE_ZERO" if line_now > 0 else "BELOW_ZERO" if line_now < 0 else "AT_ZERO"
+        histogram_delta = hist_now - hist_prev
+        histogram_acceleration = (hist_now - hist_prev) - (hist_prev - hist_prev2)
         return {
-            "status": "ALIGNED" if confirmed else "COUNTER" if not aligned else "CROSS_NOT_SYNCHRONIZED",
-            "entry_confirmed": confirmed,
-            "reason": "macd_directional_cross_near_ema9_vwap_cross" if confirmed else
-                      "macd_momentum_not_directionally_aligned" if not aligned else
-                      "macd_cross_missing_opposite_or_too_far_from_ema9_vwap_cross",
+            "status": status, "entry_confirmed": True,
+            "entry_gate": "SOFT_CONFIRMED",
+            "reason": "macd_signal_cross_location_and_closed_candle_momentum_assessed",
             "direction": direction, "macd_cross_direction": macd_cross_direction,
             "macd_cross_timestamp": cross_ts, "macd_cross_age_bars": cross_age,
-            "ema9_vwap_cross_age_bars": ema_cross_age,
-            "cross_separation_bars": separation,
-            "macd_line": line_now, "signal_line": signal_now,
-            "histogram": hist_now, "previous_histogram": hist_prev,
-            "histogram_improving": bool(hist_now > hist_prev) if direction == "BUY" else bool(hist_now < hist_prev),
-            "zero_line": "ABOVE" if line_now > 0 else "BELOW" if line_now < 0 else "AT_ZERO",
-            "role": "REQUIRED_DIRECTIONAL_CONFIRMATION",
+            "ema9_vwap_cross_timestamp": ema9_vwap_cross_timestamp,
+            "ema9_vwap_cross_age_bars": ema9_vwap_cross_age,
+            "cross_separation_bars": cross_separation,
+            "macd_line_at_cross": cross_line, "signal_line_at_cross": cross_signal,
+            "histogram_at_cross": cross_hist, "cross_zero_line_location": cross_zero_location,
+            "cross_location_fit": cross_location_fit,
+            "cross_depth_atr": round(float(cross_depth), 6) if cross_depth is not None else None,
+            "cross_depth_vs_rolling_median": round(float(depth_multiple), 4) if depth_multiple is not None else None,
+            "macd_line": line_now, "signal_line": signal_now, "histogram": hist_now,
+            "previous_histogram": hist_prev, "histogram_delta": histogram_delta,
+            "histogram_acceleration": histogram_acceleration,
+            "histogram_improving": bool(improving),
+            "histogram_expanding_with_trade": bool(expanding_with),
+            "histogram_expanding_against_trade": bool(expanding_against),
+            "zero_line": current_zero, "current_zero_line_location": current_zero,
+            "current_alignment": current_alignment, "momentum_state": momentum_state,
+            "macd_score": macd_score, "score_role": "CANDIDATE_QUALITY_WEIGHT_NOT_WIN_PROBABILITY",
+            "role": "SOFT_LOCATION_MOMENTUM_AND_COUNTER_PRESSURE_GUARD",
             "fast": MACD_FAST, "slow": MACD_SLOW, "signal": MACD_SIGNAL,
+            "strong_counter_pressure": False,
         }
-    except (TypeError, ValueError, IndexError, OverflowError, ZeroDivisionError):
+    except (TypeError, ValueError, IndexError, OverflowError, ZeroDivisionError, KeyError):
         return unavailable
+
+
+def _apply_macd_entry_policy(macd: Dict[str, Any], side: str, dmi: Dict[str, Any]) -> Dict[str, Any]:
+    """Make MACD a soft score; block only confirmed MACD + DI adverse expansion."""
+    snapshot = dict(macd) if isinstance(macd, dict) else {}
+    direction = str(side or "").upper()
+
+    def finite(value: Any) -> Optional[float]:
+        try:
+            number = float(value)
+            return number if np.isfinite(number) else None
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    plus = finite((dmi or {}).get("di_plus"))
+    minus = finite((dmi or {}).get("di_minus"))
+    adx = finite((dmi or {}).get("adx"))
+    adx_slope = finite((dmi or {}).get("adx_slope"))
+    di_spread = abs(plus - minus) if plus is not None and minus is not None else None
+    di_opposed = (
+        (direction == "BUY" and minus is not None and plus is not None and minus > plus)
+        or (direction == "SELL" and plus is not None and minus is not None and plus > minus)
+    )
+    strong_counter = bool(
+        snapshot.get("current_alignment") == "AGAINST_TRADE"
+        and snapshot.get("histogram_expanding_against_trade") is True
+        and di_opposed and di_spread is not None and di_spread >= 3.0
+        and adx is not None and adx >= 18.0
+        and adx_slope is not None and adx_slope > 0.0
+    )
+    unavailable = str(snapshot.get("status") or "").upper() == "UNAVAILABLE"
+    snapshot.update({
+        "strong_counter_pressure": strong_counter,
+        "di_alignment": "AGAINST_TRADE" if di_opposed else
+                        "WITH_TRADE" if plus is not None and minus is not None and
+                        ((plus > minus) if direction == "BUY" else (minus > plus)) else "UNKNOWN",
+        "di_spread": round(float(di_spread), 4) if di_spread is not None else None,
+        "adx_at_assessment": adx, "adx_slope_at_assessment": adx_slope,
+        "entry_confirmed": not strong_counter,
+        "entry_gate": "SOFT_UNAVAILABLE_NO_MACD_BONUS" if unavailable else
+                      "BLOCKED_MACD_DI_CONFIRMED_OPPOSITION" if strong_counter else
+                      "SOFT_PASS_NO_STRONG_OPPOSITION",
+        "entry_gate_reason": "macd_data_unavailable_no_quality_bonus_existing_gates_remain" if unavailable else
+                             "macd_and_di_confirmed_strong_opposing_momentum" if strong_counter else
+                             "macd_is_soft_quality_evidence_no_strong_counter_confluence",
+        "role": "SOFT_LOCATION_MOMENTUM_AND_COUNTER_PRESSURE_GUARD",
+    })
+    if strong_counter:
+        snapshot["status"] = "STRONG_COUNTER"
+    elif snapshot.get("status") == "COUNTER":
+        snapshot["status"] = "COUNTER_SOFT"
+    return snapshot
 
 
 
@@ -254,6 +453,10 @@ def _indicator_snapshot(closed: pd.DataFrame, *, now_ms: Optional[int] = None) -
     )
     dmi = _dmi_components(closed)
     cross_ts = int(float(closed["timestamp"].iloc[cross_index])) if cross_index is not None else None
+    macd_side = "BUY" if cross_direction == "BULLISH" else "SELL" if cross_direction == "BEARISH" else "BUY"
+    macd_snapshot = _apply_macd_entry_policy(
+        _macd_confirmation_snapshot(closed, macd_side), macd_side, dmi
+    )
     cross_age_bars = (len(closed) - 1 - cross_index) if cross_index is not None else None
     cross_age_seconds = (cross_age_bars or 0) * TIMEFRAME_SECONDS if cross_index is not None else None
     return {
@@ -272,7 +475,7 @@ def _indicator_snapshot(closed: pd.DataFrame, *, now_ms: Optional[int] = None) -
         "cross_age_bars": cross_age_bars,
         "cross_age_seconds": cross_age_seconds,
         "cross_max_age_bars": CROSS_EVENT_MAX_AGE_BARS,
-        "macd": _macd_confirmation_snapshot(closed, cross_direction if cross_direction else "BUY"),
+        "macd": macd_snapshot,
         "cross_entry_max_age_bars": CROSS_ENTRY_MAX_AGE_BARS,
         "cross_distance": abs(current_gap) if current_gap is not None else None,
         "adx": dmi.get("adx"), "di_plus": dmi.get("di_plus"), "di_minus": dmi.get("di_minus"),
@@ -586,16 +789,15 @@ def validate_cross_retest_event(
                        "indicator_snapshot": snapshot})
         return result
 
-    macd = _macd_confirmation_snapshot(closed, direction)
-    if not macd.get("entry_confirmed"):
-        result.update({"reason": str(macd.get("reason") or "macd_directional_cross_not_confirmed"),
-                       "macd": macd, "indicator_snapshot": snapshot})
-        return result
+    dmi = _dmi_components(closed)
+    adx_value = dmi.get("adx")
+    macd = _apply_macd_entry_policy(
+        _macd_confirmation_snapshot(closed, direction), direction, dmi
+    )
     retest = evaluate_cross_retest(
         closed, direction, actual_ts, context=ctx, now_ms=effective_now,
         max_age_bars=CROSS_ENTRY_MAX_AGE_BARS,
     )
-    adx_value = _dmi_components(closed).get("adx")
     result.update({
         "cross_event_id": actual_event_id, "durable_event_id": actual_event_id,
         "cross_status": "CONFIRMED", "cross_direction": actual_direction,
@@ -610,7 +812,9 @@ def validate_cross_retest_event(
         "cross_age_seconds": snapshot.get("cross_age_seconds"),
         "ema9": snapshot.get("ema9"), "ema50": snapshot.get("ema50"),
         "vwap": snapshot.get("vwap"), "latest_closed_timestamp": snapshot.get("latest_closed_timestamp"),
-        "adx": adx_value, "retest_status": retest.get("status"),
+        "adx": adx_value, "di_plus": dmi.get("di_plus"), "di_minus": dmi.get("di_minus"),
+        "macd": macd, "macd_score": macd.get("macd_score"),
+        "retest_status": retest.get("status"),
         "retest_type": retest.get("retest_type"),
         "retest_timestamp": retest.get("retest_timestamp"),
         "retest_level": retest.get("retest_level"),
@@ -620,6 +824,9 @@ def validate_cross_retest_event(
     })
     if adx_value is None or float(adx_value) < 18.0:
         result["reason"] = f"BASE_ADX_BELOW_18:{adx_value if adx_value is not None else 'UNKNOWN'}"
+        return result
+    if macd.get("strong_counter_pressure"):
+        result["reason"] = "MACD_DI_CONFIRMED_STRONG_OPPOSING_MOMENTUM"
         return result
     if (retest.get("status") != "CONFIRMED"
             or not retest.get("retest_timestamp")
@@ -1259,14 +1466,58 @@ def _classify_cross_trade_mode(side: str, regime: Any, indicators: Dict[str, Any
                   ((plus > minus) if side == "BUY" else (minus > plus)))
     slope_aligned = (slope is not None and ((slope > 0.05) if side == "BUY" else (slope < -0.05)))
     volume_ok = volume_ratio is not None and float(volume_ratio) >= 0.90
-    strong = (adx is not None and float(adx) >= 25.0 and reg_direction == expected
-              and di_aligned and slope_aligned and volume_ok)
+    reg_state = str(getattr(regime, "state", "UNKNOWN") or "UNKNOWN").upper()
+    range_states = {"RANGE_OR_UNCLEAR", "RANGE", "RANGE_CHOP", "CHOP", "CHOPPY", "COMPRESSION"}
+    strong = (reg_state not in range_states and adx is not None and float(adx) >= 25.0
+              and reg_direction == expected and di_aligned and slope_aligned and volume_ok)
     evidence = [f"ADX={float(adx):.2f}" if adx is not None else "ADX_UNKNOWN",
                 f"REGIME={reg_direction}", f"DI_ALIGNED={di_aligned}",
                 f"EMA9_SLOPE_ALIGNED={slope_aligned}", f"VOLUME_RATIO={volume_ratio}"]
     if strong:
         return "TREND", "strong_directional_regime_confirmed", evidence
     return "SCALP", "trend_strength_not_fully_confirmed_use_scalp_management", evidence
+
+
+def _classify_cross_market_phase(
+    side: str, regime: Any, indicators: Dict[str, Any], volume_ratio: Any
+) -> Tuple[str, str, List[str]]:
+    """Expose TREND / SCALP / RANGE as a market-phase label without changing execution mode."""
+    state = str(getattr(regime, "state", "UNKNOWN") or "UNKNOWN").upper()
+    reg_direction = str(getattr(regime, "direction", "UNKNOWN") or "UNKNOWN").upper()
+    adx = indicators.get("adx")
+    plus = indicators.get("di_plus")
+    minus = indicators.get("di_minus")
+    slope = indicators.get("ema9_slope_atr")
+    expected = "BULLISH" if str(side or "").upper() == "BUY" else "BEARISH"
+    di_spread = abs(float(plus) - float(minus)) if plus is not None and minus is not None else None
+    di_aligned = (
+        plus is not None and minus is not None
+        and ((float(plus) > float(minus)) if side == "BUY" else (float(minus) > float(plus)))
+    )
+    slope_aligned = slope is not None and ((float(slope) > 0.05) if side == "BUY" else (float(slope) < -0.05))
+    volume_ok = volume_ratio is not None and float(volume_ratio) >= 0.90
+    strong_trend = (
+        adx is not None and float(adx) >= 25.0 and reg_direction == expected
+        and di_aligned and slope_aligned and volume_ok
+        and state not in {"RANGE_OR_UNCLEAR", "RANGE", "RANGE_CHOP", "CHOP", "COMPRESSION"}
+    )
+    evidence = [
+        f"REGIME_STATE={state}", f"REGIME_DIRECTION={reg_direction}",
+        f"ADX={adx if adx is not None else 'UNKNOWN'}",
+        f"DI_SPREAD={di_spread if di_spread is not None else 'UNKNOWN'}",
+        f"EMA9_SLOPE_ATR={slope if slope is not None else 'UNKNOWN'}",
+    ]
+    if strong_trend:
+        return "TREND", "directional_regime_adx_di_slope_and_volume_confirmed", evidence
+    range_state = (
+        state in {"RANGE_OR_UNCLEAR", "RANGE", "RANGE_CHOP", "CHOP", "CHOPPY", "COMPRESSION"}
+        or reg_direction == "UNKNOWN"
+        or (adx is not None and float(adx) < 25.0 and di_spread is not None and di_spread <= 3.0
+            and (slope is None or abs(float(slope)) <= 0.05))
+    )
+    if range_state:
+        return "RANGE", "range_or_unclear_regime_without_directional_expansion", evidence
+    return "SCALP", "directional_opportunity_without_full_trend_confirmation", evidence
 
 
 def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
@@ -1295,7 +1546,7 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
     # The indicator snapshot and the authorization snapshot use the same validated frame.
     indicators.update({"adx": adx_value, "di_plus": dmi.get("di_plus"), "di_minus": dmi.get("di_minus"),
                        "adx_slope": dmi.get("adx_slope")})
-    macd = _macd_confirmation_snapshot(closed, side)
+    macd = _apply_macd_entry_policy(_macd_confirmation_snapshot(closed, side), side, dmi)
     indicators["macd"] = macd
     cross_status = str(indicators.get("cross_status") or "NONE").upper()
     cross_direction = str(indicators.get("cross_direction") or "").upper()
@@ -1317,6 +1568,11 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
     trade_mode, trade_mode_reason, trade_mode_evidence = _classify_cross_trade_mode(
         side, reg, indicators, context.get("volume_ratio")
     )
+    market_phase, market_phase_reason, market_phase_evidence = _classify_cross_market_phase(
+        side, reg, indicators, context.get("volume_ratio")
+    )
+    macd_blocked = bool(macd.get("strong_counter_pressure"))
+    macd_score = float(macd.get("macd_score") or 0.0)
     adx_pass = adx_value is not None and float(adx_value) >= 18.0
     data_fresh = str(indicators.get("quality") or "UNKNOWN").upper() == "FRESH"
     retest_stop = None
@@ -1339,10 +1595,10 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         state, reason = "WAITING_FOR_CONFIRMATION", "cross_or_market_data_is_stale"
     elif int(indicators.get("cross_age_bars") or 0) > CROSS_ENTRY_MAX_AGE_BARS:
         state, reason = "EXPIRED", "entry_window_expired_after_four_closed_candles"
-    elif not macd.get("entry_confirmed"):
-        state, reason = "WAITING_FOR_CONFIRMATION", str(macd.get("reason") or "macd_directional_cross_not_confirmed")
     elif not adx_pass:
         state, reason = "WAITING_FOR_CONFIRMATION", f"BASE_ADX_BELOW_18_WAITING:{adx_value if adx_value is not None else 'UNKNOWN'}"
+    elif macd_blocked:
+        state, reason = "WAITING_FOR_CONFIRMATION", "MACD_DI_CONFIRMED_STRONG_OPPOSING_MOMENTUM"
     elif location.get("status") not in {"EXCELLENT", "GOOD", "MODERATE"}:
         state, reason = "WAITING_FOR_LOCATION", "institutional_location_not_actionable_yet"
     elif location.get("structural_stop") is None:
@@ -1371,8 +1627,9 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
     regime_score = 100.0 if str(reg.direction).upper() == expected_direction else 45.0
     retest_score = float(retest.get("retest_quality_score") or 0.0)
     candidate_quality_score = round(
-        0.35 * retest_score + 0.25 * location_score + 0.15 * adx_score
-        + 0.10 * di_score + 0.10 * volume_score + 0.05 * regime_score, 2
+        0.30 * retest_score + 0.22 * location_score + 0.15 * adx_score
+        + 0.10 * di_score + 0.08 * volume_score + 0.05 * regime_score
+        + 0.10 * macd_score, 2
     )
     lifecycle_state = {
         "ENTRY_READY": "ENTRY_READY",
@@ -1388,7 +1645,9 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         f"CROSS_DIRECTION={cross_direction or 'NONE'}",
         f"CROSS_AGE_BARS={indicators.get('cross_age_bars')};MAX={CROSS_EVENT_MAX_AGE_BARS}",
         f"BASE_ADX={adx_value if adx_value is not None else 'UNKNOWN'};REQUIRED>=18",
-        f"MACD_9_26_12={macd.get('status')}:{macd.get('reason')}",
+        f"MACD_LOCATION={macd.get('cross_location_fit')}:{macd.get('cross_zero_line_location')}:DEPTH_ATR={macd.get('cross_depth_atr')}:AGE={macd.get('cross_separation_bars')}",
+        f"MACD_MOMENTUM={macd.get('momentum_state')}:HIST_DELTA={macd.get('histogram_delta')}:SCORE={macd_score:.2f}",
+        f"MACD_ENTRY_GUARD={macd.get('entry_gate')}:{macd.get('entry_gate_reason')}",
         f"LOCATION_DECISION={location.get('status')}",
         *list(location.get("evidence") or []),
         f"RETEST_STATUS={retest.get('status')}:{retest.get('reason')}",
@@ -1426,6 +1685,7 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         "price": context["price"], "market_regime": reg.state, "regime_direction": reg.direction,
         "market_structure": context["structure"],
         "setup_type": "EMA9_VWAP_CROSS_LOCATION", "decision_setup_type": "EMA9_VWAP_CROSS_LOCATION",
+        "market_phase": market_phase,
         "decision_state": state, "entry_status": state, "entry_readiness": state,
         "decision_reason": reason, "rejection_reason": reason if state == "REJECTED" else "",
         "rejection_reasons": [reason] if state == "REJECTED" else [],
@@ -1435,9 +1695,9 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         "cross_age_bars": indicators.get("cross_age_bars"), "cross_age_seconds": indicators.get("cross_age_seconds"),
         "cross_max_age_bars": CROSS_EVENT_MAX_AGE_BARS,
         "cross_distance": indicators.get("cross_distance"),
-        "macd": macd,
+        "macd": macd, "macd_score": macd_score,
         "watchlist_stage": (
-            "WAITING_FOR_MACD_CONFIRMATION" if side_matches and not macd.get("entry_confirmed") else
+            "WAITING_FOR_MACD_DI_CONFLUENCE" if side_matches and macd_blocked else
             "WAITING_FOR_RETEST" if side_matches and retest.get("status") in {"NOT_FOUND", "WAITING_FOR_RETEST"} else
             "WAITING_FOR_PULLBACK_CONFIRMATION" if side_matches and retest.get("status") == "PENDING_TRIGGER" else
             "ENTRY_READY" if state == "ENTRY_READY" else lifecycle_state
@@ -1475,7 +1735,10 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         "zone_quality": golden.get("score"), "indicator_snapshot": indicators,
         "data_freshness": indicators.get("quality", "DATA_UNAVAILABLE"),
         "signal_direction": side, "market_intelligence": _intelligence,
-        "trading_mode": trade_mode, "trade_mode": trade_mode, "profit_mode": "RANGE_SCALP" if trade_mode == "SCALP" else "TREND_RIDE",
+        "trading_mode": trade_mode, "trade_mode": trade_mode,
+        "market_phase": market_phase, "market_phase_reason": market_phase_reason,
+        "market_phase_evidence": market_phase_evidence,
+        "profit_mode": "RANGE_SCALP" if trade_mode == "SCALP" else "TREND_RIDE",
         "trade_mode_reason": trade_mode_reason, "trade_mode_evidence": trade_mode_evidence,
         "entry_behavior": "WAIT_FOR_CROSS_RETEST_PULLBACK", "entry_behavior_confidence": candidate_quality_score / 100.0,
         "entry_behavior_reasons": [reason, str(retest.get("reason") or "")], "entry_zone_low": location.get("zone_low"),

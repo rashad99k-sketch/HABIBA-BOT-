@@ -493,21 +493,211 @@ def test_execution_boundary_does_not_replace_cross_event_id_with_trigger_identit
     assert 'retest_ts <= cross_ts or confirmation_ts <= retest_ts' in source
 
 
-def test_macd_counter_alignment_blocks_candidate_before_retest_authorization(monkeypatch):
+def test_macd_counter_without_di_confluence_is_soft_not_a_hard_veto(monkeypatch):
     from ggp_institutional_bridge import analyze_symbol
     import ggp_institutional_bridge as bridge
 
     _install_analyzer_stubs(monkeypatch, 20.0)
     monkeypatch.setattr(bridge, "_macd_confirmation_snapshot", lambda frame, side: {
         "status": "COUNTER", "entry_confirmed": False,
-        "reason": "macd_momentum_not_directionally_aligned",
+        "current_alignment": "AGAINST_TRADE", "histogram_expanding_against_trade": True,
+        "reason": "macd_counter_pressure_without_confirming_di",
+        "direction": side, "fast": 9, "slow": 26, "signal": 12,
+    })
+    # The analyzer stub has DI+ > DI- for BUY, so MACD alone must not veto.
+    frame = _frame([100.0] * 60)
+    now_ms = int(frame.timestamp.iloc[-1]) + 900_000
+    result = analyze_symbol("ETH/USDT:USDT", "BUY", frame, now_ms=now_ms)
+    assert result["decision_state"] == "WAITING_FOR_RETEST"
+    assert result["macd"]["entry_confirmed"] is True
+    assert result["macd"]["status"] == "COUNTER_SOFT"
+    assert result["watchlist_stage"] == "WAITING_FOR_RETEST"
+
+
+def test_macd_counter_with_expanding_histogram_opposing_di_and_adx_blocks(monkeypatch):
+    from ggp_institutional_bridge import analyze_symbol
+    import ggp_institutional_bridge as bridge
+
+    _install_analyzer_stubs(monkeypatch, 24.0)
+    monkeypatch.setattr(bridge, "_dmi_components", lambda *a, **k: {
+        "adx": 24.0, "di_plus": 11.0, "di_minus": 28.0, "adx_slope": 1.2,
+    })
+    monkeypatch.setattr(bridge, "_macd_confirmation_snapshot", lambda frame, side: {
+        "status": "COUNTER", "current_alignment": "AGAINST_TRADE",
+        "histogram_expanding_against_trade": True, "macd_score": 8.0,
         "direction": side, "fast": 9, "slow": 26, "signal": 12,
     })
     frame = _frame([100.0] * 60)
     now_ms = int(frame.timestamp.iloc[-1]) + 900_000
     result = analyze_symbol("ETH/USDT:USDT", "BUY", frame, now_ms=now_ms)
     assert result["decision_state"] == "WAITING_FOR_CONFIRMATION"
-    assert result["decision_reason"] == "macd_momentum_not_directionally_aligned"
-    assert result["indicator_snapshot"]["macd"]["entry_confirmed"] is False
-    assert result["macd"]["status"] == "COUNTER"
-    assert result["watchlist_stage"] == "WAITING_FOR_MACD_CONFIRMATION"
+    assert result["decision_reason"] == "MACD_DI_CONFIRMED_STRONG_OPPOSING_MOMENTUM"
+    assert result["macd"]["entry_gate"] == "BLOCKED_MACD_DI_CONFIRMED_OPPOSITION"
+    assert result["watchlist_stage"] == "WAITING_FOR_MACD_DI_CONFLUENCE"
+
+
+
+def _macd_reversal_frame(side):
+    if side == "BUY":
+        closes = [100.0 - i * 0.30 for i in range(50)] + [85.0 + i * 0.35 for i in range(20)]
+    else:
+        closes = [100.0 + i * 0.30 for i in range(50)] + [115.0 - i * 0.35 for i in range(20)]
+    rows = []
+    start = 1_700_000_000_000
+    for i, close in enumerate(closes):
+        rows.append({
+            "timestamp": start + i * 900_000,
+            "open": float(close), "high": float(close) + 0.5,
+            "low": float(close) - 0.5, "close": float(close), "volume": 100.0,
+        })
+    return pd.DataFrame(rows)
+
+
+def test_buy_macd_bullish_cross_below_zero_is_detected_before_ema9_vwap_event(monkeypatch):
+    import ggp_institutional_bridge as bridge
+
+    frame = _macd_reversal_frame("BUY")
+    ema9 = frame.close.ewm(span=9, adjust=False, min_periods=9).mean()
+    vwap = ema9.copy()
+    vwap.iloc[:56] = ema9.iloc[:56] + 0.5
+    vwap.iloc[56:] = ema9.iloc[56:] - 0.5
+    monkeypatch.setattr(
+        bridge, "compute_session_vwap",
+        lambda closed, timeframe_seconds, now_ms=None: vwap.reindex(closed.index),
+    )
+
+    result = bridge._macd_confirmation_snapshot(frame, "BUY")
+    assert result["macd_cross_direction"] == "BULLISH"
+    assert result["cross_zero_line_location"] == "BELOW_ZERO"
+    assert result["cross_location_fit"] == "FAVORABLE_EARLY_CROSS"
+    assert result["cross_separation_bars"] > 2
+    assert result["macd_cross_timestamp"] < result["ema9_vwap_cross_timestamp"]
+    assert result["cross_depth_atr"] > 0
+    assert result["macd_score"] > 35
+
+
+def test_sell_macd_bearish_cross_above_zero_is_detected_before_ema9_vwap_event(monkeypatch):
+    import ggp_institutional_bridge as bridge
+
+    frame = _macd_reversal_frame("SELL")
+    ema9 = frame.close.ewm(span=9, adjust=False, min_periods=9).mean()
+    vwap = ema9.copy()
+    vwap.iloc[:56] = ema9.iloc[:56] - 0.5
+    vwap.iloc[56:] = ema9.iloc[56:] + 0.5
+    monkeypatch.setattr(
+        bridge, "compute_session_vwap",
+        lambda closed, timeframe_seconds, now_ms=None: vwap.reindex(closed.index),
+    )
+
+    result = bridge._macd_confirmation_snapshot(frame, "SELL")
+    assert result["macd_cross_direction"] == "BEARISH"
+    assert result["cross_zero_line_location"] == "ABOVE_ZERO"
+    assert result["cross_location_fit"] == "FAVORABLE_EARLY_CROSS"
+    assert result["cross_separation_bars"] > 2
+    assert result["macd_cross_timestamp"] < result["ema9_vwap_cross_timestamp"]
+    assert result["cross_depth_atr"] > 0
+
+
+def test_market_phase_exposes_trend_range_or_scalp_without_changing_execution_mode():
+    from types import SimpleNamespace
+    from ggp_institutional_bridge import _classify_cross_market_phase, _classify_cross_trade_mode
+
+    strong = {
+        "adx": 27.0, "di_plus": 31.0, "di_minus": 12.0,
+        "ema9_slope_atr": 0.4,
+    }
+    trend_regime = SimpleNamespace(state="TREND_CONTINUATION", direction="BULLISH")
+    phase, _, _ = _classify_cross_market_phase("BUY", trend_regime, strong, 1.1)
+    execution_mode, _, _ = _classify_cross_trade_mode("BUY", trend_regime, strong, 1.1)
+    assert phase == "TREND"
+    assert execution_mode == "TREND"
+
+    range_regime = SimpleNamespace(state="RANGE_OR_UNCLEAR", direction="UNKNOWN")
+    range_phase, _, _ = _classify_cross_market_phase("BUY", range_regime, {
+        "adx": 20.0, "di_plus": 21.0, "di_minus": 20.0, "ema9_slope_atr": 0.01,
+    }, 0.8)
+    range_mode, _, _ = _classify_cross_trade_mode("BUY", range_regime, {
+        "adx": 20.0, "di_plus": 21.0, "di_minus": 20.0, "ema9_slope_atr": 0.01,
+    }, 0.8)
+    assert range_phase == "RANGE"
+    # Runtime execution remains compatible with its existing two-mode sizing contract.
+    assert range_mode == "SCALP"
+
+
+def test_final_execution_validator_blocks_only_macd_di_adverse_confluence(monkeypatch):
+    import ggp_institutional_bridge as bridge
+
+    frame = _frame([100.0] * 60)
+    now_ms = int(frame.timestamp.iloc[-1]) + 900_000
+    cross_ts = int(frame.timestamp.iloc[55])
+    event_id = bridge.cross_event_id("ETH/USDT:USDT", "BULLISH", cross_ts)
+    monkeypatch.setattr(bridge, "_indicator_snapshot", lambda *a, **k: {
+        "quality": "FRESH", "cross_status": "CONFIRMED",
+        "cross_direction": "BULLISH", "cross_candle_timestamp": cross_ts,
+        "cross_age_bars": 4, "cross_age_seconds": 3600,
+        "ema9": 100.2, "ema50": 99.8, "vwap": 100.0,
+        "latest_closed_timestamp": int(frame.timestamp.iloc[-1]),
+    })
+    monkeypatch.setattr(bridge, "_dmi_components", lambda *a, **k: {
+        "adx": 24.0, "di_plus": 11.0, "di_minus": 28.0, "adx_slope": 1.2,
+    })
+    monkeypatch.setattr(bridge, "_macd_confirmation_snapshot", lambda *a, **k: {
+        "status": "COUNTER", "current_alignment": "AGAINST_TRADE",
+        "histogram_expanding_against_trade": True, "macd_score": 8.0,
+    })
+    monkeypatch.setattr(bridge, "evaluate_cross_retest", lambda *a, **k: {
+        "status": "CONFIRMED", "retest_type": "EMA9_RETEST",
+        "retest_timestamp": cross_ts + 900_000,
+        "confirmation_timestamp": cross_ts + 1_800_000,
+        "retest_quality_score": 90.0,
+    })
+
+    result = bridge.validate_cross_retest_event(
+        "ETH/USDT:USDT", "BUY", frame,
+        {"cross_event_id": event_id},
+        now_ms=now_ms,
+    )
+    assert result["ready"] is False
+    assert result["reason"] == "MACD_DI_CONFIRMED_STRONG_OPPOSING_MOMENTUM"
+    assert result["macd"]["strong_counter_pressure"] is True
+
+
+
+def test_macd_unavailable_remains_transparent_and_does_not_add_a_quality_bonus():
+    from ggp_institutional_bridge import _apply_macd_entry_policy
+
+    result = _apply_macd_entry_policy({
+        "status": "UNAVAILABLE", "entry_confirmed": True, "macd_score": 0.0,
+        "reason": "macd_insufficient_or_invalid_closed_data",
+    }, "BUY", {"adx": 22.0, "adx_slope": 1.0, "di_plus": 25.0, "di_minus": 12.0})
+    assert result["entry_confirmed"] is True
+    assert result["entry_gate"] == "SOFT_UNAVAILABLE_NO_MACD_BONUS"
+    assert result["entry_gate_reason"] == "macd_data_unavailable_no_quality_bonus_existing_gates_remain"
+    assert result["macd_score"] == 0.0
+
+
+def test_opposing_macd_and_di_do_not_block_when_adx_is_fading():
+    from ggp_institutional_bridge import _apply_macd_entry_policy
+
+    result = _apply_macd_entry_policy({
+        "status": "COUNTER", "current_alignment": "AGAINST_TRADE",
+        "histogram_expanding_against_trade": True, "macd_score": 5.0,
+    }, "BUY", {"adx": 24.0, "adx_slope": -0.4, "di_plus": 11.0, "di_minus": 28.0})
+    assert result["strong_counter_pressure"] is False
+    assert result["entry_confirmed"] is True
+    assert result["entry_gate"] == "SOFT_PASS_NO_STRONG_OPPOSITION"
+
+
+def test_explicit_range_regime_cannot_be_authorized_as_trend_mode():
+    from types import SimpleNamespace
+    from ggp_institutional_bridge import _classify_cross_trade_mode, _classify_cross_market_phase
+
+    regime = SimpleNamespace(state="RANGE_CHOP", direction="BULLISH")
+    indicators = {
+        "adx": 29.0, "di_plus": 34.0, "di_minus": 12.0,
+        "ema9_slope_atr": 0.5,
+    }
+    phase, _, _ = _classify_cross_market_phase("BUY", regime, indicators, 1.4)
+    mode, _, _ = _classify_cross_trade_mode("BUY", regime, indicators, 1.4)
+    assert phase == "RANGE"
+    assert mode == "SCALP"
