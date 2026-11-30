@@ -75,7 +75,7 @@ from ggp_position_sizing import (
 )
 from bingx_execution import (TradeExecutionService, BingXPositionModeAdapter,
                               ExecutionState, PositionMode, build_position_order_params,
-                              leverage_params)
+                              fetch_order_by_identity, leverage_params)
 from ggp_recovery import resolve_position_identity, build_restored_management_state
 from ggp_market_data import (
     REQUIRED_CLOSED_CANDLES,
@@ -13971,17 +13971,19 @@ def _reconcile_journal_entry_fill(row, snap):
     order = None
     fetch_order = getattr(ex, "fetch_order", None)
     if callable(fetch_order):
-        for candidate in (exchange_order_id, client_order_id):
-            if not candidate:
-                continue
-            try:
-                fetched = safe_api_call(fetch_order, candidate, normalize_symbol(snap.symbol))
-            except Exception as exc:
-                log_execution(f"[RECOVERY] entry-order read-back failed for {candidate}: {type(exc).__name__}: {exc}", "WARN")
-                continue
-            if isinstance(fetched, dict):
-                order = fetched
-                break
+        order = fetch_order_by_identity(
+            ex, normalize_symbol(snap.symbol),
+            order_id=exchange_order_id or None,
+            client_order_id=client_order_id or None,
+            api_call=safe_api_call,
+        )
+        if order is None:
+            log_execution(
+                f"[RECOVERY] entry-order read-back unavailable for "
+                f"exchange_order_id={bool(exchange_order_id)} "
+                f"client_order_id={bool(client_order_id)}",
+                "WARN",
+            )
     if order is None:
         return False
     updates, error = reconcile_entry_fill(row, order, exchange_open_qty=snap.qty)

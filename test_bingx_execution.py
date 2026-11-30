@@ -469,3 +469,85 @@ def test_native_sl_does_not_accept_price_beyond_exchange_quantization_delta():
         trigger_price=8.223214285714286, required_qty=1,
         price_tolerance_abs=0.000214285715,
     )
+
+
+def test_fetch_order_lookup_prefers_exchange_id_without_client_id_override():
+    from bingx_execution import fetch_order_by_identity
+
+    class IdentityExchange(FakeExchange):
+        def __init__(self):
+            super().__init__()
+            self.fetch_calls = []
+
+        def fetch_order(self, order_id, symbol, params=None):
+            self.fetch_calls.append((order_id, symbol, params))
+            return {"id": order_id, "status": "closed", "filled": 2, "average": 100}
+
+    exchange = IdentityExchange()
+    result = fetch_order_by_identity(
+        exchange, "SOL/USDT:USDT",
+        order_id="1900000000000000123",
+        client_order_id="GGP-b10d74bf1e674accab33",
+    )
+
+    assert result["id"] == "1900000000000000123"
+    assert exchange.fetch_calls == [
+        ("1900000000000000123", "SOL/USDT:USDT", None)
+    ]
+
+
+def test_fetch_order_lookup_uses_client_id_only_as_explicit_fallback():
+    from bingx_execution import fetch_order_by_identity
+
+    class IdentityExchange(FakeExchange):
+        def __init__(self):
+            super().__init__()
+            self.fetch_calls = []
+
+        def fetch_order(self, order_id, symbol, params=None):
+            self.fetch_calls.append((order_id, symbol, params))
+            if params is None:
+                raise ValueError("exchange order id lookup unavailable")
+            assert params == {"clientOrderId": "GGP-b10d74bf1e674accab33"}
+            return {"id": "1900000000000000123", "status": "closed",
+                    "filled": 1.48, "average": 71.177}
+
+    exchange = IdentityExchange()
+    result = fetch_order_by_identity(
+        exchange, "SOL/USDT:USDT",
+        order_id="1900000000000000123",
+        client_order_id="GGP-b10d74bf1e674accab33",
+    )
+
+    assert result["filled"] == 1.48
+    assert exchange.fetch_calls == [
+        ("1900000000000000123", "SOL/USDT:USDT", None),
+        ("GGP-b10d74bf1e674accab33", "SOL/USDT:USDT",
+         {"clientOrderId": "GGP-b10d74bf1e674accab33"}),
+    ]
+
+
+def test_client_order_id_is_never_sent_as_exchange_order_id():
+    from bingx_execution import fetch_order_by_identity
+
+    class IdentityExchange(FakeExchange):
+        def __init__(self):
+            super().__init__()
+            self.fetch_calls = []
+
+        def fetch_order(self, order_id, symbol, params=None):
+            self.fetch_calls.append((order_id, symbol, params))
+            return {"id": "1900000000000000123", "status": "closed",
+                    "filled": 1.48, "average": 71.177}
+
+    exchange = IdentityExchange()
+    result = fetch_order_by_identity(
+        exchange, "SOL/USDT:USDT",
+        client_order_id="GGP-b10d74bf1e674accab33",
+    )
+
+    assert result["filled"] == 1.48
+    assert exchange.fetch_calls == [
+        ("GGP-b10d74bf1e674accab33", "SOL/USDT:USDT",
+         {"clientOrderId": "GGP-b10d74bf1e674accab33"})
+    ]
