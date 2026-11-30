@@ -367,6 +367,7 @@ def test_indicator_snapshot_retains_the_same_cross_for_more_than_two_closed_cand
     assert snapshot["cross_direction"] == "BEARISH"
     assert snapshot["cross_age_bars"] > 2
     assert snapshot["cross_age_bars"] <= snapshot["cross_max_age_bars"] == 24
+    assert bridge.CROSS_ENTRY_MAX_AGE_BARS == 24
 
 
 def _retest_frame(*, confirmed_trigger=True):
@@ -508,3 +509,5 @@ def test_macd_counter_alignment_blocks_candidate_before_retest_authorization(mon
     assert result["decision_state"] == "WAITING_FOR_CONFIRMATION"
     assert result["decision_reason"] == "macd_momentum_not_directionally_aligned"
     assert result["indicator_snapshot"]["macd"]["entry_confirmed"] is False
+    assert result["macd"]["status"] == "COUNTER"
+    assert result["watchlist_stage"] == "WAITING_FOR_MACD_CONFIRMATION"
