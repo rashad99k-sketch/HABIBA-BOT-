@@ -7638,8 +7638,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         margin = (qty * contract_size * price) / LEVERAGE
         notional = qty * contract_size * price
         STATE.update({
-            "open": True, "entry_submission_in_progress": False,
-            "side": side, "entry": price, "qty": qty, "initial_qty": qty,
+            "open": True, "side": side, "entry": price, "qty": qty, "initial_qty": qty,
             "exchange_qty": qty, "remaining_qty": qty,
             "sl": sl, "current_symbol": symbol, "tp1_done": False, "trail_activated": False,
             "peak": 0.0, "atr": atr_val, "entry_time": time.time(), "entry_reasons": [reason],
@@ -7736,7 +7735,8 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "min_price": price,
             "peak_roe": 0.0,
             "peak_drawdown_roe": 0.0,
-            "ema_profit_state": "INSUFFICIENT_DATA"
+            "ema_profit_state": "INSUFFICIENT_DATA",
+            "entry_submission_in_progress": False
         })
         TRADE_STATE.update({
             "in_position": True, "symbol": symbol, "side": side, "entry": price, "qty": qty,
