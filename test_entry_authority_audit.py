@@ -53,7 +53,8 @@ def _runtime_call_sites():
 
 def test_only_execute_entry_calls_open_position():
     calls = [row for row in _runtime_call_sites() if row[1] == "open_position"]
-    assert calls == [("ggpbot.py", "open_position", "execute_entry", calls[0][3])]
+    assert len(calls) == 1
+    assert calls[0][:3] == ("ggpbot.py", "open_position", "execute_entry")
 
 
 def test_only_open_position_submits_the_market_entry_service():

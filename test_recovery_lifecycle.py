@@ -844,6 +844,8 @@ def test_post_submission_exception_keeps_lock_and_requires_reconciliation(monkey
     monkeypatch.setattr(ggpbot, "get_spread_bps", lambda _symbol: 0.0)
     monkeypatch.setattr(ggpbot, "log_execution", lambda *args, **kwargs: None)
     monkeypatch.setattr(ggpbot, "_ACTIVE_TRADE", False)
+    ggpbot.RECOVERY_BLOCK_ENTRIES = False
+    ggpbot.MEMORY["position_status"] = "FLAT"
 
     class FilledThenStopFailure:
         def __init__(self, *_args, **_kwargs):
