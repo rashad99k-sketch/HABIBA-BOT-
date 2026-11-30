@@ -1542,7 +1542,11 @@ def _classify_cross_market_phase(
 
 def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
                    now_ms: Optional[int] = None) -> Dict[str, Any]:
-    """Analyze an EMA9/Session-VWAP event; institutional logic grades location only."""
+    """Analyze an EMA9/Session-VWAP event; institutional logic grades location only.
+
+    "SWEEP_MSS_RETEST_ARE_NOT_UNIVERSAL_ENTRY_GATES": sweep, MSS and retest
+    observations may enrich location evidence, but are not universal cross gates.
+    """
     x = _frame(df)
     effective_now_ms = int(now_ms if now_ms is not None else time.time() * 1000)
     closed = validate_closed_frame(x, now_ms=effective_now_ms, timeframe_s=TIMEFRAME_SECONDS)
