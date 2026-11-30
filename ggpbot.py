@@ -13632,6 +13632,13 @@ def _verified_native_stop_flat_resolves_execution_uncertainty(diagnostic, state)
         return False
     if not bool(diagnostic.get("exchange_flat_confirmed")):
         return False
+    evidence = {str(item).strip().lower() for item in (diagnostic.get("evidence") or [])}
+    if not {"filled_stop_market_order", "trigger_matches_saved_sl"}.issubset(evidence):
+        return False
+    observed_stop_id = str(diagnostic.get("order_id") or "").strip()
+    expected_stop_id = str(state.get("native_sl_order_id") or "").strip()
+    if not observed_stop_id or (expected_stop_id and observed_stop_id != expected_stop_id):
+        return False
     if bool(state.get("entry_submission_in_progress")):
         return False
     if state.get("pending_close_order_id"):
