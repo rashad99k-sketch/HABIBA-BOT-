@@ -4447,14 +4447,6 @@ class LiveTradeManager:
                             _harvest_close < _harvest_zone_edge if side == "BUY"
                             else _harvest_close > _harvest_zone_edge
                         ) if _harvest_zone_edge > 0 else False
-                        _harvest_candle_confirmed = bool(
-                            _sr_rejection and _harvest_range > 0
-                            and _harvest_wick / _harvest_range >= 0.35
-                            and _harvest_close_rejected
-                            and _harvest_body / _harvest_range <= 0.65
-                            and last_closed_ts is not None
-                            and _freshness if False else False
-                        )
                         # last_closed_ts is the exchange-confirmed closed OHLCV
                         # timestamp selected by the management fetch path.
                         _harvest_candle_confirmed = bool(
