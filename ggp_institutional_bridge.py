@@ -37,7 +37,7 @@ MACD_FAST = 9
 MACD_SLOW = 26
 MACD_SIGNAL = 12
 MACD_CROSS_MAX_SEPARATION_BARS = 2
-CROSS_ENTRY_MAX_AGE_BARS = 4
+CROSS_ENTRY_MAX_AGE_BARS = CROSS_EVENT_MAX_AGE_BARS  # retain and revalidate a confirmed cross for 24 closed M15 candles
 
 
 def _macd_confirmation_snapshot(closed: pd.DataFrame, side: str) -> Dict[str, Any]:
@@ -72,7 +72,7 @@ def _macd_confirmation_snapshot(closed: pd.DataFrame, side: str) -> Dict[str, An
             return unavailable
         macd_cross_idx = None
         macd_cross_direction = None
-        for idx in range(latest, max(0, latest - CROSS_ENTRY_MAX_AGE_BARS - 2), -1):
+        for idx in range(latest, max(0, latest - CROSS_EVENT_MAX_AGE_BARS - 2), -1):
             if idx <= 0 or not (np.isfinite(line.iloc[idx-1]) and np.isfinite(signal_line.iloc[idx-1])):
                 continue
             before = float(line.iloc[idx-1] - signal_line.iloc[idx-1])
@@ -1435,6 +1435,13 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         "cross_age_bars": indicators.get("cross_age_bars"), "cross_age_seconds": indicators.get("cross_age_seconds"),
         "cross_max_age_bars": CROSS_EVENT_MAX_AGE_BARS,
         "cross_distance": indicators.get("cross_distance"),
+        "macd": macd,
+        "watchlist_stage": (
+            "WAITING_FOR_MACD_CONFIRMATION" if side_matches and not macd.get("entry_confirmed") else
+            "WAITING_FOR_RETEST" if side_matches and retest.get("status") in {"NOT_FOUND", "WAITING_FOR_RETEST"} else
+            "WAITING_FOR_PULLBACK_CONFIRMATION" if side_matches and retest.get("status") == "PENDING_TRIGGER" else
+            "ENTRY_READY" if state == "ENTRY_READY" else lifecycle_state
+        ),
         "event_lifecycle_state": lifecycle_state,
         "institutional_analysis_status": "INSTITUTIONAL_APPROVED" if location.get("status") in {"EXCELLENT", "GOOD", "MODERATE"} else "INSTITUTIONAL_ANALYSIS_PENDING",
         "final_rejection_reason": reason if state in {"REJECTED", "EXPIRED"} else "",
