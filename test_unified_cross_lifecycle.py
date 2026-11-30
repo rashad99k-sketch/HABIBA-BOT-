@@ -807,7 +807,8 @@ def test_open_position_rejects_direct_call_without_one_shot_execute_entry_author
 
     monkeypatch.setattr(ggpbot, "log_execution", lambda *a, **k: None)
     monkeypatch.setattr(ggpbot, "normalize_symbol", lambda value: str(value).upper())
-    ggpbot._ENTRY_ORDER_AUTHORIZATION = None
+    monkeypatch.setattr(ggpbot, "_ACTIVE_TRADE", False)
+    ggpbot._ENTRY_AUTH_CONTEXT.authorization = None
     result = ggpbot.open_position("BUY", 1.0, "SOL/USDT:USDT", stop_loss=90.0,
                                   trade_id="direct-bypass-test")
     assert result is None
@@ -825,7 +826,7 @@ def test_open_position_consumes_only_matching_fresh_one_shot_authorization(monke
         "side": "BUY", "trade_id": "authorized-test",
         "issued_at": 1000.0, "consumed": False,
     }
-    ggpbot._ENTRY_ORDER_AUTHORIZATION = auth
+    ggpbot._ENTRY_AUTH_CONTEXT.authorization = auth
     monkeypatch.setattr(ggpbot.time, "time", lambda: 1002.0)
     # The authorization is consumed only after the active-position lock is taken.
     try:
@@ -839,11 +840,11 @@ def test_open_position_consumes_only_matching_fresh_one_shot_authorization(monke
 def test_open_position_checks_active_trade_lock_before_authorization_guard(monkeypatch):
     import ggpbot
 
-    _fresh_state()
     monkeypatch.setattr(ggpbot, "_ACTIVE_TRADE", True)
+    ggpbot.STATE.update({"open": False, "recovery_hold": False, "execution_unresolved": False})
     messages = []
     monkeypatch.setattr(ggpbot, "log_execution", lambda message, *a, **k: messages.append(str(message)))
-    ggpbot._ENTRY_ORDER_AUTHORIZATION = None
+    ggpbot._ENTRY_AUTH_CONTEXT.authorization = None
     assert ggpbot.open_position("BUY", 1.0, "BTC/USDT:USDT") is None
     assert ggpbot._ACTIVE_TRADE is True
     assert any("[ENTRY_LOCKED]" in message for message in messages)
