@@ -901,7 +901,7 @@ def test_trade_management_board_uses_validated_scalp_target_and_strict_close_pat
     board = source[board_start:board_end]
     assert 'scalp_target_status = str(ctx.get("scalp_target_status") or "UNKNOWN").upper()' in board
     assert 'else (scalp_target if scalp_target_status == "VALID" and scalp_target > 0 else 0.0)' in board
-    assert 'range_scalp_{target_source}_single_target_full_exit' in board
+    assert '"RANGE_SCALP_SINGLE_SHOT_FULL_CLOSE"' in board
     assert 'range_scalp_waiting_for_single_target' in board
     scalp_start = board.index('if profit_mode == "RANGE_SCALP":')
     scalp_end = board.index("# Canonical TP1:", scalp_start)
