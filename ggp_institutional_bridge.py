@@ -310,24 +310,41 @@ def _apply_macd_entry_policy(macd: Dict[str, Any], side: str, dmi: Dict[str, Any
         and adx_slope is not None and adx_slope > 0.0
     )
     unavailable = str(snapshot.get("status") or "").upper() == "UNAVAILABLE"
+    expected_cross = "BULLISH" if direction == "BUY" else "BEARISH"
+    # BUY bullish crosses above zero / SELL bearish crosses below zero are late-phase
+    # entries. A strong current histogram must not disguise that the early transition
+    # was missed. Missing MACD data remains transparent and receives no quality bonus.
+    late_cross = bool(
+        not unavailable
+        and snapshot.get("macd_cross_direction") == expected_cross
+        and snapshot.get("cross_location_fit") == "LATE_CROSS"
+    )
+    entry_blocked = bool(strong_counter or late_cross)
     snapshot.update({
         "strong_counter_pressure": strong_counter,
+        "late_macd_cross": late_cross,
+        "entry_blocked": entry_blocked,
         "di_alignment": "AGAINST_TRADE" if di_opposed else
                         "WITH_TRADE" if plus is not None and minus is not None and
                         ((plus > minus) if direction == "BUY" else (minus > plus)) else "UNKNOWN",
         "di_spread": round(float(di_spread), 4) if di_spread is not None else None,
         "adx_at_assessment": adx, "adx_slope_at_assessment": adx_slope,
-        "entry_confirmed": not strong_counter,
+        "entry_confirmed": not entry_blocked,
         "entry_gate": "SOFT_UNAVAILABLE_NO_MACD_BONUS" if unavailable else
+                      "BLOCKED_MACD_LATE_CROSS" if late_cross else
                       "BLOCKED_MACD_DI_CONFIRMED_OPPOSITION" if strong_counter else
                       "SOFT_PASS_NO_STRONG_OPPOSITION",
         "entry_gate_reason": "macd_data_unavailable_no_quality_bonus_existing_gates_remain" if unavailable else
+                             "buy_bullish_macd_cross_above_zero_is_late_phase" if late_cross and direction == "BUY" else
+                             "sell_bearish_macd_cross_below_zero_is_late_phase" if late_cross and direction == "SELL" else
                              "macd_and_di_confirmed_strong_opposing_momentum" if strong_counter else
                              "macd_is_soft_quality_evidence_no_strong_counter_confluence",
-        "role": "SOFT_LOCATION_MOMENTUM_AND_COUNTER_PRESSURE_GUARD",
+        "role": "EARLY_CROSS_LOCATION_GATE_AND_PULLBACK_MOMENTUM_EVIDENCE",
     })
     if strong_counter:
         snapshot["status"] = "STRONG_COUNTER"
+    elif late_cross:
+        snapshot["status"] = "LATE_CROSS_BLOCKED"
     elif snapshot.get("status") == "COUNTER":
         snapshot["status"] = "COUNTER_SOFT"
     return snapshot
@@ -825,8 +842,11 @@ def validate_cross_retest_event(
     if adx_value is None or float(adx_value) < 18.0:
         result["reason"] = f"BASE_ADX_BELOW_18:{adx_value if adx_value is not None else 'UNKNOWN'}"
         return result
-    if macd.get("strong_counter_pressure"):
-        result["reason"] = "MACD_DI_CONFIRMED_STRONG_OPPOSING_MOMENTUM"
+    if not macd.get("entry_confirmed", True):
+        result["reason"] = (
+            "MACD_LATE_CROSS_LOCATION" if macd.get("late_macd_cross")
+            else "MACD_DI_CONFIRMED_STRONG_OPPOSING_MOMENTUM"
+        )
         return result
     if (retest.get("status") != "CONFIRMED"
             or not retest.get("retest_timestamp")
@@ -1571,7 +1591,7 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
     market_phase, market_phase_reason, market_phase_evidence = _classify_cross_market_phase(
         side, reg, indicators, context.get("volume_ratio")
     )
-    macd_blocked = bool(macd.get("strong_counter_pressure"))
+    macd_blocked = bool(macd.get("entry_blocked") or macd.get("strong_counter_pressure"))
     macd_score = float(macd.get("macd_score") or 0.0)
     adx_pass = adx_value is not None and float(adx_value) >= 18.0
     data_fresh = str(indicators.get("quality") or "UNKNOWN").upper() == "FRESH"
@@ -1598,7 +1618,10 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
     elif not adx_pass:
         state, reason = "WAITING_FOR_CONFIRMATION", f"BASE_ADX_BELOW_18_WAITING:{adx_value if adx_value is not None else 'UNKNOWN'}"
     elif macd_blocked:
-        state, reason = "WAITING_FOR_CONFIRMATION", "MACD_DI_CONFIRMED_STRONG_OPPOSING_MOMENTUM"
+        state, reason = "WAITING_FOR_CONFIRMATION", (
+            "MACD_LATE_CROSS_LOCATION" if macd.get("late_macd_cross")
+            else "MACD_DI_CONFIRMED_STRONG_OPPOSING_MOMENTUM"
+        )
     elif location.get("status") not in {"EXCELLENT", "GOOD", "MODERATE"}:
         state, reason = "WAITING_FOR_LOCATION", "institutional_location_not_actionable_yet"
     elif location.get("structural_stop") is None:
@@ -1697,6 +1720,7 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         "cross_distance": indicators.get("cross_distance"),
         "macd": macd, "macd_score": macd_score,
         "watchlist_stage": (
+            "WAITING_FOR_MACD_EARLY_CROSS" if side_matches and macd.get("late_macd_cross") else
             "WAITING_FOR_MACD_DI_CONFLUENCE" if side_matches and macd_blocked else
             "WAITING_FOR_RETEST" if side_matches and retest.get("status") in {"NOT_FOUND", "WAITING_FOR_RETEST"} else
             "WAITING_FOR_PULLBACK_CONFIRMATION" if side_matches and retest.get("status") == "PENDING_TRIGGER" else
