@@ -4099,7 +4099,8 @@ class LiveTradeManager:
                 _adx_monitor_ts = safe_float(df_live['timestamp'].iloc[-1]) if 'timestamp' in df_live.columns else 0.0
                 if _adx_monitor_ts > 1e12:
                     _adx_monitor_ts /= 1000.0
-                if _adx_monitor_ts and _adx_monitor_ts != safe_float(STATE.get("adx_trade_monitor_last_event_ts"), 0.0):
+                _adx_monitor_event_key = f"{_adx_trade_id}:{_adx_monitor_ts}"
+                if _adx_monitor_ts and _adx_monitor_event_key != STATE.get("adx_trade_monitor_last_event_key"):
                     record_trade_management_event(
                         "ADX_TRADE_MONITOR", _adx_monitor.get("status", "UNAVAILABLE"),
                         dedupe_key=f"adx_trade_monitor:{_adx_trade_id}:{_adx_monitor_ts}",
@@ -4110,6 +4111,7 @@ class LiveTradeManager:
                         adx_delta_from_baseline=_adx_monitor.get("adx_delta_from_baseline"),
                         management_only=True, exit_authority=False,
                     )
+                    STATE["adx_trade_monitor_last_event_key"] = _adx_monitor_event_key
                     STATE["adx_trade_monitor_last_event_ts"] = _adx_monitor_ts
             except Exception as _adx_monitor_error:
                 STATE["adx_trade_monitor"] = {
