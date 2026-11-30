@@ -6391,6 +6391,9 @@ STATE = {
 paper = {"balance": 10000.0, "position": None}
 _ACTIVE_TRADE = False
 _TRADE_LOCK = threading.RLock()
+# Entry authorization is thread-local: a concurrent worker cannot borrow another
+# worker's one-shot capability, even for the same symbol/side/trade id.
+_ENTRY_AUTH_CONTEXT = threading.local()
 _CLOSE_ORDER_LOCK = threading.Lock()
 
 # ========== DASHBOARD STATE ==========
@@ -6510,7 +6513,7 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
         _ACTIVE_TRADE = True
     # Hard execution boundary after the active-position lock check: only
     # execute_entry may mint a fresh, matching one-shot authorization.
-    authorization = globals().get("_ENTRY_ORDER_AUTHORIZATION")
+    authorization = getattr(_ENTRY_AUTH_CONTEXT, "authorization", None)
     auth_now = time.time()
     try:
         auth_age = auth_now - float((authorization or {}).get("issued_at") or 0.0)
@@ -7538,17 +7541,20 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         return False
     # Mint a one-shot, short-lived capability only after all strategy,
     # EMA9/VWAP, MACD, ADX/DI, retest, location and risk checks have passed.
-    globals()["_ENTRY_ORDER_AUTHORIZATION"] = {
+    authorization = {
         "source": "EXECUTE_ENTRY", "symbol": normalize_symbol(symbol),
         "side": side, "trade_id": str(trade_id), "issued_at": time.time(),
         "consumed": False,
         "cross_event_id": str(gate_result.get("cross_event_id") or gate_result.get("durable_event_id") or ""),
     }
+    # Keep the capability in this execution thread only. No global mutable token
+    # exists for Scanner/Watchlist/other workers to race or borrow.
+    _ENTRY_AUTH_CONTEXT.authorization = authorization
     try:
         order = open_position(side, qty, symbol, stop_loss=sl, trade_id=trade_id,
                               management_state=pending_management_state)
     finally:
-        globals()["_ENTRY_ORDER_AUTHORIZATION"] = None
+        _ENTRY_AUTH_CONTEXT.authorization = None
     if order:
         actual_filled_qty = safe_float(order.get("filled"), 0.0)
         actual_entry_price = safe_float(order.get("average"), 0.0)
