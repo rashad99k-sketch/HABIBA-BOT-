@@ -9325,34 +9325,11 @@ def manage_take_profit(price, atr):
     return "HOLD"
 
 def scaling_logic(symbol, df, ind):
-    # Add-on entries are disabled until they can carry a fresh EMA9/VWAP +
-    # MACD-location authorization. Never reopen/add exposure through the
-    # legacy direct open_position path.
-    log_execution("[ENTRY_AUTHORITY] scaling/add-on entry blocked: fresh cross lifecycle authorization required",
-                  "WARN", debounce_key="scaling_logic_disabled_authority", debounce_sec=60)
-    return False
-    if not STATE["open"] or STATE.get("scale_ins", 0) >= MAX_SCALE_INS:
-        return False
-    pnl_pct = (df['close'].iloc[-1] - STATE["entry"])/STATE["entry"]*100 if STATE["side"]=="BUY" else (STATE["entry"]-df['close'].iloc[-1])/STATE["entry"]*100
-    if pnl_pct < SCALE_IN_PROFIT_PCT:
-        return False
-    if abs(df['close'].iloc[-1] - STATE["entry"])/STATE["entry"] < 0.005:
-        additional_qty = STATE["qty"] * SCALE_IN_SIZE_PCT
-        sym_norm = normalize_symbol(symbol)
-        try:
-            market = ex.market(sym_norm)
-            precision = market['precision']['amount']
-            qty = math.floor(additional_qty / precision) * precision
-        except:
-            qty = additional_qty
-        if qty > 0:
-            order = open_position(STATE["side"], qty, symbol, stop_loss=STATE.get("synthetic_sl", STATE.get("sl")))
-            if order:
-                STATE["qty"] += qty
-                STATE["remaining_qty"] += qty
-                STATE["scale_ins"] = STATE.get("scale_ins", 0) + 1
-                log_execution(f"Scaled in {qty:.6f} at {df['close'].iloc[-1]:.4f}", "SUCCESS")
-                return True
+    """Legacy add-on path is disabled until it can use the validated entry lifecycle."""
+    log_execution(
+        "[ENTRY_AUTHORITY] scaling/add-on entry blocked: fresh cross lifecycle authorization required",
+        "WARN", debounce_key="scaling_logic_disabled_authority", debounce_sec=60,
+    )
     return False
 
 def council_exit(df, price):
