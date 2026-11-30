@@ -21,7 +21,6 @@ class TradingMode(str, Enum):
 
 
 class EntryBehavior(str, Enum):
-    IMMEDIATE = "IMMEDIATE"
     PULLBACK = "PULLBACK"
     MICRO_PULLBACK = "MICRO_PULLBACK"
     RETEST = "RETEST"
@@ -100,7 +99,7 @@ def classify_trading_mode(*, regime: str = "UNKNOWN", adx: Any = None,
         return TradingMode.SCALP.value, 0.72, ("range_regime", "weak_trend_strength", "liquidity_adequate")
 
     if disp is not None and disp >= 1.2 and cont is not None and cont >= 0.65:
-        return TradingMode.TREND.value, 0.68, ("impulse_and_continuation",)
+        return TradingMode.TREND.value, 0.68, ("impulse_and_continuation")
 
     return TradingMode.UNCLASSIFIED.value, 0.0, ("mode_not_proven",)
 
@@ -109,20 +108,11 @@ def classify_entry_behavior(*, setup_type: str = "", regime: str = "UNKNOWN",
                             sweep_confirmed: bool = False, mss_confirmed: bool = False,
                             bos_level: Any = None, causal_zone_valid: bool = False,
                             displacement_atr: Any = None, continuation_probability: Any = None,
-                            volatility_atr: Any = None, zone_quality: Any = None,
-                            order_block_fresh: Optional[bool] = None,
-                            ema9_slope: Any = None, vwap_position: str = "UNKNOWN",
-                            adx: Any = None, rsi: Any = None, momentum_strength: Any = None,
-                            volume_ratio: Any = None, liquidity_confidence: Any = None,
-                            opposing_zone_distance_atr: Any = None) -> Tuple[str, float, Tuple[str, ...]]:
+                            volatility_atr: Any = None) -> Tuple[str, float, Tuple[str, ...]]:
     """Choose one immutable primary wait behavior for a setup event."""
     setup = str(setup_type or "").upper()
     bos = _num(bos_level)
     disp, cont, vol = _num(displacement_atr), _num(continuation_probability), _num(volatility_atr)
-    zone_q, slope = _num(zone_quality), _num(ema9_slope)
-    adx_v, rsi_v = _num(adx), _num(rsi)
-    momentum_v, volume_v = _num(momentum_strength), _num(volume_ratio)
-    liq_v, opposing_distance = _num(liquidity_confidence), _num(opposing_zone_distance_atr)
 
     # A BOS price alone is not proof that this setup requires a retest.
     # Require an explicit setup label, or a confirmed sweep -> MSS sequence.
@@ -135,59 +125,10 @@ def classify_entry_behavior(*, setup_type: str = "", regime: str = "UNKNOWN",
     if causal_zone_valid and ("REVERSAL" in setup or "PULLBACK" in setup):
         return EntryBehavior.PULLBACK.value, 0.78, ("causal_ob_or_fvg", "deeper_retracement_preferred")
 
-    # IMMEDIATE is only available when the complete adaptive snapshot proves a
-    # fresh, high-quality causal zone and strong aligned conditions. Legacy
-    # callers that omit these fields retain their previous classification.
-    position = str(vwap_position or "").upper()
-    immediate = (
-        causal_zone_valid and zone_q is not None and zone_q >= 70.0
-        and order_block_fresh is True
-        and disp is not None and disp >= 1.0
-        and cont is not None and cont >= 0.68
-        and adx_v is not None and adx_v >= 22.0
-        and momentum_v is not None and momentum_v >= 65.0
-        and volume_v is not None and volume_v >= 1.10
-        and liq_v is not None and liq_v >= 50.0
-        and position in {"ABOVE", "BELOW"}
-        and ((position == "ABOVE" and (slope is None or slope > 0))
-             or (position == "BELOW" and (slope is None or slope < 0)))
-        and (rsi_v is None or 35.0 <= rsi_v <= 75.0)
-        and (opposing_distance is None or opposing_distance >= 1.0)
-    )
-    if immediate:
-        return EntryBehavior.IMMEDIATE.value, 0.90, (
-            "strong_fresh_zone", "fresh_order_block", "strong_momentum",
-            "confirmed_ema9_vwap_context", "volume_confirmed", "liquidity_supportive",
-        )
-
     if disp is not None and disp >= 1.2 and cont is not None and cont >= 0.68 and vol is not None and vol >= 0.8:
         return EntryBehavior.MICRO_PULLBACK.value, 0.74, ("strong_displacement", "continuation_pressure", "shallow_retrace_only")
 
     return EntryBehavior.WAIT_FOR_STRUCTURE.value, 0.0, ("entry_behavior_not_proven",)
-
-
-def classify_dynamic_trade_classification(*, adx: Any = None, momentum_strength: Any = None,
-                                          volume_ratio: Any = None, continuation_probability: Any = None,
-                                          structure_aligned: bool = False, structure_broken: bool = False,
-                                          counter_pressure: Any = None, momentum_decay: bool = False,
-                                          liquidity_supportive: bool = False) -> Tuple[str, Tuple[str, ...]]:
-    """Classify an open trade from current evidence; never authorizes orders."""
-    adx_v, mom_v, vol_v = _num(adx), _num(momentum_strength), _num(volume_ratio)
-    cont_v, counter_v = _num(continuation_probability), _num(counter_pressure)
-    if structure_broken or (counter_v is not None and counter_v >= 60.0):
-        return "REVERSAL_RISK", ("structure_broken_or_counter_pressure",)
-    if (mom_v is not None and mom_v < 40.0) or momentum_decay:
-        if cont_v is not None and cont_v < 0.55:
-            return "WEAK_MOMENTUM", ("momentum_weak_or_decaying",)
-        return "SCALP", ("profit_protection_preferred",)
-    strong = (adx_v is not None and adx_v >= 22.0 and mom_v is not None and mom_v >= 60.0
-              and vol_v is not None and vol_v >= 1.0 and cont_v is not None and cont_v >= 0.60
-              and structure_aligned and liquidity_supportive)
-    if strong:
-        return "TREND_CONTINUATION", ("adx_momentum_volume_structure_aligned",)
-    if adx_v is not None and adx_v >= 18.0 and cont_v is not None and cont_v >= 0.50:
-        return "TREND", ("directional_support_present",)
-    return "SCALP", ("trend_continuation_not_proven",)
 
 
 def classify_zone_event(candles: Sequence[Dict[str, Any]], *, side: str,
@@ -285,11 +226,6 @@ def build_intelligence_decision(*, regime: str = "UNKNOWN", adx: Any = None,
                                 mss_confirmed: bool = False, causal_zone_valid: bool = False,
                                 bos_level: Any = None, volatility_atr: Any = None,
                                 reference_low: Any = None, reference_high: Any = None,
-                                zone_quality: Any = None, order_block_fresh: Optional[bool] = None,
-                                ema9_slope: Any = None, vwap_position: str = "UNKNOWN",
-                                rsi: Any = None, momentum_strength: Any = None,
-                                volume_ratio: Any = None, liquidity_confidence: Any = None,
-                                opposing_zone_distance_atr: Any = None,
                                 data_quality: str = "UNKNOWN") -> IntelligenceDecision:
     mode, mode_conf, mode_reasons = classify_trading_mode(
         regime=regime, adx=adx, continuation_probability=continuation_probability,
@@ -300,12 +236,7 @@ def build_intelligence_decision(*, regime: str = "UNKNOWN", adx: Any = None,
         setup_type=setup_type, regime=regime, sweep_confirmed=sweep_confirmed,
         mss_confirmed=mss_confirmed, bos_level=bos_level,
         causal_zone_valid=causal_zone_valid, displacement_atr=displacement_atr,
-        continuation_probability=continuation_probability, volatility_atr=volatility_atr,
-        zone_quality=zone_quality, order_block_fresh=order_block_fresh,
-        ema9_slope=ema9_slope, vwap_position=vwap_position, adx=adx, rsi=rsi,
-        momentum_strength=momentum_strength, volume_ratio=volume_ratio,
-        liquidity_confidence=liquidity_confidence,
-        opposing_zone_distance_atr=opposing_zone_distance_atr)
+        continuation_probability=continuation_probability, volatility_atr=volatility_atr)
     confidence = min(mode_conf, behavior_conf) if behavior != EntryBehavior.WAIT_FOR_STRUCTURE.value else 0.0
     return IntelligenceDecision(
         mode=mode, entry_behavior=behavior, zone_event=ZoneEvent.INSUFFICIENT_DATA.value,
@@ -337,9 +268,9 @@ def select_opposing_liquidity_pool(levels, side, current_price):
             "distance_pct": round(float(distance / current * 100.0), 6)}
 
 
-def select_scalp_target_pct(opposing_distance_pct, candidates=(0.25, 0.5),
+def select_scalp_target_pct(opposing_distance_pct, candidates=(0.25, 0.5, 1.0, 2.0),
                             pool_buffer_pct=0.05):
-    """Choose the largest permitted 0.25%/0.50% target before opposing liquidity."""
+    """Choose the largest configured target that remains before opposing liquidity."""
     distance = _num(opposing_distance_pct)
     buffer = _num(pool_buffer_pct)
     if distance is None or distance <= 0 or buffer is None or buffer < 0:
@@ -347,7 +278,7 @@ def select_scalp_target_pct(opposing_distance_pct, candidates=(0.25, 0.5),
     eligible = []
     for raw in candidates or ():
         value = _num(raw)
-        if value in {0.25, 0.5} and value + buffer <= distance:
+        if value is not None and value > 0 and value + buffer <= distance:
             eligible.append(value)
     if not eligible:
         return 0.0, "opposing_pool_too_close_for_minimum_target"
@@ -356,7 +287,7 @@ def select_scalp_target_pct(opposing_distance_pct, candidates=(0.25, 0.5),
 
 
 def build_scalp_target(side, entry_price, opposing_pool_level,
-                          candidates=(0.25, 0.5), pool_buffer_pct=0.05):
+                          candidates=(0.25, 0.5, 1.0, 2.0), pool_buffer_pct=0.05):
     """Build a fixed entry-anchored target strictly before opposing liquidity.
 
     The pool is selected beyond the live mark price; target distance is then
@@ -377,12 +308,14 @@ def build_scalp_target(side, entry_price, opposing_pool_level,
     selected, reason = select_scalp_target_pct(
         distance_pct, candidates=candidates, pool_buffer_pct=pool_buffer_pct
     )
-    if selected <= 0.0:
+    if selected < 0.5:
         return {"status": "NO_TARGET", "target_price": 0.0, "tp1_target_price": 0.0,
                 "target_pct": 0.0, "tp1_target_pct": 0.0,
                 "entry_distance_pct": round(distance_pct, 6),
-                "reason": reason}
+                "reason": "insufficient_room_for_two_stage_50_50_scalp_target"}
     target = entry * (1.0 + selected / 100.0) if direction == "BUY" else entry * (1.0 - selected / 100.0)
+    tp1_pct = selected / 2.0
+    tp1_target = entry * (1.0 + tp1_pct / 100.0) if direction == "BUY" else entry * (1.0 - tp1_pct / 100.0)
     before_pool = target < pool if direction == "BUY" else target > pool
     if not before_pool:
         return {"status": "NO_TARGET", "target_price": 0.0, "tp1_target_price": 0.0,
@@ -390,10 +323,10 @@ def build_scalp_target(side, entry_price, opposing_pool_level,
                 "entry_distance_pct": round(distance_pct, 6),
                 "reason": "target_geometry_crosses_opposing_pool"}
     return {"status": "VALID", "target_price": round(float(target), 12),
-            "tp1_target_price": 0.0,
-            "target_pct": float(selected), "tp1_target_pct": 0.0,
+            "tp1_target_price": round(float(tp1_target), 12),
+            "target_pct": float(selected), "tp1_target_pct": float(tp1_pct),
             "entry_distance_pct": round(distance_pct, 6),
-            "reason": reason + "_entry_anchored_single_full_close_before_opposing_pool"}
+            "reason": reason + "_entry_anchored_two_stage_50_50_before_opposing_pool"}
 
 
 
@@ -721,7 +654,7 @@ def classify_price_pattern(candles: Sequence[Dict[str, Any]], *, atr: Any,
             return {"pattern": "UNKNOWN", "stage": "INSUFFICIENT_DATA",
                     "direction": "NEUTRAL", "confidence": 0.0,
                     "reference_level": None, "reason_codes": ["window_not_available"]}
-
+    
         impulse_volume = _median([row["volume"] for row in impulse])
         flag_volume = _median([row["volume"] for row in flag])
         volume_contracts = impulse_volume > 0 and flag_volume <= impulse_volume * 1.25
@@ -729,7 +662,7 @@ def classify_price_pattern(candles: Sequence[Dict[str, Any]], *, atr: Any,
         impulse_low = min(row["low"] for row in impulse)
         flag_high = max(row["high"] for row in flag)
         flag_low = min(row["low"] for row in flag)
-
+    
         # Bull flag: strong upward impulse, contained/shallower downward pause,
         # then optionally a close through the flag's own ceiling.
         bull_move = impulse[-1]["close"] - impulse[0]["open"]
@@ -754,7 +687,7 @@ def classify_price_pattern(candles: Sequence[Dict[str, Any]], *, atr: Any,
                     "reason_codes": ["upward_impulse_atr_confirmed", "contained_flag_retracement"]
                                     + (["flag_volume_contraction"] if volume_contracts else [])
                                     + (["closed_candle_flag_ceiling_break"] if breakout else ["waiting_for_flag_ceiling_break"])}
-
+    
         # Bear flag is the exact directional mirror of the bull flag.
         bear_move = impulse[0]["open"] - impulse[-1]["close"]
         bear_retrace = (flag_high - impulse_low) / bear_move if bear_move > 0 else float("inf")
@@ -778,7 +711,7 @@ def classify_price_pattern(candles: Sequence[Dict[str, Any]], *, atr: Any,
                     "reason_codes": ["downward_impulse_atr_confirmed", "contained_flag_retracement"]
                                     + (["flag_volume_contraction"] if volume_contracts else [])
                                     + (["closed_candle_flag_floor_break"] if breakout else ["waiting_for_flag_floor_break"])}
-
+    
     # Flat top/bottom: repeated, independently observed boundary tests. The
     # breakout candle is evaluated separately from the consolidation window.
     base = rows[-(range_bars + 1):-1]

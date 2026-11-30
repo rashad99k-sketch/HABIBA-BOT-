@@ -1,18 +1,19 @@
-"""Contract-aware GGP position sizing.
+"""Contract-aware, stop-risk-capped GGP position sizing.
 
- Position sizing policy:
+Capital allocation policy (margin target, not loss-at-stop):
 
     TRADE_ALLOCATION_PCT = 0.20   # medium trades: 20% of available balance
-    STRONG_TRADE_ALLOCATION_PCT = 0.30
     LEVERAGE             = 20     # fixed
 
-    risk_amount    = account_balance * allocation_pct
-    notional       = risk_amount * leverage
-    quantity       = notional / (entry_price * contract_size)
+    target_margin   = available_balance * allocation_pct
+    target_notional = target_margin * leverage
+    raw_quantity    = target_notional / (entry_price * contract_size)
 
- The requested allocation is the sizing amount. A structural stop is still
-validated for direction and retained for reporting, but it must not silently
-reduce the requested 20%/30% allocation.
+The allocation is a *ceiling*. The independent stop-risk budget is authoritative:
+if the structural stop is wide, the risk gate reduces the size below the margin
+target. That reduction is never silent -- `binding_constraint` and
+`margin_achieved_ratio` record exactly which limit bound the final size so the
+caller can log it.
 """
 from __future__ import annotations
 
@@ -27,7 +28,6 @@ TRADE_ALLOCATION_PCT = 0.20
 STRONG_TRADE_ALLOCATION_PCT = 0.30
 # Fixed policy leverage.
 POLICY_LEVERAGE = 20
-MIN_ENTRY_ADX = 18.0
 
 STRONG_CLASSIFICATIONS = {
     "SNIPER",
@@ -55,16 +55,6 @@ def allocation_for_classification(classification: str) -> tuple[float, str]:
     return TRADE_ALLOCATION_PCT, "STANDARD_20_PERCENT_MARGIN"
 
 
-def entry_adx_allowed(adx: Any, minimum: float = MIN_ENTRY_ADX) -> bool:
-    """Return whether a signal may enter; missing/non-finite ADX fails closed."""
-    try:
-        value = float(adx)
-        threshold = float(minimum)
-    except (TypeError, ValueError, OverflowError):
-        return False
-    return isfinite(value) and isfinite(threshold) and value >= threshold
-
-
 
 def validate_trade_geometry(*, side: str, entry_price: float, stop_price: float,
                             tp1_price: float, tp2_price: float) -> None:
@@ -84,34 +74,8 @@ def validate_trade_geometry(*, side: str, entry_price: float, stop_price: float,
     if direction == "SELL" and not (tp2 < tp1 < entry < stop):
         raise ValueError("SELL geometry requires TP2 < TP1 < Entry < SL")
 
-def validate_stop_risk_budget(*, estimated_loss_usdt: Any, available_balance: Any,
-                              max_risk_pct: Any = 10.0) -> float:
-    """Return account-risk percentage or reject a stop loss above the hard budget.
-
-    Call this with the estimated loss calculated from the final exchange-rounded
-    quantity, not the pre-precision order size.
-    """
-    try:
-        loss = float(estimated_loss_usdt)
-        balance = _finite_positive(available_balance, "available_balance")
-        risk_limit = float(max_risk_pct)
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError("stop-risk inputs must be numeric") from exc
-    if not isfinite(loss) or loss < 0:
-        raise ValueError("estimated_loss_usdt must be finite and >= 0")
-    if not isfinite(risk_limit) or not (0.0 < risk_limit <= 100.0):
-        raise ValueError("max_risk_pct must be finite and between 0 and 100")
-    risk_pct = (loss / balance) * 100.0
-    if risk_pct > risk_limit + 1e-9:
-        raise ValueError(
-            f"STRUCTURAL_STOP_RISK_EXCEEDS_BUDGET: estimated_loss={loss:.4f}USDT "
-            f"account_risk={risk_pct:.2f}% limit={risk_limit:.2f}%"
-        )
-    return risk_pct
-
-
 def effective_sizing_classification(requested: str, *, strong_tier_authorized: bool) -> str:
-    """Prevent caller labels/manual routes from receiving the 40% tier by themselves."""
+    """Prevent caller labels/manual routes from receiving the 30% tier by themselves."""
     label = str(requested or "TREND").strip().upper()
     if label in STRONG_CLASSIFICATIONS and not strong_tier_authorized:
         return "TREND"
@@ -150,22 +114,29 @@ def calculate_position_size(
     side: str,
     leverage: int = 20,
     contract_size: float = 1.0,
-    max_trade_risk_pct: float = 10.0,
+    max_trade_risk_pct: float = 1.5,
     stop_execution_buffer_pct: float = 0.05,
 ) -> PositionSize:
-    """Calculate quantity exactly as ``(balance * allocation) * 20 / price``.
+    """Calculate a linear USDT-contract position from margin ceiling and SL risk.
 
-    ``max_trade_risk_pct`` and ``stop_execution_buffer_pct`` remain accepted for
-    call-site compatibility and diagnostics, but neither can shrink quantity.
-    The user's explicit 20%/30% allocation is authoritative.
+    `max_trade_risk_pct` is a percentage of the sizing balance supplied by the
+    caller (AVAILABLE/FREE balance for ordinary entries; WALLET TOTAL for the
+    explicitly separate Sniper V2 path). It is applied exactly once. Margin
+    allocation remains an independent ceiling, not the risk-budget basis.
+    `stop_execution_buffer_pct` is an extra adverse price-move percentage,
+    expressed in percentage points (0.05 means 0.05%).
     """
     balance = _finite_positive(available_balance, "available_balance")
     entry = _finite_positive(entry_price, "entry_price")
     stop = _finite_positive(stop_price, "stop_price")
     contracts = _finite_positive(contract_size, "contract_size")
-    lev = int(leverage)
-    if lev != 20:
+    try:
+        lev_value = float(leverage)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("GGP policy requires exactly 20x leverage") from exc
+    if not isfinite(lev_value) or lev_value != float(POLICY_LEVERAGE):
         raise ValueError("GGP policy requires exactly 20x leverage")
+    lev = POLICY_LEVERAGE
     direction = str(side or "").strip().upper()
     if direction not in {"BUY", "SELL"}:
         raise ValueError("side must be BUY or SELL")
@@ -173,6 +144,9 @@ def calculate_position_size(
         raise ValueError("BUY structural stop must be below entry")
     if direction == "SELL" and stop <= entry:
         raise ValueError("SELL structural stop must be above entry")
+    risk_pct = float(max_trade_risk_pct)
+    if not isfinite(risk_pct) or not (0.1 <= risk_pct <= 5.0):
+        raise ValueError("max_trade_risk_pct must be between 0.1 and 5.0 percent of sizing balance")
     buffer_pct = float(stop_execution_buffer_pct)
     if not isfinite(buffer_pct) or not (0.0 <= buffer_pct <= 0.5):
         raise ValueError("stop_execution_buffer_pct must be between 0 and 0.5")
@@ -183,17 +157,26 @@ def calculate_position_size(
 
     stop_distance = abs(entry - stop)
     execution_buffer = entry * (buffer_pct / 100.0)
+    # Risk is budgeted once against the same authoritative balance used by
+    # this sizing route. Do NOT multiply the budget by allocation_pct again.
+    risk_budget = balance * (risk_pct / 100.0)
     effective_stop_distance = stop_distance + execution_buffer
-    # The requested allocation is the exact sizing basis. Do not apply a second
-    # stop-risk cap here: that was the source of the unintended tiny positions.
-    risk_budget = target_margin
-    risk_limited_notional = target_notional
-    final_notional = target_notional
+    risk_limited_notional = risk_budget * entry / effective_stop_distance
+    # Allocation is a ceiling. Risk budget is authoritative: size down to the
+    # lesser of the allocation target and the notional permitted by the SL.
+    # This avoids both unsafe oversizing and unnecessary rejection of otherwise
+    # valid setups. The caller still rejects if exchange minimums cannot be met.
+    final_notional = min(target_notional, risk_limited_notional)
     if final_notional <= 0 or not isfinite(final_notional):
         raise ValueError("risk-capped notional is invalid")
-    binding_constraint = "ALLOCATION"
+    # Record which limit bound the size so a reduction below the allocation target
+    # is explicit (never a silent downsizing).
+    if final_notional < target_notional - 1e-12:
+        binding_constraint = "RISK_GATE"
+    else:
+        binding_constraint = "ALLOCATION"
     margin_required = final_notional / lev
-    margin_achieved_ratio = 1.0
+    margin_achieved_ratio = (margin_required / target_margin) if target_margin > 0 else 0.0
     quantity = final_notional / (entry * contracts)
     estimated_loss = quantity * contracts * effective_stop_distance
     estimated_risk_pct = estimated_loss / balance * 100.0
@@ -223,6 +206,80 @@ def calculate_position_size(
     )
 
 
+
+
+@dataclass(frozen=True)
+class ExecutionSizeCheck:
+    """Auditable re-check of a rounded quantity at the live submission price."""
+    quantity: float
+    price: float
+    contract_size: float
+    leverage: int
+    required_margin: float
+    estimated_stop_loss: float
+    risk_budget_usdt: float
+    margin_cap_usdt: float
+
+
+def validate_execution_size(
+    *,
+    side: str,
+    quantity: float,
+    price: float,
+    contract_size: float,
+    stop_price: float,
+    leverage: int,
+    risk_budget_usdt: float,
+    margin_cap_usdt: float,
+    stop_execution_buffer_pct: float = 0.05,
+) -> ExecutionSizeCheck:
+    """Fail closed if the exchange-rounded order exceeds its approved limits.
+
+    This is deliberately separate from sizing: it never applies a percentage
+    allocation or risk percentage again. It checks the already-approved USDT
+    limits against the exact quantity, contract size and price about to be sent.
+    """
+    direction = str(side or "").strip().upper()
+    if direction not in {"BUY", "SELL"}:
+        raise ValueError("side must be BUY or SELL")
+    qty = _finite_positive(quantity, "quantity")
+    live_price = _finite_positive(price, "price")
+    contracts = _finite_positive(contract_size, "contract_size")
+    stop = _finite_positive(stop_price, "stop_price")
+    risk_cap = _finite_positive(risk_budget_usdt, "risk_budget_usdt")
+    margin_cap = _finite_positive(margin_cap_usdt, "margin_cap_usdt")
+    try:
+        lev_value = float(leverage)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"execution requires exactly {POLICY_LEVERAGE}x leverage") from exc
+    if not isfinite(lev_value) or lev_value != float(POLICY_LEVERAGE):
+        raise ValueError(f"execution requires exactly {POLICY_LEVERAGE}x leverage")
+    lev = POLICY_LEVERAGE
+    if direction == "BUY" and stop >= live_price:
+        raise ValueError("BUY structural stop must be below live price")
+    if direction == "SELL" and stop <= live_price:
+        raise ValueError("SELL structural stop must be above live price")
+    buffer_pct = float(stop_execution_buffer_pct)
+    if not isfinite(buffer_pct) or not (0.0 <= buffer_pct <= 0.5):
+        raise ValueError("stop_execution_buffer_pct must be between 0 and 0.5")
+
+    required_margin = qty * contracts * live_price / lev
+    effective_stop_distance = abs(live_price - stop) + live_price * buffer_pct / 100.0
+    estimated_stop_loss = qty * contracts * effective_stop_distance
+    tolerance = 1.000001
+    if required_margin > margin_cap * tolerance:
+        raise ValueError(
+            f"execution margin {required_margin:.8f} exceeds approved cap {margin_cap:.8f} USDT"
+        )
+    if estimated_stop_loss > risk_cap * tolerance:
+        raise ValueError(
+            f"execution stop risk {estimated_stop_loss:.8f} exceeds approved budget {risk_cap:.8f} USDT"
+        )
+    return ExecutionSizeCheck(
+        quantity=qty, price=live_price, contract_size=contracts, leverage=lev,
+        required_margin=required_margin, estimated_stop_loss=estimated_stop_loss,
+        risk_budget_usdt=risk_cap, margin_cap_usdt=margin_cap,
+    )
 
 def is_strong_candidate(item: Any) -> bool:
     """Require independent structure, volume and causal-zone evidence for strong 30% allocation."""

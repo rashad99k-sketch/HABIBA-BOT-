@@ -9,7 +9,7 @@ def test_env_template_is_startup_fallback_only():
 def test_real_env_precedes_template():
     assert 'if os.path.isfile(ENV_FILE_PATH):' in BOT
     assert 'load_dotenv(dotenv_path=ENV_FILE_PATH, override=_dotenv_override)' in BOT
-def test_template_marks_legacy_cap_compatibility_and_exact_formula():
-    assert 'MAX_TRADE_RISK_PCT=10.0' in TEMPLATE
-    assert 'Deprecated compatibility setting' in TEMPLATE
-    assert 'ACCOUNT_TOTAL x 20% x 20 / price' in TEMPLATE
+def test_template_uses_single_sizing_balance_risk_budget():
+    assert 'MAX_TRADE_RISK_PCT=1.5' in TEMPLATE
+    assert 'applied exactly once' in TEMPLATE
+    assert 'WALLET TOTAL' in TEMPLATE

@@ -359,8 +359,6 @@ def test_native_stop_verification_uses_bingx_raw_conditional_open_orders():
             return {"id": "BTC-USDT"}
         def swapV2PrivateGetTradeOpenOrders(self, params=None):
             assert params["symbol"] == "BTC-USDT"
-            if params["type"] == "TRIGGER_MARKET":
-                return {"code": 0, "data": {"orders": []}}
             assert params["type"] == "STOP_MARKET"
             return {"code": 0, "data": {"orders": [{
                 "orderId": "sl-1", "symbol": "BTC-USDT", "type": "STOP_MARKET",
@@ -471,83 +469,21 @@ def test_native_sl_does_not_accept_price_beyond_exchange_quantization_delta():
     )
 
 
-def test_fetch_order_lookup_prefers_exchange_id_without_client_id_override():
-    from bingx_execution import fetch_order_by_identity
-
-    class IdentityExchange(FakeExchange):
-        def __init__(self):
-            super().__init__()
-            self.fetch_calls = []
-
-        def fetch_order(self, order_id, symbol, params=None):
-            self.fetch_calls.append((order_id, symbol, params))
-            return {"id": order_id, "status": "closed", "filled": 2, "average": 100}
-
-    exchange = IdentityExchange()
-    result = fetch_order_by_identity(
-        exchange, "SOL/USDT:USDT",
-        order_id="1900000000000000123",
-        client_order_id="GGP-b10d74bf1e674accab33",
-    )
-
-    assert result["id"] == "1900000000000000123"
-    assert exchange.fetch_calls == [
-        ("1900000000000000123", "SOL/USDT:USDT", None)
-    ]
+def test_entry_gateway_rejects_non_policy_leverage_before_exchange_order():
+    exchange = FakeExchange()
+    result = TradeExecutionService(exchange).submit_market_entry(
+        symbol="BTC/USDT:USDT", side="BUY", quantity=2, leverage=10, trade_id="t-bad-lev")
+    assert result.state is ExecutionState.REJECTED
+    assert "exactly 20x" in result.reason
+    assert exchange.create_calls == []
+    assert exchange.mode_calls == 0
 
 
-def test_fetch_order_lookup_uses_client_id_only_as_explicit_fallback():
-    from bingx_execution import fetch_order_by_identity
-
-    class IdentityExchange(FakeExchange):
-        def __init__(self):
-            super().__init__()
-            self.fetch_calls = []
-
-        def fetch_order(self, order_id, symbol, params=None):
-            self.fetch_calls.append((order_id, symbol, params))
-            if params is None:
-                raise ValueError("exchange order id lookup unavailable")
-            assert params == {"clientOrderId": "GGP-b10d74bf1e674accab33"}
-            return {"id": "1900000000000000123", "status": "closed",
-                    "filled": 1.48, "average": 71.177}
-
-    exchange = IdentityExchange()
-    result = fetch_order_by_identity(
-        exchange, "SOL/USDT:USDT",
-        order_id="1900000000000000123",
-        client_order_id="GGP-b10d74bf1e674accab33",
-    )
-
-    assert result["filled"] == 1.48
-    assert exchange.fetch_calls == [
-        ("1900000000000000123", "SOL/USDT:USDT", None),
-        ("GGP-b10d74bf1e674accab33", "SOL/USDT:USDT",
-         {"clientOrderId": "GGP-b10d74bf1e674accab33"}),
-    ]
-
-
-def test_client_order_id_is_never_sent_as_exchange_order_id():
-    from bingx_execution import fetch_order_by_identity
-
-    class IdentityExchange(FakeExchange):
-        def __init__(self):
-            super().__init__()
-            self.fetch_calls = []
-
-        def fetch_order(self, order_id, symbol, params=None):
-            self.fetch_calls.append((order_id, symbol, params))
-            return {"id": "1900000000000000123", "status": "closed",
-                    "filled": 1.48, "average": 71.177}
-
-    exchange = IdentityExchange()
-    result = fetch_order_by_identity(
-        exchange, "SOL/USDT:USDT",
-        client_order_id="GGP-b10d74bf1e674accab33",
-    )
-
-    assert result["filled"] == 1.48
-    assert exchange.fetch_calls == [
-        ("GGP-b10d74bf1e674accab33", "SOL/USDT:USDT",
-         {"clientOrderId": "GGP-b10d74bf1e674accab33"})
-    ]
+def test_entry_gateway_rejects_fractional_leverage_without_truncating():
+    exchange = FakeExchange()
+    result = TradeExecutionService(exchange).submit_market_entry(
+        symbol="BTC/USDT:USDT", side="BUY", quantity=2, leverage=20.9, trade_id="t-fractional-lev")
+    assert result.state is ExecutionState.REJECTED
+    assert "exactly 20x" in result.reason
+    assert exchange.create_calls == []
+    assert exchange.mode_calls == 0

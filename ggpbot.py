@@ -12,7 +12,6 @@ import threading
 import traceback
 import math
 import gc
-import random
 import uuid
 from datetime import datetime, timezone, timedelta
 from typing import Dict, List, Tuple, Optional, Any
@@ -66,16 +65,15 @@ from ggp_management_events import TradeManagementEventLog
 from ggp_telegram import TelegramNotifier
 from ggp_position_sizing import (
     calculate_position_size,
-    entry_adx_allowed,
     effective_sizing_classification,
     extract_leverage_value,
     is_strong_candidate,
     validate_trade_geometry,
-    validate_stop_risk_budget,
+    validate_execution_size,
 )
 from bingx_execution import (TradeExecutionService, BingXPositionModeAdapter,
                               ExecutionState, PositionMode, build_position_order_params,
-                              fetch_order_by_identity, leverage_params)
+                              leverage_params)
 from ggp_recovery import resolve_position_identity, build_restored_management_state
 from ggp_market_data import (
     REQUIRED_CLOSED_CANDLES,
@@ -86,11 +84,9 @@ from ggp_market_data import (
 from ggp_market_intelligence import (
     classify_zone_event, advance_failed_breakout_confirmation,
     is_confirmed_failed_breakout_evidence, build_scalp_target,
-    build_support_resistance_zones, classify_dynamic_trade_classification,
-    select_opposing_liquidity_pool,
+    build_support_resistance_zones,
 )
 from ggp_institutional_bridge import build_liquidity_pools
-from roro_confluence import classify_liquidity as _classify_live_liquidity
 from location_authority import validate_location_zone
 
 # Observational only: all routine trade-management decisions still come from
@@ -289,25 +285,14 @@ class MomentumFlowEngine:
         ema_fast = close.ewm(span=9).mean()
         ema_slow = close.ewm(span=21).mean()
         momentum_spread = ((ema_fast - ema_slow) / ema_slow.replace(0, np.nan)) * 100
-        # Direction-neutral strength; flow_bias below carries the sign.
-        # Signed spread previously mislabeled strong bearish trends as weak.
-        abs_spread = abs(float(momentum_spread.iloc[-1]))
-        norm_strength = min(2.5, abs_spread) / 2.5
-        momentum_health = 50 + (norm_strength * 50)
-        continuation_strength = min(100, max(0, abs_spread * 20))
-        trend_expansion = abs_spread > 0.35
-        # A quiet market is not a momentum collapse. Require a prior directional
-        # impulse in the recent CLOSED candles followed by material contraction.
-        prior_spreads = momentum_spread.iloc[-5:-1].abs().dropna()
-        prior_peak_spread = float(prior_spreads.max()) if not prior_spreads.empty else 0.0
-        momentum_decay = bool(
-            prior_peak_spread >= 0.20
-            and abs_spread <= max(0.05, prior_peak_spread * 0.35)
-        )
-        rsi_now = float(rsi.iloc[-1]) if pd.notna(rsi.iloc[-1]) else 50.0
-        climax_risk = max(0.0, rsi_now - 70.0, 30.0 - rsi_now) * 3.0
+        norm_spread = max(-2.5, min(2.5, momentum_spread.iloc[-1])) / 2.5
+        momentum_health = 50 + (norm_spread * 50)
+        continuation_strength = min(100, max(0, abs(momentum_spread.iloc[-1]) * 20))
+        trend_expansion = momentum_spread.iloc[-1] > 0.35
+        momentum_decay = momentum_spread.iloc[-1] < 0.05
+        climax_risk = max(0, rsi.iloc[-1] - 70) * 3
         exhaustion_risk = max(0, 40 - momentum_health)
-        greed_state = (rsi_now > 75) and trend_expansion
+        greed_state = (rsi.iloc[-1] > 75) and trend_expansion
         if momentum_spread.iloc[-1] > 0:
             flow_bias = "BUY"
         elif momentum_spread.iloc[-1] < 0:
@@ -325,9 +310,7 @@ class MomentumFlowEngine:
             "momentum_health": safe_float_val(momentum_health),
             "trend_expansion": bool(trend_expansion),
             "momentum_decay": bool(momentum_decay),
-            "momentum_collapse_confirmed": bool(momentum_decay),
             "climax_risk": safe_float_val(climax_risk),
-            "rsi_value": safe_float_val(rsi_now),
             "exhaustion_risk": safe_float_val(exhaustion_risk),
             "greed_state": bool(greed_state),
             "flow_bias": flow_bias
@@ -340,9 +323,7 @@ class MomentumFlowEngine:
             "momentum_health": 50.0,
             "trend_expansion": False,
             "momentum_decay": False,
-            "momentum_collapse_confirmed": False,
             "climax_risk": 0.0,
-            "rsi_value": 50.0,
             "exhaustion_risk": 0.0,
             "greed_state": False,
             "flow_bias": "NEUTRAL"
@@ -370,38 +351,8 @@ class TradeStateMachine:
         self.current_state = "RANGE_CHOP"
         self.last_state_change = 0
         self.state_confidence = 0.0
-        self.last_transition_reason = ""
-        self._momentum_collapse_confirm_count = 0
-        self._momentum_collapse_last_candle_ts = 0.0
-        self._update_lock = threading.RLock()
 
-    def reset(self):
-        """Reset per-position state and confirmation history without replacing the lock."""
-        with self._update_lock:
-            self.current_state = "RANGE_CHOP"
-            self.last_state_change = 0
-            self.state_confidence = 0.0
-            self.last_transition_reason = ""
-            self._momentum_collapse_confirm_count = 0
-            self._momentum_collapse_last_candle_ts = 0.0
-
-    def update(self, smart: dict, momentum: dict, adx: float, regime: str, side: str = None,
-               *, source: str = "UNSPECIFIED", symbol: str = "", candle_ts=None,
-               snapshot: dict = None) -> str:
-        """Advance one state machine instance with an attributed transition log.
-
-        The transition rules are unchanged. The lock and attribution prevent
-        concurrent watchlist/live updates from being logged as one unexplained
-        authoritative state change.
-        """
-        with self._update_lock:
-            return self._update_locked(
-                smart, momentum, adx, regime, side=side, source=source,
-                symbol=symbol, candle_ts=candle_ts, snapshot=snapshot)
-
-    def _update_locked(self, smart: dict, momentum: dict, adx: float, regime: str, side: str = None,
-                       *, source: str = "UNSPECIFIED", symbol: str = "", candle_ts=None,
-                       snapshot: dict = None) -> str:
+    def update(self, smart: dict, momentum: dict, adx: float, regime: str) -> str:
         banker = smart.get("banker_pressure", 50)
         retail = smart.get("retailer_pressure", 50)
         dist_risk = smart.get("distribution_risk", 0)
@@ -413,54 +364,34 @@ class TradeStateMachine:
         expansion = momentum.get("trend_expansion", False)
         decay = momentum.get("momentum_decay", False)
         bias_detailed = smart.get("institutional_bias_detailed", "NEUTRAL")
-        direction = str(side or "").upper()
-        smart_bias = str(smart.get("institutional_bias") or "").upper()
-        momentum_bias = str(momentum.get("flow_bias") or "").upper()
-        smart_opposed = direction in ("BUY", "SELL") and smart_bias in ("BUY", "SELL") and smart_bias != direction
-        momentum_aligned = (direction not in ("BUY", "SELL") or momentum_bias not in ("BUY", "SELL") or momentum_bias == direction) and not smart_opposed
-        adverse_smart_flow = smart_opposed and (dist_risk > 60 or banker > 65)
-
-        # Require two distinct completed candles before a momentum contraction
-        # can become a hard-collapse state. Repeated loop calls cannot increment it.
-        collapse_candidate = (
-            cont_strength < 25 and decay
-            and (direction not in ("BUY", "SELL") or smart_opposed)
-        )
-        collapse_confirmation = advance_closed_candle_confirmation(
-            collapse_candidate,
-            candle_ts,
-            self._momentum_collapse_last_candle_ts,
-            self._momentum_collapse_confirm_count,
-            max_gap_seconds=max(60.0, _timeframe_seconds(INTERVAL) * 1.5),
-        )
-        self._momentum_collapse_confirm_count = collapse_confirmation["count"]
-        self._momentum_collapse_last_candle_ts = collapse_confirmation["last_candle_ts"]
-        momentum_collapse_confirmed = bool(collapse_confirmation["confirmed"])
 
         # PANIC_EXIT
         if (bias_detailed in ("STRONG_SELL", "STRONG_BUY") and
-            dist_risk > 75 and cont_strength < 20 and decay
-            and (direction not in ("BUY", "SELL") or smart_opposed)):
+            dist_risk > 75 and mom_health < 15 and cont_strength < 20):
             new_state = "PANIC_EXIT"
-        # A normal momentum collapse must persist across two closed candles.
-        elif momentum_collapse_confirmed:
+        # MOMENTUM_COLLAPSE
+        elif mom_health < 15 and cont_strength < 25 and decay:
             new_state = "MOMENTUM_COLLAPSE"
         # LIQUIDITY_EXHAUSTION
         elif exh_risk > 70 or climax > 75:
             new_state = "LIQUIDITY_EXHAUSTION"
         # PROFIT_DEFENSE
-        elif adverse_smart_flow and dist_risk > 50 and cont_strength < 30:
+        elif dist_risk > 50 and banker < 45 and mom_health < 30:
             new_state = "PROFIT_DEFENSE"
-        # Distribution is adverse only when institutional flow opposes this position.
-        elif adverse_smart_flow and dist_risk > 60:
+        # DISTRIBUTION
+        elif dist_risk > 60 and banker < 45:
             new_state = "DISTRIBUTION"
-        elif banker > 65 and dist_risk < 25 and mom_health > 40 and direction != "SELL":
+        # ACCUMULATION
+        elif banker > 65 and dist_risk < 25 and mom_health > 40:
             new_state = "ACCUMULATION"
-        elif adx > 30 and expansion and cont_strength > 60 and mom_health > 50 and momentum_aligned:
+        # EXPANSION
+        elif adx > 30 and expansion and cont_strength > 60 and mom_health > 50:
             new_state = "EXPANSION"
-        elif cont_strength > 75 and mom_health > 60 and dist_risk < 30 and momentum_aligned:
+        # TREND_RIDE
+        elif cont_strength > 75 and mom_health > 60 and dist_risk < 30:
             new_state = "TREND_RIDE"
-        elif 20 <= adx <= 35 and mom_health > 45 and not expansion and not decay and dist_risk < 40 and momentum_aligned:
+        # HEALTHY_PULLBACK
+        elif 20 <= adx <= 35 and mom_health > 45 and not expansion and not decay and dist_risk < 40:
             new_state = "HEALTHY_PULLBACK"
         # FAKE_BREAKOUT
         elif retail > 70 and banker < 45 and climax > 60:
@@ -469,27 +400,12 @@ class TradeStateMachine:
         elif adx < 22 or regime in ("CHOPPY", "COMPRESSION"):
             new_state = "RANGE_CHOP"
         else:
-            # Do not let a previously confirmed collapse remain latched after
-            # its evidence clears on a later completed candle.
-            new_state = "RANGE_CHOP" if self.current_state == "MOMENTUM_COLLAPSE" else self.current_state
+            new_state = self.current_state
 
         if new_state != self.current_state:
-            previous_state = self.current_state
             self.last_state_change = time.time()
             self.state_confidence = 0.5
-            self.last_transition_reason = new_state
-            detail = snapshot if isinstance(snapshot, dict) else {
-                "adx": round(float(adx or 0), 2), "regime": regime,
-                "continuation_strength": round(float(cont_strength or 0), 2),
-                "momentum_decay": bool(decay), "distribution_risk": round(float(dist_risk or 0), 2),
-                "smart_opposed": bool(smart_opposed), "side": direction or "NONE",
-            }
-            log_execution(
-                f"[STATE] source={source} symbol={symbol or 'PORTFOLIO'} "
-                f"candle_ts={candle_ts if candle_ts is not None else '-'} "
-                f"{previous_state} -> {new_state} reason={new_state} detail={detail}",
-                "INFO", debounce_key=f"state_transition:{source}:{symbol}:{previous_state}:{new_state}",
-                debounce_sec=1)
+            log_execution(f"[STATE] {self.current_state} -> {new_state}", "INFO")
         else:
             self.state_confidence = min(1.0, self.state_confidence + 0.05)
 
@@ -520,8 +436,7 @@ class TradeStateMachine:
         return self.current_state in ("EXHAUSTION", "DISTRIBUTION", "MOMENTUM_COLLAPSE", "PROFIT_DEFENSE", "LIQUIDITY_EXHAUSTION")
 
     def should_hard_exit(self) -> bool:
-        # MOMENTUM_COLLAPSE is authorized only through the confirmed Profit Brain path.
-        return self.current_state in ("PANIC_EXIT", "LIQUIDITY_EXHAUSTION")
+        return self.current_state in ("PANIC_EXIT", "MOMENTUM_COLLAPSE", "LIQUIDITY_EXHAUSTION")
 
     def get_patience_level(self) -> str:
         if self.current_state in ("ACCUMULATION", "EXPANSION", "TREND_RIDE", "HEALTHY_PULLBACK"):
@@ -673,35 +588,12 @@ def cache_set(key, value):
 def safe_api_call(func, *args, **kwargs):
     # Order creation is non-idempotent. Never automatically retry a timed-out
     # create_order call: BingX may have accepted the first request already.
-    method_name = getattr(func, "__name__", "exchange_call")
-    # Cancellations and cancel-replace are order mutations too. A timeout may
-    # have been applied by BingX, so retrying can duplicate or escalate an
-    # uncertain order-state change; reconciliation must decide, not the retry loop.
-    is_order_write = method_name in {
-        "create_order", "create_market_order", "create_limit_order",
-        "cancel_order", "cancel_all_orders", "swapV1PrivatePostTradeCancelReplace",
-    }
-    resilience = globals().get("API_RESILIENCE")
-    from naiso_api_resilience import normalize_api_endpoint
-    endpoint_method = normalize_api_endpoint(method_name, args, kwargs)
-    if resilience is not None:
-        try:
-            resilience.count_request()
-            if not is_order_write:
-                resilience.before_call(endpoint_method)
-        except CircuitOpenError:
-            if "MEMORY" in globals():
-                MEMORY["api_circuit_state"] = "OPEN"
-            log_execution(f"[API_CIRCUIT] {method_name} temporarily fenced; no request sent", "WARN",
-                          debounce_key=f"api_circuit_{method_name}", debounce_sec=30)
-            raise
+    is_order_write = getattr(func, "__name__", "") in {"create_order", "create_market_order", "create_limit_order"}
     if is_order_write:
         rate_limit(func)
         try:
-            result = func(*args, **kwargs)
+            return func(*args, **kwargs)
         except Exception as exc:
-            if resilience is not None:
-                resilience.record_failure(endpoint_method, exc)
             try:
                 if "STATE" in globals():
                     STATE["execution_unresolved"] = True
@@ -710,69 +602,34 @@ def safe_api_call(func, *args, **kwargs):
                 if "RECOVERY_BLOCK_ENTRIES" in globals():
                     globals()["RECOVERY_BLOCK_ENTRIES"] = True
                 if "log_execution" in globals():
-                    log_execution(f"[ORDER_UNCERTAIN] {method_name} raised {type(exc).__name__}: {exc}; no automatic retry; exchange reconciliation required", "ERROR")
+                    log_execution(f"[ORDER_UNCERTAIN] {getattr(func, '__name__', 'order')} raised {type(exc).__name__}: {exc}; no automatic retry; exchange reconciliation required", "ERROR")
             except Exception:
                 pass
             raise
-        if resilience is not None:
-            resilience.record_success(endpoint_method)
-        return result
-    attempts = int(getattr(resilience, "max_attempts", 3) or 3) if resilience is not None else 3
-    for attempt in range(attempts):
+    for attempt in range(3):
         try:
             rate_limit(func)
-            result = func(*args, **kwargs)
-            if resilience is not None:
-                resilience.record_success(endpoint_method)
-            return result
+            return func(*args, **kwargs)
         except Exception as e:
-            failure_kind = None
-            if resilience is not None:
-                failure_kind = resilience.record_failure(endpoint_method, e)
-            if failure_kind is None:
-                is_rate_limited = ("rate limit" in str(e).lower() or "100410" in str(e))
-            else:
-                is_rate_limited = failure_kind.kind == "RATE_LIMITED"
-            if is_rate_limited:
+            if "rate limit" in str(e).lower() or "100410" in str(e):
                 _LAST_API_RATE_LIMIT.update({
                     "ts": time.time(),
-                    "method": method_name,
+                    "method": getattr(func, "__name__", "exchange_call"),
                     "message": str(e)[:180],
                 })
+                wait = min(8, 2 ** attempt)
                 try:
                     log_execution(
-                        f"[API_BACKOFF] {method_name} rate-limited; bounded retry {attempt + 1}/{attempts}",
-                        "WARN", debounce_key=f"api_backoff_{method_name}", debounce_sec=30
+                        f"[API_BACKOFF] {getattr(func, '__name__', 'exchange_call')} rate-limited; retry in {wait}s",
+                        "WARN", debounce_key=f"api_backoff_{getattr(func, '__name__', 'call')}", debounce_sec=30
                     )
                 except Exception:
                     pass
-                # Do not retry BingX conditional/open-order reads after 100410/429.
-                # ApiResilience has opened the endpoint cooldown; retrying here
-                # would only add another request or log a misleading business error.
-                if endpoint_method == "bingx.swap.openOrders":
-                    raise
-            if failure_kind is not None and not failure_kind.retryable:
-                try:
-                    log_execution(
-                        f"[API_NO_RETRY] {method_name} failed with non-retryable "
-                        f"{failure_kind.kind}: {str(e)[:180]}",
-                        "ERROR", debounce_key=f"api_no_retry_{method_name}", debounce_sec=30
-                    )
-                except Exception:
-                    pass
+                time.sleep(wait)
+                continue
+            if attempt == 2:
                 raise
-            if attempt == attempts - 1:
-                raise
-            if resilience is not None:
-                resilience.count_retry()
-                retry_after = (retry_after_seconds(e) if is_rate_limited
-                               and callable(globals().get("retry_after_seconds")) else None)
-                resilience.sleep_backoff(
-                    attempt, rate_limited=is_rate_limited,
-                    minimum_delay=retry_after or 0.0,
-                )
-            else:
-                time.sleep(1 if not is_rate_limited else min(8, 2 ** attempt))
+            time.sleep(1)
     return None
 
 # ========== TELEGRAM ==========
@@ -818,27 +675,12 @@ def tg_start(balance, mode):
     balance_text = f"{balance:.2f} USDT" if isinstance(balance, (int, float)) and math.isfinite(balance) else "UNAVAILABLE"
     send_once(f"🚀 <b>GGP Institutional</b>\n💼 Balance: {balance_text}\n⚙️ Mode: {html_escape(str(mode))}\n⚖️ Leverage policy: 20x\n🧠 Trade manager: Unified", "startup", 86400)
 
-def tg_entry(side, symbol, entry, sl, tp1, score, reason, entry_type,
-             tp2=None, qty=None, leverage=None, trade_id=None):
-    side_text = str(side).upper()
-    side_emoji = "🟢" if side_text == "BUY" else "🔴" if side_text == "SELL" else "⚪"
+def tg_entry(side, symbol, entry, sl, tp, score, reason, entry_type):
+    side_emoji = "🟢" if side == "BUY" else "🔴"
     safe_symbol = html_escape(str(symbol))
     safe_type = html_escape(str(entry_type))
-    safe_reason = html_escape(str(reason)[:160])
-    parts = [
-        f"{side_emoji} <b>POSITION OPENED · {html_escape(side_text)} {safe_type}</b>",
-        f"📊 {safe_symbol}",
-        f"💰 Planned entry: {safe_float(entry):.8f}",
-        f"🛑 Structural SL: {safe_float(sl):.8f}",
-        f"🥇 TP1: {safe_float(tp1):.8f}",
-        f"🥈 TP2: {safe_float(tp2):.8f}" if tp2 is not None and safe_float(tp2) > 0 else "🥈 TP2: NOT SET",
-    ]
-    if qty is not None: parts.append(f"📦 Position quantity: {safe_float(qty):.8f}")
-    if leverage is not None: parts.append(f"⚖️ Leverage: {safe_float(leverage):.2f}x")
-    if score is not None: parts.append(f"🧠 Setup score: {html_escape(str(score))}")
-    if trade_id: parts.append(f"🔖 Trade ID: {html_escape(str(trade_id))}")
-    parts.append(f"📌 Setup: {safe_reason}")
-    send_once("\n".join(parts), f"entry_{trade_id or symbol}", 5)
+    safe_reason = html_escape(str(reason)[:100])
+    send_once(f"{side_emoji} <b>{html_escape(str(side))} {safe_type}</b>\n📊 {safe_symbol}\n💰 Entry: {entry:.8f}\n🛑 Structural SL: {sl:.8f}\n🎯 TP1: {tp:.8f}\n🧠 Score: {score}\n📌 {safe_reason}", f"entry_{symbol}", 60)
 
 def tg_tp_hit(symbol, tp_level, pnl_pct=None, qty=None, fill_price=None, order_id=None,
               realized_pnl_usdt=None, pnl_source=None, side=None, entry_price=None):
@@ -871,36 +713,23 @@ def tg_sl_hit(symbol, pnl_pct=None, pnl_usdt=None, fill_price=None, order_id=Non
     send_once("\n".join(parts), f"sl_{symbol}_{order_id or 'verified'}", 30)
 
 def tg_close(symbol, pnl_pct, duration_min, side, close_reason=None, pnl_usdt=None,
-              entry_price=None, exit_price=None, pnl_source=None,
-              total_qty=None, trade_id=None):
+             entry_price=None, exit_price=None, pnl_source=None):
     reason = str(close_reason or "CLOSE").upper()
     if reason == "TP2": icon, title = "🥈", "TP2 VERIFIED · POSITION CLOSED"
     elif reason.startswith("RANGE_SCALP"): icon, title = "⚡", "RANGE SCALP · POSITION CLOSED"
     elif "STOP" in reason: icon, title = "🛑", "STOP / PROTECTIVE EXIT · POSITION CLOSED"
     elif "STRICT" in reason or "THESIS" in reason or "EMERGENCY" in reason: icon, title = "⛔", "STRICT EXIT VERIFIED · POSITION CLOSED"
-    else: icon, title = "📋", "POSITION CLOSED"
-    if pnl_usdt is None:
-        outcome = "RESULT: PNL UNAVAILABLE — NOT CLASSIFIED"
-    elif pnl_usdt > 0:
-        outcome = "RESULT: PROFIT"
-    elif pnl_usdt < 0:
-        outcome = "RESULT: LOSS"
-    else:
-        outcome = "RESULT: BREAKEVEN"
-    parts = [f"{icon} <b>{title}</b>", f"📊 {html_escape(str(symbol))} ({html_escape(str(side))})",
-             f"<b>{outcome}</b>"]
+    else: icon, title = (("✅" if pnl_usdt is not None and pnl_usdt >= 0 else "❌") if pnl_usdt is not None else "⚪"), "POSITION CLOSED"
+    parts = [f"{icon} <b>{title}</b>", f"📊 {html_escape(str(symbol))} ({html_escape(str(side))})"]
     if pnl_usdt is not None:
         parts.append(f"💵 Total realized PnL: {safe_float(pnl_usdt):+.4f} USDT")
         if pnl_pct is not None: parts.append(f"📈 Total realized ROE: {safe_float(pnl_pct):+.2f}%")
     else: parts.append("💵 Total realized PnL: UNAVAILABLE — exchange data incomplete")
     if entry_price and safe_float(entry_price) > 0: parts.append(f"Entry: {safe_float(entry_price):.8f}")
     if exit_price and safe_float(exit_price) > 0: parts.append(f"Final exit fill: {safe_float(exit_price):.8f}")
-    if total_qty is not None: parts.append(f"📦 Original position quantity: {safe_float(total_qty):.8f}")
     parts.extend([f"⏱ Duration: {safe_float(duration_min):.0f} min", f"Reason: {html_escape(reason)}"])
     if pnl_source: parts.append(f"🧾 Source: {html_escape(str(pnl_source))}")
-    if trade_id: parts.append(f"🔖 Trade ID: {html_escape(str(trade_id))}")
-    close_key = str(trade_id or (str(symbol) + "_" + reason))
-    send_once("\n".join(parts), f"close_{close_key}", 1)
+    send_once("\n".join(parts), f"close_{symbol}_{reason}", 10)
 
 def tg_error(err_msg, error_type="EXECUTION"):
     send_once(f"🚨 <b>ERROR</b> [{html_escape(str(error_type))}]\n{html_escape(str(err_msg)[:200])}", f"err_{error_type}_{str(err_msg)[:50]}", 60)
@@ -913,7 +742,7 @@ PAPER_MODE, MODE_LIVE, _MODE_REASON = resolve_trading_mode(os.environ)
 LIVE_REQUESTED = not PAPER_MODE
 print(f"[MODE] {'LIVE' if MODE_LIVE else 'PAPER'} | {_MODE_REASON}")
 
-DEFAULT_SYMBOL = (os.getenv("SYMBOL", "BTC/USDT") or "").strip() or "BTC/USDT"
+DEFAULT_SYMBOL = os.getenv("SYMBOL", "BTC/USDT")
 INTERVAL = os.getenv("INTERVAL", "15m")
 try:
     LEVERAGE = int(os.getenv("LEVERAGE", "20"))
@@ -922,8 +751,13 @@ except (TypeError, ValueError):
 if LEVERAGE != 20:
     print(f"[CONFIG] Requested LEVERAGE={LEVERAGE} rejected; GGP policy is fixed at 20x")
     LEVERAGE = 20  # Fixed policy: all LIVE entries require verified 20x on BingX.
-MAX_TRADE_RISK_PCT = 10.0  # fixed, owner-approved account loss budget
-# Additional adverse-execution allowance included in the stop-loss risk estimate.
+try:
+    MAX_TRADE_RISK_PCT = float(os.getenv("MAX_TRADE_RISK_PCT", "1.5"))
+except (TypeError, ValueError):
+    MAX_TRADE_RISK_PCT = 1.5
+if not math.isfinite(MAX_TRADE_RISK_PCT) or not (0.1 <= MAX_TRADE_RISK_PCT <= 5.0):
+    print("[RISK] Invalid MAX_TRADE_RISK_PCT; safe default 1.5% of sizing balance applied")
+    MAX_TRADE_RISK_PCT = 1.5
 try:
     STOP_EXECUTION_BUFFER_PCT = float(os.getenv("STOP_EXECUTION_BUFFER_PCT", "0.05"))
 except (TypeError, ValueError):
@@ -981,63 +815,9 @@ ex = ccxt.bingx({
 })
 
 def normalize_symbol(symbol):
-    """Normalize to one USDT-margined swap symbol; invalid inputs return ''."""
-    from bingx_protection import normalize_exchange_symbol
-    return normalize_exchange_symbol(symbol)
-
-
-def _validated_scanner_symbol(symbol):
-    """Return a normalized, non-empty scanner symbol or ``''``.
-
-    Scanner inputs are discovery data, not trusted execution identifiers. When
-    exchange markets are loaded, require the normalized symbol to be present in
-    that metadata before allowing it to reach an OHLCV/ticker/order-book call.
-    """
-    normalized = normalize_symbol(symbol)
-    if not normalized:
-        return ""
-    markets = getattr(globals().get("ex"), "markets", None)
-    if isinstance(markets, dict) and markets:
-        if normalized in markets:
-            return normalized
-        target = normalized.replace("/", "-").split(":", 1)[0]
-        for market_symbol in markets:
-            candidate = normalize_symbol(market_symbol)
-            if candidate == normalized or candidate.replace("/", "-").split(":", 1)[0] == target:
-                return normalized
-        return ""
-    return normalized
-
-
-def _validated_scanner_symbols(symbols):
-    """Normalize, validate, deduplicate, and drop bad scanner symbols."""
-    result = []
-    seen = set()
-    for raw in symbols or []:
-        normalized = _validated_scanner_symbol(raw)
-        if not normalized or normalized in seen:
-            continue
-        seen.add(normalized)
-        result.append(normalized)
-    return result
-
-
-def resolve_position_symbol(symbol, exchange=None):
-    """Validate symbol metadata before any position read.
-
-    Returns ``(symbol, reason, diagnostics)``. An invalid or unconfirmed symbol
-    must stop the caller before ``fetch_positions`` is invoked.
-    """
-    from bingx_protection import validate_exchange_symbol
-    target = exchange if exchange is not None else globals().get("ex")
-    resolved, reason, diagnostics = validate_exchange_symbol(target, symbol)
-    if not resolved:
-        log_execution(
-            f"[SYMBOL_GUARD] {reason}: original={diagnostics.get('original_symbol')!r} "
-            f"final={diagnostics.get('normalized_symbol')!r} source={diagnostics.get('source')} "
-            f"market_type={diagnostics.get('market_type')}",
-            "ERROR", debounce_key=f"symbol_guard_{reason}", debounce_sec=30)
-    return resolved, reason, diagnostics
+    if not symbol.endswith(":USDT"):
+        return f"{symbol}:USDT"
+    return symbol
 
 def set_leverage(symbol, leverage, position_side=None):
     """Set and read back exactly 20x using the exchange's actual position mode."""
@@ -1133,10 +913,7 @@ def fetch_ohlcv(symbol, limit=150):
     started_at = time.time()
     sym = str(symbol or "")
     try:
-        sym = _validated_scanner_symbol(symbol)
-        if not sym:
-            _record_ohlcv_fetch_diagnostic(sym, "INVALID_SYMBOL", detail=f"rejected source={symbol!r}")
-            return None
+        sym = normalize_symbol(symbol)
         data = safe_api_call(ex.fetch_ohlcv, sym, INTERVAL, limit=limit)
         if not data:
             rate = _LAST_API_RATE_LIMIT
@@ -1189,9 +966,7 @@ def fetch_ohlcv(symbol, limit=150):
 
 def fetch_ohlcv_htf(symbol, timeframe='1h', limit=200):
     try:
-        sym = _validated_scanner_symbol(symbol)
-        if not sym:
-            return None
+        sym = normalize_symbol(symbol)
         data = safe_api_call(ex.fetch_ohlcv, sym, timeframe, limit=limit)
         if not data or len(data) < 30:
             return None
@@ -1207,16 +982,10 @@ def fetch_ohlcv_htf(symbol, timeframe='1h', limit=200):
         return None
 
 def fetch_ticker(symbol):
-    sym = _validated_scanner_symbol(symbol)
-    if not sym:
-        return None
-    return safe_api_call(ex.fetch_ticker, sym)
+    return safe_api_call(ex.fetch_ticker, normalize_symbol(symbol))
 
 def fetch_orderbook(symbol, limit=20):
-    sym = _validated_scanner_symbol(symbol)
-    if not sym:
-        return None
-    return safe_api_call(ex.fetch_order_book, sym, limit)
+    return safe_api_call(ex.fetch_order_book, normalize_symbol(symbol), limit)
 
 def get_balance():
     if PAPER_MODE:
@@ -1269,9 +1038,6 @@ def get_ohlcv_safe_meta(symbol, limit=120, htf=False):
     A CACHE_HIT means the frame was served from the local cache without any new
     BingX request; it must never be logged as a new exchange request.
     """
-    symbol = _validated_scanner_symbol(symbol)
-    if not symbol:
-        return None, "INVALID_SYMBOL"
     # Increase TTL during open trade to reduce API calls
     ttl = 10 if (STATE.get("open") or TRADE_STATE["in_position"]) else 30
     if htf:
@@ -1340,21 +1106,6 @@ def get_available_balance_snapshot(max_age_sec=15.0):
     cache_set("free_balance", bal)
     return safe_float(bal), "BINGX_FUTURES_FREE_USDT", time.time()
 
-
-def get_account_balance_snapshot(max_age_sec=15.0):
-    """Return total current account balance for the exact allocation formula."""
-    now = time.time()
-    if PAPER_MODE:
-        return safe_float(paper.get("balance"), 0.0), "PAPER_ACCOUNT_BALANCE", now
-    cached = cache_get("balance", max_age_sec)
-    if cached is not None:
-        item = CACHE.get("balance") if isinstance(CACHE, dict) else None
-        ts = float(item.get("ts", now)) if isinstance(item, dict) else now
-        return safe_float(cached), "BINGX_FUTURES_TOTAL_USDT", ts
-    balance = get_balance()
-    cache_set("balance", balance)
-    return safe_float(balance), "BINGX_FUTURES_TOTAL_USDT", time.time()
-
 def get_orderbook_cached(symbol, limit=20):
     # During live trade, avoid fetching orderbook to save API calls
     if STATE.get("open") or TRADE_STATE["in_position"]:
@@ -1372,14 +1123,10 @@ def get_orderbook_cached(symbol, limit=20):
 
 # ========== EXCHANGE POSITION SYNC ==========
 def fetch_position(symbol):
-    global LAST_POSITION_FETCH_STATUS
     if PAPER_MODE:
         return None
     try:
-        sym, reason, _diagnostics = resolve_position_symbol(symbol)
-        if not sym:
-            LAST_POSITION_FETCH_STATUS = "UNKNOWN"
-            return None
+        sym = normalize_symbol(symbol)
         if hasattr(ex, 'fetch_positions'):
             positions = safe_api_call(ex.fetch_positions, [sym])
         elif hasattr(ex, 'fetch_open_positions'):
@@ -1390,7 +1137,7 @@ def fetch_position(symbol):
             return None
         for pos in positions:
             pos_sym = pos.get('symbol', '')
-            if sym in pos_sym and float(pos.get('contracts', 0)) > 0:
+            if normalize_symbol(symbol) in pos_sym and float(pos.get('contracts', 0)) > 0:
                 return pos
         return None
     except Exception as e:
@@ -2639,17 +2386,10 @@ class InstitutionalTradeBrain:
         self.last_update = 0
         self.current_trade_state = "RANGE_CHOP"
 
-    def update(self, smart: dict, momentum: dict, adx: float, regime: str, side: str = None,
-               **attribution):
-        self.current_trade_state = self.state_machine.update(
-            smart, momentum, adx, regime, side=side, **attribution)
+    def update(self, smart: dict, momentum: dict, adx: float, regime: str):
+        self.current_trade_state = self.state_machine.update(smart, momentum, adx, regime)
         self.last_update = time.time()
         return self.current_trade_state
-
-    def reset(self):
-        self.state_machine.reset()
-        self.current_trade_state = "RANGE_CHOP"
-        self.last_update = 0.0
 
     def get_trail_multiplier(self) -> float:
         return self.state_machine.get_trail_multiplier()
@@ -2668,11 +2408,9 @@ class InstitutionalTradeBrain:
 
 # ========== NEW TRADE MANAGEMENT BOARD (INSTITUTIONAL GRADE) ==========
 from enum import Enum as PyEnum
-from ggp_profit_brain import (classify_profit_mode, range_target_price, target_reached, select_range_target_pct,
-                              advance_closed_candle_confirmation, tp2_reassessment,
-                              thesis_failure_action, evaluate_exit_risk,
+from ggp_profit_brain import (classify_profit_mode, range_target_price, target_reached,
+                              select_range_target_pct, tp2_reassessment, thesis_failure_action,
                               adaptive_trail_multiplier, ema_trend_context, adaptive_range_target_price,
-                              trend_target_prices, resolve_trend_targets,
                               RANGE_MODE, TREND_MODE, STANDARD_MODE)
 
 class TradeDecisionType(PyEnum):
@@ -2728,18 +2466,10 @@ class TradeManagementBoard:
                 "side": side, "price": current, "roe_pct": roe,
                 "initial_qty": initial, "remaining_qty": remaining,
                 "profit_mode": profit_mode,
-                "thesis_failure_confirm_count": int(safe_float(ctx.get("thesis_failure_confirm_count"), 0)),
-                "thesis_failure_confirmed": bool(ctx.get("thesis_failure_confirmed", False)),
                 "entry_mode": str(ctx.get("entry_mode") or "UNCLASSIFIED"),
                 "entry_behavior": str(ctx.get("entry_behavior") or "WAIT_FOR_STRUCTURE"),
                 "entry_mode_confidence": safe_float(ctx.get("entry_mode_confidence"), 0.0),
-                "fresh_ema9_vwap_cross": bool(ctx.get("fresh_ema9_vwap_cross", False)),
-                "fresh_ema50_vwap_cross": bool(ctx.get("fresh_ema50_vwap_cross", False)),
-                "vwap_cross_direction": str(ctx.get("vwap_cross_direction") or ""),
-                "vwap_cross_trigger": str(ctx.get("vwap_cross_trigger") or "NONE"),
                 "market_regime": str(ctx.get("regime") or "UNKNOWN"),
-                "trade_classification": str(ctx.get("trade_classification") or "UNCLASSIFIED"),
-                "trade_classification_reasons": list(ctx.get("trade_classification_reasons") or []),
                 "tp1_hit": bool(ctx.get("tp1_hit")),
                 "tp2_hit": bool(ctx.get("tp2_hit")),
                 "tp1_price": safe_float(ctx.get("tp1_price")),
@@ -2749,18 +2479,7 @@ class TradeManagementBoard:
                 "scalp_target_status": str(ctx.get("scalp_target_status") or "UNKNOWN"),
                 "scalp_target_price": safe_float(ctx.get("scalp_target_price"), 0.0),
                 "scalp_target_tp1_price": safe_float(ctx.get("scalp_target_tp1_price"), 0.0),
-                "risk_score": safe_float(params.get("risk_score"), 0.0),
-                "risk_groups": list(params.get("risk_groups") or []),
                 "scalp_target_selected_pct": safe_float(ctx.get("scalp_target_selected_pct"), 0.0),
-                "mfe_roe": safe_float(ctx.get("peak_roe"), roe),
-                "current_roe": roe,
-                "time_in_trade_seconds": max(0.0, time.time() - safe_float(ctx.get("entry_time"), time.time())),
-                "evidence_used": list(ctx.get("evidence_used") or params.get("risk_groups") or []),
-                "evidence_missing": list(ctx.get("evidence_missing") or []),
-                "risk_state": str(ctx.get("risk_state") or params.get("risk_state") or "UNKNOWN"),
-                "protection_status": str(ctx.get("protection_status") or ("EXCHANGE_VERIFIED" if ctx.get("native_sl_verified") else "UNKNOWN")),
-                "execution_result": str(ctx.get("execution_result") or "NOT_SUBMITTED"),
-                "exchange_verification_result": str(ctx.get("exchange_verification_result") or "NOT_REQUIRED"),
             }
             self._decision_history.append(meta)
             signature = (action.value, str(reason), symbol)
@@ -2781,94 +2500,28 @@ class TradeManagementBoard:
         if ctx.get("emergency_exit"):
             return decision(TradeDecisionType.EMERGENCY_EXIT, str(ctx.get("emergency_reason") or "emergency_exit"))
 
-        if ctx.get("indicator_decisions_allowed", True):
-            # Unified danger assessment consumes independent evidence from the existing
-            # smart-money, momentum, DI/ADX, continuation, EMA structure, liquidity,
-            # order-block/FVG and support/resistance engines.
-            exit_risk = evaluate_exit_risk(ctx)
-            STATE["exit_risk_snapshot"] = dict(exit_risk)
-            record_trade_management_event(
-                "PROFIT_RISK_ASSESSMENT", exit_risk.get("action", "HOLD"),
-                dedupe_key=f"profit_risk:{ctx.get('symbol')}:{ctx.get('side')}:{exit_risk.get('action')}:{exit_risk.get('score')}",
-                dedupe_seconds=10, symbol=ctx.get("symbol"), side=side,
-                risk_score=exit_risk.get("score"), risk_groups=list(exit_risk.get("groups") or []),
-                reasons=list(exit_risk.get("reasons") or ()), roe_pct=roe,
-            )
-            if exit_risk.get("action") == "HARD_EXIT":
-                return decision(
-                    TradeDecisionType.THESIS_FAILURE_EXIT,
-                    "PROFIT_BRAIN_HARD_RISK:" + ",".join(exit_risk.get("reasons", ())),
-                    close_reason="PROFIT_DANGER_HARD_EXIT",
-                    risk_score=exit_risk.get("score"), risk_groups=exit_risk.get("groups"),
-                )
-            if exit_risk.get("action") == "CLOSE_PROFIT":
-                return decision(
-                    TradeDecisionType.FULL_CLOSE,
-                    "PROFIT_DANGER_LOCK:" + ",".join(exit_risk.get("reasons", ())),
-                    close_reason="PROFIT_DANGER_LOCK",
-                    risk_score=exit_risk.get("score"), risk_groups=exit_risk.get("groups"),
-                )
-            if exit_risk.get("action") == "LOCK_PROFIT" and entry > 0 and current > 0 and atr > 0:
-                fee_buffer = max(entry * 0.0010, atr * 0.10)
-                # Do not ratchet a warning stop into ordinary candle noise. Wait
-                # until the open profit has at least 1.5 ATR of clearance, then
-                # preserve BE+ while leaving a 1.5 ATR pullback corridor.
-                lock_clearance = max(atr * 1.50, entry * 0.0020)
-                favourable_distance = current - entry if side == "BUY" else entry - current
-                if favourable_distance >= lock_clearance + fee_buffer:
-                    candidate_stop = (
-                        max(entry + fee_buffer, current - lock_clearance)
-                        if side == "BUY" else
-                        min(entry - fee_buffer, current + lock_clearance)
-                    )
-                    if (side == "BUY" and candidate_stop < current) or (side == "SELL" and candidate_stop > current):
-                        return decision(
-                            TradeDecisionType.LOCK_PROFITS,
-                            "PROFIT_DANGER_TIGHTEN_WITH_1_5_ATR_ROOM:" + ",".join(exit_risk.get("reasons", ())),
-                            new_sl=candidate_stop, risk_score=exit_risk.get("score"),
-                            risk_groups=exit_risk.get("groups"),
-                        )
-                else:
-                    return decision(
-                        TradeDecisionType.HOLD,
-                        "profit_warning_only_wait_for_1_5_atr_clearance",
-                        risk_score=exit_risk.get("score"), risk_groups=exit_risk.get("groups"),
-                    )
+        # A failed breakout is supporting thesis evidence, not an independent
+        # exit signal. Require a fresh same-side event and two adjacent closed
+        # candles confirming price remained back inside the causal zone.
+        mi = ctx.get("market_intelligence") if isinstance(ctx.get("market_intelligence"), dict) else {}
+        zone_evidence_valid = is_confirmed_failed_breakout_evidence(mi, side)
+        thesis_reasons = list(ctx.get("thesis_failure_reasons") or [])
+        thesis_score = safe_float(ctx.get("thesis_failure_score"), 0.0)
+        if zone_evidence_valid:
+            thesis_score = min(100.0, thesis_score + 18.0)
+            thesis_reasons.append("confirmed_failed_breakout_reentry")
+            STATE["failed_breakout_thesis_credit_applied"] = True
 
-            # A failed breakout is supporting thesis evidence, not an independent
-            # exit signal. Require a fresh same-side event and two adjacent closed
-            # candles confirming price remained back inside the causal zone.
-            mi = ctx.get("market_intelligence") if isinstance(ctx.get("market_intelligence"), dict) else {}
-            zone_evidence_valid = is_confirmed_failed_breakout_evidence(mi, side)
-            thesis_reasons = list(ctx.get("thesis_failure_reasons") or [])
-            thesis_score = safe_float(ctx.get("thesis_failure_score"), 0.0)
-            if zone_evidence_valid:
-                thesis_score = min(100.0, thesis_score + 18.0)
-                thesis_reasons.append("confirmed_failed_breakout_reentry")
-                STATE["failed_breakout_thesis_credit_applied"] = True
-
-            thesis_action, thesis_reason = thesis_failure_action(
-                side, roe, thesis_score, thesis_reasons,
-                structural_invalidation=bool(ctx.get("structural_invalidation")))
-            if thesis_action == "EXIT":
-                # A non-structural thesis failure must persist across two distinct
-                # completed candles even when the position is currently profitable.
-                if (not ctx.get("structural_invalidation")
-                        and not ctx.get("thesis_failure_confirmed")):
-                    return decision(
-                        TradeDecisionType.HOLD,
-                        "thesis_failure_waiting_for_second_closed_candle_confirmation",
-                        failure_score=thesis_score,
-                        confirmation_count=int(safe_float(ctx.get("thesis_failure_confirm_count"), 0)),
-                    )
-                return decision(TradeDecisionType.THESIS_FAILURE_EXIT,
-                                str(ctx.get("thesis_failure_reason") or thesis_reason))
-            if thesis_action == "PROTECT" and not ctx.get("be_done"):
-                return decision(TradeDecisionType.BREAKEVEN, thesis_reason)
-            # MOMENTUM_COLLAPSE is handled only by evaluate_exit_risk after its
-            # two-closed-candle confirmation; never bypass that confirmation here.
-            if trade_state in ("PANIC_EXIT", "LIQUIDITY_EXHAUSTION"):
-                return decision(TradeDecisionType.FULL_CLOSE, f"hard_exit_state_{trade_state.lower()}")
+        thesis_action, thesis_reason = thesis_failure_action(
+            side, roe, thesis_score, thesis_reasons,
+            structural_invalidation=bool(ctx.get("structural_invalidation")))
+        if thesis_action == "EXIT":
+            return decision(TradeDecisionType.THESIS_FAILURE_EXIT,
+                            str(ctx.get("thesis_failure_reason") or thesis_reason))
+        if thesis_action == "PROTECT" and not ctx.get("be_done"):
+            return decision(TradeDecisionType.BREAKEVEN, thesis_reason)
+        if trade_state in ("PANIC_EXIT", "MOMENTUM_COLLAPSE", "LIQUIDITY_EXHAUSTION"):
+            return decision(TradeDecisionType.FULL_CLOSE, f"hard_exit_state_{trade_state.lower()}")
 
         sl_price = safe_float(ctx.get("synthetic_sl"), 0.0)
         if sl_price > 0 and current > 0:
@@ -2879,66 +2532,52 @@ class TradeManagementBoard:
             if (side == "BUY" and current <= trail_stop) or (side == "SELL" and current >= trail_stop):
                 return decision(TradeDecisionType.FULL_CLOSE, "profit_trailing_stop_triggered")
 
-        # RANGE_SCALP is a one-shot full-position exit. TREND/STANDARD retain
-        # the verified 50/50 TP1 -> TP2 lifecycle.
-        range_mode = profit_mode == "RANGE_SCALP"
-        tp1_hit = bool(ctx.get("tp1_hit"))
-        tp2_hit = bool(ctx.get("tp2_hit"))
-        if range_mode:
+        # RANGE_SCALP is enabled only by the multi-evidence policy. It still
+        # follows the canonical two-stage 50/50 model: TP1 is a verified partial
+        # close; TP2 strictly closes the verified remaining runner.
+        if profit_mode == "RANGE_SCALP":
             scalp_target_status = str(ctx.get("scalp_target_status") or "UNKNOWN").upper()
             scalp_target = safe_float(ctx.get("scalp_target_price"), 0.0)
-            adaptive_range_target = safe_float(ctx.get("range_target_price"), 0.0)
-            # Preserve the range planner's nearer-of-pool/price-cap decision.
-            # The entry-anchored pool target is only the fallback when no
-            # adaptive range target was resolved.
             range_target = (
-                adaptive_range_target if adaptive_range_target > 0
-                else (scalp_target if scalp_target_status == "VALID" and scalp_target > 0 else 0.0)
+                scalp_target if scalp_target_status == "VALID" and scalp_target > 0
+                else safe_float(ctx.get("range_target_price"), 0.0)
             )
-            target_source = ("adaptive_range_target"
-                             if adaptive_range_target > 0
-                             else "opposing_liquidity_scalp_fallback")
-            tp1_price = safe_float(ctx.get("scalp_target_tp1_price"), 0.0)
-            valid_range_target = (
-                (side == "BUY" and range_target > entry)
-                or (side == "SELL" and 0 < range_target < entry)
-            )
-            valid_range_tp1 = (
-                (side == "BUY" and entry < tp1_price < range_target)
-                or (side == "SELL" and range_target < tp1_price < entry)
-            )
-            if range_target <= 0 or entry <= 0 or remaining <= 0 or not valid_range_target:
-                return decision(
-                    TradeDecisionType.HOLD, "range_scalp_waiting_for_valid_two_stage_target",
-                    target_price=range_target, target_source=target_source,
-                    target_move_pct=safe_float(ctx.get("range_target_move_pct"), 0.0),
-                )
-            # A scalp has exactly one objective: close the verified remaining
-            # quantity in full at its selected 0.25/0.50/1.00% price target.
-            if target_reached(side, current, range_target):
-                return decision(
-                    TradeDecisionType.FULL_CLOSE,
-                    "RANGE_SCALP_SINGLE_SHOT_FULL_CLOSE",
-                    close_reason="RANGE_SCALP_TP",
-                    target_price=range_target,
-                    target_source=target_source,
-                )
-            return decision(
-                TradeDecisionType.HOLD,
-                "range_scalp_waiting_for_single_target",
-                target_price=range_target,
-                target_source=target_source,
-                target_move_pct=safe_float(ctx.get("range_target_move_pct"), 0.0),
-            )
-        else:
-            tp1_price = safe_float(ctx.get("tp1_price", ctx.get("synthetic_tp1")), 0.0)
-            tp2_price = safe_float(ctx.get("tp2_price"), 0.0)
+            target_source = ("opposing_liquidity_scalp_target"
+                             if scalp_target_status == "VALID" and scalp_target > 0
+                             else "adaptive_range_fallback")
+            tp1_hit = bool(ctx.get("tp1_hit"))
+            tp2_hit = bool(ctx.get("tp2_hit"))
+            if range_target > 0 and entry > 0:
+                tp1_target = safe_float(ctx.get("scalp_target_tp1_price"), 0.0)
+                if tp1_target <= 0:
+                    tp1_target = entry + (range_target - entry) * 0.5
+                if not tp1_hit and remaining > 0 and initial > 0 and target_reached(side, current, tp1_target):
+                    target_remaining = initial * 0.5
+                    tolerance = max(initial * 0.002, 1e-10)
+                    qty_to_close = max(0.0, remaining - target_remaining)
+                    if qty_to_close <= tolerance:
+                        return decision(TradeDecisionType.HOLD, "range_scalp_tp1_quantity_wait_for_reconciliation")
+                    ratio = min(1.0, qty_to_close / remaining)
+                    return decision(TradeDecisionType.PARTIAL_CLOSE,
+                                    f"range_scalp_{target_source}_tp1_50pct",
+                                    ratio=ratio, target_remaining_qty=target_remaining,
+                                    close_reason="TP1", target_price=tp1_target,
+                                    tp2_target_price=range_target)
+                if tp1_hit and not tp2_hit and target_reached(side, current, range_target):
+                    return decision(TradeDecisionType.FULL_CLOSE,
+                                    f"range_scalp_{target_source}_tp2_runner_exit",
+                                    close_reason="TP2", target_price=range_target,
+                                    opposing_liquidity_level=safe_float(ctx.get("opposing_liquidity_level"), 0.0))
+            return decision(TradeDecisionType.HOLD, "range_scalp_waiting_for_two_stage_targets",
+                            target_price=range_target, target_source=target_source)
 
-        # Canonical trend/standard TP1: reduce original filled quantity to exactly 50%.
-        # RANGE_SCALP has already returned through the one-shot branch above.
+        # Canonical TP1: reduce the original filled quantity to exactly 50%.
+        # This compensates for any previously confirmed partial fill and never
+        # changes the policy to 30%/60% based on a score.
         tp1_hit = bool(ctx.get("tp1_hit"))
         tp2_hit = bool(ctx.get("tp2_hit"))
         if not tp1_hit and remaining > 0 and initial > 0:
+            tp1_price = safe_float(ctx.get("tp1_price", ctx.get("synthetic_tp1")), 0.0)
             if tp1_price > 0 and target_reached(side, current, tp1_price):
                 target_remaining = initial * 0.5
                 tolerance = max(initial * 0.002, 1e-10)
@@ -2946,25 +2585,21 @@ class TradeManagementBoard:
                 if qty_to_close <= tolerance:
                     return decision(TradeDecisionType.HOLD, "tp1_quantity_already_at_50pct_wait_for_reconciliation")
                 ratio = min(1.0, qty_to_close / remaining)
-                return decision(
-                    TradeDecisionType.PARTIAL_CLOSE,
-                    "TP1_FIXED_50_PERCENT_OF_ORIGINAL_FILLED_QTY",
-                    ratio=ratio, target_remaining_qty=target_remaining,
-                    close_reason="TP1", target_price=tp1_price,
-                )
+                return decision(TradeDecisionType.PARTIAL_CLOSE, "TP1_FIXED_50_PERCENT_OF_ORIGINAL_FILLED_QTY",
+                                ratio=ratio, target_remaining_qty=target_remaining,
+                                close_reason="TP1")
 
-        # TP2 is the final 50% trend/standard runner exit.
+        # TP2 is the final 50% runner exit. If it is objectively remote while
+        # continuation/structure has failed, close the remaining runner strictly.
         if tp1_hit and not tp2_hit and remaining > 0:
+            tp2_price = safe_float(ctx.get("tp2_price"), 0.0)
             if ctx.get("tp2_decision") == "CLOSE":
                 return decision(TradeDecisionType.FULL_CLOSE,
                                 str(ctx.get("tp2_decision_reason") or "tp2_remote_and_continuation_weak"),
                                 close_reason="TP2_ADAPTIVE_STRICT_EXIT")
             if tp2_price > 0 and target_reached(side, current, tp2_price):
-                return decision(
-                    TradeDecisionType.FULL_CLOSE,
-                    "TP2_FINAL_50_PERCENT_RUNNER_TARGET",
-                    close_reason="TP2", target_price=tp2_price,
-                )
+                return decision(TradeDecisionType.FULL_CLOSE, "TP2_FINAL_50_PERCENT_RUNNER_TARGET",
+                                close_reason="TP2")
 
         # BE+ and trailing apply to the verified remaining runner only.
         if tp1_hit and not ctx.get("be_done"):
@@ -3006,50 +2641,9 @@ class TradeManagementBoard:
                 return decision(TradeDecisionType.TRAIL, "ratchet_runner_trailing_stop",
                                 new_stop=new_stop, multiplier=trail_mult)
 
-        return decision(
-            TradeDecisionType.HOLD,
-            "range_scalp_waiting_for_two_stage_targets" if range_mode else "no_profit_management_trigger",
-            target_price=tp2_price if range_mode else None,
-        )
+        return decision(TradeDecisionType.HOLD, "no_profit_management_trigger")
 
 # ========== REAL EXCHANGE ORDERS (SAFE) ==========
-def _is_definitive_close_rejection(exc):
-    """True only for exchange-side validation rejection before order acceptance.
-
-    Transport/timeouts and generic exchange errors remain ambiguous and must
-    continue through the strict reconciliation gate.
-    """
-    return any(cls.__name__ == "InvalidOrder" for cls in type(exc).__mro__)
-
-def _is_min_amount_close_rejection(exc):
-    """Recognize only explicit venue minimum-size rejections, not every InvalidOrder.
-
-    BingX documents dedicated minimum-size errors (including 101202, 101485,
-    and 110422). Message matching is kept narrow for CCXT versions that wrap
-    venue codes differently. Precision, side, mode, and other InvalidOrder
-    failures must never trigger an automatic full-position exit.
-    """
-    message = str(exc or "").lower()
-    explicit_codes = ("101202", "101485", "110422")
-    if any(code in message for code in explicit_codes):
-        return True
-    minimum_terms = (
-        "minimum order amount", "amount below exchange minimum",
-        "below minimum amount", "minimum quantity",
-        "closing order size is below the minimum",
-        "order size is below the minimum", "minimum nominal value",
-        "minsizecoin", "minsizeusd",
-        "minimum notional", "min notional", "notional value is too small",
-        "order quantity is less than minimum", "quantity is less than minimum",
-        "amount is less than minimum", "less than the minimum order size",
-        "minimum trade amount", "trade amount is below minimum",
-    )
-    return (any(cls.__name__ == "InvalidOrder" for cls in type(exc).__mro__)
-            and any(term in message for term in minimum_terms))
-
-
-
-
 def _close_failure(message, *, unresolved=True):
     """Fail closed after an ambiguous exchange operation; never fabricate a fill."""
     STATE["execution_unresolved"] = bool(unresolved)
@@ -3155,7 +2749,6 @@ def _verified_market_reduce_impl(symbol, qty=None, *, ratio=None, target_remaini
             return _close_failure("close quantity rounded to zero", unresolved=False)
         close_side = "sell" if side == "BUY" else "buy"
         mode_result = BingXPositionModeAdapter(ex).read(sym)
-        close_mode_label = getattr(getattr(mode_result, "mode", None), "value", "UNKNOWN")
         if mode_result.mode is PositionMode.UNKNOWN:
             return _close_failure(f"position mode UNKNOWN; close blocked: {mode_result.reason}", unresolved=True)
         close_params = build_position_order_params(
@@ -3174,69 +2767,15 @@ def _verified_market_reduce_impl(symbol, qty=None, *, ratio=None, target_remaini
         STATE.update({"pending_close_order_id": order_id, "pending_close_reason": str(close_reason),
                       "pending_close_before_qty": before, "pending_close_requested_qty": requested,
                       "pending_close_target_remaining_qty": target_remaining_qty,
-                      "pending_close_started_at": time.time(), "execution_unresolved": True, "close_blocked_reason": None,
+                      "pending_close_started_at": time.time(), "execution_unresolved": True,
                       "close_reconciliation_required": True})
-        bot_ids = STATE.get("bot_close_order_ids")
-        if not isinstance(bot_ids, list):
-            # A recovered/partially initialized STATE may contain None here.
-            # Normalize the journal field before membership checks; never let
-            # local metadata shape prevent an already-submitted close from
-            # being reconciled against the exchange.
-            bot_ids = []
-            STATE["bot_close_order_ids"] = bot_ids
+        bot_ids = STATE.setdefault("bot_close_order_ids", [])
         if order_id not in bot_ids:
             bot_ids.append(order_id)
             if len(bot_ids) > 50:
                 del bot_ids[:-50]
         _persist_trade_journal_snapshot(force=True) if "_persist_trade_journal_snapshot" in globals() else None
     except Exception as exc:
-        if _is_definitive_close_rejection(exc):
-            # BingX rejected the request at validation time; this is not an
-            # accepted-but-unknown MARKET order. Re-read the live exposure and,
-            # for TP1 only, fall back once to closing the entire verified
-            # remainder rather than leaving a profitable position unmanaged.
-            STATE.update({"execution_unresolved": False,
-                          "close_reconciliation_required": False,
-                          "close_blocked_reason": f"EXCHANGE_INVALID_ORDER: {exc}",
-                          "close_blocked_at": time.time()})
-            rejected_status, rejected_position = fetch_position_tri_state(symbol)
-            log_execution(
-                f"[CLOSE_REJECTED] {symbol} {close_reason}: "
-                f"{type(exc).__name__}: {exc}; no order accepted "
-                f"| requested_qty={safe_float(locals().get('requested'), 0.0):.12g} "
-                f"| exchange_before_qty={safe_float(locals().get('before'), 0.0):.12g} "
-                f"| live_rejected_qty={safe_float(_position_contracts(rejected_position), 0.0) if rejected_position is not None else 0.0:.12g} "
-                f"| position_mode={locals().get('close_mode_label', 'UNKNOWN')} "
-                f"| normalized_symbol={locals().get('sym', normalize_symbol(symbol))}",
-                "WARN",
-            )
-            if rejected_status == "FLAT":
-                _clear_confirmed_flat(symbol, reason="CLOSE_REJECTED_BUT_EXCHANGE_FLAT")
-                return True
-            if rejected_status == "OPEN":
-                rejected_qty = _position_contracts(rejected_position)
-                if (rejected_qty > 0 and str(close_reason).upper() == "TP1"
-                        and _is_min_amount_close_rejection(exc)):
-                    log_execution(f"[TP1_FALLBACK] {symbol}: venue minimum-size rejection; "
-                                  f"attempting one strict full close of verified qty={rejected_qty:.10f}", "WARN")
-                    fallback_ok = _verified_market_reduce_impl(
-                        symbol, qty=rejected_qty,
-                        close_reason="TP1_MIN_AMOUNT_FULL_CLOSE")
-                    if fallback_ok and STATE.get("close_verified") and safe_float(STATE.get("remaining_qty")) <= max(rejected_qty * 0.002, 1e-10):
-                        finalize = globals().get("finalize_trade_with_reality")
-                        if callable(finalize):
-                            finalize(symbol, close_reason="TP1_MIN_AMOUNT_FULL_CLOSE")
-                        log_execution(f"[TP1_FALLBACK] {symbol}: full remaining exposure closed and finalized", "SUCCESS")
-                        return True
-                    log_execution(f"[TP1_FALLBACK] {symbol}: full-close attempt did not verify FLAT; "
-                                  "position remains active under exchange protection", "ERROR")
-                    return False
-            # Position unavailable or a non-TP1 action: leave the real position
-            # and its exchange-native protection intact, but do not mislabel a
-            # definitive validation rejection as an unresolved order outcome.
-            log_execution(f"[CLOSE_REJECTED] {symbol}: no safe fallback; "
-                          "position remains under normal exchange synchronization", "ERROR")
-            return False
         return _close_failure(f"market close submission ambiguous: {type(exc).__name__}: {exc}")
 
     post_status, post_position, order_state = "UNKNOWN", None, order
@@ -3428,158 +2967,6 @@ def _closed_candle_frame(df, timeframe=None):
 
 
 # ========== LIVE TRADE MANAGER WITH NEW BOARD ==========
-_NATIVE_STOP_MOVE_LOCK = threading.RLock()
-_NATIVE_STOP_MOVE_DEDUPE_SEC = 300.0
-
-
-def _state_position_mode():
-    raw = str(STATE.get("position_mode") or "UNKNOWN").upper().replace("-", "_").replace(" ", "_")
-    try:
-        return PositionMode(raw)
-    except Exception:
-        return PositionMode.UNKNOWN
-
-
-def _move_native_stop_verified(symbol, new_trigger_price, *, action="MOVE_SL", reason=""):
-    """Move the venue-native stop and adopt the new level only after read-back.
-
-    The execution service owns all cancel/replace verification. This bridge adds
-    management-side materiality, de-duplication and state/journal handling. A
-    failed move never claims success: RETAINED keeps the verified previous stop,
-    LOST enters the existing recovery hold, and PAPER updates synthetic state only.
-    """
-    new_price = safe_float(new_trigger_price, 0.0)
-    side = str(STATE.get("side") or "").upper()
-    if new_price <= 0 or side not in {"BUY", "SELL"}:
-        return False, "INVALID_STOP_MOVE_INPUT", {}
-
-    min_step = max(abs(safe_float(STATE.get("entry"), 0.0)) * 0.0005, 1e-12)
-    now = time.time()
-    with _NATIVE_STOP_MOVE_LOCK:
-        last_price = safe_float(STATE.get("native_sl_last_requested_price"), 0.0)
-        last_ts = safe_float(STATE.get("native_sl_last_update_ts"), 0.0)
-        if last_price > 0 and abs(new_price - last_price) <= min_step \
-                and now - last_ts < _NATIVE_STOP_MOVE_DEDUPE_SEC:
-            return True, "DUPLICATE_SKIPPED", {"requested_price": new_price}
-
-        current = safe_float(STATE.get("native_sl_last_verified_price"),
-                             safe_float(STATE.get("native_sl_original_price"),
-                                        safe_float(STATE.get("synthetic_sl"), 0.0)))
-        improves = (current <= 0 or new_price > current + min_step) if side == "BUY" \
-            else (current <= 0 or new_price < current - min_step)
-        if not improves:
-            return False, "NOT_MATERIAL", {}
-
-        record = {
-            "symbol": symbol, "side": side, "action": action, "reason": reason,
-            "requested_stop": new_price, "previous_stop": current or None,
-            "previous_order_id": STATE.get("native_sl_order_id"),
-        }
-        if PAPER_MODE:
-            STATE.update({
-                "native_sl_policy": "PAPER_SYNTHETIC_ONLY",
-                "native_sl_local_target": new_price,
-                "native_sl_last_requested_price": new_price,
-                "native_sl_last_update_ts": now,
-                "native_sl_last_result": "PAPER_SIMULATED",
-                "native_sl_last_reason": "paper_mode_no_exchange_stop_move",
-            })
-            record_trade_management_event(
-                "NATIVE_SL_MOVE", "PAPER_SIMULATED", log_level="INFO",
-                dedupe_key=f"native_sl:{symbol}:{new_price:.8f}", dedupe_seconds=60,
-                **record, order_id=STATE.get("native_sl_order_id"))
-            return True, "PAPER_SIMULATED", record
-
-        if (STATE.get("recovery_hold") or STATE.get("external_close_detected")
-                or STATE.get("close_reconciliation_required") or STATE.get("execution_unresolved")):
-            STATE.update({"native_sl_last_result": "BLOCKED_UNRESOLVED",
-                          "native_sl_last_reason": "management_state_unresolved"})
-            record_trade_management_event(
-                "NATIVE_SL_MOVE", "BLOCKED", log_level="ERROR", **record)
-            return False, "BLOCKED_UNRESOLVED", record
-
-        qty = safe_float(STATE.get("remaining_qty"), safe_float(STATE.get("qty"), 0.0))
-        previous_qty = safe_float(STATE.get("native_sl_original_qty"),
-                                  safe_float(STATE.get("initial_qty"), qty))
-        if qty <= 0:
-            STATE.update({"native_sl_last_result": "INVALID_QUANTITY",
-                          "native_sl_last_reason": "no_remaining_position_quantity"})
-            return False, "INVALID_QUANTITY", record
-        try:
-            service = TradeExecutionService(
-                ex, journal=globals().get("INSTITUTIONAL_TRADE_JOURNAL"),
-                logger=lambda message: log_execution(f"[NATIVE_SL_MOVE] {message}", "INFO"),
-            )
-            result = service.replace_native_stop(
-                symbol=normalize_symbol(symbol), side=side, quantity=qty,
-                new_trigger_price=new_price, mode=_state_position_mode(),
-                position_side=STATE.get("position_side"),
-                previous_order_id=STATE.get("native_sl_order_id"),
-                previous_trigger_price=current or None,
-                previous_quantity=previous_qty,
-            )
-        except Exception as exc:
-            STATE.update({"native_sl_last_result": "EXCEPTION",
-                          "native_sl_last_reason": type(exc).__name__})
-            record_trade_management_event(
-                "NATIVE_SL_MOVE", "EXCEPTION", log_level="ERROR",
-                **record, error=f"{type(exc).__name__}: {exc}")
-            return False, "EXCEPTION", record
-
-        outcome = str(getattr(result, "outcome", "") or "").upper()
-        result_reason = str(getattr(result, "reason", "") or "")
-        order_id = getattr(result, "order_id", None) or STATE.get("native_sl_order_id")
-        record.update({"outcome": outcome, "order_id": order_id, "service_reason": result_reason})
-        STATE.update({
-            "native_sl_last_requested_price": new_price,
-            "native_sl_last_update_ts": now,
-            "native_sl_last_result": outcome,
-            "native_sl_last_reason": result_reason,
-        })
-
-        if outcome == "MOVED":
-            STATE.update({
-                "native_sl_order_id": order_id,
-                "native_sl_last_verified_price": new_price,
-                "native_sl_original_price": new_price,
-                "native_sl_verified": True,
-                "native_sl_status": "VERIFIED",
-                "native_sl_policy": "EXCHANGE_VERIFIED_MOVED",
-            })
-            record_trade_management_event(
-                "NATIVE_SL_MOVED", "EXCHANGE_VERIFIED", log_level="SUCCESS",
-                dedupe_key=f"native_sl:{symbol}:{new_price:.8f}", dedupe_seconds=60,
-                **record)
-            return True, "MOVED", record
-
-        if outcome == "RETAINED":
-            # The previous stop was re-read and proven active. Keep it authoritative.
-            STATE.update({
-                "native_sl_order_id": order_id,
-                "native_sl_verified": True,
-                "native_sl_status": "VERIFIED_RETAINED",
-                "native_sl_policy": "EXCHANGE_STOP_RETAINED_SYNTHETIC_ADVANCED",
-            })
-            record_trade_management_event(
-                "NATIVE_SL_RETAINED", "EXCHANGE_VERIFIED", log_level="WARN",
-                dedupe_key=f"native_sl:{symbol}:{new_price:.8f}", dedupe_seconds=60,
-                **record)
-            return False, "RETAINED", record
-
-        STATE.update({
-            "native_sl_verified": False,
-            "native_sl_status": "UNVERIFIED",
-            "native_sl_policy": "EXCHANGE_STOP_UNVERIFIED_HOLD",
-            "recovery_hold": True,
-            "recovery_reason": "native_sl_move_" + (result_reason or "lost"),
-        })
-        record_trade_management_event(
-            "NATIVE_SL_MOVE_LOST", "RECOVERY_HOLD", log_level="ERROR",
-            dedupe_key=f"native_sl:{symbol}:{new_price:.8f}", dedupe_seconds=60,
-            **record)
-        return False, "LOST", record
-
-
 class LiveTradeManager:
     def __init__(self, event_bus, exchange_sync, recovery_guard):
         self.event_bus = event_bus
@@ -3713,12 +3100,6 @@ class LiveTradeManager:
         # Do not inherit a previous position's reconcile throttle or cached regime.
         self.last_position_sync_ts = 0.0
         self.last_heavy_calc_ts = 0.0
-        self.brain.reset()
-        STATE.update({
-            "thesis_failure_confirm_count": 0,
-            "thesis_failure_last_candle_ts": 0.0,
-            "thesis_failure_confirmed": False,
-        })
         if hasattr(self.exchange_sync, "_last_reconcile"):
             self.exchange_sync._last_reconcile = 0.0
         if PAPER_MODE:
@@ -3792,109 +3173,24 @@ class LiveTradeManager:
         tp2 = safe_float(STATE.get("tp2_price"))
         remaining = safe_float(STATE.get("remaining_qty"), safe_float(STATE.get("qty")))
         mode = str(STATE.get("profit_mode") or STANDARD_MODE)
-        effective_tp1, effective_tp2 = tp1, tp2
-        target_source = "POSITION_STATE"
         if mode == RANGE_MODE:
-            # Print the exact targets the range board evaluates, not the generic
-            # trend TP fields which may still be present in STATE from entry.
-            scalp_status = str(STATE.get("scalp_target_status") or "UNKNOWN").upper()
-            scalp_target = safe_float(STATE.get("scalp_target_price"), 0.0)
-            adaptive_target = safe_float(STATE.get("range_target_price"), 0.0)
-            range_target = (
-                adaptive_target if adaptive_target > 0
-                else (scalp_target if scalp_status == "VALID" and scalp_target > 0 else 0.0)
-            )
-            target_source = (
-                "ADAPTIVE_RANGE_TARGET" if adaptive_target > 0
-                else "OPPOSING_LIQUIDITY_FALLBACK" if range_target > 0
-                else "NO_VALID_TARGET"
-            )
-            proposed_tp1 = safe_float(STATE.get("scalp_target_tp1_price"), 0.0)
-            valid_target = (
-                (side == "BUY" and range_target > entry)
-                or (side == "SELL" and 0 < range_target < entry)
-            )
-            valid_tp1 = (
-                (side == "BUY" and entry < proposed_tp1 < range_target)
-                or (side == "SELL" and range_target < proposed_tp1 < entry)
-            )
-            if valid_target:
-                effective_tp1 = (
-                    proposed_tp1 if valid_tp1
-                    else entry + (range_target - entry) * 0.5
-                )
-                effective_tp2 = range_target
-            else:
-                effective_tp1 = 0.0
-                effective_tp2 = 0.0
-            phase = (
-                "RANGE_RUNNER_TP2" if STATE.get("tp1_hit")
-                else "RANGE_WAIT_TP1"
-            )
+            phase = f"RANGE_TARGET={safe_float(STATE.get('range_target_price')):.8f}"
         elif STATE.get("tp1_hit"):
             phase = "🥈 RUNNER / TP2"
         else:
             phase = "🥇 WAITING TP1"
         native_sl = "VERIFIED" if STATE.get("native_sl_verified") else str(STATE.get("native_sl_status") or "PENDING")
         state_str = str(STATE.get("trade_state") or self.brain.current_trade_state)
-        _adx_monitor_state = STATE.get("adx_trade_monitor") or {}
-        _adx_baseline_delta = _adx_monitor_state.get("adx_delta_from_baseline")
-        _adx_baseline_delta_label = (
-            f"{float(_adx_baseline_delta):+.2f}"
-            if _adx_baseline_delta is not None else "N/A"
-        )
         log_execution(
             f"[🧠 PROFIT BRAIN] 📊 STATUS | {symbol} {side} | phase={phase} | mode={mode} | "
             f"Entry={entry:.8f} Mark={mark:.8f} ROE={roe:+.2f}% PnL={pnl_usdt:+.4f} USDT Margin={margin:.4f} | "
             f"QtyLeft={remaining:.8f} | NativeSL={native_sl} SL(local)={sl:.8f} | "
-            f"TP1={effective_tp1:.8f} {'✅' if STATE.get('tp1_hit') else '⏳'} | TP2={effective_tp2:.8f} {'✅' if STATE.get('tp2_hit') else '⏳'} | "
-            f"TargetSource={target_source} | "
+            f"TP1={tp1:.8f} {'✅' if STATE.get('tp1_hit') else '⏳'} | TP2={tp2:.8f} {'✅' if STATE.get('tp2_hit') else '⏳'} | "
+            f"BE={bool(STATE.get('be_done'))} Trail(local)={bool(STATE.get('trail_activated'))} | "
             f"ADX={safe_float(STATE.get('adx_live')):.1f} DI+={safe_float(STATE.get('di_plus_live')):.1f} "
             f"DI-={safe_float(STATE.get('di_minus_live')):.1f} Continuation={safe_float(STATE.get('continuation_probability'),0.5):.2f} | "
-            f"ADX Monitor={str((STATE.get('adx_trade_monitor') or {}).get('status') or 'UNAVAILABLE')} "
-            f"BaselineΔ={_adx_baseline_delta_label} | "
-            f"VWAPCross={STATE.get('vwap_cross_trigger', 'UNKNOWN')} Direction={STATE.get('vwap_cross_direction', 'UNKNOWN')} | "
             f"State={state_str} RecoveryHold={bool(STATE.get('recovery_hold'))}",
             "INFO", debounce_key=f"profit_brain_status_{symbol}", debounce_sec=15
-        )
-
-    def _apply_price_only_management(self, symbol, mark_price, reason):
-        """Run verified price/target/stop checks without stale indicator authority."""
-        if self.lifecycle_state != TradeLifecycleState.LIVE or not STATE.get("open"):
-            return
-        context = {
-            "symbol": symbol, "side": str(STATE.get("side") or "").upper(),
-            "entry": safe_float(STATE.get("entry")), "current_price": safe_float(mark_price),
-            "atr": safe_float(STATE.get("atr")), "roe": safe_float(STATE.get("roe_pct")),
-            "remaining_qty": safe_float(STATE.get("remaining_qty"), safe_float(STATE.get("qty"))),
-            "initial_qty": safe_float(STATE.get("initial_qty"), safe_float(STATE.get("qty"))),
-            "synthetic_sl": safe_float(STATE.get("synthetic_sl", STATE.get("sl"))),
-            "trail_stop": safe_float(STATE.get("trail_stop")),
-            "trail_active": bool(STATE.get("trail_activated")),
-            "tp1_hit": bool(STATE.get("tp1_hit")), "tp2_hit": bool(STATE.get("tp2_hit")),
-            "tp1_price": safe_float(STATE.get("tp1_price", STATE.get("synthetic_tp1"))),
-            "tp2_price": safe_float(STATE.get("tp2_price")),
-            "range_target_price": safe_float(STATE.get("range_target_price")),
-            "range_target_move_pct": safe_float(STATE.get("range_target_move_pct")),
-            "scalp_target_status": str(STATE.get("scalp_target_status") or "UNKNOWN"),
-            "scalp_target_price": safe_float(STATE.get("scalp_target_price")),
-            "profit_mode": str(STATE.get("profit_mode") or STANDARD_MODE),
-            "trade_state": "UNKNOWN", "continuation_probability": 0.5,
-            "adx": 20.0, "smart_money": {}, "momentum": {},
-            "be_done": bool(STATE.get("be_done")),
-            "execution_unresolved": bool(STATE.get("execution_unresolved")),
-            "close_reconciliation_required": bool(STATE.get("close_reconciliation_required")),
-            "recovery_hold": bool(STATE.get("recovery_hold")),
-            "indicator_decisions_allowed": False,
-        }
-        decision = self.board.evaluate(context)
-        self._last_decision = decision
-        self._execute_decision(decision, symbol)
-        log_execution(
-            f"[PRICE_ONLY_MANAGEMENT] {symbol} reason={reason} decision={decision.action.value} "
-            f"detail={decision.reason}",
-            "INFO", debounce_key=f"price_only_management:{symbol}:{decision.action.value}:{decision.reason}",
-            debounce_sec=10,
         )
 
     def _apply_management(self, symbol, now):
@@ -3931,7 +3227,6 @@ class LiveTradeManager:
                 f"keep current protection (Native SL unchanged)",
                 "WARN", debounce_key=f"mkt_fetch_error_{symbol}", debounce_sec=30)
             STATE["last_market_data_freshness"] = "INVALID"
-            self._apply_price_only_management(symbol, mark_price, "ohlcv_fetch_error")
             return
         df_live = _closed_candle_frame(raw_frame, INTERVAL)
         received = 0 if raw_frame is None else int(len(raw_frame))
@@ -3969,8 +3264,6 @@ class LiveTradeManager:
                 f"  Cache Status: {'HIT' if ohlcv_source == 'CACHE_HIT' else 'MISS'}\n"
                 f"  -> insufficient completed candles; keep current protection (Native SL unchanged)",
                 "WARN", debounce_key=f"mkt_insufficient_{symbol}", debounce_sec=30)
-            STATE["last_market_data_freshness"] = "INSUFFICIENT"
-            self._apply_price_only_management(symbol, mark_price, "insufficient_closed_candles")
             return
         # Freshness relative to the last closed candle we processed.
         prev_closed = safe_float(STATE.get("last_management_closed_candle_ts"), 0.0)
@@ -4018,110 +3311,11 @@ class LiveTradeManager:
 
         # Heavy calculations every 5 seconds (ADX, DI, SmartMoney, Momentum, StateMachine)
         if now - self.last_heavy_calc_ts >= 5:
-            # Preserve the legacy closed-candle EMA9/session-VWAP method and add
-            # an independent EMA50/VWAP cross. This is management context, not
-            # an order by itself. Open-position protection never waits for a cross.
-            try:
-                _cross_snapshot = _roro_ema9_vwap_proximity(
-                    df_live, ema, ema_len=9,
-                    timeframe_seconds=_timeframe_seconds(INTERVAL),
-                    now_ms=int(now * 1000),
-                )
-                if isinstance(_cross_snapshot, dict):
-                    _cross_snapshot = dict(_cross_snapshot)
-                    _cross_ts_ms = safe_float(_cross_snapshot.get("candle_timestamp"), 0.0)
-                    _cross_frame_seconds = float(_timeframe_seconds(INTERVAL))
-                    _cross_age = max(0.0, float(now) - (_cross_ts_ms / 1000.0 + _cross_frame_seconds))
-                    _cross_max_age = 2.0 * _cross_frame_seconds
-                    _cross_event = bool(_cross_snapshot.get("cross_ema9") or _cross_snapshot.get("cross_ema50"))
-                    _cross_snapshot.update({
-                        "cross_age_seconds": _cross_age if _cross_event else None,
-                        "cross_max_age_seconds": _cross_max_age,
-                        "timeframe_seconds": _cross_frame_seconds,
-                        "cross_fresh": bool(_cross_event and _cross_age <= _cross_max_age),
-                    })
-                    STATE["vwap_cross_snapshot"] = dict(_cross_snapshot)
-                    STATE["fresh_ema9_vwap_cross"] = bool(_cross_snapshot.get("cross_ema9") and _cross_snapshot.get("cross_fresh"))
-                    STATE["fresh_ema50_vwap_cross"] = bool(_cross_snapshot.get("cross_ema50") and _cross_snapshot.get("cross_fresh"))
-                    STATE["vwap_cross_direction"] = str(_cross_snapshot.get("cross_any") or "")
-                    STATE["vwap_cross_trigger"] = str(_cross_snapshot.get("cross_trigger") or "NONE")
-                    STATE["vwap_cross_candle_timestamp"] = int(_cross_snapshot.get("candle_timestamp") or 0)
-                    STATE["vwap_cross_age_seconds"] = _cross_snapshot.get("cross_age_seconds")
-                    STATE["vwap_cross_max_age_seconds"] = _cross_max_age
-                else:
-                    STATE["vwap_cross_snapshot"] = {}
-                    STATE["fresh_ema9_vwap_cross"] = False
-                    STATE["fresh_ema50_vwap_cross"] = False
-                    STATE["vwap_cross_direction"] = ""
-                    STATE["vwap_cross_trigger"] = "UNKNOWN"
-                    STATE["vwap_cross_age_seconds"] = None
-                    STATE["vwap_cross_max_age_seconds"] = 2.0 * float(_timeframe_seconds(INTERVAL))
-            except Exception as _cross_error:
-                STATE["vwap_cross_snapshot"] = {}
-                STATE["fresh_ema9_vwap_cross"] = False
-                STATE["fresh_ema50_vwap_cross"] = False
-                STATE["vwap_cross_direction"] = ""
-                STATE["vwap_cross_trigger"] = "UNKNOWN"
-                log_execution(
-                    f"[EMA_VWAP_CROSS] {symbol}: {type(_cross_error).__name__}: {_cross_error}",
-                    "WARN", debounce_key=f"ema_vwap_cross_{symbol}", debounce_sec=60
-                )
             plus_di, minus_di, adx_now, adx_slope = get_di_components(df_live)
-            raw_plus_di, raw_minus_di, raw_adx_now, raw_adx_slope = plus_di, minus_di, adx_now, adx_slope
             if plus_di is None: plus_di = 20.0
             if minus_di is None: minus_di = 20.0
             if adx_now is None: adx_now = 20.0
             if adx_slope is None: adx_slope = 0.0
-
-            # Independent ADX/DI trade-management voice. It is diagnostic only:
-            # ADX measures strength; DI+/DI- determine whether pressure aligns with this position.
-            try:
-                from ggp_adx_trade_monitor import evaluate_adx_trade_monitor
-                _adx_trade_id = str(STATE.get("trade_id") or f"{symbol}:{STATE.get('entry_time', 0)}")
-                from ggp_adx_trade_monitor import capture_adx_trade_baseline
-                _adx_baseline_state = capture_adx_trade_baseline(
-                    _adx_trade_id,
-                    STATE.get("adx_trade_baseline"),
-                    raw_adx_now, raw_plus_di, raw_minus_di,
-                    captured_at=time.time(),
-                    closed_candle_timestamp=(
-                        safe_float(df_live['timestamp'].iloc[-1])
-                        if 'timestamp' in df_live.columns else 0.0
-                    ),
-                )
-                STATE["adx_trade_baseline"] = (
-                    dict(_adx_baseline_state) if _adx_baseline_state is not None else None
-                )
-                _adx_monitor = evaluate_adx_trade_monitor(
-                    side, raw_adx_now, raw_adx_slope, raw_plus_di, raw_minus_di, _adx_baseline_state
-                )
-                STATE["adx_trade_monitor"] = dict(_adx_monitor)
-                _adx_monitor_ts = safe_float(df_live['timestamp'].iloc[-1]) if 'timestamp' in df_live.columns else 0.0
-                if _adx_monitor_ts > 1e12:
-                    _adx_monitor_ts /= 1000.0
-                _adx_monitor_event_key = f"{_adx_trade_id}:{_adx_monitor_ts}"
-                if _adx_monitor_ts and _adx_monitor_event_key != STATE.get("adx_trade_monitor_last_event_key"):
-                    record_trade_management_event(
-                        "ADX_TRADE_MONITOR", _adx_monitor.get("status", "UNAVAILABLE"),
-                        dedupe_key=f"adx_trade_monitor:{_adx_trade_id}:{_adx_monitor_ts}",
-                        dedupe_seconds=0, symbol=symbol, side=side,
-                        adx=_adx_monitor.get("adx"), adx_slope=_adx_monitor.get("adx_slope"),
-                        di_plus=_adx_monitor.get("di_plus"), di_minus=_adx_monitor.get("di_minus"),
-                        directional_alignment=_adx_monitor.get("directional_alignment"),
-                        adx_delta_from_baseline=_adx_monitor.get("adx_delta_from_baseline"),
-                        management_only=True, exit_authority=False,
-                    )
-                    STATE["adx_trade_monitor_last_event_key"] = _adx_monitor_event_key
-                    STATE["adx_trade_monitor_last_event_ts"] = _adx_monitor_ts
-            except Exception as _adx_monitor_error:
-                STATE["adx_trade_monitor"] = {
-                    "status": "UNAVAILABLE", "reason": type(_adx_monitor_error).__name__,
-                    "management_only": True, "exit_authority": False,
-                }
-                log_execution(
-                    f"[ADX_TRADE_MONITOR] {symbol} unavailable: {type(_adx_monitor_error).__name__}: {_adx_monitor_error}",
-                    "WARN", debounce_key=f"adx_trade_monitor_error:{symbol}", debounce_sec=60,
-                )
 
             # Pullback intelligence
             pullback_type = trend_engine.analyze_pullback(df_live, side, atr)
@@ -4164,61 +3358,10 @@ class LiveTradeManager:
 
             smart_money = SmartMoneyEngine.analyze_smart_money(df_live)
             momentum = MomentumFlowEngine.analyze_momentum_flow(df_live)
-            # Refresh liquidity-event evidence from completed candles; the entry snapshot
-            # is retained separately for provenance and is never mistaken for live evidence.
-            try:
-                _live_liq = _classify_live_liquidity(df_live, atr, build_liquidity_pools)
-                STATE["management_liquidity"] = {
-                    "event": str(getattr(_live_liq, "event", "UNKNOWN") or "UNKNOWN"),
-                    "direction": str(getattr(_live_liq, "direction", "UNKNOWN") or "UNKNOWN"),
-                    "level": safe_float(getattr(_live_liq, "level", 0.0), 0.0),
-                    "confidence": safe_float(getattr(_live_liq, "confidence", 0.0), 0.0),
-                    "reasons": list(getattr(_live_liq, "reasons", []) or []),
-                    "confirmed_at": safe_float(getattr(_live_liq, "timestamp", 0.0), 0.0),
-                    "source": "LIVE_CLOSED_CANDLE_LIQUIDITY_ENGINE",
-                }
-            except Exception as _live_liq_error:
-                STATE["management_liquidity"] = {
-                    "event": "UNKNOWN", "direction": "UNKNOWN", "level": 0.0,
-                    "confidence": 0.0, "reasons": [type(_live_liq_error).__name__],
-                    "source": "LIVE_CLOSED_CANDLE_LIQUIDITY_ENGINE",
-                }
 
             regime = self.regime_classifier.classify(df_live, ob)
-            state_candle_ts = safe_float(STATE.get("last_trade_state_candle_ts"), 0.0)
-            current_candle_ts = safe_float(closed_candle_ts, 0.0)
-            # The authoritative state machine advances once per closed candle,
-            # matching watchlist machines. This prevents repeated intra-candle
-            # RANGE_CHOP -> defensive chatter without changing any thresholds.
-            advance_state = (not current_candle_ts or current_candle_ts != state_candle_ts)
-            if advance_state:
-                trade_state = self.brain.update(
-                    smart_money, momentum, adx_now, regime, side=side,
-                    source="LIVE_TRADE_MANAGER", symbol=STATE.get("current_symbol") or symbol,
-                    candle_ts=current_candle_ts or None)
-                STATE["last_trade_state_candle_ts"] = current_candle_ts
-            else:
-                trade_state = self.brain.current_trade_state
+            trade_state = self.brain.update(smart_money, momentum, adx_now, regime)
             STATE["trade_state"] = trade_state
-            _liq_snapshot = STATE.get("management_liquidity") or {}
-            _trade_class, _trade_class_reasons = classify_dynamic_trade_classification(
-                adx=adx_now,
-                momentum_strength=momentum.get("momentum_health"),
-                volume_ratio=volume_ratio,
-                continuation_probability=STATE.get("continuation_probability", 0.5),
-                structure_aligned=bool(STATE.get("structure_aligned", False)),
-                structure_broken=bool(STATE.get("structure_broken", False)),
-                counter_pressure=STATE.get("counter_pressure", 0.0),
-                momentum_decay=bool(momentum.get("momentum_decay", False)),
-                liquidity_supportive=safe_float(_liq_snapshot.get("confidence"), 0.0) >= 50.0,
-            )
-            STATE["trade_classification"] = _trade_class
-            STATE["trade_classification_reasons"] = list(_trade_class_reasons)
-            STATE.setdefault("trade_classification_history", []).append({
-                "classification": _trade_class, "reasons": list(_trade_class_reasons),
-                "closed_candle_timestamp": closed_candle_ts, "updated_at": time.time(),
-            })
-            STATE["trade_classification_history"] = STATE["trade_classification_history"][-20:]
             STATE["smart_trail_mult"] = self.brain.get_trail_multiplier()
             STATE["delay_tp1"] = self.brain.should_delay_tp1()
             STATE["adx_live"] = adx_now
@@ -4241,18 +3384,10 @@ class LiveTradeManager:
                 rsi_series = compute_rsi(df_live)
                 STATE["last_rsi"] = safe_float(rsi_series.iloc[-1], 0.0) if len(rsi_series) > 0 else 0.0
                 vwap_series = compute_vwap(df_live)
-                _vwap_value = safe_float(vwap_series.iloc[-1], 0.0) if len(vwap_series) > 0 else 0.0
-                if _vwap_value > 0:
-                    STATE["last_vwap"] = _vwap_value
-                    STATE["management_vwap_status"] = "VALID_CANONICAL_SESSION"
-                else:
-                    STATE["management_vwap_status"] = "UNAVAILABLE_PRESERVED_LAST"
-                STATE["management_vwap_source"] = "roro_confluence.compute_session_vwap"
+                STATE["last_vwap"] = safe_float(vwap_series.iloc[-1], 0.0) if len(vwap_series) > 0 else 0.0
             except Exception:
                 STATE["last_rsi"] = safe_float(STATE.get("last_rsi"), 0.0)
                 STATE["last_vwap"] = safe_float(STATE.get("last_vwap"), 0.0)
-                STATE["management_vwap_source"] = "roro_confluence.compute_session_vwap"
-                STATE["management_vwap_status"] = "ERROR_PRESERVED_LAST"
 
             # Thesis and continuation
             thesis_dict = STATE.get("trade_thesis", {})
@@ -4267,12 +3402,10 @@ class LiveTradeManager:
             STATE["continuation_reasons"] = continuation_eval.reasons
             STATE["continuation_pressure"] = cont_pressure_score
 
-            # Unified profit-mode policy. For EMA9/VWAP entries the authorized
-            # cross mode is retained; generic indicators can upgrade/downgrade only
-            # through the existing confirmed two-candle transition logic.
+            # Unified profit-mode policy: range scalp is allowed only with multiple
+            # independent weakness/thin-liquidity observations. Missing data is NOT range.
             mode_context = {
                 "side": side, "regime": regime, "trade_state": trade_state,
-                "authorized_cross_mode": STATE.get("entry_trade_mode"),
             "market_intelligence": {
                 **(STATE.get("market_intelligence") or {}),
                 "zone_side": str(STATE.get("side") or "").upper(),
@@ -4298,28 +3431,9 @@ class LiveTradeManager:
                 "min_orderbook_depth_usdt": STATE.get("min_orderbook_depth_usdt", 0),
                 "structure_broken": bool(STATE.get("structure_broken", False)),
                 "trend_expansion": bool(momentum.get("trend_expansion", False)),
-                "fresh_ema9_vwap_cross": bool(STATE.get("fresh_ema9_vwap_cross", False)),
-                "fresh_ema50_vwap_cross": bool(STATE.get("fresh_ema50_vwap_cross", False)),
-                "vwap_cross_direction": str(STATE.get("vwap_cross_direction") or ""),
-                "vwap_cross_trigger": str(STATE.get("vwap_cross_trigger") or "NONE"),
-                "vwap_cross_age_seconds": STATE.get("vwap_cross_age_seconds"),
-                "vwap_cross_max_age_seconds": STATE.get("vwap_cross_max_age_seconds"),
             }
             candidate_mode, candidate_reason, candidate_evidence = classify_profit_mode(mode_context)
             current_mode = str(STATE.get("profit_mode") or STANDARD_MODE)
-            # Once a confirmed trend runner is established, ordinary weakening
-            # cannot demote it into a one-shot scalp. A trend downgrade may move
-            # to the standard 50/50 plan; only thesis/structure failure can close it.
-            if current_mode == TREND_MODE and candidate_mode == RANGE_MODE:
-                _trend_broken = bool(
-                    ema_context_live.get("break_confirmed")
-                    or STATE.get("structural_invalidation")
-                    or safe_float(STATE.get("thesis_failure_score"), 0.0) >= 50.0
-                )
-                if not _trend_broken:
-                    candidate_mode = STANDARD_MODE
-                    candidate_reason = "trend_runner_protected_from_range_demotion"
-                    candidate_evidence = tuple(list(candidate_evidence) + ["trend_mode_downgrade_guard"])
             last_mode_ts = safe_float(STATE.get("profit_mode_last_candle_ts"), 0.0)
             if closed_candle_ts > last_mode_ts:
                 STATE["profit_mode_last_candle_ts"] = closed_candle_ts
@@ -4373,93 +3487,6 @@ class LiveTradeManager:
                             STATE["scalp_target_tp1_price"] = 0.0
                             STATE["scalp_target_selected_pct"] = 0.0
                             STATE["scalp_target_selection_reason"] = "no_verified_opposing_pool"
-                        # Rebuild confirmed opposing support/resistance from completed candles.
-                        # These levels are exit-risk context only; they never create entries.
-                        _sr_snapshot = build_support_resistance_zones(
-                            df_live.tail(120).to_dict("records"),
-                            price=mark_price, atr=atr, lookback=120,
-                            pivot_span=2, cluster_atr=0.22, min_touches=2, max_zones=6,
-                        )
-                        _sr_key = "resistances" if side == "BUY" else "supports"
-                        _sr_candidates = [
-                            z for z in (_sr_snapshot.get(_sr_key) or [])
-                            if isinstance(z, dict)
-                            and str(z.get("status") or "").upper() == "CONFIRMED"
-                            and safe_float(z.get("distance_atr"), 999.0) >= 0.0
-                        ]
-                        _sr_nearest = min(
-                            _sr_candidates,
-                            key=lambda z: safe_float(z.get("distance_atr"), 999.0),
-                            default=None,
-                        )
-                        STATE["management_support_resistance"] = _sr_snapshot
-                        STATE["opposing_zone_distance_atr"] = (
-                            safe_float(_sr_nearest.get("distance_atr"), 999.0)
-                            if _sr_nearest else None
-                        )
-                        STATE["opposing_zone_level"] = (
-                            safe_float(_sr_nearest.get("level"), 0.0)
-                            if _sr_nearest else 0.0
-                        )
-                        _sr_rejection = False
-                        if _sr_nearest and safe_float(_sr_nearest.get("distance_atr"), 999.0) <= 0.50:
-                            _last_sr_candle = df_live.iloc[-1]
-                            _sr_range = max(
-                                safe_float(_last_sr_candle.get("high")) - safe_float(_last_sr_candle.get("low")),
-                                1e-12,
-                            )
-                            if side == "BUY":
-                                _upper_wick = safe_float(_last_sr_candle.get("high")) - max(
-                                    safe_float(_last_sr_candle.get("open")), safe_float(_last_sr_candle.get("close"))
-                                )
-                                _sr_rejection = (
-                                    safe_float(_last_sr_candle.get("high")) >= safe_float(_sr_nearest.get("low"))
-                                    and safe_float(_last_sr_candle.get("close")) < safe_float(_sr_nearest.get("low"))
-                                    and _upper_wick / _sr_range >= 0.35
-                                )
-                            else:
-                                _lower_wick = min(
-                                    safe_float(_last_sr_candle.get("open")), safe_float(_last_sr_candle.get("close"))
-                                ) - safe_float(_last_sr_candle.get("low"))
-                                _sr_rejection = (
-                                    safe_float(_last_sr_candle.get("low")) <= safe_float(_sr_nearest.get("high"))
-                                    and safe_float(_last_sr_candle.get("close")) > safe_float(_sr_nearest.get("high"))
-                                    and _lower_wick / _sr_range >= 0.35
-                                )
-                        STATE["opposing_zone_rejection"] = bool(_sr_rejection)
-                        STATE["opposing_rejection_candle_confirmed"] = False
-                        STATE["opposing_rejection_candle_ts"] = 0.0
-                        # Closed-candle rejection quality used by Profit Harvest.
-                        # Reject malformed/zero-range candles and require a decisive
-                        # close back through the opposing zone with a meaningful wick.
-                        _harvest_open = safe_float(_last_sr_candle.get("open"), 0.0) if _sr_nearest else 0.0
-                        _harvest_high = safe_float(_last_sr_candle.get("high"), 0.0) if _sr_nearest else 0.0
-                        _harvest_low = safe_float(_last_sr_candle.get("low"), 0.0) if _sr_nearest else 0.0
-                        _harvest_close = safe_float(_last_sr_candle.get("close"), 0.0) if _sr_nearest else 0.0
-                        _harvest_range = max(0.0, _harvest_high - _harvest_low)
-                        _harvest_body = abs(_harvest_close - _harvest_open)
-                        _harvest_upper_wick = max(0.0, _harvest_high - max(_harvest_open, _harvest_close))
-                        _harvest_lower_wick = max(0.0, min(_harvest_open, _harvest_close) - _harvest_low)
-                        _harvest_wick = _harvest_upper_wick if side == "BUY" else _harvest_lower_wick
-                        _harvest_zone_edge = (
-                            safe_float(_sr_nearest.get("low"), 0.0) if side == "BUY"
-                            else safe_float(_sr_nearest.get("high"), 0.0)
-                        ) if _sr_nearest else 0.0
-                        _harvest_close_rejected = (
-                            _harvest_close < _harvest_zone_edge if side == "BUY"
-                            else _harvest_close > _harvest_zone_edge
-                        ) if _harvest_zone_edge > 0 else False
-                        # last_closed_ts is the exchange-confirmed closed OHLCV
-                        # timestamp selected by the management fetch path.
-                        _harvest_candle_confirmed = bool(
-                            _sr_rejection and _harvest_range > 0
-                            and _harvest_wick / _harvest_range >= 0.35
-                            and _harvest_close_rejected
-                            and _harvest_body / _harvest_range <= 0.65
-                            and last_closed_ts is not None and last_closed_ts > 0
-                        )
-                        STATE["opposing_rejection_candle_confirmed"] = _harvest_candle_confirmed
-                        STATE["opposing_rejection_candle_ts"] = float(last_closed_ts or 0.0) if _harvest_candle_confirmed else 0.0
                         record_trade_management_event(
                             "OPPOSING_LIQUIDITY_REFRESH", "OBSERVED",
                             dedupe_key=f"opposing_pool:{symbol}:{side}:{closed_candle_ts}",
@@ -4505,23 +3532,6 @@ class LiveTradeManager:
                         swing_levels = []
                     adaptive_target, target_reason = adaptive_range_target_price(
                         side, entry, atr, swing_levels)
-                    # Percentage objective is a PRICE move (0.25/0.50/1.00%), not leveraged ROE.
-                    # Use the last three completed candles as follow-through evidence.
-                    _aligned_closed = 0
-                    for _candle_idx in range(max(0, len(df_live) - 4), len(df_live) - 1):
-                        _candle = df_live.iloc[_candle_idx]
-                        _candle_aligned = (
-                            safe_float(_candle.get("close"), 0.0) > safe_float(_candle.get("open"), 0.0)
-                            if side == "BUY" else
-                            safe_float(_candle.get("close"), 0.0) < safe_float(_candle.get("open"), 0.0)
-                        )
-                        _aligned_closed += int(bool(_candle_aligned))
-                    _target_pct, _target_pct_reason = select_range_target_pct({
-                        **mode_context, "side": side,
-                        "aligned_closed_candles": _aligned_closed,
-                        "adverse_rejection": bool(STATE.get("adverse_rejection", False)),
-                    })
-                    _percent_target = range_target_price(side, entry, _target_pct)
                     _pool_level = safe_float(STATE.get("opposing_liquidity_level"), 0.0)
                     _scalp_target = safe_float(STATE.get("scalp_target_price"), 0.0)
                     if _pool_level > 0 and str(STATE.get("scalp_target_status") or "").upper() == "VALID" and _scalp_target > 0:
@@ -4534,89 +3544,21 @@ class LiveTradeManager:
                             target_reason = "opposing_pool_geometry_rejected_atr_fallback"
                     elif _pool_level > 0:
                         target_reason = str(STATE.get("scalp_target_selection_reason") or "no_valid_scalp_target") + "_atr_fallback"
-                    # Apply the percentage cap AFTER liquidity-pool geometry so no
-                    # later pool adjustment can turn a scalp into a distant target.
-                    if _percent_target > 0:
-                        if side == "BUY":
-                            adaptive_target = min(adaptive_target, _percent_target) if adaptive_target > 0 else _percent_target
-                        else:
-                            adaptive_target = max(adaptive_target, _percent_target) if adaptive_target > 0 else _percent_target
                     STATE["range_target_price"] = adaptive_target
                     STATE["range_target_move_pct"] = (abs(adaptive_target-entry) / entry * 100.0) if entry > 0 and adaptive_target > 0 else 0.0
                     STATE["range_target_reason"] = target_reason
                 elif current_mode != RANGE_MODE:
                     STATE["range_target_price"] = 0.0
                     STATE["range_target_move_pct"] = 0.0
-                    if current_mode == TREND_MODE and not STATE.get("trend_target_resolver_latched"):
-                        _trend_plan = resolve_trend_targets({
-                            "side": side, "entry": entry, "atr": atr,
-                            "opposing_liquidity_level": STATE.get("opposing_liquidity_level"),
-                            "opposing_zone_level": STATE.get("opposing_zone_level"),
-                            "management_support_resistance": STATE.get("management_support_resistance"),
-                            "entry_order_block": STATE.get("entry_order_block"),
-                            "market_regime": regime,
-                            "continuation_probability": continuation_eval.continuation_probability,
-                            "thesis_health": STATE.get("thesis_health"),
-                        })
-                        _trend_tp1 = safe_float(_trend_plan.get("tp1"), 0.0)
-                        _trend_tp2 = safe_float(_trend_plan.get("tp2"), 0.0)
-                        _trend_ordered = (
-                            side == "BUY" and entry < _trend_tp1 < _trend_tp2
-                        ) or (
-                            side == "SELL" and _trend_tp2 < _trend_tp1 < entry
-                        )
-                        if _trend_plan.get("status") in {"RESOLVED", "FALLBACK"} and _trend_ordered:
-                            STATE["tp1_price"] = _trend_tp1
-                            STATE["tp2_price"] = _trend_tp2
-                            STATE["synthetic_tp1"] = _trend_tp1
-                            STATE["trend_target_resolver_latched"] = True
-                            STATE["trend_target_resolver_status"] = str(_trend_plan.get("status"))
-                            STATE["trend_target_resolver_reason"] = str(_trend_plan.get("reason") or "")
-                            STATE["trend_target_resolver_evidence"] = list(_trend_plan.get("evidence") or ())
-                            record_trade_management_event(
-                                "TREND_TARGETS_RESOLVED", "OBSERVED",
-                                dedupe_key=f"trend_targets:{symbol}:{STATE.get('trade_id')}",
-                                dedupe_seconds=0, symbol=symbol, side=side,
-                                tp1_price=_trend_tp1, tp2_price=_trend_tp2,
-                                reason=STATE["trend_target_resolver_reason"],
-                                evidence=STATE["trend_target_resolver_evidence"],
-                            )
                 log_execution(
                     f"[PROFIT_MODE] {symbol} entry_mode={STATE.get('trading_mode', 'UNCLASSIFIED')} "
                     f"management_mode={current_mode} candidate={candidate_mode} "
                     f"reason={candidate_reason} evidence={','.join(candidate_evidence)}", "INFO")
 
-            # Require a thesis-failure signal on two distinct completed candles
-            # before using it to close a losing position. Repeated polling loops
-            # over the same candle cannot increase the confirmation count.
+            # Thesis failure check
             failed, failure_reasons, failure_score = self.thesis_failure_engine.evaluate_failure(thesis_dict, market_state, mark_price, entry, side)
-            _thesis_confirmation = advance_closed_candle_confirmation(
-                failure_score >= 50.0,
-                closed_candle_ts,
-                STATE.get("thesis_failure_last_candle_ts", 0.0),
-                STATE.get("thesis_failure_confirm_count", 0),
-                max_gap_seconds=max(60.0, _timeframe_seconds(INTERVAL) * 1.5),
-            )
-            STATE.update({
-                "thesis_failure_score": failure_score,
-                "thesis_failure_reasons": list(failure_reasons),
-                "thesis_failure_confirm_count": _thesis_confirmation["count"],
-                "thesis_failure_last_candle_ts": _thesis_confirmation["last_candle_ts"],
-                "thesis_failure_confirmed": bool(_thesis_confirmation["confirmed"]),
-            })
-            if _thesis_confirmation["advanced"]:
-                record_trade_management_event(
-                    "THESIS_FAILURE_CONFIRMATION",
-                    "CONFIRMED" if _thesis_confirmation["confirmed"] else (
-                        "PENDING" if failure_score >= 50.0 else "CLEARED"
-                    ),
-                    dedupe_key=f"thesis_confirmation:{symbol}:{closed_candle_ts}",
-                    dedupe_seconds=0, symbol=symbol, side=side,
-                    failure_score=failure_score,
-                    confirmation_count=_thesis_confirmation["count"],
-                    candle_ts=closed_candle_ts,
-                    reasons=list(failure_reasons),
-                )
+            STATE["thesis_failure_score"] = failure_score
+            STATE["thesis_failure_reasons"] = list(failure_reasons)
             if failed:
                 log_execution(f"[THESIS_FAILURE] Thesis warning for {symbol}: {failure_reasons}", "WARN")
                 # Board will decide based on failure_score
@@ -4728,11 +3670,13 @@ class LiveTradeManager:
         if not _decision_allowed:
             self.last_decision_blocked_reason = "stale_or_missing_market_data"
             log_execution(
-                f"[PRICE_ONLY_MANAGEMENT] {symbol}: indicator snapshot {_freshness}; "
-                f"indicator-driven risk actions paused, but verified price/target/stop checks continue.",
+                f"[DECISION_BLOCKED] {symbol}: market data {_freshness}"
+                f"{' missing=' + ','.join(_missing) if _missing else ''}; "
+                f"no new management decision (SL/BE/trail/TP/close) executed. "
+                f"Native SL and TP protection on the exchange are unchanged.",
                 "WARN", debounce_key=f"decision_blocked_{symbol}", debounce_sec=30)
-        else:
-            self.last_decision_blocked_reason = None
+            return
+        self.last_decision_blocked_reason = None
 
         # ========== BUILD CONTEXT FOR BOARD ==========
         # Re-evaluate TP2 only after TP1 has actually filled. A weak continuation
@@ -4750,39 +3694,10 @@ class LiveTradeManager:
                 min_continuation=safe_float(os.getenv("TP2_MIN_CONTINUATION", "0.45"), 0.45))
         context = {
             "symbol": symbol, "side": side, "entry": entry, "current_price": mark_price,
-            "indicator_decisions_allowed": bool(_decision_allowed),
             "atr": atr, "roe": roe,
             "remaining_qty": safe_float(STATE.get("remaining_qty"), STATE.get("qty", 0.0)),
             "initial_qty": safe_float(STATE.get("initial_qty"), STATE.get("qty", 0.0)),
             "smart_money": smart_money, "momentum": momentum,
-            "exit_risk_snapshot": dict(STATE.get("exit_risk_snapshot") or {}),
-            "entry_order_block": dict(STATE.get("entry_order_block") or {}),
-            "entry_fvg": dict(STATE.get("entry_fvg") or {}),
-            "entry_liquidity": dict(STATE.get("entry_liquidity") or {}),
-            "entry_golden_zone": dict(STATE.get("entry_golden_zone") or {}),
-            "distribution_risk": safe_float(smart_money.get("distribution_risk"), 0.0),
-            "exhaustion_risk": safe_float(momentum.get("exhaustion_risk"), 0.0),
-            "climax_risk": safe_float(momentum.get("climax_risk"), 0.0),
-            "momentum_decay": bool(momentum.get("momentum_decay", False)),
-            # Collapse is hard only when the state machine confirms persistence
-            # across two distinct closed candles.
-            "momentum_collapse_confirmed": bool(trade_state == "MOMENTUM_COLLAPSE"),
-            "flow_bias": str(momentum.get("flow_bias") or "UNKNOWN"),
-            "counter_pressure": safe_float(STATE.get("counter_pressure"), 0.0),
-            "reclaim_risk": safe_float(STATE.get("reclaim_risk"), 0.0),
-            "hold_quality": str(STATE.get("hold_quality") or "UNKNOWN"),
-            "trend_strength": safe_float(STATE.get("trend_strength"), 0.0),
-            "structure_aligned": bool(STATE.get("structure_aligned", False)),
-            "structure_broken": bool(STATE.get("structure_broken", False)),
-            "structural_invalidation": bool(STATE.get("structural_invalidation", False)),
-            "opposing_zone_distance_atr": safe_float(STATE.get("opposing_zone_distance_atr"), None),
-            "management_support_resistance": dict(STATE.get("management_support_resistance") or {"status": "UNKNOWN", "supports": [], "resistances": []}),
-            "opposing_zone_level": safe_float(STATE.get("opposing_zone_level"), 0.0),
-            "opposing_zone_rejection": bool(STATE.get("opposing_zone_rejection", False)),
-            "opposing_rejection_candle_confirmed": bool(STATE.get("opposing_rejection_candle_confirmed", False)),
-            "profit_harvest_min_roe": safe_float(os.getenv("PROFIT_HARVEST_MIN_ROE", "0.25"), 0.25),
-            "liquidity": dict(STATE.get("management_liquidity") or STATE.get("entry_liquidity") or {}),
-            "zone_event": str((STATE.get("market_intelligence") or {}).get("zone_event") or "UNKNOWN"),
             "adx": adx_now, "adx_slope": safe_float(STATE.get("adx_slope")),
             "di_plus": plus_di, "di_minus": minus_di,
             "regime": STATE.get("market_regime", "UNKNOWN"),
@@ -4792,8 +3707,6 @@ class LiveTradeManager:
             "momentum_strength": safe_float(momentum.get("momentum_health"), 50.0),
             "volume_ratio": volume_ratio,
             "thesis_failure_score": STATE.get("thesis_failure_score", 0),
-            "thesis_failure_confirm_count": int(safe_float(STATE.get("thesis_failure_confirm_count"), 0)),
-            "thesis_failure_confirmed": bool(STATE.get("thesis_failure_confirmed", False)),
             "thesis_failure_reason": ",".join(STATE.get("thesis_failure_reasons", [])),
             "thesis_failure_reasons": list(STATE.get("thesis_failure_reasons", [])),
             "structural_invalidation": bool(STATE.get("structural_invalidation", False)),
@@ -4822,29 +3735,11 @@ class LiveTradeManager:
 
             "profit_mode": STATE.get("profit_mode", STANDARD_MODE),
             "profit_mode_reason": STATE.get("profit_mode_reason", ""),
-            "fresh_ema9_vwap_cross": bool(STATE.get("fresh_ema9_vwap_cross", False)),
-            "fresh_ema50_vwap_cross": bool(STATE.get("fresh_ema50_vwap_cross", False)),
-            "vwap_cross_direction": str(STATE.get("vwap_cross_direction") or ""),
-            "vwap_cross_trigger": str(STATE.get("vwap_cross_trigger") or "NONE"),
-            "vwap_cross_snapshot": dict(STATE.get("vwap_cross_snapshot") or {}),
-            "vwap_cross_age_seconds": STATE.get("vwap_cross_age_seconds"),
-            "vwap_cross_max_age_seconds": STATE.get("vwap_cross_max_age_seconds"),
             "entry_mode": str(STATE.get("trading_mode") or "UNCLASSIFIED"),
             "entry_behavior": str(STATE.get("entry_behavior") or "WAIT_FOR_STRUCTURE"),
             "entry_mode_confidence": safe_float(STATE.get("entry_behavior_confidence"), 0.0),
             "tp2_decision": tp2_action, "tp2_decision_reason": tp2_reason,
             "entry_type": STATE.get("entry_type", ""), "trade_state": trade_state,
-            "trade_classification": str(STATE.get("trade_classification") or "UNCLASSIFIED"),
-            "trade_classification_reasons": list(STATE.get("trade_classification_reasons") or []),
-            "entry_time": safe_float(STATE.get("entry_time"), time.time()),
-            "native_sl_verified": bool(STATE.get("native_sl_verified")),
-            "protection_status": "PAPER_SIMULATED" if PAPER_MODE else ("EXCHANGE_VERIFIED" if STATE.get("native_sl_verified") else "UNVERIFIED"),
-            "execution_result": "UNRESOLVED" if STATE.get("execution_unresolved") else "NOT_SUBMITTED",
-            "exchange_verification_result": "RECOVERY_HOLD" if STATE.get("recovery_hold") else "POSITION_SYNCED",
-            "risk_state": "BLOCKED_DATA_QUALITY" if not _decision_allowed else ("PROTECTED" if STATE.get("tp1_hit") else "MANAGING"),
-            "evidence_used": ["ADX", "DI", "CONTINUATION", "REGIME", "EMA9_VWAP", "EMA50", "LIQUIDITY",
-                              "SMART_MONEY", "MOMENTUM", "STRUCTURE"],
-            "evidence_missing": list(_missing) + list(_stale),
             "be_done": STATE.get("be_done", False), "breakeven_done": STATE.get("be_done", False),
             "partial_done": STATE.get("partial_closed", False),
             "execution_unresolved": STATE.get("execution_unresolved", False),
@@ -4996,27 +3891,24 @@ class LiveTradeManager:
             current_sl = safe_float(STATE.get("synthetic_sl"), safe_float(STATE.get("sl")))
             improves = (new_sl > current_sl) if side == "BUY" else (new_sl < current_sl or current_sl <= 0)
             if new_sl > 0 and improves:
-                # Local ratchet is immediate, but a venue cancel/replace is only
-                # submitted for a material improvement and never duplicated.
+                # Only move the venue stop when the improvement is material; this
+                # avoids a cancel/replace on every micro-ratchet while still
+                # protecting the runner. Local state is always ratcheted.
                 min_step = max(abs(safe_float(STATE.get("entry"))) * 0.0005, 1e-12)
                 material = (new_sl - current_sl) >= min_step if side == "BUY" else (current_sl - new_sl) >= min_step
                 STATE["synthetic_sl"] = new_sl
                 if action == TradeDecisionType.BREAKEVEN:
                     STATE["be_done"] = True
-                if material:
-                    move_ok, move_status, move_record = _move_native_stop_verified(
-                        symbol, new_sl, action=action.value, reason=str(decision.reason))
-                else:
-                    move_ok, move_status, move_record = False, "NOT_MATERIAL", {}
-                moved = move_status == "MOVED"
+                # Policy: the exchange-native SL is immutable after entry.
+                # Profit protection is synthetic/local and closes through the
+                # strict reduce-only execution path; never cancel/replace venue SL.
                 event = "BREAKEVEN_APPLIED" if action == TradeDecisionType.BREAKEVEN else "TRAIL_UPDATED"
                 record_trade_management_event(
-                    event, "EXCHANGE_VERIFIED" if moved else "LOCAL_STATE_UPDATED",
+                    event, "LOCAL_STATE_UPDATED",
                     log_level="INFO", **common, new_sl=new_sl,
-                    native_sl_unchanged=not moved,
-                    native_sl_move_status=move_status,
+                    native_sl_unchanged=True,
                     native_sl_order_id=STATE.get("native_sl_order_id"),
-                    protection_layer="EXCHANGE_VERIFIED" if moved else "INTERNAL_SYNTHETIC_ONLY")
+                    protection_layer="INTERNAL_SYNTHETIC_ONLY")
                 _persist_trade_journal_snapshot(force=True) if "_persist_trade_journal_snapshot" in globals() else None
             return
         if action == TradeDecisionType.PARTIAL_CLOSE:
@@ -5035,19 +3927,14 @@ class LiveTradeManager:
                     be_buffer = max(safe_float(STATE.get("entry")) * 0.0010, safe_float(STATE.get("atr")) * 0.10)
                     be_stop = safe_float(STATE.get("entry")) + be_buffer if side == "BUY" else safe_float(STATE.get("entry")) - be_buffer
                     current_sl = safe_float(STATE.get("synthetic_sl"))
-                    be_improves = (side == "BUY" and be_stop > current_sl) or (side == "SELL" and (current_sl <= 0 or be_stop < current_sl))
-                    if be_improves:
+                    if (side == "BUY" and be_stop > current_sl) or (side == "SELL" and (current_sl <= 0 or be_stop < current_sl)):
                         STATE["synthetic_sl"] = be_stop
                     STATE["be_done"] = True
                     STATE["trail_activated"] = True
+                    # Keep the original exchange-native SL fixed. The BE+ level
+                    # above is an internal synthetic stop only; no venue stop move.
                     STATE["be_local"] = True
-                    if be_improves:
-                        move_ok, move_status, move_record = _move_native_stop_verified(
-                            symbol, be_stop, action="BREAKEVEN", reason="tp1_verified_protect_runner")
-                        if move_status == "MOVED":
-                            STATE["be_local"] = False
-                    else:
-                        move_ok, move_status, move_record = False, "NOT_MATERIAL", {}
+                    STATE["native_sl_policy"] = "FIXED_FROM_ENTRY"
                     _persist_trade_journal_snapshot(force=True) if "_persist_trade_journal_snapshot" in globals() else None
                     fill_price = safe_float(STATE.get("last_close_fill_price")) or None
                     order_id = STATE.get("last_close_order_id")
@@ -5058,7 +3945,6 @@ class LiveTradeManager:
                         qty_closed=filled, remaining_qty=remaining, original_qty=initial,
                         fill_price=fill_price, order_id=order_id, realized_pnl_usdt=STATE.get("last_close_order_realized_pnl"),
                         pnl_source=source, runner_protected=True, target_remaining_qty=target_remaining,
-                        native_sl_move_status=move_status,
                     )
                     tp1_realized = STATE.get("last_close_order_realized_pnl")
                     tp1_margin = safe_float(STATE.get("initial_margin")) * (filled / initial if initial > 0 else 0.5)
@@ -5093,21 +3979,14 @@ class LiveTradeManager:
                     STATE["trail_stop"] = new_stop
                     STATE["trail_activated"] = True
                     STATE["trail_tightened"] = True
-                    if material:
-                        move_ok, move_status, move_record = _move_native_stop_verified(
-                            symbol, new_stop, action="TRAIL", reason=str(decision.reason))
-                        if move_status == "MOVED":
-                            STATE["synthetic_sl"] = new_stop
-                    else:
-                        move_ok, move_status, move_record = False, "NOT_MATERIAL", {}
-                    moved = move_status == "MOVED"
+                    # Internal trailing ratchet only. The venue-native SL remains
+                    # at its original, verified entry protection price.
                     record_trade_management_event(
-                        "TRAIL_UPDATED", "EXCHANGE_VERIFIED" if moved else "LOCAL_STATE_UPDATED",
+                        "TRAIL_UPDATED", "LOCAL_STATE_UPDATED",
                         log_level="INFO", **common, trail_stop=new_stop,
-                        multiplier=params.get("multiplier"), native_sl_unchanged=not moved,
-                        native_sl_move_status=move_status,
+                        multiplier=params.get("multiplier"), native_sl_unchanged=True,
                         native_sl_order_id=STATE.get("native_sl_order_id"),
-                        protection_layer="EXCHANGE_VERIFIED" if moved else "INTERNAL_SYNTHETIC_ONLY")
+                        protection_layer="INTERNAL_SYNTHETIC_ONLY")
                     _persist_trade_journal_snapshot(force=True) if "_persist_trade_journal_snapshot" in globals() else None
             return
         if action in (TradeDecisionType.FULL_CLOSE, TradeDecisionType.THESIS_FAILURE_EXIT, TradeDecisionType.EMERGENCY_EXIT):
@@ -5133,7 +4012,7 @@ class LiveTradeManager:
                                                    remaining_qty=0.0, fill_price=fill_price, order_id=order_id,
                                                    realized_pnl_usdt=tp2_realized,
                                                    pnl_source=STATE.get("last_close_order_pnl_source", STATE.get("last_close_pnl_source")))
-                elif close_reason in {"RANGE_SCALP_TARGET", "SCALP_TARGET"}:
+                elif close_reason == "RANGE_SCALP_TARGET":
                     record_trade_management_event("RANGE_SCALP_VERIFIED", "PAPER_SIMULATED" if PAPER_MODE else "EXCHANGE_VERIFIED",
                                                    log_level="SUCCESS", **common, qty_closed=filled,
                                                    remaining_qty=0.0, range_target=STATE.get("range_target_price"),
@@ -5171,30 +4050,11 @@ class ExchangeReconciliationSupervisor:
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="ggp-exchange-reconciliation", daemon=True)
         self._started = False
-        self.last_result = "NOT_STARTED"
-        self.last_success_ts = 0.0
-        self.cycle_count = 0
-
-    def metrics(self):
-        return {
-            "last_result": self.last_result,
-            "last_success_ts": self.last_success_ts,
-            "last_success_age_sec": (round(time.time() - self.last_success_ts, 3)
-                                     if self.last_success_ts else None),
-            "cycle_count": self.cycle_count,
-            "interval_sec": self.interval_sec,
-        }
 
     def start(self):
-        """Start (or safely restart after a dead thread) exactly one supervisor."""
-        if self._thread is not None and self._thread.is_alive():
-            return False
-        self._stop.clear()
-        self._thread = threading.Thread(target=self._run, name="ggp-exchange-reconciliation", daemon=True)
-        self._started = True
-        self.last_result = "STARTED"
-        self._thread.start()
-        return True
+        if not self._started:
+            self._started = True
+            self._thread.start()
 
     def stop(self, timeout=5.0):
         self._stop.set()
@@ -5203,38 +4063,21 @@ class ExchangeReconciliationSupervisor:
 
     def _run(self):
         while not self._stop.wait(self.interval_sec):
-            self.cycle_count += 1
-            watchdog = globals().get("NAISO_WATCHDOG")
-            if watchdog is not None:
-                watchdog.beat("exchange_reconciliation", cycle=self.cycle_count)
             try:
-                # A close is already doing its own strictly verified exchange
-                # reconciliation. A periodic supervisor must not concurrently
-                # reinterpret a transient in-flight close as an external FLAT.
-                if globals().get("_CLOSE_ORDER_LOCK") is not None and _CLOSE_ORDER_LOCK.locked():
-                    self.last_result = "SKIPPED_CLOSE_IN_PROGRESS"
-                    continue
                 if not STATE.get("open"):
-                    self.last_result = "FLAT"
                     continue
                 symbol = STATE.get("current_symbol")
                 if not symbol:
                     STATE["recovery_hold"] = True
                     STATE["recovery_reason"] = "OPEN_STATE_WITHOUT_SYMBOL"
-                    self.last_result = "HOLD_NO_SYMBOL"
                     log_execution("[RECON_SUPERVISOR] local OPEN state has no symbol; recovery hold", "CRITICAL",
                                   debounce_key="recon_missing_symbol", debounce_sec=60)
                     continue
                 result = self.exchange_sync.reconcile(symbol, STATE, force=True)
-                self.last_result = str(result)
-                if result in {"OPEN", "FLAT"}:
-                    self.last_success_ts = time.time()
-                    STATE["last_successful_reconciliation"] = self.last_success_ts
                 if result == "UNKNOWN":
                     log_execution(f"[RECON_SUPERVISOR] {symbol} state UNKNOWN; exposure retained and entries blocked", "ERROR",
                                   debounce_key=f"recon_supervisor_unknown_{symbol}", debounce_sec=60)
             except Exception as exc:
-                self.last_result = f"ERROR:{type(exc).__name__}"
                 log_execution(f"[RECON_SUPERVISOR] cycle failed: {type(exc).__name__}: {exc}", "ERROR",
                               debounce_key="recon_supervisor_cycle_error", debounce_sec=60)
 
@@ -6249,22 +5092,19 @@ def compute_sl_tp(entry_price, side, classification, atr, df, symbol=None):
         min_sl_dist = 1.2 * atr
         if abs(entry_price - sl) < min_sl_dist:
             sl = entry_price - min_sl_dist if side == "BUY" else entry_price + min_sl_dist
-        # Normal reversal geometry is the canonical 0.50% / 1.00% price-move
-        # two-stage plan. The live manager may choose a more conservative
-        # adaptive 0.25% target, but entry geometry must not become a trend
-        # 2.00% / 3.00% target by accident.
-        tp1 = entry_price * (1.0 + (0.50 / 100.0 if side == "BUY" else -0.50 / 100.0))
-        tp2 = entry_price * (1.0 + (1.00 / 100.0 if side == "BUY" else -1.00 / 100.0))
+        tp1 = entry_price * (1 + 0.005) if side == "BUY" else entry_price * (1 - 0.005)
+        tp2 = entry_price * (1 + 0.01) if side == "BUY" else entry_price * (1 - 0.01)
     elif classification == "EARLY_TREND":
         ema50 = ema(df['close'], 50).iloc[-1]
         sl = ema50 - atr * 1.2 if side == "BUY" else ema50 + atr * 1.2
-        tp1, tp2 = trend_target_prices(side, entry_price)
+        tp1 = entry_price * (1 + 0.008) if side == "BUY" else entry_price * (1 - 0.008)
+        tp2 = entry_price * (1 + 0.02) if side == "BUY" else entry_price * (1 - 0.02)
     else:
         sl = entry_price - atr * 1.6 if side == "BUY" else entry_price + atr * 1.6
-        tp1, tp2 = trend_target_prices(side, entry_price)
+        tp1 = entry_price * (1 + 0.008) if side == "BUY" else entry_price * (1 - 0.008)
+        tp2 = entry_price * (1 + 0.02) if side == "BUY" else entry_price * (1 - 0.02)
 
-    # Preserve the existing SL volatility safety adjustment. Profit targets
-    # are fixed price-move percentages and must not be silently widened by ATR.
+    # Adjust SL and the near target using the existing volatility floor.
     sl, tp1 = PrecisionSafety.adjust_sl_tp(
         pricing_symbol, entry_price, sl, tp1, side, atr
     )
@@ -6339,10 +5179,7 @@ STATE = {
     "peak_drawdown_roe": 0.0,
     "ema_profit_state": "INSUFFICIENT_DATA",
     "profit_mode": None, "profit_mode_reason": "", "profit_mode_evidence": [],
-    "entry_trade_mode": None,
     "profit_mode_candidate": None, "profit_mode_candidate_count": 0, "profit_mode_last_candle_ts": 0.0,
-    "trend_target_resolver_latched": False, "trend_target_resolver_status": "UNINITIALIZED",
-    "trend_target_resolver_reason": "", "trend_target_resolver_evidence": [],
     "range_target_price": 0.0, "range_target_move_pct": 0.0, "range_target_reason": "",
 
     "opposing_liquidity_status": "UNKNOWN",
@@ -6354,16 +5191,10 @@ STATE = {
     "scalp_target_tp1_price": 0.0,
     "scalp_target_status": "UNKNOWN",
     "scalp_target_selection_reason": "",
-    "management_vwap_source": "roro_confluence.compute_session_vwap",
-    "management_vwap_status": "UNINITIALIZED",
 
             "native_sl_policy": "FIXED_FROM_ENTRY", "be_local": False,
-    "native_sl_last_verified_price": 0.0, "native_sl_last_requested_price": 0.0,
-    "native_sl_last_update_ts": 0.0, "native_sl_last_result": "NONE", "native_sl_last_reason": "",
-    "native_sl_original_qty": 0.0, "native_sl_local_target": 0.0,
     "tp1_filled_qty": 0.0, "tp2_filled_qty": 0.0, "tp1_execution_price": None,
     "execution_unresolved": False, "close_reconciliation_required": False,
-    "entry_submission_in_progress": False,
     "close_verified": False, "last_close_verified": False, "last_close_order_id": None,
     "last_close_reason": None, "last_close_fill_price": None, "last_close_filled_qty": 0.0,
     "last_close_realized_pnl": 0.0, "last_close_pnl_source": None, "last_close_pnl_complete": True,
@@ -6372,8 +5203,6 @@ STATE = {
     "pending_close_before_qty": 0.0, "pending_close_requested_qty": 0.0,
     "pending_close_target_remaining_qty": None, "pending_close_started_at": 0.0,
     "structural_invalidation": False, "thesis_failure_reasons": [],
-    "thesis_failure_confirm_count": 0, "thesis_failure_last_candle_ts": 0.0,
-    "thesis_failure_confirmed": False,
     "emergency_exit": False, "emergency_reason": None,
     "emergency_source": None, "emergency_ts": 0.0,
     "zone_event_last_candle_ts": 0.0,
@@ -6392,9 +5221,6 @@ STATE = {
 paper = {"balance": 10000.0, "position": None}
 _ACTIVE_TRADE = False
 _TRADE_LOCK = threading.RLock()
-# Entry authorization is thread-local: a concurrent worker cannot borrow another
-# worker's one-shot capability, even for the same symbol/side/trade id.
-_ENTRY_AUTH_CONTEXT = threading.local()
 _CLOSE_ORDER_LOCK = threading.Lock()
 
 # ========== DASHBOARD STATE ==========
@@ -6461,11 +5287,7 @@ def log_execution(msg, level="INFO", debounce_key=None, debounce_sec=60):
     DASHBOARD_STATE["logs"].append(entry)
     if len(DASHBOARD_STATE["logs"]) > 200:
         DASHBOARD_STATE["logs"].pop(0)
-    try:
-        print(colored)
-    except UnicodeError:
-        # A console encoding failure must never abort a close/recovery path.
-        print(str(msg).encode("ascii", "backslashreplace").decode("ascii"))
+    print(colored)
     runtime_logger = _get_runtime_logger()
     if runtime_logger:
         try:
@@ -6486,26 +5308,6 @@ def update_stats(pnl_pct):
         DASHBOARD_STATE["stats"]["losses"] += 1
     total = DASHBOARD_STATE["stats"]["trades"]
     DASHBOARD_STATE["stats"]["win_rate"] = (DASHBOARD_STATE["stats"]["wins"] / total * 100) if total else 0
-
-def _entry_safety_block_reason():
-    """Return a fail-closed reason whenever exchange/local state is not proven flat."""
-    if STATE.get("open"):
-        return "LOCAL_POSITION_OPEN"
-    if STATE.get("entry_submission_in_progress"):
-        return "ENTRY_SUBMISSION_IN_PROGRESS"
-    if STATE.get("recovery_hold"):
-        return "RECOVERY_HOLD"
-    if STATE.get("execution_unresolved"):
-        return "EXECUTION_UNRESOLVED"
-    if STATE.get("close_reconciliation_required"):
-        return "CLOSE_RECONCILIATION_REQUIRED"
-    if globals().get("RECOVERY_BLOCK_ENTRIES", False):
-        return "RECOVERY_BLOCK_ENTRIES"
-    position_status = str(MEMORY.get("position_status") or "UNKNOWN").strip().upper()
-    if position_status not in {"FLAT", "CLOSED", "PAPER_RECONCILED_FLAT", "RECONCILED_FLAT"}:
-        return f"POSITION_STATUS_{position_status}"
-    return None
-
 
 def open_position(side, amount, symbol, stop_loss=None, trade_id=None, management_state=None):
     global _ACTIVE_TRADE
@@ -6531,56 +5333,8 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
                 debounce_sec=10,
             )
             return None
-        block_reason = _entry_safety_block_reason()
-        if block_reason:
-            log_execution(
-                f"[ENTRY_LOCKED] {sym}: exchange/local state is not entry-safe ({block_reason})",
-                "ERROR",
-                debounce_key=f"entry_safety_block:{sym}:{block_reason}",
-                debounce_sec=10,
-            )
-            return None
         _ACTIVE_TRADE = True
-    # Hard execution boundary after the active-position lock check: only
-    # execute_entry may mint a fresh, matching one-shot authorization.
-    authorization = getattr(_ENTRY_AUTH_CONTEXT, "authorization", None)
-    auth_now = time.time()
-    try:
-        auth_age = auth_now - float((authorization or {}).get("issued_at") or 0.0)
-    except (TypeError, ValueError, OverflowError):
-        auth_age = float("inf")
-    auth_ok = bool(
-        isinstance(authorization, dict)
-        and authorization.get("consumed") is False
-        and authorization.get("side") == side
-        and authorization.get("symbol") == sym
-        and authorization.get("trade_id") == str(trade_id or "")
-        and 0.0 <= auth_age <= 5.0
-        and authorization.get("source") == "EXECUTE_ENTRY"
-    )
-    if not auth_ok:
-        with _TRADE_LOCK:
-            # Do not release a reservation if recovery/position state became
-            # unsafe while this call was validating its one-shot capability.
-            _ACTIVE_TRADE = _entry_safety_block_reason() is not None
-        log_execution(
-            f"[ENTRY_AUTHORITY] BLOCKED direct open_position call for {sym} {side}; "
-            "no fresh execute_entry authorization",
-            "ERROR",
-            debounce_key=f"direct_open_position_block:{sym}:{side}",
-            debounce_sec=5,
-        )
-        return None
-    authorization["consumed"] = True
-    # Keep the lock reserved until execute_entry adopts the verified fill into STATE.
-    STATE["entry_submission_in_progress"] = True
     order = None
-    # Once create_order has been attempted, a later local exception cannot prove
-    # that BingX is flat.  Keep the entry lock and force exchange reconciliation
-    # instead of allowing the caller to interpret None as "not opened".
-    entry_submission_attempted = False
-    entry_result_received = False
-    entry_result = None
     try:
         market = ex.market(sym)
         contract_size = safe_float(market.get("contractSize"), 0.0)
@@ -6601,7 +5355,35 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
         if price <= 0:
             raise ValueError("Invalid live ticker price")
 
+        # Margin is checked for both PAPER and LIVE. LIVE additionally revalidates
+        # the already-sized quantity against current price, contract metadata,
+        # exchange precision and the original SL before an exchange order.
         required_margin = (amount * contract_size * price) / LEVERAGE
+        if not PAPER_MODE:
+            if not isinstance(management_state, dict):
+                raise ValueError("LIVE entry requires sizing and risk authorization metadata")
+            risk_budget_usdt = safe_float(management_state.get("risk_budget_usdt"), 0.0)
+            target_margin_cap = safe_float(management_state.get("max_margin_allocation_usdt"), 0.0)
+            stop_buffer_pct = safe_float(management_state.get("stop_execution_buffer_pct"), -1.0)
+            if risk_budget_usdt <= 0 or target_margin_cap <= 0 or not (0.0 <= stop_buffer_pct <= 0.5):
+                raise ValueError("LIVE entry sizing metadata is incomplete or invalid")
+            if stop_loss is None or not math.isfinite(float(stop_loss)) or float(stop_loss) <= 0:
+                raise ValueError("LIVE entry requires a valid structural stop")
+            execution_check = validate_execution_size(
+                side=side, quantity=amount, price=price, contract_size=contract_size,
+                stop_price=float(stop_loss), leverage=LEVERAGE,
+                risk_budget_usdt=risk_budget_usdt, margin_cap_usdt=target_margin_cap,
+                stop_execution_buffer_pct=stop_buffer_pct,
+            )
+            required_margin = execution_check.required_margin
+            estimated_stop_loss = execution_check.estimated_stop_loss
+            log_execution(
+                f"[LIVE_SIZE_RECHECK] {sym} qty={amount:.10f} price={price:.10f} "
+                f"margin={required_margin:.6f}/{target_margin_cap:.6f} "
+                f"stop_risk={estimated_stop_loss:.6f}/{risk_budget_usdt:.6f} "
+                f"leverage={LEVERAGE}x => PASS",
+                "INFO",
+            )
         if usdt < required_margin * 1.01:
             log_execution(f"Insufficient margin: need {required_margin:.2f}, have {usdt:.2f}", "ERROR")
             global INSUFFICIENT_MARGIN_COOLDOWN_UNTIL
@@ -6626,28 +5408,17 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
                 ex, journal=globals().get("INSTITUTIONAL_TRADE_JOURNAL"),
                 logger=lambda message: log_execution(f"[EXECUTION] {message}", "INFO"),
             )
-            entry_submission_attempted = True
             result = service.submit_market_entry(
                 symbol=sym, side=side, quantity=amount, leverage=LEVERAGE,
                 structural_stop=stop_value, trade_id=str(trade_id or STATE.get("trade_id") or uuid.uuid4().hex),
                 management_state=management_state,
             )
-            entry_result = result
-            entry_result_received = True
             if result.state not in {ExecutionState.FILLED}:
-                # A REJECTED result without an exchange order id is a proven
-                # pre-submission rejection (for example leverage validation).
-                # Every other non-FILLED result remains fenced for reconciliation.
-                recovery_required = not (
-                    result.state is ExecutionState.REJECTED
-                    and not result.exchange_order_id
-                )
-                STATE.update({"execution_unresolved": recovery_required,
-                              "recovery_hold": recovery_required,
+                STATE.update({"execution_unresolved": result.state is ExecutionState.EXECUTION_UNCERTAIN,
+                              "recovery_hold": result.state is not ExecutionState.FILLED,
                               "entry_execution_state": result.state.value,
                               "entry_client_order_id": result.client_order_id,
                               "entry_exchange_order_id": result.exchange_order_id})
-                globals()["RECOVERY_BLOCK_ENTRIES"] = recovery_required
                 log_execution(f"[LIVE_SAFETY] Entry not fully verified: {result.state.value} ({result.reason})", "ERROR")
                 return None
             native_sl_id = service.place_and_verify_native_stop(
@@ -6670,14 +5441,9 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
                               "position_mode": result.position_mode,
                               "position_side": result.position_side,
                               "trade_id": str(trade_id or STATE.get("trade_id") or result.trade_id)})
-                globals()["RECOVERY_BLOCK_ENTRIES"] = True
                 log_execution("[LIVE_SAFETY] Native STOP_MARKET could not be verified; filled exposure retained in RECOVERY_HOLD", "ERROR")
         else:
-            # PAPER_MODE is simulated state only; it must not submit exchange
-            # orders. The PAPER branch in execute_entry creates the simulation.
-            log_execution("[ENTRY_AUTHORITY] exchange order blocked from non-LIVE open_position branch",
-                          "ERROR")
-            return None
+            order = safe_api_call(ex.create_order, sym, "market", side.lower(), amount, params={})
         if order:
             log_execution(
                 f"Order submitted: {side} {amount} {sym} @ reference={price:.8f} "
@@ -6686,42 +5452,14 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
             )
             return order
     except Exception as e:
-        if entry_submission_attempted:
-            STATE.update({"execution_unresolved": True, "recovery_hold": True,
-                          "entry_execution_state": ExecutionState.EXECUTION_UNCERTAIN.value})
-            globals()["RECOVERY_BLOCK_ENTRIES"] = True
-            log_execution(
-                "[LIVE_SAFETY] Exception after entry submission attempt; retaining "
-                "entry lock and requiring exchange reconciliation: "
-                f"{type(e).__name__}: {e}", "ERROR")
         log_execution(f"Open position error: {type(e).__name__}: {e}", "ERROR")
     finally:
         # Keep the entry lock held after a returned order; execute_entry adopts the
         # position state immediately after this function returns. Do not create a
         # concurrency window where a second entry can race the state update.
-        if order is None:
-            # BaseException/cancellation during the non-idempotent MARKET request
-            # has no trustworthy response. Fence it exactly like a network timeout.
-            safe_pre_submission_rejection = bool(
-                entry_result_received
-                and getattr(entry_result, "state", None) is ExecutionState.REJECTED
-                and not getattr(entry_result, "exchange_order_id", None)
-            )
-            if entry_submission_attempted and not safe_pre_submission_rejection and not STATE.get("recovery_hold"):
-                STATE.update({
-                    "execution_unresolved": True, "recovery_hold": True,
-                    "entry_execution_state": ExecutionState.EXECUTION_UNCERTAIN.value,
-                })
-                globals()["RECOVERY_BLOCK_ENTRIES"] = True
-                log_execution("[LIVE_SAFETY] Entry call ended without a verified order result; retaining Recovery Hold", "ERROR")
-            STATE["entry_submission_in_progress"] = False
+        if order is None and not STATE.get("execution_unresolved"):
             with _TRADE_LOCK:
-                # A returned failure can still represent an ambiguous exchange
-                # state. Release only after every recovery gate proves safe/flat.
-                if _entry_safety_block_reason() is None:
-                    _ACTIVE_TRADE = False
-                else:
-                    _ACTIVE_TRADE = True
+                _ACTIVE_TRADE = False
     return None
 
 
@@ -7054,11 +5792,6 @@ def record_entry_data_rejection(symbol, side, diagnostic, *, stage="INSTITUTIONA
 
 
 def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, trade_type, entry_type, classification):
-    validated_symbol = _validated_scanner_symbol(symbol)
-    if not validated_symbol:
-        log_execution(f"[SYMBOL_GUARD] execute_entry rejected invalid symbol={symbol!r}", "ERROR")
-        return False
-    symbol = validated_symbol
     if daily_loss_cooldown_active():
         log_execution(f"[ENTRY_BLOCKED] drawdown cooldown active; {symbol} {side} rejected", "WARN",
                       debounce_key=f"loss_cooldown_entry:{symbol}", debounce_sec=15)
@@ -7071,112 +5804,6 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         return False
     trade_id = uuid.uuid4().hex
     institutional_entry_ctx = globals().get("_INSTITUTIONAL_ENTRY_CONTEXT") or {}
-    # Final execution-boundary gate: no institutional, sniper, RF or legacy
-    # setup can bypass the mandatory EMA9-to-session-VWAP closed-candle cross.
-    gate_frame = institutional_entry_ctx.get("closed_candle_frame")
-    gate_frame_source = institutional_entry_ctx.get("closed_candle_source") or "ENTRY_CONTEXT"
-    gate_tf = str(institutional_entry_ctx.get("candle_timeframe") or INTERVAL)
-    try:
-        # Legacy callers may not carry the RORO frame in their context. Re-fetch
-        # through the existing shared scanner-frame cache; missing data never bypasses the gate.
-        if gate_frame is None:
-            gate_frame = _integration_fetch_frame(symbol)
-            gate_frame_source = "SHARED_SCANNER_FRAME_FALLBACK"
-        is_cross_lifecycle_setup = (
-            str(institutional_entry_ctx.get("setup_type") or "").upper() == "EMA9_VWAP_CROSS_LOCATION"
-        )
-        if is_cross_lifecycle_setup:
-            # The original cross may be several closed candles old by the time
-            # its pullback completes. Verify that exact persisted event identity,
-            # then replay a later retest and trigger candle on the final frame.
-            gate_result = _validate_persisted_cross_retest_event(
-                symbol, side, gate_frame, institutional_entry_ctx,
-                now_ms=int(time.time() * 1000),
-            )
-        else:
-            # Compatibility path for other legacy institutional callers.
-            gate_result = _validate_dual_ema_vwap_entry_gate(
-                gate_frame, side, ema, timeframe_seconds=_roro_timeframe_seconds(gate_tf),
-                now_ms=int(time.time() * 1000), lookback_candles=2,
-            )
-        gate_result["frame_source"] = gate_frame_source
-    except Exception as gate_exc:
-        gate_result = {"ready": False, "reason": f"gate_error:{type(gate_exc).__name__}"}
-    raw_signal_id = str(gate_result.get("signal_candle_id") or "").strip()
-    # Cross-lifecycle entries already carry the canonical immutable cross event
-    # ID. Do not replace it with a new per-entry signal ID at the execution edge.
-    if raw_signal_id and not gate_result.get("cross_event_id"):
-        try:
-            event_symbol = normalize_symbol(symbol)
-        except Exception:
-            event_symbol = str(symbol or "").strip().upper()
-        gate_result["durable_event_id"] = f"{event_symbol}:{gate_tf}:{raw_signal_id}"
-    institutional_entry_ctx["dual_ema_vwap_gate"] = dict(gate_result)
-    # Preserve the exact gate snapshot for the serialized final execution wrapper.
-    globals()["_LAST_EXECUTION_GATE_RESULT"] = dict(gate_result)
-    if not gate_result.get("ready"):
-        log_execution(
-            f"[VWAP_ENTRY_GATE] BLOCKED {symbol} {side} reason={gate_result.get('reason')} "
-            f"EMA9={gate_result.get('ema9')} EMA50={gate_result.get('ema50')} "
-            f"VWAP={gate_result.get('vwap')} EMA9_cross={gate_result.get('ema9_cross')} "
-            f"EMA50_cross={gate_result.get('ema50_cross')} closed_ts={gate_result.get('latest_closed_timestamp')}",
-            "WARN", debounce_key=f"dual_ema_vwap_gate:{symbol}:{side}:{gate_result.get('reason')}",
-            debounce_sec=5,
-        )
-        return False
-    # Consume the current signal identity only after this call has computed it,
-    # and before sizing/order submission. Fail closed if durable state is unreadable.
-    entry_event_id = str(gate_result.get("durable_event_id") or "").strip()
-    entry_event_journal = globals().get("INSTITUTIONAL_TRADE_JOURNAL")
-    if not entry_event_id and not PAPER_MODE and MODE_LIVE:
-        log_execution(f"[ENTRY_EVENT_GUARD] BLOCKED live entry: missing signal candle identity for {symbol}", "ERROR")
-        return False
-    if entry_event_id and entry_event_journal is None and not PAPER_MODE and MODE_LIVE:
-        log_execution(f"[ENTRY_EVENT_GUARD] BLOCKED live entry: durable journal unavailable for {entry_event_id}", "ERROR")
-        return False
-    if entry_event_id and entry_event_journal is not None:
-        try:
-            if entry_event_journal.is_event_consumed(entry_event_id):
-                log_execution(
-                    f"[ENTRY_EVENT_GUARD] BLOCKED duplicate closed-candle signal {entry_event_id}",
-                    "WARN", debounce_key=f"entry_event_consumed:{entry_event_id}", debounce_sec=30,
-                )
-                return False
-        except Exception as event_exc:
-            log_execution(
-                f"[ENTRY_EVENT_GUARD] BLOCKED: cannot verify durable event state "
-                f"for {entry_event_id}: {type(event_exc).__name__}: {event_exc}", "ERROR",
-            )
-            return False
-    log_execution(
-        f"[VWAP_ENTRY_GATE] PASSED {symbol} {side} "
-        f"EMA9_cross_ts={gate_result.get('ema9_cross_timestamp')} "
-        f"EMA50_cross_ts={gate_result.get('ema50_cross_timestamp')} "
-        f"EMA9={gate_result.get('ema9')} EMA50={gate_result.get('ema50')} VWAP={gate_result.get('vwap')} "
-        f"cross_event={institutional_entry_ctx.get('cross_event_id') or gate_result.get('durable_event_id')}",
-        "INFO", debounce_key=f"dual_ema_vwap_gate_pass:{symbol}:{side}", debounce_sec=5,
-    )
-    # ADX is a mandatory entry filter. Resolve the same closed-candle frame
-    # before sizing so weak or unavailable market evidence cannot reach order
-    # submission or produce a misleading position-size calculation.
-    institutional_ctx_for_adx = globals().get("_INSTITUTIONAL_ENTRY_CONTEXT") or {}
-    if not PAPER_MODE and MODE_LIVE and institutional_ctx_for_adx:
-        df, candle_diagnostic = resolve_entry_closed_candles(symbol, institutional_ctx_for_adx)
-        if df is None:
-            record_entry_data_rejection(symbol, side, candle_diagnostic, stage="ADX_ENTRY_FILTER")
-            log_execution(f"[ADX_ENTRY_FILTER] BLOCKED {symbol} {side}: closed-candle data unavailable", "ERROR")
-            return False
-    else:
-        df = get_ohlcv_safe(symbol, 100)
-    adx_series = compute_adx(df) if df is not None else None
-    adx_val = adx_series.iloc[-1] if adx_series is not None and len(adx_series) > 0 else None
-    if not entry_adx_allowed(adx_val):
-        log_execution(
-            f"[ADX_ENTRY_FILTER] BLOCKED {symbol} {side}: ADX={adx_val!r}; minimum=18.0",
-            "WARN", debounce_key=f"adx_entry_block:{symbol}:{side}", debounce_sec=15,
-        )
-        return False
-    log_execution(f"[ADX_ENTRY_FILTER] PASSED {symbol} {side}: ADX={float(adx_val):.2f} >= 18.0", "INFO")
     entry_spread_pct = safe_float(institutional_entry_ctx.get("spread_pct"), 0.0) or 0.0
     entry_liquidity_quality = str(institutional_entry_ctx.get("liquidity_quality") or "UNKNOWN")
     entry_orderbook_depth = safe_float(institutional_entry_ctx.get("orderbook_depth_usdt"), 0.0) or 0.0
@@ -7197,10 +5824,12 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 f"{geometry_exc}; side={side} entry={reference_price:.12g} "
                 f"SL={structural_stop:.12g} TP1={float(tp1):.12g} TP2={float(tp2):.12g}"
             ) from geometry_exc
-        # Position sizing uses the current total account balance exactly as
-        # requested: allocation (20%/30%) multiplied by fixed 20x leverage.
-        # Exchange free margin remains an execution feasibility concern, not a
-        # hidden sizing multiplier.
+        # Real available balance from BingX Futures ("free" USDT), with source and
+        # fetch timestamp so freshness is provable. A stale/unreadable balance must
+        # block the entry rather than silently produce a tiny position.
+        # Sniper V2 targets 20% of TOTAL wallet balance. Free balance is
+        # checked separately as an exchange feasibility gate. Other strategies
+        # keep their existing free-margin sizing path unchanged.
         if institutional_entry_ctx.get("sniper_v2") is True:
             if institutional_entry_ctx.get("sizing_balance_basis") != "WALLET_TOTAL":
                 raise ValueError("SNIPER_V2_WALLET_TOTAL_BASIS_REQUIRED")
@@ -7219,8 +5848,6 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                     f"SNIPER_FREE_MARGIN_UNAVAILABLE: wallet_total={wallet_balance:.4f} "
                     f"free={free_balance:.4f}"
                 )
-            # Size from total account balance; free margin is checked above but
-            # must not silently reduce the requested allocation.
             balance = wallet_balance
             log_execution(
                 f"[SNIPER_SIZING_BASIS] wallet_total={wallet_balance:.4f} "
@@ -7228,9 +5855,10 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 "INFO",
             )
         else:
-            balance, balance_source, balance_ts = get_account_balance_snapshot()
+            free_bal, balance_source, balance_ts = get_available_balance_snapshot()
+            balance = max(0.0, free_bal * BALANCE_SAFETY_FACTOR)
             if balance <= 0:
-                raise ValueError("total USDT account balance is zero or unreadable")
+                raise ValueError("available USDT balance is zero or unreadable")
         sym = normalize_symbol(symbol)
         try:
             market = ex.market(sym)
@@ -7289,11 +5917,12 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 )
         effective_stop_distance = abs(reference_price - structural_stop) + reference_price * (STOP_EXECUTION_BUFFER_PCT / 100.0)
         estimated_stop_loss = qty * contract_size * effective_stop_distance
-        estimated_stop_risk_pct = validate_stop_risk_budget(
-            estimated_loss_usdt=estimated_stop_loss,
-            available_balance=balance,
-            max_risk_pct=MAX_TRADE_RISK_PCT,
-        )
+        max_stop_loss = sizing.max_risk_usdt
+        if estimated_stop_loss > max_stop_loss * 1.000001:
+            raise ValueError(
+                f"rounded quantity exceeds stop-risk cap: estimated={estimated_stop_loss:.6f} "
+                f"limit={max_stop_loss:.6f} USDT"
+            )
         target_margin_cap = balance * sizing.allocation_pct
         if margin > target_margin_cap * 1.000001:
             raise ValueError("rounded quantity exceeds configured margin allocation cap")
@@ -7315,7 +5944,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "[POSITION_SIZING_AUDIT]\n"
             f"  Symbol: {sym}\n"
             f"  Direction: {side}\n"
-            f"  Sizing Balance Basis: ACCOUNT_TOTAL\n"
+            f"  Sizing Balance Basis: {'WALLET_TOTAL' if institutional_entry_ctx.get('sniper_v2') is True else 'AVAILABLE_FREE'}\n"
             f"  Sizing Balance: {balance:.4f} USDT\n"
             f"  Balance Source: {balance_source}\n"
             f"  Balance Timestamp: {balance_ts:.3f}\n"
@@ -7334,54 +5963,48 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             f"  Binding Constraint: {sizing.binding_constraint}\n"
             f"  Minimum Notional: {min_notional:.4f}\n"
             f"  Contract Size: {contract_size:g}\n"
-            f"  Stop-Loss Estimate: {estimated_stop_loss:.4f} USDT ({estimated_stop_risk_pct:.2f}% of account)\n"
-            f"  Max Account Risk Gate: {MAX_TRADE_RISK_PCT:.2f}% | PASS\n"
+            f"  Risk Check: estimated_stop_loss={estimated_stop_loss:.4f} USDT "
+            f"({estimated_stop_loss/balance*100:.3f}% of sizing balance) "
+            f"cap={MAX_TRADE_RISK_PCT:.2f}% of sizing balance => "
+            f"{'PASS' if estimated_stop_loss <= max_stop_loss * 1.000001 else 'REJECT'}\n"
             f"  Native SL Check: pending exchange verification\n"
             f"  Final Status: PASS",
             "INFO"
         )
+        if sizing.binding_constraint == "RISK_GATE":
+            log_execution(
+                f"[SIZING_RISK_GATE] {sym} {side}: target margin {sizing.target_margin:.4f} USDT "
+                f"({margin_percent*100:.0f}%) not achievable at this structural stop; "
+                f"risk gate capped notional to {sizing.final_notional:.4f} USDT "
+                f"(margin {expected_margin:.4f} USDT, {sizing.margin_achieved_ratio*100:.1f}% of target). "
+                f"Size reduced by design, not silently.",
+                "WARN"
+            )
     except Exception as sizing_exc:
         log_execution(f"[SIZING_REJECT] {symbol}: {type(sizing_exc).__name__}: {sizing_exc}", "ERROR")
         return False
     institutional_ctx = globals().get("_INSTITUTIONAL_ENTRY_CONTEXT")
-    institutional_setup = str((institutional_ctx or {}).get("setup_type") or "").upper()
-    # Apply the strategy's cross identity and institutional location authorization
-    # consistently in PAPER and LIVE, before any exchange order can be attempted.
-    if institutional_ctx and institutional_setup == "EMA9_VWAP_CROSS_LOCATION":
-        expected_cross = "BULLISH" if side == "BUY" else "BEARISH"
-        cross_event = str(institutional_ctx.get("cross_event_id") or "")
-        event_id = str(institutional_ctx.get("event_id") or "")
-        context_cross_ts = int(safe_float(institutional_ctx.get("cross_candle_timestamp"), 0.0))
-        gate_cross_ts = int(safe_float(gate_result.get("ema9_cross_timestamp"), 0.0))
-        location_status = str(institutional_ctx.get("location_status") or "").upper()
-        location_distance = safe_float(institutional_ctx.get("location_distance_atr"), 999.0)
-        context_stop = safe_float(institutional_ctx.get("structural_stop"), 0.0)
-        valid = bool(
-            institutional_ctx.get("cross_status") == "CONFIRMED"
-            and str(institutional_ctx.get("cross_direction") or "").upper() == expected_cross
-            and str(gate_result.get("ema9_cross") or "").upper() == expected_cross
-            and context_cross_ts > 0 and gate_cross_ts == context_cross_ts
-            and cross_event and event_id and cross_event == event_id
-            and location_status in {"EXCELLENT", "GOOD", "MODERATE"}
-            and 0 <= location_distance <= 1.5
-            and context_stop > 0 and math.isclose(context_stop, float(sl), rel_tol=1e-8, abs_tol=1e-10)
-            and str(institutional_ctx.get("authorized_cross_mode") or "").upper() in {"SCALP", "TREND"}
-        )
-        if not valid:
+    if not PAPER_MODE and MODE_LIVE and institutional_ctx:
+        df, candle_diagnostic = resolve_entry_closed_candles(symbol, institutional_ctx)
+        if df is None:
+            record_entry_data_rejection(symbol, side, candle_diagnostic)
             log_execution(
-                f"[ENTRY] Cross-location authorization incomplete for {symbol} {side}; "
-                f"cross={institutional_ctx.get('cross_status')} direction={institutional_ctx.get('cross_direction')} "
-                f"context_ts={context_cross_ts} final_gate_ts={gate_cross_ts} "
-                f"location={location_status}/{location_distance:.2f}ATR; entry blocked", "ERROR"
+                f"[ENTRY] {candle_diagnostic.get('reason', 'OHLCV_EMPTY')} for authorized "
+                f"institutional setup; LIVE blocked",
+                "ERROR",
             )
             return False
-        log_execution(
-            f"[ENTRY] EMA9/VWAP cross-location authorized: mode={institutional_ctx.get('authorized_cross_mode')} "
-            f"location={location_status} ADX={adx_val:.1f}; no universal sweep/MSS/retest gate", "INFO"
-        )
-    elif not PAPER_MODE and MODE_LIVE:
+    else:
+        # Preserve the existing PAPER and legacy/manual data path.
+        df = get_ohlcv_safe(symbol, 100)
+
+    adx_series = compute_adx(df) if df is not None else None
+    adx_val = adx_series.iloc[-1] if adx_series is not None and len(adx_series) > 0 else 20.0
+
+    if not PAPER_MODE and MODE_LIVE:
+        institutional_ctx = globals().get("_INSTITUTIONAL_ENTRY_CONTEXT")
         if institutional_ctx:
-            setup = institutional_setup
+            setup = str(institutional_ctx.get("setup_type", "")).upper()
             evidence = [str(x).lower() for x in institutional_ctx.get("evidence", [])]
             if setup in ("REVERSAL_ENGINE", "LIQUIDITY_SWEEP_REVERSAL"):
                 required = ("prior_liquidity_pool", "sweep", "reclaim", "closed_mss", "directional_trigger")
@@ -7400,7 +6023,8 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             if not valid:
                 log_execution(f"[ENTRY] Institutional authorization incomplete for {setup}; LIVE blocked", "ERROR")
                 return False
-            log_execution(f"[ENTRY] Institutional setup authorized: {setup}; ADX={adx_val:.1f} passed mandatory gate; EMA9/VWAP evidence retained", "INFO")
+            # ADX, EMA and VWAP remain contextual evidence. They are not universal entry gates.
+            log_execution(f"[ENTRY] Institutional setup authorized: {setup}; ADX={adx_val:.1f} treated as context, not a hard cross gate", "INFO")
         else:
             # Legacy/manual entry path keeps its existing stricter safeguards.
             if not (25 <= adx_val <= 38):
@@ -7499,7 +6123,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "position_notional": notional, "position_leverage": LEVERAGE,
              "estimated_stop_loss_usdt": estimated_stop_loss,
             "max_trade_risk_pct": MAX_TRADE_RISK_PCT,
-            "risk_budget_basis": "TARGET_MARGIN",
+            "risk_budget_basis": "WALLET_TOTAL" if institutional_entry_ctx.get("sniper_v2") is True else "AVAILABLE_FREE",
             "risk_budget_usdt": sizing.max_risk_usdt,
             "trade_type": trade_type, "entry_type": entry_type, "be_done": False,
             "zone_event": "INSIDE_ZONE" if safe_float(institutional_entry_ctx.get("entry_zone_low"), 0.0) > 0 else "INSUFFICIENT_DATA",
@@ -7520,10 +6144,6 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 "failed_breakout_streak": 0,
                 "failed_breakout_thesis_credit_applied": False,
             },
-            "entry_order_block": dict(institutional_entry_ctx.get("order_block") or {}),
-            "entry_fvg": dict(institutional_entry_ctx.get("fvg") or {}),
-            "entry_liquidity": dict(institutional_entry_ctx.get("liquidity") or {}),
-            "entry_golden_zone": dict(institutional_entry_ctx.get("golden_zone") or {}),
             "tp1_hit": False, "tp2_hit": False, "trail_stop": 0.0,
             "smart_tightened": False, "smart_partial_done": False, "smart_exit_triggered": False,
             "roe_pct": 0.0, "mark_price": price, "initial_margin": margin,
@@ -7540,29 +6160,19 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "institutional_flow": "NEUTRAL",
             "synthetic_sl": sl,
             "native_sl_original_price": sl,
-            "native_sl_original_qty": qty,
-            "native_sl_last_verified_price": sl,
             "entry_spread_pct": entry_spread_pct,
             "liquidity_quality": entry_liquidity_quality,
             "orderbook_depth_usdt": entry_orderbook_depth,
             "synthetic_tp1": tp1,
             "trade_id": trade_id,
-            "profit_mode": str(institutional_entry_ctx.get("profit_mode") or "") or None,
-            "profit_mode_reason": str(institutional_entry_ctx.get("profit_mode_reason") or ""),
-            "profit_mode_evidence": list(institutional_entry_ctx.get("profit_mode_evidence") or []),
-            "entry_trade_mode": str(institutional_entry_ctx.get("authorized_cross_mode") or institutional_entry_ctx.get("trade_mode") or "") or None,
+            "profit_mode": None, "profit_mode_reason": "", "profit_mode_evidence": [],
             "profit_mode_candidate": None, "profit_mode_candidate_count": 0, "profit_mode_last_candle_ts": 0.0,
-            "trend_target_resolver_latched": False, "trend_target_resolver_status": "UNINITIALIZED",
-            "trend_target_resolver_reason": "", "trend_target_resolver_evidence": [],
             "range_target_price": 0.0, "range_target_move_pct": 0.0, "range_target_reason": "",
             "opposing_liquidity_status": "UNKNOWN", "opposing_liquidity_level": 0.0,
             "opposing_liquidity_distance_pct": 0.0, "opposing_liquidity_timestamp": 0.0,
             "scalp_target_selected_pct": 0.0, "scalp_target_price": 0.0, "scalp_target_tp1_price": 0.0, "scalp_target_status": "UNKNOWN", "scalp_target_selection_reason": "",
 
             "native_sl_policy": "FIXED_FROM_ENTRY", "be_local": False,
-    "native_sl_last_verified_price": 0.0, "native_sl_last_requested_price": 0.0,
-    "native_sl_last_update_ts": 0.0, "native_sl_last_result": "NONE", "native_sl_last_reason": "",
-    "native_sl_original_qty": 0.0, "native_sl_local_target": 0.0,
             "tp1_filled_qty": 0.0, "tp2_filled_qty": 0.0, "tp1_execution_price": None,
             "execution_unresolved": False, "close_reconciliation_required": False,
             "close_verified": False, "last_close_verified": False, "last_close_order_id": None,
@@ -7586,7 +6196,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         _live_manager.start_trade(symbol, side, price, qty, sl, tp1, tp2)
         update_position_dashboard(symbol, side, price, qty)
         log_execution(f"PAPER {entry_type} {side} {qty:.6f} @ {price} | {trade_type_label} | {reason}", "SUCCESS")
-        tg_entry(side, symbol, price, sl, tp1, score, reason, entry_type, tp2=tp2, qty=qty, leverage=LEVERAGE, trade_id=trade_id)
+        tg_entry(side, symbol, price, sl, tp1, score, reason, entry_type)
         return True
 
     sym = normalize_symbol(symbol)
@@ -7601,35 +6211,26 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         "trade_type": trade_type, "entry_type": entry_type,
         "margin_allocation_pct": margin_percent, "position_leverage": LEVERAGE,
         "max_trade_risk_pct": MAX_TRADE_RISK_PCT,
+        "risk_budget_basis": "WALLET_TOTAL" if institutional_entry_ctx.get("sniper_v2") is True else "AVAILABLE_FREE",
+        "risk_budget_usdt": sizing.max_risk_usdt,
+        "max_margin_allocation_usdt": sizing.target_margin,
+        "stop_execution_buffer_pct": STOP_EXECUTION_BUFFER_PCT,
+        "sizing_balance_usdt": balance,
         "entry_time": time.time(), "tp1_hit": False, "tp2_hit": False,
         "trail_activated": False, "be_done": False,
     }
     if daily_loss_cooldown_active():
         log_execution(f"[ENTRY_BLOCKED] cooldown activated during validation; order not submitted for {symbol}", "WARN")
         return False
-    # Mint a one-shot, short-lived capability only after all strategy,
-    # EMA9/VWAP, MACD, ADX/DI, retest, location and risk checks have passed.
-    authorization = {
-        "source": "EXECUTE_ENTRY", "symbol": normalize_symbol(symbol),
-        "side": side, "trade_id": str(trade_id), "issued_at": time.time(),
-        "consumed": False,
-        "cross_event_id": str(gate_result.get("cross_event_id") or gate_result.get("durable_event_id") or ""),
-    }
-    # Keep the capability in this execution thread only. No global mutable token
-    # exists for Scanner/Watchlist/other workers to race or borrow.
-    _ENTRY_AUTH_CONTEXT.authorization = authorization
-    try:
-        order = open_position(side, qty, symbol, stop_loss=sl, trade_id=trade_id,
-                              management_state=pending_management_state)
-    finally:
-        _ENTRY_AUTH_CONTEXT.authorization = None
+    order = open_position(side, qty, symbol, stop_loss=sl, trade_id=trade_id,
+                          management_state=pending_management_state)
     if order:
         actual_filled_qty = safe_float(order.get("filled"), 0.0)
         actual_entry_price = safe_float(order.get("average"), 0.0)
         if actual_filled_qty <= 0 or actual_entry_price <= 0:
             STATE.update({"open": True, "current_symbol": symbol, "side": side,
                           "trade_id": trade_id, "qty": qty, "recovery_hold": True,
-                          "execution_unresolved": True, "entry_submission_in_progress": False})
+                          "execution_unresolved": True})
             globals()["RECOVERY_BLOCK_ENTRIES"] = True
             log_execution("[RECOVERY_HOLD] Exchange acknowledged exposure but actual fill quantity/price is unavailable", "ERROR")
             return False
@@ -7647,7 +6248,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "position_notional": notional, "position_leverage": LEVERAGE,
              "estimated_stop_loss_usdt": estimated_stop_loss,
             "max_trade_risk_pct": MAX_TRADE_RISK_PCT,
-            "risk_budget_basis": "TARGET_MARGIN",
+            "risk_budget_basis": "WALLET_TOTAL" if institutional_entry_ctx.get("sniper_v2") is True else "AVAILABLE_FREE",
             "risk_budget_usdt": sizing.max_risk_usdt,
             "trade_type": trade_type, "entry_type": entry_type, "be_done": False,
             "zone_event": "INSIDE_ZONE" if safe_float(institutional_entry_ctx.get("entry_zone_low"), 0.0) > 0 else "INSUFFICIENT_DATA",
@@ -7668,10 +6269,6 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 "failed_breakout_streak": 0,
                 "failed_breakout_thesis_credit_applied": False,
             },
-            "entry_order_block": dict(institutional_entry_ctx.get("order_block") or {}),
-            "entry_fvg": dict(institutional_entry_ctx.get("fvg") or {}),
-            "entry_liquidity": dict(institutional_entry_ctx.get("liquidity") or {}),
-            "entry_golden_zone": dict(institutional_entry_ctx.get("golden_zone") or {}),
             "tp1_hit": False, "tp2_hit": False, "trail_stop": 0.0,
             "smart_tightened": False, "smart_partial_done": False, "smart_exit_triggered": False,
             "roe_pct": 0.0, "mark_price": price, "initial_margin": margin,
@@ -7688,8 +6285,6 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "institutional_flow": "NEUTRAL",
             "synthetic_sl": sl,
             "native_sl_original_price": sl,
-            "native_sl_original_qty": qty,
-            "native_sl_last_verified_price": sl,
             "entry_spread_pct": entry_spread_pct,
             "liquidity_quality": entry_liquidity_quality,
             "orderbook_depth_usdt": entry_orderbook_depth,
@@ -7705,22 +6300,14 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "recovery_hold": bool(order.get("protection_unverified", False)),
             "native_sl_status": "VERIFIED" if order.get("native_sl_verified") else ("PAPER_SIMULATED" if PAPER_MODE else "UNVERIFIED"),
             "execution_unresolved": bool(order.get("protection_unverified", False)),
-            "profit_mode": str(institutional_entry_ctx.get("profit_mode") or "") or None,
-            "profit_mode_reason": str(institutional_entry_ctx.get("profit_mode_reason") or ""),
-            "profit_mode_evidence": list(institutional_entry_ctx.get("profit_mode_evidence") or []),
-            "entry_trade_mode": str(institutional_entry_ctx.get("authorized_cross_mode") or institutional_entry_ctx.get("trade_mode") or "") or None,
+            "profit_mode": None, "profit_mode_reason": "", "profit_mode_evidence": [],
             "profit_mode_candidate": None, "profit_mode_candidate_count": 0, "profit_mode_last_candle_ts": 0.0,
-            "trend_target_resolver_latched": False, "trend_target_resolver_status": "UNINITIALIZED",
-            "trend_target_resolver_reason": "", "trend_target_resolver_evidence": [],
             "range_target_price": 0.0, "range_target_move_pct": 0.0, "range_target_reason": "",
             "opposing_liquidity_status": "UNKNOWN", "opposing_liquidity_level": 0.0,
             "opposing_liquidity_distance_pct": 0.0, "opposing_liquidity_timestamp": 0.0,
             "scalp_target_selected_pct": 0.0, "scalp_target_price": 0.0, "scalp_target_tp1_price": 0.0,
             "scalp_target_status": "UNKNOWN", "scalp_target_selection_reason": "",
             "native_sl_policy": "FIXED_FROM_ENTRY", "be_local": False,
-    "native_sl_last_verified_price": 0.0, "native_sl_last_requested_price": 0.0,
-    "native_sl_last_update_ts": 0.0, "native_sl_last_result": "NONE", "native_sl_last_reason": "",
-    "native_sl_original_qty": 0.0, "native_sl_local_target": 0.0,
             "tp1_filled_qty": 0.0, "tp2_filled_qty": 0.0, "tp1_execution_price": None,
             "close_reconciliation_required": False,
             "close_verified": False, "last_close_verified": False, "last_close_order_id": None,
@@ -7735,8 +6322,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "min_price": price,
             "peak_roe": 0.0,
             "peak_drawdown_roe": 0.0,
-            "ema_profit_state": "INSUFFICIENT_DATA",
-            "entry_submission_in_progress": False
+            "ema_profit_state": "INSUFFICIENT_DATA"
         })
         TRADE_STATE.update({
             "in_position": True, "symbol": symbol, "side": side, "entry": price, "qty": qty,
@@ -7774,7 +6360,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         _persist_trade_journal_snapshot(force=True)
         update_position_dashboard(symbol, side, price, qty)
         log_execution(f"LIVE {entry_type} {side} {qty:.6f} @ {price} | {trade_type_label} | {reason}", "SUCCESS")
-        tg_entry(side, symbol, price, sl, tp1, score, reason, entry_type, tp2=tp2, qty=qty, leverage=LEVERAGE, trade_id=trade_id)
+        tg_entry(side, symbol, price, sl, tp1, score, reason, entry_type)
         time.sleep(1)
         sync_position_state(symbol)
         return True
@@ -7795,7 +6381,7 @@ def dynamic_spread_tolerance(symbol):
 # ========== RF SCANNER ==========
 _SCANNER_FRAME_CACHE = {}
 _SCANNER_FRAME_CACHE_LOCK = threading.RLock()
-_SCANNER_FRAME_CACHE_TTL = _env_float_range("SCANNER_FRAME_CACHE_TTL", 15.0, 15.0, 180.0)
+_SCANNER_FRAME_CACHE_TTL = _env_float_range("SCANNER_FRAME_CACHE_TTL", 90.0, 15.0, 180.0)
 
 def _get_scanner_frame(symbol, limit=150):
     """One short-lived frame snapshot per symbol shared by both discovery scanners."""
@@ -7816,35 +6402,18 @@ def _get_scanner_frame(symbol, limit=150):
     return frame
 
 def get_usdt_perp_symbols():
-    """Load and validate the USDT swap universe through the central governor."""
     try:
-        safe_api_call(ex.load_markets)
-        markets = getattr(ex, "markets", None) or {}
+        ex.load_markets()
+        markets = ex.markets
         symbols = []
-        for market_symbol, meta in markets.items():
-            meta = meta if isinstance(meta, dict) else {}
-            if not (meta.get('swap') and meta.get('active', True)):
-                continue
-            normalized = _validated_scanner_symbol(market_symbol)
-            if normalized and ("USDT" in str(market_symbol).upper()):
-                symbols.append(normalized)
-        symbols = _validated_scanner_symbols(symbols)
-        bounded_symbols = symbols[:SCANNER_UNIVERSE_MAX]
-        MEMORY["market_universe"] = {
-            "state": "READY" if bounded_symbols else "BLOCKED",
-            "reason": "" if bounded_symbols else "NO_ACTIVE_USDT_SWAPS",
-            "count": len(bounded_symbols),
-            "symbols": list(bounded_symbols),
-            "updated_at": time.time(),
-            "source": "ACTIVE_USDT_PERPETUAL_MARKETS",
-        }
-        return bounded_symbols
-    except Exception as exc:
-        reason = f"MARKET_UNIVERSE_UNKNOWN:{type(exc).__name__}"
-        MEMORY["market_universe"] = {"state": "BLOCKED", "reason": reason, "count": 0, "symbols": [], "updated_at": time.time()}
-        log_execution(f"[MARKET_UNIVERSE] {reason}: {str(exc)[:180]}", "ERROR",
-                      debounce_key="market_universe_failed", debounce_sec=30)
-        return []
+        for s in markets:
+            if "USDT" in s and markets[s].get('swap') and markets[s].get('active'):
+                clean = s.replace(":USDT", "")
+                symbols.append(clean)
+        return symbols[:200]
+    except Exception as e:
+        log_execution(f"Failed to load markets: {e}", "ERROR")
+        return [DEFAULT_SYMBOL]
 
 def rf_proximity_score(rf, adx_val, vol_ok, rsi_val, atr_pct):
     dist = abs(rf["distance"]) if rf["distance"] else 1.0
@@ -7870,21 +6439,17 @@ def rf_proximity_score(rf, adx_val, vol_ok, rsi_val, atr_pct):
     return float(score)
 
 def scan_market_rf(top_n=40, symbols=None):
-    symbols = _validated_scanner_symbols(
-        list(symbols) if symbols is not None else get_usdt_perp_symbols()
-    )[:SCANNER_UNIVERSE_MAX]
+    symbols = list(symbols) if symbols is not None else get_usdt_perp_symbols()[:SCANNER_UNIVERSE_MAX]
     symbols = symbols[:SCANNER_UNIVERSE_MAX]
     if not symbols:
         return []
     rf_engine = RFEngine(period=20, multiplier=3.5)
     results = []
-    for index, sym in enumerate(symbols[:150], start=1):
+    for sym in symbols[:150]:
         # Yield immediately if an entry opens while this background scan is active.
         if STATE.get("open") or TRADE_STATE.get("in_position"):
             break
         try:
-            _scanner_progress("global_discovery", "rf_symbol", symbol=sym, index=index,
-                              total=min(150, len(symbols)))
             # Shared 150-bar cache key lets Scanner V2 and RF scanner reuse one OHLCV snapshot.
             df = _get_scanner_frame(sym, 150)
             if df is None or not validate_dataframe(df, 100):
@@ -7938,18 +6503,14 @@ def scan_market_rf(top_n=40, symbols=None):
 
 # ========== SMART SCANNER v2 ==========
 def smart_scanner_v2(symbols=None):
-    symbols = _validated_scanner_symbols(
-        list(symbols) if symbols is not None else get_usdt_perp_symbols()
-    )
+    symbols = list(symbols) if symbols is not None else get_usdt_perp_symbols()[:SCANNER_UNIVERSE_MAX]
     symbols = symbols[:SCANNER_UNIVERSE_MAX]
     buy_candidates = []
     sell_candidates = []
-    for index, sym in enumerate(symbols, start=1):
+    for sym in symbols:
         if STATE.get("open") or TRADE_STATE.get("in_position"):
             break
         try:
-            _scanner_progress("global_discovery", "v2_symbol", symbol=sym, index=index,
-                              total=len(symbols))
             df = _get_scanner_frame(sym, 150)
             if df is None or len(df) < 100:
                 continue
@@ -8354,22 +6915,11 @@ def cleanup_watchlist(ttl=300):
 
 # ========== VWAP ENGINE ==========
 def compute_vwap(df):
-    """Compatibility wrapper for the canonical UTC Session VWAP.
-
-    Entry and management must use the same OHLC4/session-reset/closed-candle
-    calculation. Invalid or truncated snapshots fail closed with NaN values.
-    """
-    canonical = globals().get("roro_compute_session_vwap")
-    if not callable(canonical):
-        return pd.Series(index=getattr(df, "index", []), dtype=float, name="session_vwap")
-    try:
-        now_ms, _time_source = _entry_exchange_time_ms()
-        result = canonical(df, timeframe_seconds=_roro_timeframe_seconds(str(INTERVAL)), now_ms=now_ms)
-        if result is None:
-            return pd.Series(index=getattr(df, "index", []), dtype=float, name="session_vwap")
-        return result
-    except Exception:
-        return pd.Series(index=getattr(df, "index", []), dtype=float, name="session_vwap")
+    tp = (df['high'] + df['low'] + df['close']) / 3
+    cum_vol = df['volume'].cumsum()
+    cum_tp_vol = (tp * df['volume']).cumsum()
+    vwap = cum_tp_vol / cum_vol
+    return vwap
 
 def vwap_features(df):
     vwap = compute_vwap(df)
@@ -9287,8 +7837,7 @@ def finalize_trade_with_reality(symbol, close_reason=None):
                      (time.time()-safe_float(STATE.get("entry_time"), time.time()))/60.0,
                      STATE.get("side"), close_reason=reason,
                      pnl_usdt=pnl_usdt if pnl_known else None,
-                     entry_price=entry, exit_price=close_price, pnl_source=pnl_source,
-                      total_qty=initial_qty, trade_id=trade_id)
+                     entry_price=entry, exit_price=close_price, pnl_source=pnl_source)
         except Exception:
             pass
 
@@ -9310,17 +7859,12 @@ def finalize_trade_with_reality(symbol, close_reason=None):
                   "trail_stop": 0.0, "be_done": False, "close_verified": False,
                   "execution_unresolved": unresolved_execution,
                   "close_reconciliation_required": close_reconciliation_required,
-                  "recovery_hold": recovery_hold_active, "profit_mode": None, "entry_trade_mode": None,
-                  "profit_mode_reason": "", "profit_mode_evidence": [], "range_target_price": 0.0,
+                  "recovery_hold": recovery_hold_active, "profit_mode": None, "range_target_price": 0.0,
                   "range_target_move_pct": 0.0, "tp1_filled_qty": 0.0, "tp2_filled_qty": 0.0,
                   "last_close_verified": False, "last_close_order_id": None,
                   "last_close_filled_qty": 0.0, "last_close_realized_pnl": 0.0,
                   "last_close_pnl_complete": True, "bot_close_order_ids": []})
     STATE.update(preserved)
-    # This finalizer is gated by close_verified=True: publish the verified flat
-    # exposure to the runtime memory consumed by dashboard/synchronization.
-    MEMORY["position_status"] = "FLAT"
-    MEMORY["current_position"] = None
     TRADE_STATE.update({"in_position": False, "symbol": None, "side": None, "entry": 0.0,
                         "qty": 0.0, "tp1_hit": False, "tp2_hit": False,
                         "trail_on": False, "zone": None, "location": None, "reason": []})
@@ -9394,11 +7938,28 @@ def manage_take_profit(price, atr):
     return "HOLD"
 
 def scaling_logic(symbol, df, ind):
-    """Legacy add-on path is disabled until it can use the validated entry lifecycle."""
-    log_execution(
-        "[ENTRY_AUTHORITY] scaling/add-on entry blocked: fresh cross lifecycle authorization required",
-        "WARN", debounce_key="scaling_logic_disabled_authority", debounce_sec=60,
-    )
+    if not STATE["open"] or STATE.get("scale_ins", 0) >= MAX_SCALE_INS:
+        return False
+    pnl_pct = (df['close'].iloc[-1] - STATE["entry"])/STATE["entry"]*100 if STATE["side"]=="BUY" else (STATE["entry"]-df['close'].iloc[-1])/STATE["entry"]*100
+    if pnl_pct < SCALE_IN_PROFIT_PCT:
+        return False
+    if abs(df['close'].iloc[-1] - STATE["entry"])/STATE["entry"] < 0.005:
+        additional_qty = STATE["qty"] * SCALE_IN_SIZE_PCT
+        sym_norm = normalize_symbol(symbol)
+        try:
+            market = ex.market(sym_norm)
+            precision = market['precision']['amount']
+            qty = math.floor(additional_qty / precision) * precision
+        except:
+            qty = additional_qty
+        if qty > 0:
+            order = open_position(STATE["side"], qty, symbol, stop_loss=STATE.get("synthetic_sl", STATE.get("sl")))
+            if order:
+                STATE["qty"] += qty
+                STATE["remaining_qty"] += qty
+                STATE["scale_ins"] = STATE.get("scale_ins", 0) + 1
+                log_execution(f"Scaled in {qty:.6f} at {df['close'].iloc[-1]:.4f}", "SUCCESS")
+                return True
     return False
 
 def council_exit(df, price):
@@ -9689,10 +8250,6 @@ def get_smart_zones(symbol, df, ob):
 
 # ========== FLASK DASHBOARD ==========
 app = Flask(__name__)
-# Isolated lifecycle preview. Its engine has no CCXT/exchange dependencies and
-# cannot submit orders or read/write the live trade STATE.
-from habiba_demo_web import demo_blueprint
-app.register_blueprint(demo_blueprint)
 
 def update_position_dashboard(symbol, side, entry, qty, pnl=0.0):
     DASHBOARD_STATE["position"] = {
@@ -9867,7 +8424,7 @@ def render_live_supervisor_panel():
 def dashboard():
     rf_items = MEMORY.get("rf_dashboard", [])[:20]
     rf_html = "".join([f"<div>{item['icon']} {item['symbol']} | {item['status']} | score={item['score']:.2f} | ADX={item['adx']:.1f} | RSI={item['rsi']:.1f}</div>" for item in rf_items])
-
+    
     scanner_buy = MEMORY.get("scanner_v2_buy", [])
     scanner_sell = MEMORY.get("scanner_v2_sell", [])
     buy_html = ""
@@ -9900,7 +8457,7 @@ def dashboard():
     </div>
     </div>
     """
-
+    
     decision_panel_html = """
     <div id="decision-panel" style="padding:12px; border:1px solid #2c3e50; margin-bottom:16px; border-radius:8px; background:#0a0c10;">
       <h3>🧠 UNIFIED TRADE MANAGEMENT LOG · TP1 / TP2 / STRICT EXIT</h3>
@@ -9908,7 +8465,7 @@ def dashboard():
       <div id="decision-list" style="max-height:400px; overflow-y:auto; font-size:13px;"></div>
     </div>
     """
-
+    
     watchlist_panel_html = """
     <div class="section smart-layer">
       <div class="title">👁 WATCHLIST / ACTIVE CANDIDATES</div>
@@ -9917,29 +8474,29 @@ def dashboard():
       </div>
     </div>
     """
-
+    
     no_entry_feed_section_html = """
     <div class="section smart-layer"><div class="title">🚫 WHY NO ENTRY (Last 5)</div>
     <div id="no-entry-feed" class="card" style="font-size:12px;"></div>
     </div>
     """
-
+    
     free_balance_card = '<div class="card">FREE BALANCE<div id="free_bal">-</div><div id="avail_margin">-</div></div>'
-
+    
     continuation_panel_html = """
     <div class="section smart-layer">
       <div class="title">📈 CONTINUATION ENGINE</div>
       <div id="continuation-panel" class="card" style="font-size:12px;"></div>
     </div>
     """
-
+    
     thesis_panel_html = """
     <div class="section smart-layer">
       <div class="title">🧠 TRADE THESIS</div>
       <div id="thesis-panel" class="card" style="font-size:12px;"></div>
     </div>
     """
-
+    
     confidence_regime_panel = """
     <div class="section smart-layer">
       <div class="title">📊 CONFIDENCE & REGIME</div>
@@ -9951,7 +8508,7 @@ def dashboard():
       </div>
     </div>
     """
-
+    
     flow_section_html = """
     <div class="section smart-layer">
       <div class="title">🧠 Institutional Flow Intelligence</div>
@@ -9996,9 +8553,9 @@ def dashboard():
     }
     </style>
     """
-
+    
     supervisor_panel_html = render_live_supervisor_panel()
-
+    
     html = f"""
 <!DOCTYPE html>
 <html><head><title>RF v28.1 Professional Trade Mgmt</title>
@@ -10028,7 +8585,7 @@ body{{background:#0b0f14;color:#e6edf3;font-family:Consolas;margin:0}}
 <div class="section smart-layer"><div class="title">🌐 SCANNER 1 — PROFESSIONAL GLOBAL DISCOVERY (RF + SMART SCANNER V2)</div>
 <div id="discovery-scanner-panel" class="card" style="font-size:12px;">Waiting for initial market scan...</div>
 </div>
-<div class="section smart-layer"><div class="title">🧭 EMA9 + EMA50 / SESSION VWAP (CLOSED CANDLES · ENTRY GATE)</div>
+<div class="section smart-layer"><div class="title">🧭 SCANNER 2 — EMA9 / SESSION VWAP PROXIMITY (CLOSED CANDLES · RANKING ONLY)</div>
 <div id="proximity-scanner-panel" class="card" style="font-size:12px;max-height:320px;overflow-y:auto;">Waiting for first rotating batch...</div>
 </div>
 {supervisor_panel_html}
@@ -10215,7 +8772,7 @@ function updateUI(d) {{
         let pHtml = "";
         d.ema9_vwap_proximity_scanner.forEach(item => {{
             let icon = item.cross ? "⚡" : (item.state === "NEAR_CROSS" || item.state === "CONVERGING" ? "🟡" : item.direction === "BUY" ? "📈" : item.direction === "SELL" ? "📉" : "⚪");
-            pHtml += `<div style="padding:6px;border-bottom:1px solid #26364a;">${{icon}} <b>${{item.symbol}}</b> | ${{item.direction || "UNKNOWN"}} | ${{item.state || "UNKNOWN"}} | Score: ${{item.score ?? "-"}} | Gap ATR: ${{item.gap_atr ?? "-"}} | EMA9: ${{item.ema9 ?? "-"}} | EMA50: ${{item.ema50 ?? "-"}} | VWAP: ${{item.vwap ?? "-"}} | Cross: ${{item.cross_trigger || "NONE"}} <small>· Closed candle · Ranking only</small></div>`;
+            pHtml += `<div style="padding:6px;border-bottom:1px solid #26364a;">${{icon}} <b>${{item.symbol}}</b> | ${{item.direction || "UNKNOWN"}} | ${{item.state || "UNKNOWN"}} | Score: ${{item.score ?? "-"}} | Gap ATR: ${{item.gap_atr ?? "-"}} | EMA9: ${{item.ema9 ?? "-"}} | VWAP: ${{item.vwap ?? "-"}} <small>· Closed candle · Ranking only</small></div>`;
         }});
         let pm = d.ema9_vwap_proximity_scanner_meta || {{}};
         document.getElementById("proximity-scanner-panel").innerHTML = (pHtml || "No proximity candidates") + `<small>Batch: ${{pm.observed_this_batch ?? 0}} | Pool: ${{pm.symbols ?? 0}} | Updated: ${{pm.updated_at ? new Date(pm.updated_at*1000).toLocaleTimeString() : "-"}} | Role: ${{pm.role || "RANKING_ONLY"}}</small>`;
@@ -10240,13 +8797,6 @@ function updateUI(d) {{
             let sm = w.smart_money || {{}};
             let mom = w.momentum || {{}};
             let adxdi = w.adx_di || {{}};
-            let snapshot = w.indicator_snapshot || {{}};
-            let macd = w.macd || snapshot.macd || {{}};
-            let macdStatus = macd.status || "UNAVAILABLE";
-            let macdIcon = ["FAVORABLE_EARLY_CROSS","ALIGNED_EXPANDING","ALIGNED_SOFTENING"].includes(macdStatus) ? "🟢" : macdStatus === "STRONG_COUNTER" ? "🔴" : ["COUNTER_SOFT","COUNTER","MIXED","CROSS_WITHOUT_CURRENT_MOMENTUM"].includes(macdStatus) ? "🟡" : "⚪";
-            let crossIcon = w.cross_status === "CONFIRMED" ? (w.cross_direction === "BULLISH" ? "🟢" : "🔴") : "⚪";
-            let stage = w.watchlist_stage || w.event_lifecycle_state || state;
-            let stageLabel = ({{WAITING_FOR_MACD_CONFIRMATION:"تحليل MACD",WAITING_FOR_MACD_DI_CONFLUENCE:"ضغط معاكس مؤكد من MACD + DI",WAITING_FOR_MACD_EARLY_CROSS:"تقاطع MACD متأخر — انتظار فرصة مبكرة",WAITING_FOR_RETEST:"انتظار Retest",WAITING_FOR_PULLBACK_CONFIRMATION:"انتظار Pullback / تأكيد",WAITING_FOR_LOCATION:"تحليل المنطقة المؤسسية",ENTRY_READY:"جاهزة للدخول",EXPIRED:"انتهت صلاحية التقاطع",INVALIDATED:"أُبطلت بإشارة عكسية",CONSUMED:"تم استهلاك الإشارة"}})[stage] || stage;
             let instTrend = w.institutional_trend || {{}};
             let golden = w.golden_zone || {{}};
             let sideAnalyses = w.side_analyses || {{}};
@@ -10267,12 +8817,9 @@ function updateUI(d) {{
               <br><small>Volume ratio: ${{w.volume_ratio ?? "UNKNOWN"}} | Smart Money: ${{sm.institutional_bias_detailed || "UNKNOWN"}} | Momentum: ${{mom.flow_bias || "UNKNOWN"}} / ${{mom.continuation_strength ?? "?"}} | ADX: ${{adxdi.adx ?? "?"}} (${{adxdi.adx_state || "UNKNOWN"}}) | DI: ${{adxdi.di_dominant || "UNKNOWN"}}</small>
               <br><small>Golden Zone: ${{golden.state || "UNKNOWN"}} | Confluence: ${{golden.score ?? "?"}}/100 | OB/FVG overlap: ${{golden.ob_fvg_overlap ? "YES" : "NO"}} | FVG fill: ${{fvg.fill_pct ?? "?"}}%</small>
               <br><small>BUY hypothesis: ${{buyHyp.state || "NOT_ANALYZED"}} / ${{buyHyp.setup || "-"}} | SELL hypothesis: ${{sellHyp.state || "NOT_ANALYZED"}} / ${{sellHyp.setup || "-"}}</small>
-              <br><small>Market Phase: <b>${{w.market_phase || "UNKNOWN"}}</b> · Execution Style: ${{w.trade_mode || "UNKNOWN"}} · Profit Plan: ${{w.profit_mode || "UNKNOWN"}} | Trend Engine: ${{instTrend.state || "UNKNOWN"}} / Health ${{instTrend.health ?? "?"}} | Trade State: ${{w.trade_state || "UNKNOWN"}}</small>
+              <br><small>Trend Engine: ${{instTrend.state || "UNKNOWN"}} / Health ${{instTrend.health ?? "?"}} | Trade State: ${{w.trade_state || "UNKNOWN"}}</small>
               <br><small>SL: ${{stopText}} | Data: ${{quality}} | Updated: ${{lastUpdate}}</small>
-              <br><small>${{crossIcon}} EMA9 / Session VWAP: ${{w.cross_status || "NO_CROSS"}} · ${{w.cross_direction || "-"}} | عمر التقاطع: ${{w.cross_age_bars ?? "-"}} / ${{w.cross_max_age_bars ?? 24}} شمعة</small>
-              <br><small>${{macdIcon}} MACD (9/26/12): ${{macdStatus}} · Signal cross: ${{macd.macd_cross_direction || "-"}} @ ${{macd.cross_zero_line_location || "UNKNOWN"}} · Depth: ${{macd.cross_depth_atr ?? "-"}} ATR (relative x${{macd.cross_depth_vs_rolling_median ?? "-"}}) · Cross age to EMA9/VWAP: ${{macd.cross_separation_bars ?? "-"}} bars · Momentum: ${{macd.momentum_state || "UNKNOWN"}} · Histogram Δ: ${{macd.histogram_delta ?? "-"}} · Score: ${{macd.macd_score ?? 0}}/100 · Gate: ${{macd.entry_gate || "UNKNOWN"}}</small>
-              <br><small>📍 حالة الفرصة: <b>${{stageLabel}}</b> | Retest: ${{w.retest_status || "WAITING"}} / ${{w.retest_type || "NOT_SEEN"}} | Retest quality: ${{w.retest_quality_score ?? 0}} | Trigger candle: ${{w.confirmation_timestamp || "-"}}</small>
-              <br><small>Entry rule: closed EMA9/Session VWAP cross → MACD cross-location/depth + current momentum scoring → retest/pullback → later directional closed-candle confirmation → ADX ≥ 18. MACD blocks only with expanding counter-momentum + opposing DI + ADX confirmation. | Evidence: ${{reasonsStr || "None"}} | Rejection: ${{rejectStr || "None"}}</small>
+              <br><small>EMA9/VWAP: ranking context only · not an entry gate | Evidence: ${{reasonsStr || "None"}} | Rejection: ${{rejectStr || "None"}}</small>
             </div>`;
         }}
         document.getElementById("watchlist-panel").innerHTML = wHtml || "No active candidates";
@@ -10316,9 +8863,8 @@ async function loadDecision() {{
     const list = Array.isArray(json.data) ? json.data : [];
     const active = json.active_trade || {{open:false}};
     if (summary) {{
-      const monitor = active.adx_trade_monitor || {{}};
       summary.textContent = active.open
-        ? `🧠 ${{json.authority || 'Unified Manager'}} | ${{json.mode || '-'}} | ${{active.symbol || '-'}} ${{active.side || ''}} | ${{active.profit_mode || '-'}} | ADX/DI: ${{monitor.status || 'UNKNOWN'}} (${{monitor.directional_alignment || 'UNKNOWN'}}) | TP1: ${{active.tp1_hit ? '✅' : '⏳'}} | TP2: ${{active.tp2_hit ? '✅' : '⏳'}} | SL: ${{active.native_sl_status || 'UNKNOWN'}}`
+        ? `🧠 ${{json.authority || 'Unified Manager'}} | ${{json.mode || '-'}} | ${{active.symbol || '-'}} ${{active.side || ''}} | ${{active.profit_mode || '-'}} | TP1: ${{active.tp1_hit ? '✅' : '⏳'}} | TP2: ${{active.tp2_hit ? '✅' : '⏳'}} | SL: ${{active.native_sl_status || 'UNKNOWN'}}`
         : `🧠 ${{json.authority || 'Unified Manager'}} | ${{json.mode || '-'}} | No active trade`;
     }}
     container.replaceChildren();
@@ -10350,10 +8896,6 @@ async function loadDecision() {{
       if (item.fill_price) parts.push(`Fill: ${{item.fill_price}}`);
       if (item.order_id) parts.push(`Order: ${{item.order_id}}`);
       if (item.confidence) parts.push(`Confidence: ${{item.confidence}}`);
-      if (item.adx !== undefined && item.adx !== null) parts.push(`ADX: ${{item.adx}} (slope ${{item.adx_slope ?? '-'}})`);
-      if (item.di_plus !== undefined && item.di_plus !== null) parts.push(`DI+: ${{item.di_plus}}`);
-      if (item.di_minus !== undefined && item.di_minus !== null) parts.push(`DI-: ${{item.di_minus}}`);
-      if (item.directional_alignment) parts.push(`DI alignment: ${{item.directional_alignment}}`);
       details.textContent = parts.join(' | ');
       const reason = document.createElement('div');
       reason.style.fontSize = '12px';
@@ -10377,16 +8919,6 @@ fetchData();
 </script>
 </body></html>
 """
-    # Add a dedicated lifecycle preview entry point without changing the existing dashboard
-    # navigation, data API, or live execution controls.
-    demo_link = (
-        '<a href="/lifecycle" style="position:fixed;bottom:18px;left:18px;z-index:9999;'
-        'padding:10px 14px;border:1px solid #23766e;border-radius:9px;'
-        'background:#0d2928;color:#9af3df;font-weight:800;font-size:12px;'
-        'text-decoration:none;box-shadow:0 6px 24px #0008">🧪 EMA9/VWAP Lifecycle DEMO</a>'
-    )
-    if "</body>" in html:
-        html = html.replace("</body>", demo_link + "</body>", 1)
     return html
 
 @app.route("/decision")
@@ -10407,7 +8939,6 @@ def decision_feed():
                 "tp2_hit": bool(STATE.get("tp2_hit")),
                 "remaining_qty": safe_float(STATE.get("remaining_qty")),
                 "native_sl_status": STATE.get("native_sl_status", "UNKNOWN"),
-                "adx_trade_monitor": dict(STATE.get("adx_trade_monitor") or {}),
                 "recovery_hold": bool(STATE.get("recovery_hold")),
             } if active else {"open": False},
         }
@@ -10567,7 +9098,6 @@ def data():
             "thesis_failure_score": STATE.get("thesis_failure_score", 0),
             "institutional_flow": institutional_flow_data,
             "last_live_refresh": DASHBOARD_STATE.get("last_live_refresh", time.time()),
-            "naiso_health": naiso_health_snapshot(),
             **live_data
         }
         safe_payload = safe_json(payload)
@@ -10633,64 +9163,8 @@ def manual_close():
     return jsonify({"message": "Closed and exchange-verified",
                     "close_reason": STATE.get("last_close_reason", "MANUAL_DASHBOARD_CLOSE")}), 200
 
-def naiso_health_snapshot():
-    """Unified, side-effect-free view of long-run safety and resource health."""
-    watchdog = globals().get("NAISO_WATCHDOG")
-    maintenance = globals().get("NAISO_MAINTENANCE")
-    resilience = globals().get("API_RESILIENCE")
-    supervisor = globals().get("_reconciliation_supervisor")
-    loss = _LOSS_COOLDOWN_STATE if "_LOSS_COOLDOWN_STATE" in globals() else {}
-    return {
-        "version": "NAISO-LIVE-v1.1.0-longrun",
-        "resources": MEMORY.get("resource_metrics", {}),
-        "maintenance": maintenance.metrics() if maintenance is not None else None,
-        "threads": (watchdog.snapshot() if watchdog is not None else None),
-        "api": resilience.metrics() if resilience is not None else None,
-        "scanner": {
-            "tasks": MEMORY.get("scanner_tasks", {}),
-            "discovery": MEMORY.get("discovery_scanner", {}),
-            "proximity": MEMORY.get("ema9_vwap_proximity_scanner_meta", {}),
-            "watchlist": MEMORY.get("watchlist", {}),
-        },
-        "positions": {
-            "open": bool(STATE.get("open") or TRADE_STATE.get("in_position")),
-            "symbol": STATE.get("current_symbol"),
-            "remaining_qty": STATE.get("remaining_qty"),
-            "native_sl_status": STATE.get("native_sl_status"),
-            "native_sl_verified": bool(STATE.get("native_sl_verified")),
-        },
-        "recovery": {
-            "hold": bool(STATE.get("recovery_hold")),
-            "reason": STATE.get("recovery_reason"),
-            "block_entries": bool(globals().get("RECOVERY_BLOCK_ENTRIES", False)),
-            "execution_unresolved": bool(STATE.get("execution_unresolved")),
-            "close_reconciliation_required": bool(STATE.get("close_reconciliation_required")),
-            "status": MEMORY.get("recovery_status"),
-        },
-        "reconciliation": supervisor.metrics() if supervisor is not None else None,
-        "last_successful_reconciliation": STATE.get("last_successful_reconciliation"),
-        "last_successful_market_refresh": DASHBOARD_STATE.get("last_live_refresh"),
-        "restart_count": len(_NAISO_LOOP_RESTARTS) if "_NAISO_LOOP_RESTARTS" in globals() else 0,
-        "restarts": list(_NAISO_LOOP_RESTARTS[-10:]) if "_NAISO_LOOP_RESTARTS" in globals() else [],
-        "daily_loss": {
-            "active": bool(loss.get("until", 0) > time.time()),
-            "until": loss.get("until"),
-            "peak_balance": loss.get("peak_balance") or STATE.get("daily_peak_balance"),
-            "trigger_count": loss.get("trigger_count", 0),
-            "limit_pct": MAX_DAILY_LOSS_PCT,
-        },
-        "journal": MEMORY.get("journal_maintenance", {}),
-    }
-
-
-@app.route("/naiso/health")
-def naiso_health():
-    return jsonify(safe_json(naiso_health_snapshot())), 200
-
-
 @app.route("/health")
 def health():
-    snapshot = naiso_health_snapshot()
     return jsonify({
         "ok": True,
         "mode": "LIVE" if MODE_LIVE else "PAPER",
@@ -10699,25 +9173,13 @@ def health():
         "proximity_scanner": MEMORY.get("ema9_vwap_proximity_scanner_meta", {}).get("state", "UNKNOWN"),
         "trade_management_authority": "TradeManagementBoard / LiveTradeManager",
         "trade_management_events": len(TRADE_MANAGEMENT_LOG),
-        "telegram": TELEGRAM_NOTIFIER.status(),
-        "naiso": {
-            "resources": snapshot["resources"],
-            "threads": (snapshot["threads"]["components"] if snapshot["threads"] else None),
-            "api": snapshot["api"]["counters"] if snapshot["api"] else None,
-            "recovery": snapshot["recovery"],
-            "native_sl": snapshot["positions"],
-            "daily_loss": snapshot["daily_loss"],
-            "restart_count": snapshot["restart_count"],
-        },
+        "telegram": {"configured": TELEGRAM_NOTIFIER.configured},
     })
 
 app.add_url_rule('/narrative-debug', 'narrative_debug', narrative_debug)
 
 def keep_alive():
     while True:
-        watchdog = globals().get("NAISO_WATCHDOG")
-        if watchdog is not None:
-            watchdog.beat("keep_alive")
         time.sleep(KEEP_ALIVE_INTERVAL)
         ports = DASHBOARD_ACTIVE_PORTS or [int(os.getenv("PORT", "8000"))]
         for port in ports:
@@ -10754,45 +9216,38 @@ def hourly_cleanup():
     manager = globals().get("INSTITUTIONAL_RESOURCE_MANAGER")
     if manager:
         try:
-            metrics = manager.metrics()
+            result = manager.cleanup()
+            MEMORY["resource_metrics"] = {**manager.metrics(), "cleanup_removed": removed,
+                                          "cleanup_result": result.get("result")}
         except Exception as exc:
-            metrics = {"error": f"{type(exc).__name__}: {exc}"}
-        MEMORY["resource_metrics"] = {**metrics, "cleanup_removed": removed}
-    # Maintenance decides whether explicit GC, WAL checkpoint and journal
-    # integrity work are safe. During an open position or unresolved recovery
-    # only bounded cache pruning above is allowed.
-    maintenance = globals().get("NAISO_MAINTENANCE")
-    if maintenance is not None:
-        try:
-            result = maintenance.run(force=True)
-            MEMORY["maintenance"] = maintenance.metrics()
-            if result.get("journal_checkpoint"):
-                MEMORY["journal_maintenance"] = {**result["journal_checkpoint"], "checked_at": now}
-            elif result.get("status") in {"THROTTLED", "OK"} and not result.get("flags"):
-                MEMORY.setdefault("journal_maintenance", {"deferred": True, "checked_at": now})
-            if result.get("flags") and any(v for k, v in result["flags"].items() if k != "daily_loss_cooldown"):
-                MEMORY["journal_maintenance"] = {
-                    "deferred": True,
-                    "reason": "trading_safety_gate_active",
-                    "checked_at": now,
-                    "flags": result["flags"],
-                }
-        except Exception as exc:
-            log_execution(f"[MAINTENANCE] cleanup cycle failed: {type(exc).__name__}: {exc}", "WARN")
-    else:
-        journal = globals().get("INSTITUTIONAL_TRADE_JOURNAL")
-        unsafe = bool(STATE.get("open") or STATE.get("recovery_hold")
-                      or STATE.get("execution_unresolved")
-                      or STATE.get("close_reconciliation_required"))
-        if not unsafe and journal is not None and callable(getattr(journal, "checkpoint_wal", None)):
+            log_execution(f"[RESOURCE] cleanup/metrics unavailable: {exc}", "WARN")
+            # Fall back to one collection only when the resource manager failed.
             try:
-                checkpoint = journal.checkpoint_wal("PASSIVE")
-                MEMORY["journal_maintenance"] = {**checkpoint, "checked_at": now}
-            except Exception as exc:
-                log_execution(f"[JOURNAL] passive WAL checkpoint failed: {type(exc).__name__}: {exc}", "WARN")
-        else:
-            MEMORY["journal_maintenance"] = {"deferred": True, "reason": "trading_safety_gate_active",
-                                             "checked_at": now}
+                gc.collect()
+            except Exception:
+                pass
+    else:
+        try:
+            gc.collect()
+        except Exception:
+            pass
+    # PASSIVE checkpoint is bounded and does not force active readers/writers
+    # to stop. Keep it on the same five-minute maintenance cadence.
+    journal = globals().get("INSTITUTIONAL_TRADE_JOURNAL")
+    if journal is not None and callable(getattr(journal, "checkpoint_wal", None)):
+        try:
+            checkpoint = journal.checkpoint_wal("PASSIVE")
+            MEMORY["journal_maintenance"] = {
+                **checkpoint,
+                "checked_at": now,
+            }
+            if checkpoint.get("busy"):
+                log_execution(
+                    f"[JOURNAL] WAL checkpoint deferred by active connection: {checkpoint}",
+                    "WARN",
+                )
+        except Exception as exc:
+            log_execution(f"[JOURNAL] passive WAL checkpoint failed: {type(exc).__name__}: {exc}", "WARN")
 
     _last_cleanup = now
     log_execution(f"[RESOURCE] bounded cleanup removed={removed} cache={len(CACHE)}", "INFO")
@@ -10917,7 +9372,7 @@ def _sniper_v2_wallet_balances(*, wallet_snapshot=None, paper_wallet_balance=0.0
             raise ValueError("SNIPER_WALLET_BALANCE_UNAVAILABLE")
         total = safe_float((wallet_snapshot.get("total") or {}).get("USDT"), 0.0)
         free = safe_float((wallet_snapshot.get("free") or {}).get("USDT"), 0.0)
-        source = "BINGX_FUTURES_FREE_USDT"
+        source = "BINGX_WALLET_TOTAL_USDT"
     if not math.isfinite(total) or total <= 0:
         raise ValueError("SNIPER_WALLET_TOTAL_INVALID")
     if not math.isfinite(free) or free < 0:
@@ -11449,13 +9904,7 @@ def _run_sniper_scan_if_due():
 # ========== SCANNER CONTEXT MODE – update institutional flow without a trade ==========
 def update_institutional_flow_scanner():
     try:
-        # Dashboard-only institutional flow is intentionally paused while a
-        # position is open; it must not compete with the live trade manager.
-        if STATE.get("open") or TRADE_STATE.get("in_position"):
-            return
         df = get_ohlcv_safe(DEFAULT_SYMBOL, 100)
-        if STATE.get("open") or TRADE_STATE.get("in_position"):
-            return
         if df is None or not validate_dataframe(df, 80):
             log_execution("[SCANNER] No valid data for institutional flow update, using defaults", "WARN")
             DASHBOARD_STATE["institutional_flow"] = {
@@ -11488,35 +9937,12 @@ def update_institutional_flow_scanner():
     except Exception as e:
         log_execution(f"[SCANNER] Error updating institutional flow: {e}", "ERROR")
 
-
-def _run_institutional_flow_scan_with_progress():
-    """Run dashboard flow analysis only while flat and outside recovery holds."""
-    if (STATE.get("open") or TRADE_STATE.get("in_position")
-            or _scanner_recovery_hard_blocked()):
-        _scanner_progress("institutional_flow", "paused_for_position_or_recovery",
-                          state="BLOCKED", reason="POSITION_OR_RECOVERY")
-        return
-    _scanner_progress("institutional_flow", "cycle_enter")
-    update_institutional_flow_scanner()
-    _scanner_progress("institutional_flow", "cycle_complete")
-
-
-def _run_watchlist_analysis_with_progress():
-    """Run Watchlist refresh/revalidation outside the foreground main loop."""
-    _scanner_progress("watchlist_analysis", "cycle_enter")
-    result = smart_opportunity_selection()
-    _scanner_progress("watchlist_analysis", "cycle_complete", entry_result=bool(result))
-    return result
-
 # ========== LIVE INSTITUTIONAL UPDATER THREAD (PAUSED DURING TRADE) ==========
 def live_institutional_updater():
     while True:
         try:
-            watchdog = globals().get("NAISO_WATCHDOG")
-            if watchdog is not None:
-                watchdog.beat("institutional_updater", paused=bool(STATE.get("open")))
             # Do not run during open trade to avoid duplicate API calls and thread contention
-            if STATE.get("open") or TRADE_STATE.get("in_position"):
+            if STATE.get("open"):
                 time.sleep(5)
                 continue
             symbol = DEFAULT_SYMBOL
@@ -11580,44 +10006,27 @@ SNIPER_MODE = True
 CANDIDATE_SCAN_INTERVAL = 15
 
 def sync_position_with_exchange(symbol):
-    """Return a position only when the exchange confirms it; preserve UNKNOWN."""
-    global LAST_POSITION_FETCH_STATUS
     try:
-        sym, reason, _diagnostics = resolve_position_symbol(symbol)
-        if not sym:
-            LAST_POSITION_FETCH_STATUS = "UNKNOWN"
+        if hasattr(ex, 'fetch_positions'):
+            positions = safe_api_call(ex.fetch_positions, [normalize_symbol(symbol)])
+        elif hasattr(ex, 'fetch_open_positions'):
+            positions = safe_api_call(ex.fetch_open_positions, [normalize_symbol(symbol)])
+        else:
             return None
-        fetch = getattr(ex, 'fetch_positions', None)
-        if not callable(fetch):
-            fetch = getattr(ex, 'fetch_open_positions', None)
-        if not callable(fetch):
-            LAST_POSITION_FETCH_STATUS = "UNKNOWN"
-            return None
-        positions = safe_api_call(fetch, [sym])
-        if positions is None or not isinstance(positions, (list, tuple)):
-            LAST_POSITION_FETCH_STATUS = "UNKNOWN"
+        if not positions:
             return None
         for pos in positions:
-            if not isinstance(pos, dict):
-                continue
-            info = pos.get('info') if isinstance(pos.get('info'), dict) else {}
-            pos_sym = str(pos.get('symbol') or info.get('symbol') or '')
-            if sym in pos_sym and float(pos.get('contracts', 0) or 0) > 0:
-                LAST_POSITION_FETCH_STATUS = "OPEN"
+            pos_sym = pos.get('symbol', pos.get('info', {}).get('symbol', ''))
+            if normalize_symbol(symbol) in pos_sym and float(pos.get('contracts', 0)) > 0:
                 return pos
-        LAST_POSITION_FETCH_STATUS = "FLAT"
         return None
     except Exception as e:
-        LAST_POSITION_FETCH_STATUS = "UNKNOWN"
         log_execution(f"[SYNC] error: {e}", "ERROR")
         return None
 
 def get_realized_pnl(symbol, limit=100):
     try:
-        sym, reason, _diagnostics = resolve_position_symbol(symbol)
-        if not sym:
-            return 0.0, 0.0
-        trades = safe_api_call(ex.fetch_my_trades, sym, limit=limit)
+        trades = safe_api_call(ex.fetch_my_trades, normalize_symbol(symbol), limit=limit)
         if not trades:
             return 0.0, 0.0
         buy_value = 0.0
@@ -11641,47 +10050,31 @@ def get_realized_pnl(symbol, limit=100):
 
 def validate_position_state(local_pos, symbol):
     real_pos = sync_position_with_exchange(symbol)
-    if LAST_POSITION_FETCH_STATUS == "UNKNOWN":
-        return None
-    if LAST_POSITION_FETCH_STATUS == "FLAT" or real_pos is None:
+    if real_pos is None:
         return None
     return local_pos
 
 def sync_all_states():
-    """Sync local exposure without ever turning an API failure into FLAT."""
-    global RECOVERY_BLOCK_ENTRIES
     if PAPER_MODE:
         MEMORY["position_status"] = "OPEN" if STATE.get("open") else "CLOSED"
         MEMORY["total_pnl"] = PERF.get("total_pnl_usdt", 0.0)
         MEMORY["total_pnl_pct"] = PERF.get("total_pnl_pct", 0.0) * 100
         return
     symbol = STATE.get("current_symbol") if STATE.get("open") else (TRADE_STATE.get("symbol") if TRADE_STATE.get("in_position") else None)
-    target = symbol or DEFAULT_SYMBOL
-    real_pos = sync_position_with_exchange(target)
-    if LAST_POSITION_FETCH_STATUS == "UNKNOWN":
-        # An API failure is UNKNOWN, never a confirmed close. Keep entries and
-        # discovery blocked while open exposure remains under Recovery Hold.
-        MEMORY["position_status"] = "UNKNOWN"
-        MEMORY["recovery_status"] = "EXCHANGE_SYNC_UNKNOWN"
-        MEMORY["current_position"] = None
-        RECOVERY_BLOCK_ENTRIES = True
-        if STATE.get("open") or TRADE_STATE.get("in_position"):
-            STATE["recovery_hold"] = True
-            STATE["recovery_reason"] = "exchange_sync_unknown"
-        return
     if not symbol:
+        real_pos = sync_position_with_exchange(DEFAULT_SYMBOL)
         if real_pos is None:
             MEMORY["position_status"] = "CLOSED"
             MEMORY["current_position"] = None
         else:
             MEMORY["position_status"] = "OPEN"
             MEMORY["current_position"] = real_pos
-            RECOVERY_BLOCK_ENTRIES = True
         real_pnl, real_pnl_pct = get_realized_pnl(DEFAULT_SYMBOL)
         MEMORY["total_pnl"] = real_pnl
         MEMORY["total_pnl_pct"] = real_pnl_pct
         return
-    if real_pos is None:
+    valid = validate_position_state(STATE, symbol)
+    if valid is None:
         log_execution(f"[SYNC] Position on {symbol} closed externally – cleaning local state.", "WARN")
         with _TRADE_LOCK:
             STATE["open"] = False
@@ -11693,7 +10086,7 @@ def sync_all_states():
         MEMORY["tp"] = None
     else:
         MEMORY["position_status"] = "OPEN"
-        MEMORY["current_position"] = real_pos
+        MEMORY["current_position"] = valid
     real_pnl, real_pnl_pct = get_realized_pnl(symbol)
     MEMORY["total_pnl"] = real_pnl
     MEMORY["total_pnl_pct"] = real_pnl_pct
@@ -11707,33 +10100,20 @@ def main_loop_sniper():
     last_candidate_scan = 0
     last_flow_update = 0
     try:
-        safe_api_call(ex.load_markets)
-        log_execution("Markets loaded", "INFO")
+        ex.load_markets()
+        log_execution(f"Markets loaded", "INFO")
     except Exception as e:
-        # No market metadata means no validated symbol universe; do not allow
-        # discovery or entries to proceed on a stale/empty market list.
-        globals()["RECOVERY_BLOCK_ENTRIES"] = True
         log_execution(f"Failed to load markets: {e}", "ERROR")
     tg_start(get_balance_safe(), "LIVE" if MODE_LIVE else "PAPER")
-    if dispatch_scanner_task("global_discovery", _run_global_discovery_scanner_task):
+    if dispatch_scanner_task("global_discovery", run_global_discovery_scanner):
         last_scan = time.time()
         log_execution("[SCANNER_1] Initial bounded global discovery dispatched", "INFO")
-    else:
-        log_execution("[SCANNER_1] Initial discovery dispatch refused; next due unchanged", "WARN")
-    try:
-        updater_thread = threading.Thread(target=live_institutional_updater, daemon=True,
-                                          name="live_institutional_updater")
-        updater_thread.start()
-    except Exception as exc:
-        log_execution(f"[THREAD_START] live_institutional_updater failed: {type(exc).__name__}: {exc}",
-                      "ERROR")
+    updater_thread = threading.Thread(target=live_institutional_updater, daemon=True, name="live_institutional_updater")
+    updater_thread.start()
     while True:
         try:
             now = time.time()
-            _main_loop_progress("iteration_start",
-                                recovery_hold=bool(STATE.get("recovery_hold")))
             sync_all_states()
-            _main_loop_progress("exchange_sync_complete")
             cooldown_active_now = daily_loss_cooldown_active()
             if cooldown_active_now and not (STATE.get("open") or TRADE_STATE.get("in_position")):
                 # Keep the normal bounded TTL/resource cleanup alive while entry scanning is paused.
@@ -11742,51 +10122,40 @@ def main_loop_sniper():
                 time.sleep(1)
                 continue
 
-            if (now - last_flow_update > 60
-                    and not (STATE.get("open") or TRADE_STATE.get("in_position"))
-                    and not _scanner_recovery_hard_blocked()):
-                if dispatch_scanner_task("institutional_flow", _run_institutional_flow_scan_with_progress):
-                    last_flow_update = now
-                    _main_loop_progress("flow_scan_dispatched")
-                else:
-                    _main_loop_progress("flow_scan_in_flight")
-            elif STATE.get("open") or TRADE_STATE.get("in_position"):
-                _main_loop_progress("flow_scan_paused_for_open_position")
+            if now - last_flow_update > 60:
+                update_institutional_flow_scanner()
+                last_flow_update = now
 
             if not (TRADE_STATE["in_position"] or STATE["open"]):
                 sync_position_state()
                 if STATE.get("open"):
                     continue
             if TRADE_STATE["in_position"] or STATE["open"]:
-                if not _main_loop_manage_open_position():
+                if STATE.get("recovery_hold"):
+                    recovery_reason = str(STATE.get("recovery_reason") or MEMORY.get("recovery_status") or "management_state_incomplete")
+                    log_execution(f"[RECOVERY_HOLD] {recovery_reason} | exposure tracked; retrying journal/exchange reconciliation; no new entries or fabricated TP/SL actions", "ERROR",
+                                  debounce_key=f"recovery_hold_active:{recovery_reason}", debounce_sec=60)
+                    hourly_cleanup()
                     time.sleep(BASE_SLEEP)
                     continue
+                _live_manager.manage_live_trade()
             else:
                 if INSUFFICIENT_MARGIN_COOLDOWN_UNTIL and time.time() < INSUFFICIENT_MARGIN_COOLDOWN_UNTIL:
                     time.sleep(1)
                     continue
                 if now - last_scan >= GLOBAL_SCAN_INTERVAL:
-                    if dispatch_scanner_task("global_discovery", _run_global_discovery_scanner_task):
-                        last_scan = now
-                    else:
-                        _main_loop_progress("discovery_dispatch_deferred", reason="CYCLE_ACTIVE")
+                    dispatch_scanner_task("global_discovery", run_global_discovery_scanner)
+                    last_scan = now
                 # Scanner 2 is the rotating institutional/proximity Watchlist pass.
                 # smart_opportunity_selection() refreshes it at the configured batch interval,
                 # sharing the exact OHLCV frame with OB/FVG/liquidity/structure analysis.
                 if not (INSUFFICIENT_MARGIN_COOLDOWN_UNTIL and time.time() < INSUFFICIENT_MARGIN_COOLDOWN_UNTIL):
                     if now - last_candidate_scan >= CANDIDATE_SCAN_INTERVAL:
-                        if dispatch_scanner_task("watchlist_analysis", _run_watchlist_analysis_with_progress):
-                            last_candidate_scan = now
-                            _main_loop_progress("watchlist_analysis_dispatched")
-                        else:
-                            _main_loop_progress("watchlist_analysis_in_flight")
+                        smart_opportunity_selection()
+                        last_candidate_scan = now
                     # Sniper is an entry-only candidate engine; it never runs while
                     # a position is open and uses the same bounded scanner cache.
-                    if now - _SNIPER_V2_LAST_SCAN >= SNIPER_V2_SCAN_INTERVAL:
-                        if dispatch_scanner_task("sniper_scan", _run_sniper_scan_if_due):
-                            _main_loop_progress("sniper_scan_dispatched")
-                        else:
-                            _main_loop_progress("sniper_scan_in_flight")
+                    _run_sniper_scan_if_due()
                     time.sleep(1)
                 else:
                     time.sleep(1)
@@ -11805,11 +10174,8 @@ def main_loop_sniper():
             # Drawdown cooldown never force-closes exposure; LiveTradeManager owns exits.
             # Cooldown does not own cleanup; the existing bounded lifecycle cleanup does.
             daily_loss_cooldown_active()
-            _main_loop_progress("snapshot")
             print_snapshot()
-            _main_loop_progress("cleanup")
             hourly_cleanup()
-            _main_loop_progress("iteration_complete")
             time.sleep(BASE_SLEEP)
         except Exception as e:
             log_execution(f"Main loop error: {traceback.format_exc()}", "ERROR")
@@ -11817,419 +10183,15 @@ def main_loop_sniper():
 
 main_loop = main_loop_sniper
 
-
-_MAIN_LOOP_PROGRESS_SEQ = 0
-
-
-def _main_loop_progress(phase, **details):
-    """Report a real loop phase, not an artificial keepalive."""
-    global _MAIN_LOOP_PROGRESS_SEQ
-    watchdog = globals().get("NAISO_WATCHDOG")
-    if watchdog is None:
-        return
-    _MAIN_LOOP_PROGRESS_SEQ += 1
-    payload = {"state": "RUNNING", "phase": phase, "progress_seq": _MAIN_LOOP_PROGRESS_SEQ}
-    payload.update(details)
-    watchdog.beat("main_loop", **payload)
-
-
-def _main_loop_manage_open_position():
-    """Open-trade management step; deliberately independent of discovery."""
-    if STATE.get("recovery_hold"):
-        reason = str(STATE.get("recovery_reason") or MEMORY.get("recovery_status")
-                     or "management_state_incomplete")
-        log_execution(
-            f"[RECOVERY_HOLD] {reason} | exposure tracked; retrying journal/exchange reconciliation; "
-            "no new entries or fabricated TP/SL actions",
-            "ERROR", debounce_key=f"recovery_hold_active:{reason}", debounce_sec=60)
-        hourly_cleanup()
-        _main_loop_progress("recovery_hold_sleep")
-        return False
-    _main_loop_progress("open_trade_management")
-    _live_manager.manage_live_trade()
-    _main_loop_progress("open_trade_management_complete")
-    return True
-
-
-_ENGINE_RECOVERY_GUARD = {"ts": 0.0, "symbol": None}
-_ENGINE_RECOVERY_LOCK = threading.RLock()
-
-
-def _named_thread_alive(name):
-    return any(thread.name == name and thread.is_alive() for thread in threading.enumerate())
-
-
-def _exchange_position_matches_control_state(row, symbol, side=None, qty=None):
-    """Match one BingX position against the locally controlled trade identity."""
-    if not isinstance(row, dict):
-        return False
-    info = row.get("info") if isinstance(row.get("info"), dict) else {}
-    raw_symbol = row.get("symbol") or info.get("symbol")
-    if not raw_symbol or normalize_symbol(raw_symbol) != normalize_symbol(symbol):
-        return False
-    raw_position_side = str(row.get("positionSide") or row.get("posSide")
-                            or info.get("positionSide") or info.get("posSide") or "").upper()
-    raw_side = str(row.get("side") or info.get("side") or "").upper()
-    direction = raw_position_side if raw_position_side in {"LONG", "SHORT"} else (
-        raw_side if raw_side in {"LONG", "SHORT"} else "")
-    expected = "LONG" if str(side or "").upper() == "BUY" else (
-        "SHORT" if str(side or "").upper() == "SELL" else "")
-    if direction and expected and direction != expected:
-        return False
-    contracts = safe_float(row.get("contracts"),
-                           safe_float(info.get("positionAmt"), 0.0))
-    if abs(contracts) <= 0:
-        return False
-    expected_qty = safe_float(qty, 0.0)
-    if expected_qty > 0 and abs(abs(contracts) - expected_qty) > max(0.01, expected_qty * 0.005):
-        return False
-    return True
-
-
-def _verify_engine_recovery(symbol=None):
-    """Verify BingX position, conditional orders and native SL before resume.
-
-    Returns ``(verified, reason, context)``. Any failed or partial exchange read
-    returns UNKNOWN-like failure, sets the recovery hold for an open exposure and
-    never authorizes management or scanner work.
-    """
-    raw_symbol = symbol or STATE.get("current_symbol") or TRADE_STATE.get("symbol") or ""
-    local_open = bool(STATE.get("open") or TRADE_STATE.get("in_position"))
-    if raw_symbol:
-        sym, symbol_reason, symbol_diagnostics = resolve_position_symbol(raw_symbol)
-    else:
-        # A flat-account recovery check is intentionally symbol-agnostic.
-        # Do not feed an empty symbol into the per-position SYMBOL_GUARD.
-        sym, symbol_reason, symbol_diagnostics = "", "NO_SYMBOL_PROVIDED", {}
-    expected_side = str(STATE.get("side") or TRADE_STATE.get("side") or "").upper()
-    expected_qty = safe_float(STATE.get("remaining_qty") or STATE.get("exchange_qty")
-                              or TRADE_STATE.get("qty"), 0.0)
-    context = {
-        "symbol": sym or normalize_symbol(raw_symbol) or str(raw_symbol)[:80],
-        "local_open": local_open, "open_position_verified": False,
-        "flat_verified": False, "orders_verified": False, "stop_verified": False,
-        "paper_mode": bool(PAPER_MODE), "symbol_diagnostics": symbol_diagnostics,
-    }
-    if PAPER_MODE:
-        context.update({"open_position_verified": local_open, "flat_verified": not local_open,
-                        "paper_only": True})
-        return True, "PAPER_MODE_RECOVERY", context
-    if not raw_symbol:
-        if local_open:
-            reason = "engine_recovery_symbol_missing_with_open_position"
-            _recovery_hold(reason, symbol="", trade_id=STATE.get("trade_id"))
-            return False, reason, context
-        try:
-            all_positions = safe_api_call(ex.fetch_positions)
-        except Exception as exc:
-            reason = f"engine_recovery_account_wide_position_query_unknown:{type(exc).__name__}"
-            return False, reason, context
-        if not isinstance(all_positions, list):
-            return False, "engine_recovery_account_wide_position_query_invalid", context
-        active_positions = []
-        for row in all_positions:
-            if not isinstance(row, dict):
-                continue
-            info = row.get("info") if isinstance(row.get("info"), dict) else {}
-            contracts = safe_float(row.get("contracts"),
-                                   safe_float(info.get("positionAmt"), 0.0))
-            if abs(contracts) > 0:
-                active_positions.append({
-                    "symbol": str(row.get("symbol") or info.get("symbol") or "UNKNOWN")[:80],
-                    "contracts": contracts,
-                })
-        if active_positions:
-            reason = "engine_recovery_unexpected_exchange_positions"
-            _recovery_hold(reason, symbol="", details={"active_positions": active_positions[:10]})
-            return False, reason, context
-        context["flat_verified"] = True
-        return True, "FLAT_VERIFIED_ACCOUNT_WIDE", context
-    if not sym:
-        reason = f"engine_recovery_{symbol_reason.lower()}"
-        if local_open:
-            _recovery_hold(reason, symbol=context["symbol"], trade_id=STATE.get("trade_id"),
-                           details={"symbol_diagnostics": symbol_diagnostics})
-        return False, reason, context
-    if local_open and (expected_side not in {"BUY", "SELL"} or expected_qty <= 0):
-        reason = "engine_recovery_local_state_incomplete"
-        if local_open:
-            _recovery_hold(reason, symbol=sym, trade_id=STATE.get("trade_id"))
-        return False, reason, context
-    try:
-        positions = safe_api_call(ex.fetch_positions, [sym])
-    except Exception as exc:
-        reason = f"engine_recovery_position_query_unknown:{type(exc).__name__}"
-        if local_open:
-            _recovery_hold(reason, symbol=sym, trade_id=STATE.get("trade_id"))
-        return False, reason, context
-    if not isinstance(positions, list):
-        reason = "engine_recovery_position_query_invalid"
-        if local_open:
-            _recovery_hold(reason, symbol=sym, trade_id=STATE.get("trade_id"))
-        return False, reason, context
-    matches = [row for row in positions if _exchange_position_matches_control_state(
-        row, sym, side=expected_side, qty=expected_qty)]
-    if not local_open:
-        if matches:
-            reason = "engine_recovery_unexpected_exchange_position"
-            _recovery_hold(reason, symbol=sym)
-            return False, reason, context
-        context["flat_verified"] = True
-        return True, "FLAT_VERIFIED", context
-    if len(matches) != 1:
-        reason = "engine_recovery_position_unverified"
-        _recovery_hold(reason, symbol=sym, trade_id=STATE.get("trade_id"),
-                       details={"matched_positions": len(matches)})
-        return False, reason, context
-    # Native-stop verification below performs the authoritative conditional
-    # reads. Do not fetch the same evidence here and then fetch it again inside
-    # verify_native_stop_loss_detailed: one recovery pass must make one evidence set.
-    journal = globals().get("INSTITUTIONAL_TRADE_JOURNAL")
-    saved_state = {}
-    if journal is not None and STATE.get("trade_id"):
-        try:
-            row = journal.get(str(STATE["trade_id"])) or {}
-            saved_state = row.get("state") if isinstance(row.get("state"), dict) else {}
-        except Exception:
-            saved_state = {}
-    stop_prices = _journal_native_stop_prices(
-        saved_state, primary=safe_float(STATE.get("native_sl_last_verified_price"),
-                                        safe_float(STATE.get("native_sl_original_price"),
-                                                   safe_float(STATE.get("sl")))))
-    if not stop_prices:
-        reason = "engine_recovery_journal_sl_unproven"
-        _recovery_hold(reason, symbol=sym, trade_id=STATE.get("trade_id"))
-        return False, reason, context
-    position_side = str(STATE.get("position_side") or saved_state.get("position_side") or "").upper()
-    status, order_id, matched_price = verify_native_stop_loss_detailed(
-        sym, expected_side, stop_prices[0], expected_qty, position_side=position_side,
-        trigger_prices=stop_prices[1:])
-    if status != "VERIFIED":
-        reason = f"engine_recovery_native_sl_{str(status).lower()}"
-        _recovery_hold(reason, symbol=sym, trade_id=STATE.get("trade_id"),
-                       details={"expected_sl_levels": stop_prices})
-        return False, reason, context
-    context.update({"open_position_verified": True, "orders_verified": True,
-                    "stop_verified": True, "native_sl_order_id": order_id,
-                    "native_sl_price": matched_price})
-    return True, "OPEN_POSITION_VERIFIED", context
-
-
-def _scanner_recovery_hard_blocked():
-    """Entry/recovery gates that no exchange read may override."""
-    if STATE.get("recovery_hold") or STATE.get("execution_unresolved"):
-        return "RECOVERY_HOLD"
-    if globals().get("RECOVERY_BLOCK_ENTRIES"):
-        return "RECOVERY_BLOCK_ENTRIES"
-    return ""
-
-
-def _scanner_recovery_blocked(context=None):
-    """Return a reason when exchange state is unresolved or an entry is blocked.
-
-    A stale initial UNKNOWN is not proof of a failed sync when the caller has a
-    fresh exchange-verified FLAT context. A real UNKNOWN read or a failed sync
-    still blocks; neither is ever treated as flat.
-    """
-    hard_block = _scanner_recovery_hard_blocked()
-    if hard_block:
-        return hard_block
-    fresh_flat = bool(isinstance(context, dict) and (
-        context.get("flat_verified") or
-        (context.get("paper_mode") and context.get("paper_only"))))
-    if fresh_flat:
-        return ""
-    if LAST_POSITION_FETCH_STATUS == "UNKNOWN":
-        return "POSITION_SYNC_UNKNOWN"
-    if str(MEMORY.get("position_status", "")).startswith("UNKNOWN"):
-        return "EXCHANGE_STATE_UNKNOWN"
-    return ""
-
-
-def _verify_scanner_recovery():
-    """Scanner recovery is flat-only, single-flight and exchange-verified."""
-    if _scanner_cycle_active("global_discovery"):
-        return False, "SCANNER_CYCLE_ACTIVE", {"scanner_running": True}
-    if STATE.get("open") or TRADE_STATE.get("in_position"):
-        return False, "OPEN_POSITION_SCANNER_PAUSED", {"open_position_verified": True}
-    hard_block = _scanner_recovery_hard_blocked()
-    if hard_block:
-        return False, hard_block, {}
-    verified, reason, context = _verify_engine_recovery()
-    if not verified or not context.get("flat_verified"):
-        return False, f"SCANNER_VERIFY_{reason}", context
-    blocked = _scanner_recovery_blocked(context)
-    if blocked:
-        return False, blocked, context
-    return True, "SCANNER_FLAT_VERIFIED", context
-
-
-def _resume_scanner_after_flat_verification(context=None):
-    """Scanner restart is a separate flat-only path; it never manages a trade."""
-    context = dict(context or {})
-    if _scanner_cycle_active("global_discovery"):
-        return False
-    if STATE.get("open") or TRADE_STATE.get("in_position"):
-        return False
-    if _scanner_recovery_blocked(context):
-        return False
-    if not (context.get("flat_verified") or (context.get("paper_mode") and context.get("paper_only"))):
-        return False
-    return bool(dispatch_scanner_task("global_discovery", _run_global_discovery_scanner_task))
-
-
-def _wait_for_main_loop_progress(baseline, timeout_sec=2.0):
-    """Prove the foreground loop advanced before claiming it was restarted."""
-    watchdog = globals().get("NAISO_WATCHDOG")
-    if watchdog is None:
-        # Direct/diagnostic calls are not watchdog-driven recovery; there is no
-        # liveness claim to validate in that context.
-        return True
-    component = getattr(watchdog, "_components", {}).get("main_loop")
-    if component is None or not getattr(component, "resume_requires_liveness", False):
-        # A watchdog without a liveness-gated main_loop registration is not
-        # claiming to have restarted the foreground loop.
-        return True
-    deadline = time.monotonic() + max(0.0, float(timeout_sec))
-    while time.monotonic() < deadline:
-        if int(globals().get("_MAIN_LOOP_PROGRESS_SEQ", 0)) > int(baseline):
-            return True
-        time.sleep(0.05)
-    return int(globals().get("_MAIN_LOOP_PROGRESS_SEQ", 0)) > int(baseline)
-
-
-def _resume_main_loop_after_verification(context=None):
-    """Resume verified open-trade management without opening a new trade."""
-    # Mutate the caller's verification context when possible: the watchdog reads
-    # liveness proof from the same dict after this callback returns.
-    context = context if isinstance(context, dict) else {}
-    open_verified = bool(context.get("open_position_verified") or
-                         (context.get("paper_mode") and context.get("paper_only")
-                          and context.get("open_position")))
-    if open_verified:
-        progress_baseline = int(globals().get("_MAIN_LOOP_PROGRESS_SEQ", 0))
-        symbol = str(context.get("symbol") or STATE.get("current_symbol") or "")
-        now = time.time()
-        with _ENGINE_RECOVERY_LOCK:
-            recent = (symbol and _ENGINE_RECOVERY_GUARD["symbol"] == symbol and
-                      now - float(_ENGINE_RECOVERY_GUARD["ts"]) < 60.0)
-        if recent:
-            resumed = not bool(STATE.get("recovery_hold"))
-        else:
-            if not startup_trade_recovery():
-                context["engine_resumed"] = False
-                return False
-            with _ENGINE_RECOVERY_LOCK:
-                _ENGINE_RECOVERY_GUARD.update({"ts": time.time(), "symbol": symbol})
-            resumed = not bool(STATE.get("recovery_hold"))
-        # Exchange verification alone does not prove the foreground loop is alive.
-        context["engine_resumed"] = bool(
-            resumed and _wait_for_main_loop_progress(progress_baseline))
-        return bool(context["engine_resumed"])
-    return _resume_scanner_after_flat_verification(context)
-
-
-def _resume_exchange_reconciliation_after_verification(_context=None):
-    """Restart only the reconciliation monitor, never Scanner or trade startup."""
-    supervisor = globals().get("_reconciliation_supervisor")
-    return bool(supervisor is not None and supervisor.start())
-
-
-def _non_trading_engine_verifier():
-    """Non-order engines may resume while a position is open; they never trade."""
-    return True, "NON_TRADING_ENGINE", {"non_trading_engine": True}
-
-
-def _resume_institutional_updater_after_verification(_context=None):
-    if _named_thread_alive("live_institutional_updater"):
-        return False
-    threading.Thread(target=live_institutional_updater, daemon=True,
-                     name="live_institutional_updater").start()
-    return True
-
-
-def _resume_keep_alive_after_verification(_context=None):
-    if _named_thread_alive("keep_alive"):
-        return False
-    threading.Thread(target=keep_alive, daemon=True, name="keep_alive").start()
-    return True
-
-
-def start_naiso_services():
-    """Register engines with the watchdog and verified recovery callbacks."""
-    watchdog = globals().get("NAISO_WATCHDOG")
-    if watchdog is None:
-        return False
-    watchdog.register("main_loop", interval_sec=max(5.0, safe_float(BASE_SLEEP, 5.0)),
-                      grace_sec=60.0, critical=True, restartable=True,
-                      recovery_verifier=_verify_engine_recovery,
-                      restart_fn=_resume_main_loop_after_verification,
-                      lifecycle="BLOCKED", resume_requires_liveness=True)
-    # Startup exchange recovery runs before the first loop iteration. Classify it
-    # as a bounded startup phase instead of letting the watchdog call it a stall.
-    watchdog.beat("main_loop", state="BLOCKED", phase="startup_recovery",
-                  reason="STARTUP_RECOVERY",
-                  blocked_until=watchdog.monotonic() + 300.0)
-    watchdog.register("exchange_reconciliation", interval_sec=15.0, grace_sec=60.0,
-                      critical=True, restartable=True,
-                      recovery_verifier=_non_trading_engine_verifier,
-                      restart_fn=_resume_exchange_reconciliation_after_verification)
-    watchdog.register("institutional_updater", interval_sec=5.0, grace_sec=45.0,
-                      critical=False, restartable=True,
-                      recovery_verifier=_non_trading_engine_verifier,
-                      restart_fn=_resume_institutional_updater_after_verification)
-    watchdog.register("keep_alive", interval_sec=max(60.0, safe_float(KEEP_ALIVE_INTERVAL, 300.0)),
-                      grace_sec=max(120.0, safe_float(KEEP_ALIVE_INTERVAL, 300.0) * 2.0),
-                      critical=False, restartable=True,
-                      recovery_verifier=_non_trading_engine_verifier,
-                      restart_fn=_resume_keep_alive_after_verification)
-    try:
-        watchdog.start()
-    except Exception as exc:
-        log_execution(f"[THREAD_START] NAISO watchdog failed: {type(exc).__name__}: {exc}", "ERROR")
-        return False
-    log_execution("[NAISO_WATCHDOG] health monitoring started for core engines", "INFO")
-    return True
-
-
-_NAISO_LOOP_RESTARTS = []
-
 def safe_main_loop():
-    """Foreground supervisor: bounded exponential backoff, reason/result logged."""
-    consecutive_failures = 0
     while True:
-        reason = "CLEAN_EXIT"
         try:
             main_loop()
-            reason = "CLEAN_EXIT"
         except Exception as e:
-            reason = f"{type(e).__name__}: {str(e)[:180]}"
             log_execution(f"CRITICAL EXCEPTION: {traceback.format_exc()}", "ERROR")
-        consecutive_failures += 1
-        watchdog = globals().get("NAISO_WATCHDOG")
-        if watchdog is not None:
-            try:
-                watchdog.beat("main_loop", phase="supervisor_backoff",
-                              last_restart_reason=reason[:100])
-            except Exception:
-                pass
-        # Keep the bounded backoff strictly below the watchdog grace window.
-        # A 60s cap plus jitter previously produced 66s silent gaps that were
-        # indistinguishable from a real main_loop stall.
-        delay = min(45.0, 5.0 * (2 ** min(consecutive_failures - 1, 4)))
-        delay *= 1.0 + random.uniform(-0.10, 0.10)
-        _NAISO_LOOP_RESTARTS.append({
-            "ts": time.time(), "reason": reason, "backoff_sec": round(delay, 3),
-            "consecutive_failures": consecutive_failures,
-        })
-        if len(_NAISO_LOOP_RESTARTS) > 50:
-            _NAISO_LOOP_RESTARTS.pop(0)
-        log_execution(f"[SUPERVISOR] restart #{consecutive_failures} after {delay:.1f}s: {reason}", "WARN")
-        time.sleep(delay)
-        # Recovery always precedes scanner work in the restarted loop.
-        MEMORY["supervisor_restarts"] = len(_NAISO_LOOP_RESTARTS)
+            time.sleep(5)
 
-# ========== RORO -> GGP INSTITUTIONAL INTEGRATION ==========
+# ========== RORO -> GGP INSTITUTIONAL INTEGRATION ========== 
 # The bridge is deliberately appended so legacy GGP callers remain compatible.
 from ggp_institutional_bridge import (
     update_unified_watchlist, analyze_symbol as roro_analyze_symbol,
@@ -12237,13 +10199,9 @@ from ggp_institutional_bridge import (
     validate_closed_frame as roro_validate_closed_frame,
     canonical_symbol as roro_canonical_symbol, exchange_symbol as roro_exchange_symbol,
     merge_candidates as roro_merge_candidates, AUTHORITY as RORO_ENTRY_AUTHORITY,
-    validate_cross_retest_event as _validate_persisted_cross_retest_event,
 )
 from ggp_discovery_scanner import professional_lightweight_scan as _professional_lightweight_scan
-from roro_confluence import (ema9_vwap_proximity as _roro_ema9_vwap_proximity,
-                             compute_session_vwap as roro_compute_session_vwap,
-                             validate_dual_ema_vwap_entry_gate as _validate_dual_ema_vwap_entry_gate,
-                             timeframe_seconds as _roro_timeframe_seconds)
+from roro_confluence import ema9_vwap_proximity as _roro_ema9_vwap_proximity, timeframe_seconds as _roro_timeframe_seconds
 try:
     from roro_resource_manager import ResourceManager
     from roro_trade_journal import TradeJournal
@@ -12253,70 +10211,6 @@ except Exception as _integration_init_error:
     INSTITUTIONAL_RESOURCE_MANAGER = None
     INSTITUTIONAL_TRADE_JOURNAL = None
     log_execution(f"[INTEGRATION] optional persistence unavailable: {_integration_init_error}", "WARN")
-
-# NAISO-LIVE v1.1.0 long-run support: API circuit breaker, watchdog and
-# trade-state-aware maintenance. Construction has no I/O side effects; services
-# are started explicitly by the runtime supervisor, never at import time.
-try:
-    from naiso_api_resilience import (ApiResilience, CircuitOpenError, classify_api_error,
-                                      retry_after_seconds)
-    from naiso_health import HealthWatchdog, RestartPolicy
-    from naiso_maintenance import MaintenanceManager
-
-    def _naiso_alert(message, level="ERROR"):
-        log_execution(str(message), str(level))
-        if str(level).upper() in {"ERROR", "CRITICAL"}:
-            try:
-                tg_error(str(message)[:400], "NAISO_HEALTH")
-            except Exception:
-                pass
-
-    def _naiso_safety_gate():
-        if STATE.get("open") or TRADE_STATE.get("in_position"):
-            return False, "OPEN_POSITION"
-        if STATE.get("recovery_hold") or globals().get("RECOVERY_BLOCK_ENTRIES", False):
-            return False, "RECOVERY_HOLD"
-        if STATE.get("execution_unresolved") or STATE.get("close_reconciliation_required"):
-            return False, "EXECUTION_UNRESOLVED"
-        if daily_loss_cooldown_active():
-            return False, "DAILY_LOSS_COOLDOWN"
-        return True, "READY"
-
-    API_RESILIENCE = ApiResilience(
-        failure_threshold=_env_int_range("API_CIRCUIT_FAILURE_THRESHOLD", 10, 3, 50),
-        cooldown_sec=_env_float_range("API_CIRCUIT_COOLDOWN_SEC", 20.0, 5.0, 300.0),
-        max_attempts=3,
-    )
-    API_RESILIENCE.set_enabled(not PAPER_MODE and os.getenv("NAISO_API_CIRCUIT", "true").lower() != "false")
-    NAISO_WATCHDOG = HealthWatchdog(
-        restart_policy=RestartPolicy(
-            max_attempts=_env_int_range("WATCHDOG_RESTART_MAX_ATTEMPTS", 3, 1, 10),
-            window_sec=_env_float_range("WATCHDOG_RESTART_WINDOW_SEC", 300.0, 30.0, 3600.0),
-        ),
-        alert_fn=_naiso_alert,
-        safety_gate=_naiso_safety_gate,
-    )
-    NAISO_MAINTENANCE = MaintenanceManager(
-        state_provider=lambda: {
-            **STATE,
-            "in_position": bool(TRADE_STATE.get("in_position")),
-            "loss_cooldown_active": bool(_LOSS_COOLDOWN_STATE.get("until", 0) > time.time()),
-        },
-        journal_provider=lambda: globals().get("INSTITUTIONAL_TRADE_JOURNAL"),
-        resource_provider=lambda: globals().get("INSTITUTIONAL_RESOURCE_MANAGER"),
-        alert_fn=_naiso_alert,
-        min_interval_sec=_env_float_range("MAINTENANCE_MIN_INTERVAL_SEC", 300.0, 30.0, 3600.0),
-        runtime_ttl_days=_env_float_range("JOURNAL_RUNTIME_TTL_DAYS", 30.0, 1.0, 365.0),
-        enable_gc=os.getenv("MAINTENANCE_ENABLE_GC", "true").lower() != "false",
-    )
-except Exception as _naiso_support_error:
-    API_RESILIENCE = None
-    NAISO_WATCHDOG = None
-    NAISO_MAINTENANCE = None
-    CircuitOpenError = RuntimeError
-    classify_api_error = None
-    retry_after_seconds = None
-    log_execution(f"[NAISO_SUPPORT] optional services unavailable: {_naiso_support_error}", "WARN")
 
 # Daily drawdown pause: separate from trade lifecycle and persisted independently.
 LOSS_COOLDOWN_SECONDS = _env_int_range("LOSS_COOLDOWN_SECONDS", 600, 60, 3600)
@@ -12446,10 +10340,7 @@ def daily_loss_cooldown_active():
 
 
 def _integration_fetch_frame(symbol):
-    normalized = _validated_scanner_symbol(roro_exchange_symbol(symbol))
-    if not normalized:
-        return None
-    return _get_scanner_frame(normalized, 150)
+    return _get_scanner_frame(roro_exchange_symbol(symbol), 150)
 
 # Per-symbol stateful trend/context engines. Keeping these instances separate avoids
 # one asset's trend state leaking into another asset's Watchlist decision.
@@ -12490,25 +10381,9 @@ def _enrich_with_existing_gpp_engines(frame, side, analysis):
                 if last_seen.get(symbol_key) != candle_ts:
                     MEMORY["_proximity_batch_updates"] = int(MEMORY.get("_proximity_batch_updates", 0)) + 1
                     last_seen[symbol_key] = candle_ts
-                    _observed_at = time.time()
-                    _proximity_frame_seconds = float(timeframe_seconds)
-                    _proximity_cross_event = bool(proximity.get("cross_ema9") or proximity.get("cross_ema50"))
-                    _proximity_cross_age = (
-                        max(0.0, _observed_at - (float(proximity.get("candle_timestamp") or 0) / 1000.0
-                                                 + _proximity_frame_seconds))
-                        if _proximity_cross_event else None
-                    )
-                    _proximity_cross_max_age = 2.0 * _proximity_frame_seconds
                     proximity_item = {
                         "symbol": symbol_key, "exchange_symbol": roro_exchange_symbol(symbol_for_proximity),
-                        **proximity,
-                        "updated_at": _observed_at,
-                        "observation_age_seconds": 0.0,
-                        "timeframe_seconds": _proximity_frame_seconds,
-                        "cross_age_seconds": _proximity_cross_age,
-                        "cross_max_age_seconds": _proximity_cross_max_age,
-                        "cross_fresh": bool(_proximity_cross_event and _proximity_cross_age <= _proximity_cross_max_age),
-                        "data_quality": "CLOSED_CANDLES",
+                        **proximity, "updated_at": time.time(), "data_quality": "CLOSED_CANDLES",
                         "role": "RANKING_ONLY_NOT_ENTRY_GATE",
                     }
                     rows = MEMORY.setdefault("ema9_vwap_proximity_scanner", [])
@@ -12518,7 +10393,7 @@ def _enrich_with_existing_gpp_engines(frame, side, analysis):
                     MEMORY["ema9_vwap_proximity_scanner"] = rows[:30]
                 result["ema9_vwap_proximity"] = {**proximity, "role": "RANKING_ONLY_NOT_ENTRY_GATE"}
                 icons = dict(analysis.get("icons") or {})
-                icons["ema_vwap_proximity"] = ("⚡" if proximity.get("cross_any") else
+                icons["ema_vwap_proximity"] = ("⚡" if proximity.get("cross") else
                                                 "🟡" if proximity.get("state") in ("NEAR_CROSS", "CONVERGING") else
                                                 "📈" if proximity.get("direction") == "BUY" else
                                                 "📉" if proximity.get("direction") == "SELL" else "⚪")
@@ -12557,8 +10432,7 @@ def _enrich_with_existing_gpp_engines(frame, side, analysis):
         if advance_state:
             state_machine.update(
                 smart, momentum, float(adx_state.get("value", 0) or 0),
-                str(analysis.get("market_regime", "UNKNOWN")), side=side,
-                source="WATCHLIST_DISCOVERY", symbol=symbol_key, candle_ts=candle_ts
+                str(analysis.get("market_regime", "UNKNOWN"))
             )
             engine_last[symbol_key] = candle_ts
         result["trade_state"] = state_machine.current_state
@@ -12587,24 +10461,11 @@ def refresh_unified_institutional_watchlist(force=False):
             batch_size=INSTITUTIONAL_WATCHLIST_BATCH_SIZE,
             enrich=_enrich_with_existing_gpp_engines
         )
-        watchlist = MEMORY.setdefault("watchlist", {})
-        for key, item in list(watchlist.items()):
-            raw_symbol = (
-                (item.get("exchange_symbol") or item.get("symbol") or key)
-                if isinstance(item, dict) else key
-            )
-            normalized = _validated_scanner_symbol(raw_symbol)
-            if not normalized:
-                watchlist.pop(key, None)
-                continue
-            if isinstance(item, dict):
-                item["symbol"] = normalized
-                item["exchange_symbol"] = normalized
         proximity_meta = MEMORY.setdefault("ema9_vwap_proximity_scanner_meta", {})
         proximity_meta.update({
             "observed_this_batch": int(MEMORY.get("_proximity_batch_updates", 0)),
             "symbols": len(MEMORY.get("ema9_vwap_proximity_scanner", [])),
-            "updated_at": time.time(), "role": "PROXIMITY_DIAGNOSTICS_ONLY_CROSS_EVENT_QUEUE_IS_AUTHORITY",
+            "updated_at": time.time(), "role": "RANKING_ONLY",
             "batch_size": INSTITUTIONAL_WATCHLIST_BATCH_SIZE,
             "refresh_seconds": INSTITUTIONAL_WATCHLIST_REFRESH_SECONDS,
             "closed_candles_only": True,
@@ -12633,11 +10494,11 @@ def record_watchlist_entry(symbol, side, narrative, score, smart_money=None, mom
 
 def cleanup_watchlist(ttl=900):
     now=time.time(); wl=MEMORY.setdefault("watchlist", {})
-    # Keep active cross/retest lifecycle records until their event expires.
+    # Keep active WAITING/ENTRY_READY setups until their own evidence expires.
     # Snapshot before iteration: scanner threads may add/remove watchlist keys.
     for key, value in wl.copy().items():
         age=now-float(value.get("last_update", value.get("last_updated", now)) or now)
-        if age>ttl and value.get("decision_state") not in ("ENTRY_READY","WAITING_FOR_RETEST","WAITING_FOR_CONFIRMATION","WAITING_FOR_LOCATION"):
+        if age>ttl and value.get("decision_state") not in ("ENTRY_READY","WAITING_FOR_RETEST","WAITING_FOR_CONFIRMATION"):
             wl.pop(key,None)
     if INSTITUTIONAL_RESOURCE_MANAGER:
         INSTITUTIONAL_RESOURCE_MANAGER.cleanup(preserve_keys=())
@@ -12659,13 +10520,6 @@ RECOVERY_BLOCK_ENTRIES = False
 def smart_opportunity_selection():
     """Unified Watchlist -> institutional engines -> one existing GGP execution path."""
     global _INSTITUTIONAL_ENTRY_CONTEXT
-    # Hard exposure/recovery gates run before any balance or market-data read so
-    # an unresolved exchange state can never trigger an unnecessary API call.
-    if STATE.get("open") or TRADE_STATE.get("in_position"):
-        return False
-    if globals().get("RECOVERY_BLOCK_ENTRIES", False) or MEMORY.get("position_status") == "UNKNOWN":
-        log_execution("[ENTRY_GUARD] Exchange recovery is unresolved; new entries blocked", "WARN")
-        return False
     if daily_loss_cooldown_active():
         return False
     refresh_unified_institutional_watchlist()
@@ -12674,44 +10528,15 @@ def smart_opportunity_selection():
     if MEMORY.get("_unified_watchlist_refresh_ok") is False:
         log_execution("[ENTRY_GUARD] unified Watchlist refresh failed; stale candidates cannot authorize entries", "WARN")
         return False
+    if STATE.get("open") or TRADE_STATE.get("in_position"):
+        return False
+    if globals().get("RECOVERY_BLOCK_ENTRIES", False) or MEMORY.get("position_status") == "UNKNOWN":
+        log_execution("[ENTRY_GUARD] Exchange recovery is unresolved; new entries blocked", "WARN")
+        return False
 
     watchlist = MEMORY.get("watchlist", {})
-    # The cross event queue is the live source of truth. Symbol ranking rows are
-    # diagnostic only and cannot erase or replace an independent event identity.
-    cross_queue = MEMORY.setdefault("cross_event_watchlist", {})
-    active_lifecycle_states = {
-        "ENTRY_READY", "WAITING_FOR_RETEST", "WAITING_FOR_CONFIRMATION", "WAITING_FOR_LOCATION"
-    }
-    terminal_lifecycle_states = {"CONSUMED", "EXPIRED", "INVALIDATED", "REJECTED"}
-    ready = [(event_id, item) for event_id, item in cross_queue.items()
-             if isinstance(item, dict)
-             and str(item.get("decision_state") or "").upper() in active_lifecycle_states
-             and str(item.get("event_lifecycle_state") or "DISCOVERED").upper() not in terminal_lifecycle_states]
-    # Revalidate the best live opportunities first, while still rotating the
-    # waiting set through a bounded budget so a new retest is not starved.
-    ready.sort(key=lambda pair: (
-        str(pair[1].get("decision_state") or "").upper() == "ENTRY_READY",
-        str(pair[1].get("retest_status") or "").upper() == "CONFIRMED",
-        float(pair[1].get("candidate_quality_score") or 0.0),
-        float(pair[1].get("retest_quality_score") or 0.0),
-        -float(pair[1].get("cross_age_bars") or 0.0),
-        float(pair[1].get("cross_candle_timestamp") or 0.0),
-    ), reverse=True)
-    # Always revalidate the best ENTRY_READY events first, but rotate the waiting
-    # candidates so a large watchlist cannot starve the symbols lower in the queue.
-    ready_events = [pair for pair in ready if str(pair[1].get("decision_state") or "").upper() == "ENTRY_READY"]
-    waiting_events = [pair for pair in ready if str(pair[1].get("decision_state") or "").upper() != "ENTRY_READY"]
-    immediate_count = min(4, len(ready_events))
-    immediate = ready_events[:immediate_count]
-    waiting_budget = max(0, 8 - len(immediate))
-    if waiting_events and waiting_budget:
-        cursor = int(MEMORY.get("cross_event_watchlist_cursor", 0)) % len(waiting_events)
-        rotated_waiting = waiting_events[cursor:] + waiting_events[:cursor]
-        selected_waiting = rotated_waiting[:waiting_budget]
-        MEMORY["cross_event_watchlist_cursor"] = (cursor + len(selected_waiting)) % len(waiting_events)
-    else:
-        selected_waiting = []
-    ready = immediate + selected_waiting
+    ready = [(sym, item) for sym, item in watchlist.items()
+             if isinstance(item, dict) and item.get("decision_state") == "ENTRY_READY"]
     def _location_first_rank(pair):
         _, candidate = pair
         side_value = str(candidate.get("side") or "").upper()
@@ -12760,35 +10585,17 @@ def smart_opportunity_selection():
         location_distance = min(distances) if distances else 999.0
         location_quality = float(golden.get("score", 0) or 0)
         score = float(candidate.get("score", candidate.get("discovery_score", 0)) or 0)
-        candidate_quality = safe_float(candidate.get("candidate_quality_score"), 0.0)
-        retest_quality = safe_float(candidate.get("retest_quality_score"), 0.0)
-        ready_state = str(candidate.get("decision_state") or "").upper() == "ENTRY_READY"
-        # A confirmed post-cross retest is the strongest selection signal;
-        # institutional location and market quality rank candidates after it.
-        return (ready_state, retest_quality > 0, candidate_quality, retest_quality,
-                location_distance <= 1.5, -location_distance, location_quality, score)
+        # Location proximity and quality lead; score is only the final tie-breaker.
+        return (location_distance <= 1.5, -location_distance, location_quality, score)
 
     ready.sort(key=_location_first_rank, reverse=True)
     # Bound entry revalidation work per loop; the rotating Watchlist analyzes the rest.
-    for queued_event_id, item in ready:
-        canonical = roro_canonical_symbol(item.get("symbol") or item.get("exchange_symbol"))
+    for canonical, item in ready[:8]:
         try:
-            if not canonical or str(item.get("event_id") or "") != str(queued_event_id):
-                item["decision_state"] = "REJECTED"
-                item["rejection_reason"] = "cross_event_identity_mismatch"
-                item["event_lifecycle_state"] = "REJECTED"
-                continue
-            validated_candidate = _validated_scanner_symbol(
-                item.get("exchange_symbol") or item.get("symbol") or canonical
-            )
-            if not validated_candidate:
-                item["decision_state"] = "REJECTED"
-                item["rejection_reason"] = "invalid_symbol_source"
-                continue
             side = str(item.get("side", "")).upper()
             if side not in ("BUY", "SELL"):
                 continue
-            exchange_sym = validated_candidate
+            exchange_sym = item.get("exchange_symbol") or roro_exchange_symbol(canonical)
             df = _integration_fetch_frame(exchange_sym)
             if df is None:
                 item["decision_state"] = "WAITING_FOR_CONFIRMATION"
@@ -12809,76 +10616,10 @@ def smart_opportunity_selection():
                 side_hints=item.get("side_hints") or [side],
             )
             fresh.update(_enrich_with_existing_gpp_engines(closed_df, fresh.get("side"), fresh))
-            fresh_event_id = str(fresh.get("event_id") or "")
-            if fresh_event_id != str(queued_event_id):
-                # A newer opposite-direction cross supersedes the old setup.
-                # A temporarily absent cross does not erase the old event before
-                # its explicit 24-closed-candle lifecycle expires.
-                if fresh_event_id and str(fresh.get("cross_status") or "").upper() == "CONFIRMED":
-                    item.update({
-                        "decision_state": "INVALIDATED", "entry_status": "INVALIDATED",
-                        "event_lifecycle_state": "INVALIDATED",
-                        "decision_reason": "superseded_by_newer_ema9_vwap_cross",
-                        "rejection_reason": "superseded_by_newer_ema9_vwap_cross",
-                    })
-                    cross_queue.setdefault(str(queued_event_id), {}).update(item)
-                    fresh["event_id"] = fresh_event_id
-                    fresh["cross_event_id"] = fresh_event_id
-                    fresh["event_lifecycle_state"] = str(fresh.get("decision_state") or "WAITING_FOR_RETEST")
-                    cross_queue.setdefault(fresh_event_id, {}).update(fresh)
-                    MEMORY.setdefault("watchlist", {})[canonical] = {
-                        **MEMORY.get("watchlist", {}).get(canonical, {}), **fresh
-                    }
-                    continue
-                try:
-                    old_cross_ts = int(item.get("cross_candle_timestamp") or 0)
-                    latest_ts = int(closed_df["timestamp"].iloc[-1])
-                    timeframe_ms = int(_roro_timeframe_seconds(INTERVAL) * 1000)
-                    cross_age_bars = max(0, (latest_ts - old_cross_ts) // max(1, timeframe_ms))
-                except (TypeError, ValueError, IndexError):
-                    cross_age_bars = int(item.get("cross_age_bars") or 0)
-                if cross_age_bars > 24:
-                    item.update({
-                        "decision_state": "EXPIRED", "entry_status": "EXPIRED",
-                        "event_lifecycle_state": "EXPIRED",
-                        "decision_reason": "cross_event_expired_after_24_closed_candles",
-                        "cross_age_bars": cross_age_bars,
-                    })
-                else:
-                    item.update({
-                        "decision_state": "WAITING_FOR_CONFIRMATION",
-                        "entry_status": "WAITING_FOR_CONFIRMATION",
-                        "event_lifecycle_state": "WAITING_FOR_CONFIRMATION",
-                        "decision_reason": "preserving_cross_event_while_revalidation_waits",
-                        "cross_age_bars": cross_age_bars,
-                    })
-                cross_queue.setdefault(str(queued_event_id), {}).update(item)
-                MEMORY.setdefault("watchlist", {})[canonical] = {
-                    **MEMORY.get("watchlist", {}).get(canonical, {}), **item
-                }
-                continue
             item.update(fresh)
-            item["event_id"] = str(queued_event_id)
-            item["cross_event_id"] = str(queued_event_id)
-            stage_map = {
-                "ENTRY_READY": "ENTRY_READY",
-                "WAITING_FOR_RETEST": "WAITING_FOR_RETEST",
-                "WAITING_FOR_CONFIRMATION": "WAITING_FOR_CONFIRMATION",
-                "WAITING_FOR_LOCATION": "WAITING_FOR_LOCATION",
-                "EXPIRED": "EXPIRED",
-            }
-            item["event_lifecycle_state"] = stage_map.get(
-                str(item.get("decision_state") or "").upper(), "DISCOVERED"
-            )
-            item["source"] = item.get("source") or "unified_cross_event_queue"
-            cross_queue.setdefault(str(queued_event_id), {}).update(item)
-            MEMORY.setdefault("watchlist", {})[canonical] = {
-                **MEMORY.get("watchlist", {}).get(canonical, {}), **item
-            }
+            item["source"] = item.get("source") or "unified_watchlist"
             if item.get("decision_state") != "ENTRY_READY":
                 continue
-            item["event_lifecycle_state"] = "AUTHORIZING"
-            cross_queue.setdefault(str(queued_event_id), {}).update(item)
             side = str(item.get("side", "")).upper()
             if side not in ("BUY", "SELL"):
                 item["decision_state"] = "REJECTED"
@@ -12901,98 +10642,67 @@ def smart_opportunity_selection():
             live_price = get_ticker_safe(exchange_sym)
             price = float(live_price if live_price and live_price > 0 else closed_df["close"].iloc[-1])
 
+            # Final no-chase check uses the latest execution reference price.
+            # The exact same authority used by RORO analysis validates the zone again.
+            latest_closed_ts = int(closed_df["timestamp"].iloc[-1])
+            timeframe_ms = int(_roro_timeframe_seconds(INTERVAL) * 1000)
+            location_candidates = []
+            ob_for_location = item.get("order_block")
+            if isinstance(ob_for_location, dict):
+                ob_zone = dict(ob_for_location)
+                ob_zone.update({
+                    "kind": "ORDER_BLOCK",
+                    "available_timestamp": ob_zone.get("impulse_timestamp", ob_zone.get("timestamp")),
+                })
+                location_candidates.append(ob_zone)
+            fvg_for_location = item.get("fvg")
+            if isinstance(fvg_for_location, dict):
+                fvg_zone = dict(fvg_for_location)
+                fvg_zone.update({"kind": "FVG", "low": fvg_zone.get("lower"),
+                                 "high": fvg_zone.get("upper"),
+                                 "available_timestamp": fvg_zone.get("timestamp")})
+                location_candidates.append(fvg_zone)
+            sr_for_location = item.get("support_resistance")
+            if isinstance(sr_for_location, dict):
+                sr_key = "supports" if side == "BUY" else "resistances"
+                for sr_zone in sr_for_location.get(sr_key, []):
+                    if isinstance(sr_zone, dict):
+                        sr_candidate = dict(sr_zone)
+                        sr_candidate.update({
+                            "kind": "SUPPORT" if side == "BUY" else "RESISTANCE",
+                            "available_timestamp": sr_candidate.get("confirmed_at_timestamp"),
+                        })
+                        location_candidates.append(sr_candidate)
+            location_checks = [
+                validate_location_zone(
+                    zone, side, price, float(atr_value), latest_closed_ts, timeframe_ms,
+                    max_age_bars=48, max_distance_atr=1.5,
+                )
+                for zone in location_candidates
+            ]
+            actionable_locations = [check for check in location_checks if check.get("valid")]
+            if not actionable_locations:
+                item["decision_state"] = "NO_CHASE"
+                item["rejection_reason"] = "ENTRY_WINDOW_MISSED_EXECUTION_PRICE_OUTSIDE_INSTITUTIONAL_ZONE"
+                log_execution(
+                    f"[LOCATION_FIRST] {exchange_sym} {side} blocked: no actionable zone within 1.5 ATR at execution price",
+                    "WARN",
+                )
+                continue
+
             setup = str(item.get("decision_setup_type") or item.get("setup_type", "")).upper()
-            is_cross_location_setup = setup == "EMA9_VWAP_CROSS_LOCATION"
-            if is_cross_location_setup:
-                # Institutional analysis is a location-quality service only.
-                # No generic sweep/MSS/retest or rigid OB/FVG-only veto here.
-                location_status = str(item.get("location_status") or "WAITING").upper()
-                location_distance = safe_float(item.get("location_distance_atr"), 999.0)
-                if location_status not in {"EXCELLENT", "GOOD", "MODERATE"} or location_distance > 1.5:
-                    item["decision_state"] = "WAITING_FOR_CONFIRMATION"
-                    item["rejection_reason"] = "institutional_location_not_actionable_yet"
-                    item["event_lifecycle_state"] = "WAITING_FOR_LOCATION"
-                    continue
-                if str(item.get("cross_status") or "").upper() != "CONFIRMED":
-                    item["decision_state"] = "WAITING_FOR_CONFIRMATION"
-                    item["rejection_reason"] = "closed_candle_cross_not_confirmed"
-                    continue
-                if int(item.get("cross_candle_timestamp") or 0) <= 0 or str(item.get("cross_event_id") or "") != str(queued_event_id):
-                    item["decision_state"] = "REJECTED"
-                    item["rejection_reason"] = "cross_event_identity_invalid"
-                    continue
-                cross_ts = int(item.get("cross_candle_timestamp") or 0)
-                retest_ts = int(item.get("retest_timestamp") or 0)
-                confirmation_ts = int(item.get("confirmation_timestamp") or 0)
-                if (str(item.get("retest_status") or "").upper() != "CONFIRMED"
-                        or retest_ts <= cross_ts or confirmation_ts <= retest_ts):
-                    item["decision_state"] = (
-                        "WAITING_FOR_CONFIRMATION" if retest_ts > cross_ts else "WAITING_FOR_RETEST"
-                    )
-                    item["entry_status"] = item["decision_state"]
-                    item["event_lifecycle_state"] = item["decision_state"]
-                    item["rejection_reason"] = "post_cross_retest_and_later_trigger_not_proven"
-                    cross_queue.setdefault(str(queued_event_id), {}).update(item)
-                    MEMORY.setdefault("watchlist", {})[canonical] = {
-                        **MEMORY.get("watchlist", {}).get(canonical, {}), **item
-                    }
-                    continue
-                if safe_float(item.get("adx"), 0.0) < 18.0:
-                    item["decision_state"] = "REJECTED"
-                    item["rejection_reason"] = "BASE_ADX_BELOW_18"
-                    continue
-                trade_mode = str(item.get("trade_mode") or "SCALP").upper()
-                if trade_mode not in {"SCALP", "TREND"}:
-                    item["decision_state"] = "REJECTED"
-                    item["rejection_reason"] = "invalid_cross_trade_mode"
-                    continue
-                classification = trade_mode
-                sl_classification = "EARLY_TREND" if trade_mode == "TREND" else "REVERSAL"
-                event_entry_type = "EMA9_VWAP_TREND" if trade_mode == "TREND" else "EMA9_VWAP_SCALP"
-            else:
-                # Legacy structural candidates retain their former, setup-specific policy.
-                latest_closed_ts = int(closed_df["timestamp"].iloc[-1])
-                timeframe_ms = int(_roro_timeframe_seconds(INTERVAL) * 1000)
-                location_candidates = []
-                ob_for_location = item.get("order_block")
-                if isinstance(ob_for_location, dict):
-                    ob_zone = dict(ob_for_location)
-                    ob_zone.update({"kind": "ORDER_BLOCK", "available_timestamp": ob_zone.get("impulse_timestamp", ob_zone.get("timestamp"))})
-                    location_candidates.append(ob_zone)
-                fvg_for_location = item.get("fvg")
-                if isinstance(fvg_for_location, dict):
-                    fvg_zone = dict(fvg_for_location)
-                    fvg_zone.update({"kind": "FVG", "low": fvg_zone.get("lower"), "high": fvg_zone.get("upper"), "available_timestamp": fvg_zone.get("timestamp")})
-                    location_candidates.append(fvg_zone)
-                sr_for_location = item.get("support_resistance")
-                if isinstance(sr_for_location, dict):
-                    sr_key = "supports" if side == "BUY" else "resistances"
-                    for sr_zone in sr_for_location.get(sr_key, []):
-                        if isinstance(sr_zone, dict):
-                            sr_candidate = dict(sr_zone)
-                            sr_candidate.update({"kind": "SUPPORT" if side == "BUY" else "RESISTANCE", "available_timestamp": sr_candidate.get("confirmed_at_timestamp")})
-                            location_candidates.append(sr_candidate)
-                location_checks = [validate_location_zone(zone, side, price, float(atr_value), latest_closed_ts, timeframe_ms,
-                                                         max_age_bars=48, max_distance_atr=1.5)
-                                   for zone in location_candidates]
-                if not any(check.get("valid") for check in location_checks):
-                    item["decision_state"] = "NO_CHASE"
-                    item["rejection_reason"] = "ENTRY_WINDOW_MISSED_EXECUTION_PRICE_OUTSIDE_INSTITUTIONAL_ZONE"
-                    continue
-                if not ("REVERSAL" in setup or "CONTINUATION" in setup):
-                    item["decision_state"] = "REJECTED"
-                    item["rejection_reason"] = "unsupported_setup_type"
-                    continue
-                classification = "REVERSAL" if "REVERSAL" in setup else "TREND"
-                sl_classification = "REVERSAL" if classification == "REVERSAL" else "EARLY_TREND"
-                event_entry_type = "RORO_INSTITUTIONAL"
+            if not ("REVERSAL" in setup or "CONTINUATION" in setup):
+                item["decision_state"] = "REJECTED"
+                item["rejection_reason"] = "unsupported_setup_type"
+                continue
+            classification = "REVERSAL" if "REVERSAL" in setup else "TREND"
             sl = item.get("structural_stop")
             if sl is None or not np.isfinite(float(sl)) or float(sl) <= 0:
                 item["decision_state"] = "REJECTED"
                 item["rejection_reason"] = "structural_stop_missing"
                 continue
             _, tp1, tp2 = compute_sl_tp(
-                price, side, sl_classification, float(atr_value), closed_df, symbol=exchange_sym
+                price, side, classification, float(atr_value), closed_df, symbol=exchange_sym
             )
             if not (tp1 and tp2 and np.isfinite(float(tp1)) and np.isfinite(float(tp2))):
                 item["decision_state"] = "REJECTED"
@@ -13004,30 +10714,6 @@ def smart_opportunity_selection():
             _INSTITUTIONAL_ENTRY_CONTEXT = {
                 "setup_type": setup,
                 "event_id": item.get("event_id"),
-                "cross_event_id": item.get("cross_event_id"),
-                "cross_status": item.get("cross_status", "NONE"),
-                "cross_direction": item.get("cross_direction"),
-                "cross_candle_timestamp": item.get("cross_candle_timestamp"),
-                "cross_max_age_bars": item.get("cross_max_age_bars", 24),
-                "cross_distance": item.get("cross_distance"),
-                "indicator_snapshot": dict(item.get("indicator_snapshot") or {}),
-                "macd": dict((item.get("indicator_snapshot") or {}).get("macd") or {}),
-                "retest_status": item.get("retest_status"),
-                "retest_type": item.get("retest_type"),
-                "retest_timestamp": item.get("retest_timestamp"),
-                "retest_level": item.get("retest_level"),
-                "retest_quality_score": item.get("retest_quality_score"),
-                "confirmation_timestamp": item.get("confirmation_timestamp"),
-                "institutional_analysis_status": item.get("institutional_analysis_status", "INSTITUTIONAL_APPROVED"),
-                "final_rejection_reason": item.get("final_rejection_reason", ""),
-                "location_status": item.get("location_status"),
-                "location_distance_atr": item.get("location_distance_atr"),
-                "location_reason": item.get("location_reason"),
-                "trade_mode": item.get("trade_mode"),
-                "profit_mode": item.get("profit_mode"),
-                "profit_mode_reason": item.get("trade_mode_reason"),
-                "profit_mode_evidence": list(item.get("trade_mode_evidence") or []),
-                "authorized_cross_mode": item.get("trade_mode"),
                 "evidence": evidence,
                 "structural_stop": float(sl),
                 "trading_mode": str(item.get("trading_mode") or market_intelligence.get("mode") or "UNCLASSIFIED"),
@@ -13035,10 +10721,6 @@ def smart_opportunity_selection():
                 "entry_zone_low": safe_float(item.get("entry_zone_low", market_intelligence.get("reference_low")), 0.0),
                 "entry_zone_high": safe_float(item.get("entry_zone_high", market_intelligence.get("reference_high")), 0.0),
                 "support_resistance": dict(item.get("support_resistance") or {"status": "UNKNOWN", "supports": [], "resistances": []}),
-                "order_block": dict(item.get("order_block") or {}),
-                "fvg": dict(item.get("fvg") or {}),
-                "liquidity": dict(item.get("liquidity") or {}),
-                "golden_zone": dict(item.get("golden_zone") or {}),
                 "entry_behavior_confidence": safe_float(item.get("entry_behavior_confidence", market_intelligence.get("confidence")), 0.0),
                 "entry_behavior_reasons": list(item.get("entry_behavior_reasons") or market_intelligence.get("reason_codes") or []),
                 "market_intelligence": dict(market_intelligence),
@@ -13053,40 +10735,26 @@ def smart_opportunity_selection():
             }
             reason = "UNIFIED_INSTITUTIONAL_ENTRY | " + " | ".join(evidence)
             try:
-                is_strong = is_strong_candidate(item) if not is_cross_location_setup else False
+                is_strong = is_strong_candidate(item)
                 sizing_class = "SNIPER" if is_strong else "TREND"
                 item["capital_allocation_tier"] = "STRONG_30_PERCENT" if is_strong else "STANDARD_20_PERCENT"
                 _INSTITUTIONAL_ENTRY_CONTEXT["capital_allocation_tier"] = item["capital_allocation_tier"]
                 _INSTITUTIONAL_ENTRY_CONTEXT["sizing_eligible_strong"] = bool(is_strong)
                 ok = execute_entry(side, exchange_sym, price, float(sl), float(tp1), float(tp2),
                                    float(item.get("score", 0) or 0), reason, float(atr_value),
-                                   trade_type=classification, entry_type=event_entry_type,
+                                   trade_type=classification, entry_type="RORO_INSTITUTIONAL",
                                    classification=sizing_class)
             finally:
                 _INSTITUTIONAL_ENTRY_CONTEXT = None
-            if not ok:
-                # A failed authorization/execution attempt does not consume the cross.
-                # Return it to ENTRY_READY so a later verified cycle can revalidate it.
-                item["event_lifecycle_state"] = "ENTRY_READY"
-                item["entry_status"] = "ENTRY_READY"
-                cross_queue.setdefault(event_id, {}).update(item)
-                MEMORY.setdefault("watchlist", {})[canonical] = {
-                    **MEMORY.get("watchlist", {}).get(canonical, {}), **item
-                }
             if ok:
                 item["entry_status"] = "EXECUTED_VIA_GGP_EXECUTE_ENTRY"
                 item["entry_timestamp"] = time.time()
-                # execute_entry's serialized journal wrapper is the single
-                # durable event-consumption authority. Do not consume the same
-                # event a second time here after the verified fill returns.
+                _persist_trade_journal_start(setup, item)
+                trade_id = str(STATE.get("trade_id") or "")
+                if INSTITUTIONAL_TRADE_JOURNAL and trade_id:
+                    INSTITUTIONAL_TRADE_JOURNAL.consume_event(event_id, trade_id)
                 RORO_ENTRY_AUTHORITY.consume(event_id)
-                item["event_lifecycle_state"] = "CONSUMED"
-                item["entry_status"] = "EXECUTED_VIA_GGP_EXECUTE_ENTRY"
-                cross_queue.setdefault(event_id, {}).update(item)
-                MEMORY.setdefault("watchlist", {})[canonical] = {
-                    **MEMORY.get("watchlist", {}).get(canonical, {}), **item
-                }
-                log_execution(f"[INSTITUTIONAL_ENTRY] {setup} {side} {exchange_sym} event={event_id} mode={classification}", "SUCCESS")
+                log_execution(f"[INSTITUTIONAL_ENTRY] {setup} {side} {exchange_sym} event={event_id}", "SUCCESS")
                 return True
         except Exception as exc:
             _INSTITUTIONAL_ENTRY_CONTEXT = None
@@ -13097,144 +10765,37 @@ def smart_opportunity_selection():
 unified_institutional_watchlist = refresh_unified_institutional_watchlist
 
 # Scanner workers are bounded by name: at most one execution of each scanner can run at a time.
-# They are scheduled workers (not continuous engines): IDLE is a real state with
-# an explicit next_due deadline, and RUNNING requires real progress beats.
 _SCANNER_TASKS_LOCK = threading.RLock()
 _SCANNER_TASK_LOCKS = {}
 _SCANNER_TASK_STATUS = {}
-_SCANNER_TASK_THREADS = {}
-_SCANNER_TASK_CYCLES = {}
-
-
-def _scanner_progress(name, phase, **extra):
-    watchdog = globals().get("NAISO_WATCHDOG")
-    if watchdog is None:
-        return
-    details = {
-        "phase": phase,
-        "cycle_id": _SCANNER_TASK_CYCLES.get(name, 0),
-        "thread_name": f"ggp_{name}",
-    }
-    lifecycle_state = str(extra.pop("state", "RUNNING")).upper()
-    if lifecycle_state not in {"RUNNING", "IDLE", "BLOCKED", "FAILED"}:
-        lifecycle_state = "RUNNING"
-    details.update(extra)
-    watchdog.beat(f"scanner:{name}", state=lifecycle_state, **details)
-
-
-def _scanner_cycle_active(name):
-    thread = _SCANNER_TASK_THREADS.get(name)
-    return bool(thread is not None and thread.is_alive())
-
-
-def _finish_scanner_task(name, state, *, reason="", error=None):
-    final_state = state if state in {"IDLE", "BLOCKED", "FAILED"} else "FAILED"
-    now = time.time()
-    previous = _SCANNER_TASK_STATUS.get(name) or {}
-    status = {
-        "state": final_state,
-        "cycle_id": previous.get("cycle_id", 0),
-        "last_attempt": previous.get("last_attempt", now),
-        "last_success": previous.get("last_success"),
-        "last_completed": now,
-        "next_due": None,
-        "reason": str(reason)[:160],
-        "last_error": str(error)[:240] if error else None,
-    }
-    if final_state == "IDLE":
-        status["last_success"] = now
-        status["next_due"] = now + float(GLOBAL_SCAN_INTERVAL)
-    else:
-        status["next_due"] = now + min(60.0, float(GLOBAL_SCAN_INTERVAL))
-    _SCANNER_TASK_STATUS[name] = status
-    MEMORY.setdefault("scanner_tasks", {})[name] = dict(status)
-
-    watchdog = globals().get("NAISO_WATCHDOG")
-    if watchdog is None:
-        return
-    details = {"reason": status["reason"],
-               "phase": "cycle_complete" if final_state == "IDLE" else final_state}
-    if final_state == "IDLE":
-        details["idle_until"] = watchdog.monotonic() + float(GLOBAL_SCAN_INTERVAL)
-    elif final_state == "BLOCKED":
-        details["blocked_until"] = watchdog.monotonic() + min(60.0, float(GLOBAL_SCAN_INTERVAL))
-    watchdog.beat(f"scanner:{name}", state=final_state, **details)
-
 
 def dispatch_scanner_task(name, function, *args, **kwargs):
     with _SCANNER_TASKS_LOCK:
         lock = _SCANNER_TASK_LOCKS.setdefault(name, threading.Lock())
         if not lock.acquire(blocking=False):
             return False
-        previous = _SCANNER_TASK_STATUS.get(name) or {}
-        cycle_id = int(previous.get("cycle_id", 0)) + 1
-        _SCANNER_TASK_CYCLES[name] = cycle_id
-        now = time.time()
-        _SCANNER_TASK_STATUS[name] = {
-            "state": "RUNNING", "cycle_id": cycle_id, "last_attempt": now,
-            "last_success": previous.get("last_success"), "next_due": None,
-            "started_at": now, "last_error": None, "reason": "",
-        }
+        _SCANNER_TASK_STATUS[name] = {"state": "RUNNING", "started_at": time.time(), "last_error": None}
         MEMORY.setdefault("scanner_tasks", {})[name] = dict(_SCANNER_TASK_STATUS[name])
 
     def runner():
-        finished = False
         try:
-            _scanner_progress(name, "started", cycle_id=cycle_id)
             if STATE.get("open") or TRADE_STATE.get("in_position"):
-                _finish_scanner_task(name, "BLOCKED", reason="OPEN_POSITION")
-                finished = True
-                return
-            function(*args, **kwargs)
-            _finish_scanner_task(name, "IDLE", reason="CYCLE_COMPLETE")
-            finished = True
+                _SCANNER_TASK_STATUS[name] = {"state": "PAUSED_FOR_POSITION", "last_completed": time.time()}
+            else:
+                function(*args, **kwargs)
+                _SCANNER_TASK_STATUS[name] = {"state": "IDLE", "last_completed": time.time(), "last_error": None}
         except Exception as exc:
-            error = f"{type(exc).__name__}: {str(exc)[:180]}"
-            log_execution(f"[SCANNER_TASK] {name} failed: {error}", "ERROR")
-            _finish_scanner_task(name, "FAILED", reason="EXCEPTION", error=error)
-            finished = True
+            _SCANNER_TASK_STATUS[name] = {
+                "state": "ERROR", "last_completed": time.time(),
+                "last_error": f"{type(exc).__name__}: {str(exc)[:180]}"
+            }
+            log_execution(f"[SCANNER_TASK] {name} failed: {_SCANNER_TASK_STATUS[name]['last_error']}", "ERROR")
         finally:
-            if not finished:
-                _finish_scanner_task(name, "FAILED", reason="UNEXPECTED_EXIT",
-                                     error="worker exited without a result")
+            MEMORY.setdefault("scanner_tasks", {})[name] = dict(_SCANNER_TASK_STATUS[name])
             lock.release()
 
-    watchdog = globals().get("NAISO_WATCHDOG")
-    watchdog_name = f"scanner:{name}"
-    started = False
-    try:
-        if watchdog is not None:
-            is_global_discovery = str(name) == "global_discovery"
-            task_interval = (float(GLOBAL_SCAN_INTERVAL) if is_global_discovery else 60.0)
-            task_grace = (max(180.0, task_interval * 0.25) if is_global_discovery else 180.0)
-            watchdog.register(
-                watchdog_name, interval_sec=task_interval,
-                grace_sec=task_grace,
-                critical=False, restartable=is_global_discovery,
-                recovery_verifier=_verify_scanner_recovery if is_global_discovery else None,
-                restart_fn=_resume_scanner_after_flat_verification if is_global_discovery else None)
-            _scanner_progress(name, "dispatch", cycle_id=cycle_id)
-        thread = threading.Thread(target=runner, daemon=True, name=f"ggp_{name}")
-        _SCANNER_TASK_THREADS[name] = thread
-        thread.start()
-        started = True
-        return True
-    except Exception as exc:
-        error = f"{type(exc).__name__}: {str(exc)[:180]}"
-        _finish_scanner_task(name, "FAILED", reason="START_FAILED", error=error)
-        if not started:
-            try:
-                lock.release()
-            except RuntimeError:
-                pass
-        log_execution(f"[SCANNER_TASK] {name} could not start: {error}", "ERROR")
-        return False
-
-
-def _run_global_discovery_scanner_task():
-    """Single-flight discovery cycle with progress at real pipeline phases."""
-    _scanner_progress("global_discovery", "cycle_enter")
-    run_global_discovery_scanner()
+    threading.Thread(target=runner, daemon=True, name=f"ggp_{name}").start()
+    return True
 
 
 def run_global_discovery_scanner():
@@ -13248,37 +10809,22 @@ def run_global_discovery_scanner():
     meta.update({"state": "RUNNING", "last_started": started, "symbols_scanned": 0,
                  "universe_limit": SCANNER_UNIVERSE_MAX})
     if STATE.get("open") or TRADE_STATE.get("in_position"):
-        meta.update({"state": "BLOCKED", "reason": "OPEN_POSITION", "last_completed": time.time()})
-        _scanner_progress("global_discovery", "blocked_open_position", state="BLOCKED",
-                          reason="OPEN_POSITION")
+        meta.update({"state": "PAUSED_FOR_POSITION", "last_completed": time.time()})
         return
-    blocked = _scanner_recovery_blocked() if "_scanner_recovery_blocked" in globals() else ""
-    if blocked:
-        meta.update({"state": "BLOCKED", "reason": blocked, "last_completed": time.time()})
-        _scanner_progress("global_discovery", "blocked_recovery", state="BLOCKED", reason=blocked)
-        return
-    _scanner_progress("global_discovery", "loading_market_universe")
     symbols = get_usdt_perp_symbols()[:SCANNER_UNIVERSE_MAX]
     with _SCANNER_FRAME_CACHE_LOCK:
         _SCANNER_FRAME_CACHE.clear()
     if not symbols:
-        meta.update({"state": "BLOCKED", "reason": "NO_SYMBOLS", "last_completed": time.time()})
-        _scanner_progress("global_discovery", "blocked_no_symbols", state="BLOCKED",
-                          reason="NO_SYMBOLS")
+        meta.update({"state": "NO_SYMBOLS", "last_completed": time.time()})
         return
 
     # V2 first fetches market data into the bounded per-symbol cache.
-    _scanner_progress("global_discovery", "scanner_v2", symbols=len(symbols))
     run_scanner_v2(symbols=symbols)
     if STATE.get("open") or TRADE_STATE.get("in_position"):
-        meta.update({"state": "BLOCKED", "reason": "YIELDED_TO_POSITION",
-                     "last_completed": time.time()})
-        _scanner_progress("global_discovery", "yielded_to_position", state="BLOCKED",
-                          reason="YIELDED_TO_POSITION")
+        meta.update({"state": "YIELDED_TO_POSITION", "last_completed": time.time()})
         return
 
     timeframe_seconds = _roro_timeframe_seconds(INTERVAL)
-    _scanner_progress("global_discovery", "professional_scan", symbols=len(symbols))
     pro_started = time.time()
     pro_candidates, pro_stats = _professional_lightweight_scan(
         symbols=symbols,
@@ -13304,13 +10850,10 @@ def run_global_discovery_scanner():
         "role": "DISCOVERY_ONLY_BOTH_SIDES_REANALYZED",
     }
     if STATE.get("open") or TRADE_STATE.get("in_position"):
-        meta.update({"state": "BLOCKED", "reason": "YIELDED_TO_POSITION",
-                     "last_completed": time.time(), "professional_candidates": len(pro_candidates)})
-        _scanner_progress("global_discovery", "yielded_to_position", state="BLOCKED",
-                          reason="YIELDED_TO_POSITION")
+        meta.update({"state": "YIELDED_TO_POSITION", "last_completed": time.time(),
+                     "professional_candidates": len(pro_candidates)})
         return
 
-    _scanner_progress("global_discovery", "rf_scan", symbols=len(symbols))
     rf_candidates = scan_market_rf(top_n=40, symbols=symbols)
     MEMORY["rf_watchlist"] = rf_candidates[:30]
     MEMORY["last_scan"] = time.time()
@@ -13433,16 +10976,7 @@ def fetch_position_tri_state(symbol=None):
             LAST_POSITION_FETCH_STATUS = "UNKNOWN"
             return "UNKNOWN", None
         if symbol:
-            resolved, reason, diagnostics = resolve_position_symbol(symbol)
-            if not resolved:
-                LAST_POSITION_FETCH_STATUS = "UNKNOWN"
-                log_execution(
-                    f"[POS_SYNC] tri-state blocked by {reason}: "
-                    f"original={diagnostics.get('original_symbol')!r} "
-                    f"final={diagnostics.get('normalized_symbol')!r}",
-                    "ERROR", debounce_key=f"tri_state_symbol_{reason}", debounce_sec=30)
-                return "UNKNOWN", None
-            result = safe_api_call(ex.fetch_positions, [resolved])
+            result = safe_api_call(ex.fetch_positions, [normalize_symbol(symbol)])
         else:
             result = safe_api_call(ex.fetch_positions)
         if result is None or not isinstance(result, (list, tuple)):
@@ -13499,83 +11033,86 @@ def _snapshot_from_position(symbol, pos):
     return snap
 
 
-def verify_native_stop_loss_detailed(symbol, side, trigger_price, required_qty, position_side=None,
-                                      *, trigger_prices=None):
-    """Verify a native stop against all journal-proven trigger prices.
-
-    Recovery may legitimately see a stop moved after entry. Every candidate is
-    still matched strictly (native type, side, positionSide, active status,
-    exact trigger and quantity coverage); no generic tolerance is introduced.
-    Returns ``(status, order_id, matched_price)``.
-    """
+def verify_native_stop_loss(symbol, side, trigger_price, required_qty, position_side=None):
+    """Verify a live STOP_MARKET order covering the actual open quantity."""
     if PAPER_MODE:
-        return "PAPER_SIMULATED", None, None
+        return "PAPER_SIMULATED", None
     expected_position_side = str(position_side or STATE.get("position_side") or "").upper()
     if expected_position_side not in {"BOTH", "LONG", "SHORT"}:
         log_execution(f"[NATIVE_SL] Position Side unavailable for {symbol}; refusing to guess BOTH", "ERROR")
-        return "UNKNOWN", None, None
+        return "UNKNOWN", None
     try:
-        from bingx_protection import (fetch_native_stop_evidence, is_matching_native_stop_order,
+        from bingx_protection import (extract_open_order_records, is_matching_native_stop_order,
                                       native_stop_candidate_summary)
-        # Conditional-order absence is UNKNOWN unless both BingX conditional
-        # endpoints succeed. A plain fetch_open_orders=[] is not evidence.
-        records, query_succeeded, query_details = fetch_native_stop_evidence(
-            ex, normalize_symbol(symbol), api_call=safe_api_call,
-            logger=lambda message: log_execution(f"[NATIVE_SL] {message}", "WARN"))
-        close_side = "sell" if str(side).upper() == "BUY" else "buy"
-        candidate_prices = []
-        for value in [trigger_price, *(trigger_prices or [])]:
-            number = safe_float(value, 0.0)
-            if number > 0 and number not in candidate_prices:
-                candidate_prices.append(number)
-        if not candidate_prices:
-            return "UNKNOWN", None, None
-        price_to_precision = getattr(ex, "price_to_precision", None)
-        for expected_price in candidate_prices:
-            # BingX stores trigger prices at the market's permitted precision.
-            # Compute only the quantization delta for this exact requested stop;
-            # do not loosen matching by a generic tick or percentage.
-            rounding_delta = 0.0
-            if callable(price_to_precision):
+        records = []
+        query_succeeded = False
+        fetch_open = getattr(ex, "fetch_open_orders", None)
+        if callable(fetch_open):
+            for args in ((normalize_symbol(symbol),),
+                         (normalize_symbol(symbol), None, None, {"type": "STOP_MARKET"})):
                 try:
-                    exchange_price = safe_float(price_to_precision(normalize_symbol(symbol), expected_price))
-                    if exchange_price > 0:
-                        rounding_delta = abs(expected_price - exchange_price) + 1e-12
+                    rows = safe_api_call(fetch_open, *args)
+                    if rows is not None:
+                        query_succeeded = True
+                        records.extend(extract_open_order_records(rows))
+                except TypeError:
+                    continue
                 except Exception as exc:
-                    log_execution(f"[NATIVE_SL] price precision read unavailable; strict price match retained: {type(exc).__name__}", "WARN")
-            for order in records:
-                if is_matching_native_stop_order(
-                    order, symbol=normalize_symbol(symbol), position_side=expected_position_side,
-                    close_side=close_side, trigger_price=expected_price,
-                    required_qty=float(required_qty), price_tolerance_abs=rounding_delta,
-                ):
-                    info = order.get("info") if isinstance(order.get("info"), dict) else {}
-                    order_id = (order.get("id") or order.get("orderId") or order.get("triggerOrderId")
-                                or info.get("orderId") or info.get("triggerOrderId"))
-                    return "VERIFIED", str(order_id) if order_id is not None else None, expected_price
+                    log_execution(f"[NATIVE_SL] unified open-order query failed: {type(exc).__name__}: {exc}", "WARN")
+        # CCXT BingX implicit Swap endpoint fallback for conditional order visibility.
+        try:
+            market_id = (ex.market(normalize_symbol(symbol)) or {}).get("id") or normalize_symbol(symbol)
+        except Exception:
+            market_id = normalize_symbol(symbol)
+        for method_name in ("swapV2PrivateGetTradeOpenOrders",):
+            method = getattr(ex, method_name, None)
+            if callable(method):
+                for native_type in ("STOP_MARKET", "TRIGGER_MARKET"):
+                    try:
+                        raw = safe_api_call(method, {"symbol": market_id, "type": native_type})
+                        if raw is not None:
+                            query_succeeded = True
+                            records.extend(extract_open_order_records(raw))
+                    except Exception as exc:
+                        log_execution(f"[NATIVE_SL] {native_type} conditional query failed: {type(exc).__name__}: {exc}", "WARN")
+        close_side = "sell" if str(side).upper() == "BUY" else "buy"
+        # BingX stores trigger prices at the market's permitted precision.
+        # Compute only the quantization delta for this exact requested stop;
+        # do not loosen matching by a generic tick or percentage.
+        rounding_delta = 0.0
+        price_to_precision = getattr(ex, "price_to_precision", None)
+        if callable(price_to_precision):
+            try:
+                exchange_price = safe_float(price_to_precision(normalize_symbol(symbol), float(trigger_price)))
+                if exchange_price > 0:
+                    rounding_delta = abs(float(trigger_price) - exchange_price) + 1e-12
+            except Exception as exc:
+                log_execution(f"[NATIVE_SL] price precision read unavailable; strict price match retained: {type(exc).__name__}", "WARN")
+        for order in records:
+            if is_matching_native_stop_order(
+                order, symbol=normalize_symbol(symbol), position_side=expected_position_side,
+                close_side=close_side, trigger_price=float(trigger_price),
+                required_qty=float(required_qty), price_tolerance_abs=rounding_delta,
+            ):
+                info = order.get("info") if isinstance(order.get("info"), dict) else {}
+                order_id = (order.get("id") or order.get("orderId") or order.get("triggerOrderId")
+                            or info.get("orderId") or info.get("triggerOrderId"))
+                return "VERIFIED", str(order_id) if order_id is not None else None
         if records:
             # Redacted forensic evidence: enough to identify the failed match,
             # without logging credentials or the complete private API payload.
             for candidate in records[:12]:
                 log_execution(f"[NATIVE_SL_DIAG] candidate={native_stop_candidate_summary(candidate)}", "WARN")
             log_execution(f"[NATIVE_SL_DIAG] expected symbol={normalize_symbol(symbol)} side={close_side.upper()} "
-                          f"positionSide={expected_position_side} triggers={candidate_prices} qty={float(required_qty)} "
+                          f"positionSide={expected_position_side} trigger={float(trigger_price)} qty={float(required_qty)} "
                           f"candidates={len(records)}", "WARN")
         else:
             log_execution(f"[NATIVE_SL_DIAG] no conditional orders returned; query_succeeded={query_succeeded} "
                           f"symbol={normalize_symbol(symbol)}", "WARN")
-        return (("MISSING", None, None) if query_succeeded else ("UNKNOWN", None, None))
+        return ("MISSING", None) if query_succeeded else ("UNKNOWN", None)
     except Exception as exc:
         log_execution(f"[NATIVE_SL] verification error: {exc}", "ERROR")
-        return "UNKNOWN", None, None
-
-
-def verify_native_stop_loss(symbol, side, trigger_price, required_qty, position_side=None,
-                            *, trigger_prices=None):
-    """Compatibility wrapper returning ``(status, order_id)``."""
-    status, order_id, _ = verify_native_stop_loss_detailed(
-        symbol, side, trigger_price, required_qty, position_side, trigger_prices=trigger_prices)
-    return status, order_id
+        return "UNKNOWN", None
 
 
 def _fetch_external_close_diagnostic(symbol, side, entry_time=None, stop_order_id=None,
@@ -13621,22 +11158,6 @@ def _clear_confirmed_flat_unlocked(symbol, reason="EXCHANGE_FLAT_CONFIRMED"):
     if not STATE.get("open"):
         MEMORY["position_status"] = "FLAT"
         MEMORY["current_position"] = None
-        # A concurrent exchange sync must never release the reservation while
-        # open_position is still submitting, or before execute_entry adopts its fill.
-        if STATE.get("entry_submission_in_progress"):
-            return True
-        with _TRADE_LOCK:
-            STATE.update({
-                "execution_unresolved": False,
-                "close_reconciliation_required": False,
-                "recovery_hold": False,
-                "entry_submission_in_progress": False,
-            })
-            TRADE_STATE["in_position"] = False
-            TRADE_STATE["qty"] = 0.0
-            _ACTIVE_TRADE = False
-            RECOVERY_BLOCK_ENTRIES = False
-        MEMORY["recovery_status"] = "RECONCILED_FLAT"
         return True
     trade_id = STATE.get("trade_id")
     side = STATE.get("side")
@@ -13971,19 +11492,17 @@ def _reconcile_journal_entry_fill(row, snap):
     order = None
     fetch_order = getattr(ex, "fetch_order", None)
     if callable(fetch_order):
-        order = fetch_order_by_identity(
-            ex, normalize_symbol(snap.symbol),
-            order_id=exchange_order_id or None,
-            client_order_id=client_order_id or None,
-            api_call=safe_api_call,
-        )
-        if order is None:
-            log_execution(
-                f"[RECOVERY] entry-order read-back unavailable for "
-                f"exchange_order_id={bool(exchange_order_id)} "
-                f"client_order_id={bool(client_order_id)}",
-                "WARN",
-            )
+        for candidate in (exchange_order_id, client_order_id):
+            if not candidate:
+                continue
+            try:
+                fetched = safe_api_call(fetch_order, candidate, normalize_symbol(snap.symbol))
+            except Exception as exc:
+                log_execution(f"[RECOVERY] entry-order read-back failed for {candidate}: {type(exc).__name__}: {exc}", "WARN")
+                continue
+            if isinstance(fetched, dict):
+                order = fetched
+                break
     if order is None:
         return False
     updates, error = reconcile_entry_fill(row, order, exchange_open_qty=snap.qty)
@@ -14164,69 +11683,6 @@ def _tp1_fill_verified_on_exchange(symbol, side, expected_fill_qty=None, toleran
     return False
 
 
-def _journal_native_stop_prices(saved_state=None, *, primary=0.0):
-    """Journal-proven stop levels, newest first; never invents a price."""
-    saved = saved_state if isinstance(saved_state, dict) else {}
-    prices = []
-    for value in (primary, saved.get("native_sl_last_verified_price"),
-                  saved.get("native_sl_local_target"), saved.get("native_sl_original_price"),
-                  saved.get("synthetic_sl"), saved.get("sl")):
-        number = safe_float(value, 0.0)
-        if number > 0 and number not in prices:
-            prices.append(number)
-    return prices
-
-
-def _repair_native_sl_from_journal(symbol, side, quantity, *, prices, mode, position_side,
-                                   trade_id=None):
-    """Optional idempotent protection repair; HOLD stays set until read-back."""
-    if os.getenv("NAISO_NATIVE_SL_REPAIR", "false").lower() not in {"1", "true", "yes"}:
-        return False, "REPAIR_DISABLED", None
-    if not prices or quantity <= 0 or str(position_side).upper() not in {"BOTH", "LONG", "SHORT"}:
-        return False, "INSUFFICIENT_JOURNAL_EVIDENCE", None
-    try:
-        from bingx_execution import PositionMode, TradeExecutionService
-        service = TradeExecutionService(
-            ex, journal=globals().get("INSTITUTIONAL_TRADE_JOURNAL"),
-            logger=lambda message: log_execution(f"[NATIVE_SL_REPAIR] {message}", "INFO"),
-            api_caller=safe_api_call)
-        result = service.ensure_native_stop(
-            symbol=normalize_symbol(symbol), side=str(side).upper(), quantity=float(quantity),
-            trigger_price=float(prices[0]), mode=PositionMode(str(mode).upper()),
-            position_side=str(position_side).upper(), trigger_prices=prices[1:])
-    except Exception as exc:
-        return False, f"REPAIR_EXCEPTION:{type(exc).__name__}", None
-    if not result.verified:
-        log_execution(f"[NATIVE_SL_REPAIR] HOLD retained: {result.outcome}/{result.reason}", "WARN",
-                      debounce_key=f"native_repair_{symbol}", debounce_sec=60)
-        return False, result.reason, getattr(result, "order_id", None)
-    STATE.update({
-        "native_sl_status": "VERIFIED_REPAIRED",
-        "native_sl_verified": True,
-        "native_sl_order_id": getattr(result, "order_id", None),
-        "native_sl_original_price": getattr(result, "verified_price", None) or prices[0],
-        "native_sl_last_verified_price": getattr(result, "verified_price", None) or prices[0],
-        "native_sl_policy": "EXCHANGE_VERIFIED_RECOVERY_REPAIR",
-    })
-    record_trade_management_event(
-        "NATIVE_SL_REPAIR", "EXCHANGE_VERIFIED", log_level="SUCCESS",
-        symbol=symbol, side=side, trade_id=trade_id,
-        outcome=result.outcome, reason=result.reason,
-        order_id=getattr(result, "order_id", None),
-        verified_price=getattr(result, "verified_price", None))
-    journal = globals().get("INSTITUTIONAL_TRADE_JOURNAL")
-    if journal and trade_id:
-        try:
-            journal.update(str(trade_id), native_sl_verified=1,
-                           native_sl_status="VERIFIED_REPAIRED",
-                           native_sl_order_id=getattr(result, "order_id", None))
-            _persist_trade_journal_snapshot(force=True)
-        except Exception as exc:
-            log_execution(f"[NATIVE_SL_REPAIR] journal update failed: {exc}", "WARN")
-    log_execution(f"[NATIVE_SL_REPAIR] verified protection restored for {symbol} via {result.outcome}", "SUCCESS")
-    return True, result.reason, getattr(result, "order_id", None)
-
-
 def _restore_trade_from_journal(position, journal_row):
     """Restore GGP's existing LiveTradeManager from persisted facts + BingX truth."""
     try:
@@ -14312,42 +11768,22 @@ def _restore_trade_from_journal(position, journal_row):
                                            "position_side": position_side})
 
         original_native_sl = safe_float(STATE.get("native_sl_original_price"))
-        saved_for_stop = row.get("state") if isinstance(row.get("state"), dict) else {}
-        stop_prices = _journal_native_stop_prices(saved_for_stop, primary=original_native_sl)
-        if not stop_prices:
+        if original_native_sl <= 0:
             return _recovery_hold("persisted_native_sl_price_missing", symbol=symbol,
                                   trade_id=row.get("trade_id"))
-        protection_status, protection_id, matched_price = verify_native_stop_loss_detailed(
-            symbol, snap.side, stop_prices[0], snap.qty, position_side=position_side,
-            trigger_prices=stop_prices[1:])
+        protection_status, protection_id = verify_native_stop_loss(
+            symbol, snap.side, original_native_sl, snap.qty, position_side=position_side)
         STATE["native_sl_status"] = protection_status
         STATE["native_sl_verified"] = protection_status == "VERIFIED"
         if protection_id:
             STATE["native_sl_order_id"] = protection_id
-        if matched_price:
-            STATE["native_sl_last_verified_price"] = matched_price
-        if protection_status == "UNKNOWN":
-            # Query failure is never a MISSING stop and never a reason to place one.
-            return _recovery_hold("native_sl_unknown", symbol=symbol, trade_id=row.get("trade_id"),
-                                  details={"expected_sl_levels": stop_prices,
+        if protection_status != "VERIFIED":
+            return _recovery_hold("native_sl_" + str(protection_status).lower(),
+                                  symbol=symbol, trade_id=row.get("trade_id"),
+                                  details={"expected_sl": original_native_sl,
                                            "exchange_qty": snap.qty,
                                            "position_mode": position_mode,
                                            "position_side": position_side})
-        if protection_status != "VERIFIED":
-            repaired, repair_reason, repair_order_id = _repair_native_sl_from_journal(
-                symbol, snap.side, snap.qty, prices=stop_prices, mode=position_mode,
-                position_side=position_side, trade_id=row.get("trade_id"))
-            if not repaired:
-                return _recovery_hold("native_sl_" + str(protection_status).lower(),
-                                      symbol=symbol, trade_id=row.get("trade_id"),
-                                      details={"expected_sl_levels": stop_prices,
-                                               "exchange_qty": snap.qty,
-                                               "position_mode": position_mode,
-                                               "position_side": position_side,
-                                               "repair_reason": repair_reason,
-                                               "repair_order_id": repair_order_id})
-        else:
-            STATE["native_sl_status"] = "VERIFIED"
 
         # Persist the recovered, exchange-confirmed state before unlocking management.
         STATE["recovery_hold"] = False
@@ -14693,9 +12129,8 @@ def _exchange_reconcile(self, symbol, local_state, *, force=False):
             return "UNKNOWN"
 
         if status == "FLAT":
-            # Confirmed exchange-flat also resolves an orphaned entry Recovery Hold
-            # when the local STATE never reached open=True.
-            _clear_confirmed_flat(symbol, reason="EXCHANGE_FLAT_CONFIRMED")
+            if local_state.get("open"):
+                _clear_confirmed_flat(symbol)
             MEMORY["position_status"] = "FLAT"
             return "FLAT"
 
@@ -14736,7 +12171,11 @@ def sync_position_state(symbol=None):
         log_execution(f"[POS_SYNC] {symbol} status UNKNOWN; local state retained", "WARN")
         return None, None, None, None
     if status == "FLAT":
-        _clear_confirmed_flat(symbol, reason="EXCHANGE_FLAT_CONFIRMED")
+        if STATE.get("open"):
+            _clear_confirmed_flat(symbol)
+        else:
+            MEMORY["position_status"] = "FLAT"
+            MEMORY["current_position"] = None
         return None, None, None, None
     if snap is None:
         MEMORY["position_status"] = "UNKNOWN"
@@ -14769,9 +12208,12 @@ def sync_all_states():
             MEMORY["current_position"] = None
             RECOVERY_BLOCK_ENTRIES = True
         elif status == "FLAT":
-            # Route every confirmed-flat release through the same guarded finalizer.
-            _clear_confirmed_flat(STATE.get("current_symbol") or DEFAULT_SYMBOL,
-                                  reason="EXCHANGE_FLAT_CONFIRMED")
+            MEMORY["position_status"] = "FLAT"
+            MEMORY["current_position"] = None
+            # Confirmed flat resolves an ambiguous order write without fabricating a fill.
+            STATE["execution_unresolved"] = False
+            STATE["recovery_hold"] = False
+            RECOVERY_BLOCK_ENTRIES = False
         elif status == "OPEN" and positions:
             if len(positions) == 1:
                 position = positions[0]
@@ -14789,41 +12231,14 @@ def sync_all_states():
         pass
 
 
-# Serialize final entry authorization so one closed-candle trigger cannot
-# submit two orders from concurrent scanner paths. The current signal is checked
-# inside the original entry function after gate calculation and before any order.
-_ENTRY_EVENT_EXECUTION_LOCK = threading.RLock()
+# Journal start/snapshot is tied to the existing GGP trade lifecycle, not a second manager.
 _original_execute_entry_for_journal = execute_entry
 def execute_entry(*args, **kwargs):
-    with _ENTRY_EVENT_EXECUTION_LOCK:
-        globals()["_LAST_EXECUTION_GATE_RESULT"] = {}
-        result = _original_execute_entry_for_journal(*args, **kwargs)
-        gate = globals().get("_LAST_EXECUTION_GATE_RESULT") or {}
-        event_id = str(gate.get("durable_event_id") or "").strip()
-        journal = globals().get("INSTITUTIONAL_TRADE_JOURNAL")
-        if result and STATE.get("open"):
-            ctx = globals().get("_INSTITUTIONAL_ENTRY_CONTEXT") or {}
-            _persist_trade_journal_start(ctx.get("setup_type"))
-            if event_id and journal is not None:
-                trade_id = str(STATE.get("trade_id") or "")
-                try:
-                    if not trade_id or not journal.consume_event(event_id, trade_id):
-                        STATE["entry_event_persistence_failed"] = True
-                        globals()["RECOVERY_BLOCK_ENTRIES"] = True
-                        log_execution(
-                            f"[ENTRY_EVENT_GUARD] CRITICAL: verified entry {trade_id or 'NO_TRADE_ID'} "
-                            f"but could not durably consume signal {event_id}; new entries blocked",
-                            "ERROR",
-                        )
-                except Exception as exc:
-                    STATE["entry_event_persistence_failed"] = True
-                    globals()["RECOVERY_BLOCK_ENTRIES"] = True
-                    log_execution(
-                        f"[ENTRY_EVENT_GUARD] CRITICAL: durable signal consumption failed for "
-                        f"{event_id}: {type(exc).__name__}: {exc}; new entries blocked",
-                        "ERROR",
-                    )
-        return result
+    result = _original_execute_entry_for_journal(*args, **kwargs)
+    if result and STATE.get("open"):
+        ctx = globals().get("_INSTITUTIONAL_ENTRY_CONTEXT") or {}
+        _persist_trade_journal_start(ctx.get("setup_type"))
+    return result
 
 _original_manage_live_trade_for_journal = LiveTradeManager.manage_live_trade
 def _manage_live_trade_with_journal(self):
@@ -14838,9 +12253,8 @@ def main_loop_sniper():
     try:
         if not PAPER_MODE:
             try:
-                safe_api_call(ex.load_markets)
+                ex.load_markets()
             except Exception as exc:
-                globals()["RECOVERY_BLOCK_ENTRIES"] = True
                 MEMORY["position_status"] = "UNKNOWN"
                 MEMORY["recovery_status"] = "MARKETS_UNAVAILABLE"
                 log_execution(f"[RECOVERY] Cannot load BingX markets before startup recovery: {exc}", "ERROR")
@@ -14853,8 +12267,6 @@ def main_loop_sniper():
         MEMORY["position_status"] = "UNKNOWN"
         MEMORY["recovery_status"] = "STARTUP_RECOVERY_ERROR"
         log_execution(f"[RECOVERY] Startup recovery failed closed: {exc}", "ERROR")
-    _main_loop_progress("startup_recovery_complete",
-                        recovery_hold=bool(STATE.get("recovery_hold")))
     return _original_main_loop_sniper()
 
 
@@ -14914,11 +12326,7 @@ if __name__ == "__main__":
     # Serve the local/hosted Dashboard independently while the trade supervisor
     # stays on the foreground thread. This avoids daemon-only process exit.
     start_dashboard_servers()
-    try:
-        threading.Thread(target=keep_alive, daemon=True, name="keep_alive").start()
-    except Exception as exc:
-        log_execution(f"[THREAD_START] keep_alive failed: {type(exc).__name__}: {exc}", "ERROR")
-    start_naiso_services()
+    threading.Thread(target=keep_alive, daemon=True, name="keep_alive").start()
     try:
         safe_main_loop()
     except KeyboardInterrupt:
