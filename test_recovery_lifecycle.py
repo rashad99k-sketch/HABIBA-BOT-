@@ -1267,3 +1267,76 @@ def test_unknown_native_stop_with_live_exposure_keeps_entry_gate_closed(monkeypa
         assert ggpbot.STATE["native_sl_verified"] is False
     finally:
         ggpbot.MEMORY["position_status"] = "FLAT"
+
+
+
+# --------------------------------------------------------------------------- #
+# Verified terminal native-stop reconciliation
+# --------------------------------------------------------------------------- #
+def test_verified_native_stop_flat_releases_only_matching_execution_uncertainty():
+    diagnostic = {
+        "reason": "NATIVE_STOP_LOSS",
+        "confidence": "HIGH",
+        "exchange_flat_confirmed": True,
+    }
+    state = {
+        "entry_execution_state": "FILLED",
+        "actual_filled_qty": 1.48,
+        "entry_submission_in_progress": False,
+        "pending_close_order_id": None,
+    }
+    assert ggpbot._verified_native_stop_flat_resolves_execution_uncertainty(
+        diagnostic, state
+    ) is True
+
+
+@pytest.mark.parametrize(
+    "diagnostic_overrides,state_overrides",
+    [
+        ({"confidence": "LOW"}, {}),
+        ({"exchange_flat_confirmed": False}, {}),
+        ({"reason": "EXTERNAL_CLOSE_UNKNOWN"}, {}),
+        ({}, {"entry_execution_state": "EXECUTION_UNCERTAIN"}),
+        ({}, {"entry_submission_in_progress": True}),
+        ({}, {"pending_close_order_id": "close-unknown"}),
+        ({}, {"actual_filled_qty": 0.0, "initial_qty": 0.0}),
+    ],
+)
+def test_terminal_native_stop_proof_fails_closed_without_complete_identity(
+    diagnostic_overrides, state_overrides
+):
+    diagnostic = {
+        "reason": "NATIVE_STOP_LOSS",
+        "confidence": "HIGH",
+        "exchange_flat_confirmed": True,
+    }
+    diagnostic.update(diagnostic_overrides)
+    state = {
+        "entry_execution_state": "FILLED",
+        "actual_filled_qty": 1.48,
+        "initial_qty": 1.48,
+        "entry_submission_in_progress": False,
+        "pending_close_order_id": None,
+    }
+    state.update(state_overrides)
+    assert ggpbot._verified_native_stop_flat_resolves_execution_uncertainty(
+        diagnostic, state
+    ) is False
+
+
+def test_terminal_native_stop_proof_uses_verified_initial_qty_when_actual_fill_missing():
+    diagnostic = {
+        "reason": "NATIVE_STOP_LOSS",
+        "confidence": "HIGH",
+        "exchange_flat_confirmed": True,
+    }
+    state = {
+        "entry_execution_state": "FILLED",
+        "actual_filled_qty": 0.0,
+        "initial_qty": 1.48,
+        "entry_submission_in_progress": False,
+        "pending_close_order_id": None,
+    }
+    assert ggpbot._verified_native_stop_flat_resolves_execution_uncertainty(
+        diagnostic, state
+    ) is True
