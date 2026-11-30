@@ -808,7 +808,7 @@ def _prepare_safe_entry_state(monkeypatch, ggpbot):
     monkeypatch.setitem(ggpbot.MEMORY, "position_status", "FLAT")
     for key, value in {
         "open": False, "recovery_hold": False, "execution_unresolved": False,
-        "close_reconciliation_required": False,
+        "close_reconciliation_required": False, "entry_submission_in_progress": False,
     }.items():
         monkeypatch.setitem(ggpbot.STATE, key, value)
     ggpbot._ENTRY_AUTH_CONTEXT.authorization = None
@@ -889,9 +889,63 @@ def test_open_position_consumes_matching_fresh_authorization_and_reaches_verifie
         assert service_calls[0]["trade_id"] == "authorized-test"
         assert auth["consumed"] is True
         assert ggpbot._ACTIVE_TRADE is True
+        assert ggpbot.STATE["entry_submission_in_progress"] is True
     finally:
         ggpbot._ENTRY_AUTH_CONTEXT.authorization = None
+        ggpbot.STATE["entry_submission_in_progress"] = False
         ggpbot._ACTIVE_TRADE = False
+
+
+def test_pre_submission_rejection_without_exchange_order_id_releases_entry_reservation(monkeypatch):
+    from types import SimpleNamespace
+    import ggpbot
+    from bingx_execution import ExecutionState
+
+    _prepare_safe_entry_state(monkeypatch, ggpbot)
+    monkeypatch.setattr(ggpbot, "log_execution", lambda *a, **k: None)
+    monkeypatch.setattr(ggpbot, "normalize_symbol", lambda value: str(value).upper())
+    monkeypatch.setattr(ggpbot, "PAPER_MODE", False)
+    monkeypatch.setattr(ggpbot, "safe_api_call", lambda fn, *a, **k: fn(*a, **k))
+    monkeypatch.setattr(ggpbot, "dynamic_spread_tolerance", lambda _symbol: 1000.0)
+    monkeypatch.setattr(ggpbot, "get_spread_bps", lambda _symbol: 0.0)
+
+    class Exchange:
+        def market(self, _symbol):
+            return {"contractSize": 1.0}
+        def amount_to_precision(self, _symbol, amount):
+            return str(amount)
+        def fetch_balance(self):
+            return {"free": {"USDT": 1000.0}}
+        def fetch_ticker(self, _symbol):
+            return {"last": 100.0}
+
+    monkeypatch.setattr(ggpbot, "ex", Exchange())
+
+    class RejectedBeforeSubmission:
+        def __init__(self, *_args, **_kwargs):
+            pass
+        def submit_market_entry(self, **_kwargs):
+            return SimpleNamespace(
+                state=ExecutionState.REJECTED, client_order_id="client-rejected",
+                exchange_order_id=None, reason="leverage validation failed",
+            )
+
+    monkeypatch.setattr(ggpbot, "TradeExecutionService", RejectedBeforeSubmission)
+    ggpbot._ENTRY_AUTH_CONTEXT.authorization = {
+        "source": "EXECUTE_ENTRY", "symbol": "BTC/USDT:USDT", "side": "BUY",
+        "trade_id": "pre-submit-reject", "issued_at": __import__("time").time(),
+        "consumed": False,
+    }
+    try:
+        assert ggpbot.open_position("BUY", 1.0, "BTC/USDT:USDT", stop_loss=95.0,
+                                    trade_id="pre-submit-reject") is None
+        assert ggpbot.STATE["recovery_hold"] is False
+        assert ggpbot.STATE["execution_unresolved"] is False
+        assert ggpbot.RECOVERY_BLOCK_ENTRIES is False
+        assert ggpbot.STATE["entry_submission_in_progress"] is False
+        assert ggpbot._ACTIVE_TRADE is False
+    finally:
+        ggpbot._ENTRY_AUTH_CONTEXT.authorization = None
 
 
 def test_entry_authorization_cannot_be_borrowed_by_another_thread(monkeypatch):

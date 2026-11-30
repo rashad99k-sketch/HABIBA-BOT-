@@ -171,8 +171,8 @@ def _fresh_state():
     for key in template:
         ggpbot.STATE[key] = None
     for flag in ("open", "recovery_hold", "execution_unresolved", "close_reconciliation_required",
-                 "close_verified", "native_sl_verified", "tp1_hit", "tp2_hit", "be_done",
-                 "trail_activated", "partial_closed"):
+                 "entry_submission_in_progress", "close_verified", "native_sl_verified",
+                 "tp1_hit", "tp2_hit", "be_done", "trail_activated", "partial_closed"):
         ggpbot.STATE[flag] = False
     ggpbot.RECOVERY_BLOCK_ENTRIES = True
 
@@ -832,6 +832,41 @@ def test_open_position_reports_held_trade_lock_without_releasing_it(monkeypatch)
     assert ggpbot.open_position("BUY", 1.0, "BTC/USDT:USDT") is None
     assert ggpbot._ACTIVE_TRADE is True
     assert any("[ENTRY_LOCKED]" in message for message in messages)
+
+
+def test_confirmed_exchange_flat_releases_orphaned_recovery_lock(monkeypatch):
+    _fresh_state()
+    monkeypatch.setattr(ggpbot, "_ACTIVE_TRADE", True)
+    ggpbot.MEMORY["position_status"] = "UNKNOWN"
+    ggpbot.STATE.update({
+        "open": False, "entry_submission_in_progress": False,
+        "recovery_hold": True, "execution_unresolved": True,
+        "close_reconciliation_required": True,
+    })
+    ggpbot.RECOVERY_BLOCK_ENTRIES = True
+    assert ggpbot._clear_confirmed_flat("BTC/USDT:USDT", reason="TEST_EXCHANGE_FLAT") is True
+    assert ggpbot.MEMORY["position_status"] == "FLAT"
+    assert ggpbot.STATE["recovery_hold"] is False
+    assert ggpbot.STATE["execution_unresolved"] is False
+    assert ggpbot.STATE["close_reconciliation_required"] is False
+    assert ggpbot.RECOVERY_BLOCK_ENTRIES is False
+    assert ggpbot._ACTIVE_TRADE is False
+
+
+def test_confirmed_exchange_flat_does_not_release_inflight_entry_reservation(monkeypatch):
+    _fresh_state()
+    monkeypatch.setattr(ggpbot, "_ACTIVE_TRADE", True)
+    ggpbot.MEMORY["position_status"] = "UNKNOWN"
+    ggpbot.STATE.update({
+        "open": False, "entry_submission_in_progress": True,
+        "recovery_hold": False, "execution_unresolved": False,
+        "close_reconciliation_required": False,
+    })
+    ggpbot.RECOVERY_BLOCK_ENTRIES = False
+    assert ggpbot._clear_confirmed_flat("BTC/USDT:USDT", reason="TEST_DURING_ENTRY") is True
+    assert ggpbot.MEMORY["position_status"] == "FLAT"
+    assert ggpbot.STATE["entry_submission_in_progress"] is True
+    assert ggpbot._ACTIVE_TRADE is True
 
 
 def test_post_submission_exception_keeps_lock_and_requires_reconciliation(monkeypatch):
