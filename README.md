@@ -1,0 +1,1 @@
+NAISO-LIVE deployment candidate — the full source snapshot is being staged on release/naiso-live-clean-sizings-fix. This placeholder is temporary and will be replaced by the finalized release manifest.
