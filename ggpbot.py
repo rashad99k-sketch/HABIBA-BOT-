@@ -13638,10 +13638,9 @@ def _verified_native_stop_flat_resolves_execution_uncertainty(diagnostic, state)
         return False
     if str(state.get("entry_execution_state") or "").upper() != "FILLED":
         return False
-    filled_qty = safe_float(
-        state.get("actual_filled_qty"),
-        safe_float(state.get("initial_qty"), state.get("qty", 0.0)),
-    )
+    filled_qty = safe_float(state.get("actual_filled_qty"), 0.0)
+    if filled_qty <= 0.0:
+        filled_qty = safe_float(state.get("initial_qty"), state.get("qty", 0.0))
     return filled_qty > 0.0
 
 
