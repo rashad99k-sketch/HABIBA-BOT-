@@ -65,6 +65,9 @@ def test_no_position_main_loop_dispatches_blocking_scanners_and_makes_progress(m
     progress = []
 
     monkeypatch.setattr(ggpbot, "safe_api_call", lambda *args, **kwargs: {})
+    # The main loop intentionally blocks discovery when market metadata cannot load.
+    # Give this runtime-dispatch test a healthy exchange bootstrap instead.
+    monkeypatch.setattr(ggpbot.ex, "load_markets", lambda: {}, raising=False)
     monkeypatch.setattr(ggpbot, "get_balance_safe", lambda: 100.0)
     monkeypatch.setattr(ggpbot, "tg_start", lambda *args, **kwargs: None)
     class NoopThread:
