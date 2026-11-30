@@ -6487,30 +6487,6 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
     global _ACTIVE_TRADE
     sym = normalize_symbol(symbol)
     side = str(side or "").upper()
-    # Hard execution boundary: this low-level helper is not a strategy entry
-    # gateway. Only execute_entry may mint this one-shot authorization after
-    # closed-candle EMA9/VWAP + MACD-location + ADX + institutional checks.
-    authorization = globals().get("_ENTRY_ORDER_AUTHORIZATION")
-    auth_now = time.time()
-    auth_ok = bool(
-        isinstance(authorization, dict)
-        and authorization.get("consumed") is False
-        and authorization.get("side") == side
-        and authorization.get("symbol") == sym
-        and authorization.get("trade_id") == str(trade_id or "")
-        and auth_now - float(authorization.get("issued_at") or 0.0) <= 5.0
-        and authorization.get("source") == "EXECUTE_ENTRY"
-    )
-    if not auth_ok:
-        log_execution(
-            f"[ENTRY_AUTHORITY] BLOCKED direct open_position call for {sym} {side}; "
-            "no fresh execute_entry authorization",
-            "ERROR",
-            debounce_key=f"direct_open_position_block:{sym}:{side}",
-            debounce_sec=5,
-        )
-        return None
-    authorization["consumed"] = True
     if side not in ("BUY", "SELL"):
         log_execution(f"[ENTRY] Invalid order side: {side!r}", "ERROR")
         return None
@@ -6532,6 +6508,35 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
             )
             return None
         _ACTIVE_TRADE = True
+    # Hard execution boundary after the active-position lock check: only
+    # execute_entry may mint a fresh, matching one-shot authorization.
+    authorization = globals().get("_ENTRY_ORDER_AUTHORIZATION")
+    auth_now = time.time()
+    try:
+        auth_age = auth_now - float((authorization or {}).get("issued_at") or 0.0)
+    except (TypeError, ValueError, OverflowError):
+        auth_age = float("inf")
+    auth_ok = bool(
+        isinstance(authorization, dict)
+        and authorization.get("consumed") is False
+        and authorization.get("side") == side
+        and authorization.get("symbol") == sym
+        and authorization.get("trade_id") == str(trade_id or "")
+        and 0.0 <= auth_age <= 5.0
+        and authorization.get("source") == "EXECUTE_ENTRY"
+    )
+    if not auth_ok:
+        with _TRADE_LOCK:
+            _ACTIVE_TRADE = False
+        log_execution(
+            f"[ENTRY_AUTHORITY] BLOCKED direct open_position call for {sym} {side}; "
+            "no fresh execute_entry authorization",
+            "ERROR",
+            debounce_key=f"direct_open_position_block:{sym}:{side}",
+            debounce_sec=5,
+        )
+        return None
+    authorization["consumed"] = True
     order = None
     # Once create_order has been attempted, a later local exception cannot prove
     # that BingX is flat.  Keep the entry lock and force exchange reconciliation
