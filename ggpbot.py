@@ -4073,7 +4073,9 @@ class LiveTradeManager:
                 from ggp_adx_trade_monitor import evaluate_adx_trade_monitor
                 _adx_trade_id = str(STATE.get("trade_id") or f"{symbol}:{STATE.get('entry_time', 0)}")
                 _adx_baseline_state = STATE.get("adx_trade_baseline")
-                if not isinstance(_adx_baseline_state, dict) or _adx_baseline_state.get("trade_id") != _adx_trade_id:
+                if (not isinstance(_adx_baseline_state, dict)
+                        or _adx_baseline_state.get("trade_id") != _adx_trade_id
+                        or any(value is None for value in (raw_adx_now, raw_plus_di, raw_minus_di))):
                     _adx_baseline_state = {
                         "trade_id": _adx_trade_id, "adx": raw_adx_now,
                         "di_plus": raw_plus_di, "di_minus": raw_minus_di,
