@@ -44,6 +44,8 @@ jobs:
           PAPER_MODE: 'true'
           ENABLE_LIVE_TRADING: 'false'
         run: python preflight.py
+      - name: Adaptive session policy regression
+        run: python -m pytest -q test_adaptive_session_guard.py
       - name: Full regression (hard 120-second limit)
         env:
           PAPER_MODE: 'true'

@@ -89,6 +89,7 @@ from ggp_market_intelligence import (
 )
 from ggp_institutional_bridge import build_liquidity_pools
 from location_authority import validate_location_zone
+from adaptive_session_guard import resolve_session_state, evaluate_off_session_entry
 
 # Observational only: all routine trade-management decisions still come from
 # TradeManagementBoard / LiveTradeManager. This bounded feed never sends orders.
@@ -6059,6 +6060,63 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             else:
                 log_execution("[ENTRY] No DF for legacy liquidity check, skipping", "WARN")
                 return False
+
+
+    # Adaptive session gate: normal strategy is unchanged during sessions and
+    # during the 30-minute pre-session preparation window. Outside those windows,
+    # only a closed-candle institutional setup with confirmed liquidity/flow may enter.
+    if not PAPER_MODE and MODE_LIVE:
+        session_state = resolve_session_state()
+        STATE["adaptive_session"] = session_state
+        if session_state["mode"] == "OFF_SESSION_STRICT":
+            if not institutional_entry_ctx:
+                log_execution(
+                    f"[SESSION_ENTRY_BLOCK] {symbol} {side}: off-session entries require unified institutional authorization",
+                    "WARN",
+                    debounce_key=f"session_no_institutional:{symbol}:{side}", debounce_sec=60,
+                )
+                return False
+            spread_pct = entry_spread_pct
+            if spread_pct <= 0:
+                spread_pct = safe_float(get_spread_bps(symbol), 100.0)
+            adx_values = compute_adx(df) if df is not None else None
+            plus_di_session, minus_di_session, _, _ = (
+                get_di_components(df) if df is not None else (None, None, None, 0.0)
+            )
+            session_check = evaluate_off_session_entry(
+                frame=df,
+                side=side,
+                adx_values=adx_values,
+                plus_di=plus_di_session,
+                minus_di=minus_di_session,
+                spread_pct=spread_pct,
+            )
+            if not session_check["allowed"]:
+                log_execution(
+                    f"[SESSION_ENTRY_BLOCK] {symbol} {side} phase={session_state['phase']} "
+                    f"failed={','.join(session_check['failed'])} "
+                    f"ADX={session_check.get('adx', 0):.2f} "
+                    f"volume_ratio={session_check.get('volume_ratio', 0):.2f} "
+                    f"spread_pct={spread_pct:.4f}",
+                    "WARN",
+                    debounce_key=f"session_gate:{symbol}:{side}:{','.join(session_check['failed'])}",
+                    debounce_sec=30,
+                )
+                return False
+            log_execution(
+                f"[SESSION_ENTRY_PASS] {symbol} {side} OFF_SESSION_STRICT "
+                f"ADX={session_check['adx']:.2f} volume_ratio={session_check['volume_ratio']:.2f} "
+                f"spread_pct={spread_pct:.4f} trend={session_check['trend']}",
+                "INFO",
+            )
+        else:
+            log_execution(
+                f"[SESSION_MODE] phase={session_state['phase']} mode=NORMAL "
+                f"sessions={','.join(session_state['active_sessions'] or session_state['preparing_sessions']) or 'NONE'}",
+                "INFO",
+                debounce_key=f"session_mode:{session_state['phase']}:{','.join(session_state['active_sessions'] or session_state['preparing_sessions'])}",
+                debounce_sec=300,
+            )
 
     plus_di, minus_di, _, _ = get_di_components(df) if df is not None else (None, None, None, None)
     di_dominance = False
