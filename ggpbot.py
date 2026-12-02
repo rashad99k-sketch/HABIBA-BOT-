@@ -5377,10 +5377,6 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
     global _ACTIVE_TRADE
     sym = normalize_symbol(symbol)
     side = str(side or "").upper()
-    context = _get_institutional_entry_context()
-    if not _entry_authorized_for(sym, side, context.get("entry_type")):
-        log_execution(f"[ORDER_GATE_REJECT] {sym} {side}: direct order submission blocked", "ERROR")
-        return None
     if side not in ("BUY", "SELL"):
         log_execution(f"[ENTRY] Invalid order side: {side!r}", "ERROR")
         return None
@@ -5400,6 +5396,10 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
                 debounce_key=f"entry_locked:{sym}",
                 debounce_sec=10,
             )
+            return None
+        context = _get_institutional_entry_context()
+        if not _entry_authorized_for(sym, side, context.get("entry_type")):
+            log_execution(f"[ORDER_GATE_REJECT] {sym} {side}: direct order submission blocked", "ERROR")
             return None
         _ACTIVE_TRADE = True
     order = None
