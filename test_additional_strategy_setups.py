@@ -8,6 +8,7 @@ from roro_institutional import (
     DecisionState,
     InstitutionalDecision,
     UnifiedEntryAuthority,
+    confirmed_ema9_session_vwap_cross,
 )
 
 
@@ -149,3 +150,45 @@ def test_structural_stop_respects_tick_rounding_and_risk_cap():
     assert buy_stop == 99.5
     assert rejected is None
     assert reason == "structural_risk_exceeds_limit"
+
+
+def _cross_frame(side="BUY", n=60, cross_idx=48):
+    ts = np.arange(n, dtype=np.int64) * 900_000 + 1_700_006_400_000
+    close = np.full(n, 100.0)
+    close[cross_idx:] = 101.0 if side == "BUY" else 99.0
+    return pd.DataFrame({
+        "timestamp": ts, "open": close.copy(), "high": close.copy(),
+        "low": close.copy(), "close": close.copy(), "volume": np.full(n, 1000.0),
+    })
+
+
+def test_ema9_session_vwap_cross_gate_confirms_closed_bullish_and_bearish_crosses():
+    bullish = confirmed_ema9_session_vwap_cross(_cross_frame("BUY"), "BUY")
+    bearish = confirmed_ema9_session_vwap_cross(_cross_frame("SELL"), "SELL")
+    assert bullish["confirmed"] is True
+    assert bearish["confirmed"] is True
+    assert bullish["source"] == "OHLC4"
+    assert bullish["session_anchor"] == "UTC_00:00"
+    assert bullish["cross_age_bars"] <= 12
+
+
+def test_ema9_session_vwap_cross_gate_rejects_stale_cross_events():
+    result = confirmed_ema9_session_vwap_cross(
+        _cross_frame("BUY", n=80, cross_idx=48), "BUY", max_age_bars=12
+    )
+    assert result["confirmed"] is False
+    assert result["reason"] == "no_recent_closed_ema9_session_vwap_cross"
+
+
+def test_ema9_session_vwap_cross_gate_rejects_wrong_side_and_invalid_side():
+    wrong_side = confirmed_ema9_session_vwap_cross(_cross_frame("BUY"), "SELL")
+    invalid = confirmed_ema9_session_vwap_cross(_cross_frame("BUY"), "HOLD")
+    assert wrong_side["confirmed"] is False
+    assert invalid["reason"] == "invalid_side"
+
+
+def test_unified_authority_exposes_consumed_cross_event_for_no_reuse():
+    authority = UnifiedEntryAuthority()
+    assert authority.consume("ema-vwap-event") is True
+    assert authority.is_consumed("ema-vwap-event") is True
+    assert authority.consume("ema-vwap-event") is False
