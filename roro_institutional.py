@@ -92,25 +92,81 @@ def _closed(df: pd.DataFrame, now_ms: Optional[int] = None, timeframe_ms: int = 
     return x.reset_index(drop=True)
 
 
+# Structural stop padding is deliberately wider than a micro-noise allowance.
+# It is deterministic protection, not a claim of statistically optimized values.
+STRUCTURAL_STOP_ATR_BUFFER = 0.25
+STRUCTURAL_STOP_MIN_PRICE_BUFFER_PCT = 0.0005
+
+
+def _include_causal_zone_boundary(side: str, extreme: float,
+                                  zone_bounds: Optional[Tuple[float, float]] = None) -> float:
+    """Place the invalidation anchor beyond the full retested zone when available."""
+    direction = str(side or "").upper()
+    anchor = float(extreme)
+    if zone_bounds is None:
+        return anchor
+    try:
+        low, high = float(zone_bounds[0]), float(zone_bounds[1])
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return anchor
+    if not (math.isfinite(low) and math.isfinite(high) and 0 < low < high):
+        return anchor
+    if direction == "BUY":
+        return min(anchor, low)
+    if direction == "SELL":
+        return max(anchor, high)
+    return anchor
+
+
 class StructuralStopLossEngine:
     @staticmethod
     def calculate(side: str, setup_type: str, entry: float, extreme: float, atr: float,
-                  tick_size: Optional[float] = None, max_risk_pct: Optional[float] = None) -> Tuple[Optional[float], str]:
-        side = str(side).upper()
-        if side not in {"BUY", "SELL"} or not all(math.isfinite(float(v)) for v in (entry, extreme, atr)) or atr <= 0:
+                  tick_size: Optional[float] = None, max_risk_pct: Optional[float] = None,
+                  zone_bounds: Optional[Tuple[float, float]] = None) -> Tuple[Optional[float], str]:
+        side = str(side or "").upper()
+        try:
+            entry_value, extreme_value, atr_value = float(entry), float(extreme), float(atr)
+        except (TypeError, ValueError, OverflowError):
             return None, "invalid_stop_inputs"
-        # A small volatility-aware buffer protects the invalidation point without
-        # widening the stop to rescue an invalid trade.
-        buffer = max(atr * 0.10, abs(entry) * 0.0002)
-        stop = float(extreme) - buffer if side == "BUY" else float(extreme) + buffer
-        if tick_size and tick_size > 0:
-            stop = math.floor(stop / tick_size) * tick_size if side == "BUY" else math.ceil(stop / tick_size) * tick_size
-        if (side == "BUY" and stop >= entry) or (side == "SELL" and stop <= entry):
+        if (side not in {"BUY", "SELL"}
+                or not all(math.isfinite(v) for v in (entry_value, extreme_value, atr_value))
+                or entry_value <= 0 or extreme_value <= 0 or atr_value <= 0):
+            return None, "invalid_stop_inputs"
+        try:
+            tick = float(tick_size) if tick_size is not None else 0.0
+            risk_limit = float(max_risk_pct) if max_risk_pct is not None else None
+        except (TypeError, ValueError, OverflowError):
+            return None, "invalid_stop_constraints"
+        if not math.isfinite(tick) or tick < 0:
+            return None, "invalid_tick_size"
+        if risk_limit is not None and (not math.isfinite(risk_limit) or risk_limit <= 0):
+            return None, "invalid_max_risk_pct"
+
+        # Include the far boundary of the actual retested causal zone where available.
+        # This prevents a stop from sitting inside the OB/FVG/SR zone that justified entry.
+        extreme_value = _include_causal_zone_boundary(side, extreme_value, zone_bounds)
+        # ATR padding scales with volatility; the price floor avoids a near-zero buffer.
+        # Position sizing still owns the monetary risk cap and must reduce quantity
+        # or reject a wide structural stop; this engine never pulls the stop inward.
+        buffer = max(
+            atr_value * STRUCTURAL_STOP_ATR_BUFFER,
+            entry_value * STRUCTURAL_STOP_MIN_PRICE_BUFFER_PCT,
+        )
+        stop = extreme_value - buffer if side == "BUY" else extreme_value + buffer
+        if tick > 0:
+            stop = (math.floor(stop / tick) * tick if side == "BUY"
+                    else math.ceil(stop / tick) * tick)
+        if not math.isfinite(stop) or stop <= 0:
+            return None, "invalid_calculated_stop"
+        if (side == "BUY" and stop >= entry_value) or (side == "SELL" and stop <= entry_value):
             return None, "stop_wrong_side"
-        risk_pct = abs(entry - stop) / entry * 100.0
-        if max_risk_pct is not None and risk_pct > float(max_risk_pct):
+        risk_pct = abs(entry_value - stop) / entry_value * 100.0
+        if risk_limit is not None and risk_pct > risk_limit:
             return None, "structural_risk_exceeds_limit"
-        return stop, f"structural_stop:{setup_type}:risk_pct={risk_pct:.4f}"
+        return stop, (
+            f"structural_stop:{setup_type}:risk_pct={risk_pct:.4f}:"
+            f"buffer_atr={STRUCTURAL_STOP_ATR_BUFFER:.2f}"
+        )
 
 
 def _confirmed_pivots(df: pd.DataFrame, end: Optional[int] = None, left_right: int = 2):
@@ -373,7 +429,7 @@ class ReversalEngine:
                 _event_id(symbol, side, setup_name, int(x.timestamp.iloc[sweep_idx])),
                 int(x.timestamp.iloc[sweep_idx]), level, None, 60.0,
             )
-        retest_idx = None; retest_zone = ""; retest_zone_ts = None
+        retest_idx = None; retest_zone = ""; retest_zone_ts = None; retest_zone_bounds = None
         for r in range(bos_idx + 1, len(x) - 1):
             candle = x.iloc[r]
             candle_ts = int(candle.timestamp)
@@ -385,6 +441,7 @@ class ReversalEngine:
                 if touched and held:
                     retest_idx, retest_zone = r, zname
                     retest_zone_ts = available_ts
+                    retest_zone_bounds = (float(zlow), float(zhigh))
                     break
             if retest_idx is not None:
                 break
@@ -409,7 +466,10 @@ class ReversalEngine:
                                          "waiting_for_retest_trigger_close", event_evidence,
                                          ("directional_trigger_pending",), _event_id(symbol, side, setup_name, int(x.timestamp.iloc[sweep_idx])),
                                          int(x.timestamp.iloc[sweep_idx]), level, None, 80.0)
-        stop, stop_reason = StructuralStopLossEngine.calculate(side, setup_name, float(last.close), extreme, atr)
+        stop, stop_reason = StructuralStopLossEngine.calculate(
+            side, setup_name, float(last.close), extreme, atr,
+            zone_bounds=retest_zone_bounds,
+        )
         if stop is None:
             return InstitutionalDecision(DecisionState.REJECTED.value, setup_name, side,
                                          stop_reason, rejection_reasons=(stop_reason,))
@@ -492,7 +552,7 @@ class ContinuationEngine:
             # Preserve the legacy external-level fallback only for legacy callers.
             # Strict location-first mode must retest an actual validated OB/FVG/SR zone.
             zones.insert(0, (float(causal_level), float(causal_level), "CAUSAL_LEVEL", int(x.timestamp.iloc[bos_idx])))
-        retest_idx = None; pullback_type = None; retest_zone = None; retest_zone_ts = None
+        retest_idx = None; pullback_type = None; retest_zone = None; retest_zone_ts = None; retest_zone_bounds = None
         for r in range(bos_idx + 1, len(x) - 1):
             candle = x.iloc[r]
             candle_ts = int(candle.timestamp)
@@ -504,6 +564,7 @@ class ContinuationEngine:
                 if touches and holds:
                     retest_idx, pullback_type, retest_zone = r, "RETEST" if zname == "BOS_LEVEL" else "PULLBACK", zname
                     retest_zone_ts = available_ts
+                    retest_zone_bounds = (float(zlow), float(zhigh))
                     break
             if retest_idx is not None:
                 break
@@ -552,7 +613,10 @@ class ContinuationEngine:
                                          "waiting_for_post_retest_trigger", (bos_name, f"{pullback_type}:{retest_zone}"),
                                          ("continuation_trigger_pending",), _event_id(symbol, side, "TREND_CONTINUATION_RETEST", int(x.timestamp.iloc[bos_idx])),
                                          int(x.timestamp.iloc[bos_idx]), broken_level, None, 70.0)
-        stop, stop_reason = StructuralStopLossEngine.calculate(side, "TREND_CONTINUATION_RETEST", float(last.close), extreme, atr)
+        stop, stop_reason = StructuralStopLossEngine.calculate(
+            side, "TREND_CONTINUATION_RETEST", float(last.close), extreme, atr,
+            zone_bounds=retest_zone_bounds,
+        )
         if stop is None:
             return InstitutionalDecision(DecisionState.REJECTED.value, "TREND_CONTINUATION_RETEST", side,
                                          stop_reason, rejection_reasons=(stop_reason,))
