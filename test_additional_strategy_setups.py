@@ -273,3 +273,41 @@ def test_ema9_vwap_session_reset_is_not_misclassified_as_a_real_cross():
     result = confirmed_ema9_session_vwap_cross(frame, "BUY", max_age_bars=12)
     assert result["confirmed"] is False
     assert result["reason"] == "no_recent_closed_ema9_session_vwap_cross"
+
+
+def test_early_expansion_expires_when_breakout_is_older_than_twelve_closed_candles():
+    frame = _expansion_frame()
+    extra_ts = int(frame.timestamp.iloc[-1]) + np.arange(1, 14, dtype=np.int64) * 900_000
+    extra = pd.DataFrame({
+        "timestamp": extra_ts, "open": np.full(13, 100.4),
+        "high": np.full(13, 100.45), "low": np.full(13, 100.35),
+        "close": np.full(13, 100.4), "volume": np.full(13, 1000.0),
+    })
+    extended = pd.concat([frame, extra], ignore_index=True)
+    result = EarlyExpansionEngine().analyze(
+        "BTC", "BUY", extended, context=_bullish_ob_context(frame)
+    )
+    assert result.state == DecisionState.EXPIRED.value
+    assert result.reason == "expansion_breakout_window_expired"
+
+
+def test_early_expansion_rejects_retest_after_eight_bar_window():
+    frame = _expansion_frame()
+    frame.loc[246, ["open", "high", "low", "close", "volume"]] = [100.2, 100.25, 100.15, 100.2, 1000.0]
+    frame.loc[247, ["open", "high", "low", "close", "volume"]] = [100.15, 100.3, 100.0, 100.2, 1100.0]
+    result = EarlyExpansionEngine().analyze(
+        "BTC", "BUY", frame, context=_bullish_ob_context(frame)
+    )
+    assert result.state == DecisionState.WAITING_FOR_RETEST.value
+    assert result.reason == "breakout_retest_not_at_institutional_zone"
+
+
+def test_early_expansion_expires_trigger_more_than_three_bars_after_retest():
+    frame = _expansion_frame()
+    frame.loc[245, ["open", "high", "low", "close", "volume"]] = [100.15, 100.3, 100.0, 100.2, 1100.0]
+    frame.loc[246, ["open", "high", "low", "close", "volume"]] = [100.2, 100.25, 100.15, 100.2, 1000.0]
+    result = EarlyExpansionEngine().analyze(
+        "BTC", "BUY", frame, context=_bullish_ob_context(frame)
+    )
+    assert result.state == DecisionState.EXPIRED.value
+    assert result.reason == "post_breakout_retest_trigger_expired"
