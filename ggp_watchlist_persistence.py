@@ -15,7 +15,7 @@ from typing import Any, Dict, Mapping, Optional
 WATCHLIST_STATE_KEY = "institutional_watchlist_v1"
 WATCHLIST_SCHEMA_VERSION = 1
 DEFAULT_WATCHLIST_TTL_SEC = 6 * 60 * 60
-DEFAULT_MAX_ITEMS = 100
+DEFAULT_MAX_ITEMS = 150
 
 # Keep the snapshot intentionally small. Full analysis is recomputed from fresh
 # candles; this list only preserves candidate identity, lifecycle and useful ranking
@@ -27,7 +27,7 @@ PERSISTED_FIELDS = (
     "event_id", "origin_timestamp", "event_timestamp", "trading_mode",
     "entry_behavior", "entry_behavior_confidence", "entry_behavior_reasons",
     "entry_zone_low", "entry_zone_high", "structural_stop", "price", "adx",
-    "market_regime", "regime_direction", "liquidity", "order_block",
+    "market_regime", "regime_direction", "market_intelligence", "liquidity", "order_block",
     "order_block_state", "fvg", "golden_zone", "support_resistance",
     "evidence", "rejection_reasons", "icons", "data_quality",
     "watchlist_stage", "event_lifecycle_state", "retest_status", "retest_type",
