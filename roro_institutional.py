@@ -574,14 +574,18 @@ class UnifiedEntryAuthority:
     def __init__(self):
         self._consumed = set()
 
-    def decide(self, reversal: InstitutionalDecision, continuation: InstitutionalDecision, risk_ok: bool = True) -> InstitutionalDecision:
-        candidates = [d for d in (reversal, continuation) if d.state == DecisionState.ENTRY_READY.value]
+    def decide(self, reversal: InstitutionalDecision, continuation: InstitutionalDecision,
+               risk_ok: bool = True, additional_candidates=()) -> InstitutionalDecision:
+        # Keep the original two-engine API compatible while allowing additional
+        # execution-free setup engines to compete under this same authority.
+        decisions = [reversal, continuation]
+        decisions.extend(d for d in (additional_candidates or ()) if isinstance(d, InstitutionalDecision))
+        candidates = [d for d in decisions if d.state == DecisionState.ENTRY_READY.value]
         if not risk_ok:
             base = candidates[0] if candidates else reversal
             return InstitutionalDecision(DecisionState.REJECTED.value, base.setup_type, base.side, "risk_gate_failed", base.evidence, ("risk_gate_failed",), base.event_id, base.origin_timestamp, base.invalidation_level, base.structural_stop, base.score)
         if not candidates:
-            # Shadow-only exhaustion/acceptance paths are intentionally not executable.
-            waiting = [d for d in (reversal, continuation) if d.state in {DecisionState.WAITING_FOR_CONFIRMATION.value, DecisionState.WAITING_FOR_RETEST.value}]
+            waiting = [d for d in decisions if d.state in {DecisionState.WAITING_FOR_CONFIRMATION.value, DecisionState.WAITING_FOR_RETEST.value}]
             return waiting[0] if waiting else InstitutionalDecision(DecisionState.REJECTED.value, "UNKNOWN", reversal.side, "no_structural_setup", rejection_reasons=("no_structural_setup",))
         candidate = max(candidates, key=lambda d: d.score)
         if not candidate.event_id or candidate.event_id in self._consumed:
