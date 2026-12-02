@@ -6065,8 +6065,31 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         # Preserve the existing PAPER and legacy/manual data path.
         df = get_ohlcv_safe(symbol, 100)
 
+    # Hard entry gate shared by every strategy and both BUY/SELL directions.
+    # ADX period remains the compute_adx default (14); 18.0 is the minimum
+    # strength threshold. Missing, invalid, or insufficient ADX data fails closed.
+    MIN_ENTRY_ADX = 18.0
     adx_series = compute_adx(df) if df is not None else None
-    adx_val = adx_series.iloc[-1] if adx_series is not None and len(adx_series) > 0 else 20.0
+    try:
+        adx_val = float(adx_series.iloc[-1]) if adx_series is not None and len(adx_series) > 0 else float("nan")
+    except (TypeError, ValueError, IndexError):
+        adx_val = float("nan")
+    if not math.isfinite(adx_val) or adx_val < MIN_ENTRY_ADX:
+        adx_display = f"{adx_val:.2f}" if math.isfinite(adx_val) else "UNAVAILABLE"
+        log_execution(
+            f"[ENTRY_BLOCKED_ADX] {symbol} {side}: ADX={adx_display}; "
+            f"minimum required={MIN_ENTRY_ADX:.1f}. No order submitted.",
+            "WARN",
+            debounce_key=f"entry_adx_floor:{symbol}:{side}",
+            debounce_sec=10,
+        )
+        return False
+    log_execution(
+        f"[ENTRY_ADX_PASS] {symbol} {side}: ADX={adx_val:.2f} >= {MIN_ENTRY_ADX:.1f}",
+        "INFO",
+        debounce_key=f"entry_adx_pass:{symbol}:{side}",
+        debounce_sec=10,
+    )
 
     if not PAPER_MODE and MODE_LIVE:
         institutional_ctx = globals().get("_INSTITUTIONAL_ENTRY_CONTEXT")
