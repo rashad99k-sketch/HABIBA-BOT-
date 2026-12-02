@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 from ggp_watchlist_persistence import (
     WATCHLIST_STATE_KEY,
@@ -133,3 +134,11 @@ def test_existing_trade_journal_sqlite_runtime_state_round_trip(tmp_path):
     assert restored["BTC/USDT:USDT"]["event_id"] == "btc-event-1"
     assert restored["BTC/USDT:USDT"]["market_intelligence"]["mode"] == "TREND"
     assert restored["BTC/USDT:USDT"]["fresh_revalidation_required"] is True
+
+
+def test_ggpbot_routes_restored_candidates_through_fresh_analysis():
+    source = (Path(__file__).resolve().parent / "ggpbot.py").read_text(encoding="utf-8")
+
+    assert 'or item.get("fresh_revalidation_required")' in source
+    assert 'item["fresh_revalidation_required"] = False' in source
+    assert 'fresh.update(_enrich_with_existing_gpp_engines(closed_df, fresh.get("side"), fresh))' in source
