@@ -101,10 +101,10 @@ def ema_trend_context(df_closed: Any, side: str, atr: float = 0.0) -> Dict[str, 
 
 
 def classify_profit_mode(context: Dict[str, Any]) -> Tuple[str, str, Tuple[str, ...]]:
-    """Classify only from observed evidence; UNKNOWN never means RANGE_SCALP.
+    """Start in scalp mode and promote to TREND_RIDE only on confirmed evidence.
 
-    RANGE_SCALP is deliberately gated by multiple independent signs of a weak,
-    choppy or thin market. Missing data falls back to the safer 50/50 plan.
+    A trend promotion requires aligned regime, ADX, directional DI, continuation
+    and momentum. Missing or mixed data keeps the initial scalp phase active.
     """
     ctx = context if isinstance(context, dict) else {}
     side = str(ctx.get("side") or "").upper()
