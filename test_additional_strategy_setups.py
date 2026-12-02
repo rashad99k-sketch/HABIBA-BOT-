@@ -9,6 +9,7 @@ from roro_institutional import (
     InstitutionalDecision,
     UnifiedEntryAuthority,
     confirmed_ema9_session_vwap_cross,
+    cross_precedes_retest,
 )
 
 
@@ -109,6 +110,7 @@ def test_early_expansion_requires_institutional_zone_retest_and_confirms_valid_s
     )
     assert result.state == DecisionState.ENTRY_READY.value
     assert any(e.startswith("institutional_zone_retest:ORDER_BLOCK") for e in result.evidence)
+    assert any(e.startswith("retest_timestamp:") for e in result.evidence)
     assert result.structural_stop < 100.05
 
 
@@ -249,6 +251,7 @@ def test_range_liquidity_confirms_bullish_and_bearish_sweeps_at_aligned_sr_zones
         )
         assert result.state == DecisionState.ENTRY_READY.value
         assert any("institutional_location_confirmation:" in e for e in result.evidence)
+        assert any(e.startswith("retest_timestamp:") for e in result.evidence)
         if side == "BUY":
             assert result.structural_stop < float(frame.low.iloc[-1])
         else:
@@ -313,3 +316,12 @@ def test_early_expansion_expires_trigger_more_than_three_bars_after_retest():
     )
     assert result.state == DecisionState.EXPIRED.value
     assert result.reason == "post_breakout_retest_trigger_expired"
+
+
+def test_ema9_vwap_cross_must_precede_or_match_the_structural_retest():
+    assert cross_precedes_retest(100, 100)
+    assert cross_precedes_retest(100, 200)
+    assert cross_precedes_retest(200, 200)
+    assert cross_precedes_retest(0, 100) is False
+    assert cross_precedes_retest(200, 100) is False
+    assert cross_precedes_retest(None, 100) is False
