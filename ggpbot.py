@@ -2876,6 +2876,36 @@ def _verified_market_reduce_impl(symbol, qty=None, *, ratio=None, target_remaini
             return False
         return _close_failure(f"order {order_id} returned but no position reduction was confirmed")
 
+    # The exchange order's executed quantity and the independently observed
+    # position delta must agree. A position change alone may be caused by a
+    # manual close or another actor and must not be attributed to this bot order.
+    order_info = order_state.get("info") if isinstance(order_state.get("info"), dict) else {}
+    reported_order_fill = None
+    for fill_value in (
+        order_state.get("filled"), order_state.get("executedQty"), order_state.get("cumExecQty"),
+        order_info.get("executedQty"), order_info.get("cumExecQty"), order_info.get("filled"),
+        order.get("filled"), (order.get("info") or {}).get("executedQty")
+        if isinstance(order.get("info"), dict) else None,
+    ):
+        if fill_value not in (None, ""):
+            try:
+                parsed_fill = float(fill_value)
+                if math.isfinite(parsed_fill) and parsed_fill >= 0:
+                    reported_order_fill = parsed_fill
+                    break
+            except (TypeError, ValueError):
+                continue
+    fill_tolerance = max(before * 0.002, requested * 0.002, 1e-10)
+    if reported_order_fill is None:
+        return _close_failure(
+            f"order {order_id} position delta={filled:.10f} but exchange fill quantity is unavailable"
+        )
+    if reported_order_fill > requested + fill_tolerance or abs(reported_order_fill - filled) > fill_tolerance:
+        return _close_failure(
+            f"order {order_id} fill mismatch: exchange_filled={reported_order_fill:.10f}, "
+            f"position_delta={filled:.10f}, requested={requested:.10f}"
+        )
+
     average = safe_float(order_state.get("average") or order_state.get("price") or order.get("average") or order.get("price"))
     realized = None
     for candidate in (order_state.get("info"), order.get("info")):
