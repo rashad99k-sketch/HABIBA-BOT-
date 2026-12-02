@@ -229,8 +229,27 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
     stop = price * (1 - stop_pct / 100.0) if side == "BUY" else price * (1 + stop_pct / 100.0)
     tp1 = price * (1 + 0.008) if side == "BUY" else price * (1 - 0.008)
     tp2 = price * (1 + 0.02) if side == "BUY" else price * (1 - 0.02)
-    ok = ggpbot.execute_entry(side, "DOGE/USDT", price, stop, tp1, tp2, 80,
-                              "test", 0.001, "TREND", "TEST", "TREND")
+    canonical = ggpbot.roro_canonical_symbol("DOGE/USDT")
+    event_id = f"position-sizing-{side.lower()}"
+    ggpbot._ENTRY_AUTHORITY_LOCAL.context = {
+        "entry_authority": "UNIFIED_WATCHLIST",
+        "entry_type": "RORO_INSTITUTIONAL",
+        "event_id": event_id,
+        "symbol": canonical,
+        "side": side,
+        "setup_type": "TREND_CONTINUATION_RETEST",
+        "authorization": {
+            "authority": "UNIFIED_WATCHLIST",
+            "event_id": event_id,
+            "symbol": canonical,
+            "side": side,
+        },
+    }
+    try:
+        ok = ggpbot.execute_entry(side, "DOGE/USDT", price, stop, tp1, tp2, 80,
+                                  "test", 0.001, "TREND", "RORO_INSTITUTIONAL", "TREND")
+    finally:
+        ggpbot._ENTRY_AUTHORITY_LOCAL.context = None
     return ok, logs, ggpbot.STATE
 
 
