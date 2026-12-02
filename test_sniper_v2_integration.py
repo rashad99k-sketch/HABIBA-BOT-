@@ -431,3 +431,31 @@ def test_entry_authority_is_thread_local_and_cannot_be_borrowed(monkeypatch):
     finally:
         ggpbot._ENTRY_AUTHORITY_LOCAL.authorization = None
         ggpbot._ENTRY_AUTHORITY_LOCAL.context = None
+
+
+def test_matching_unified_authority_passes_the_entry_gate(monkeypatch):
+    logs = []
+    monkeypatch.setattr(ggpbot, "PAPER_MODE", True)
+    monkeypatch.setattr(ggpbot, "MODE_LIVE", False)
+    monkeypatch.setattr(ggpbot, "log_execution", lambda message, *args, **kwargs: logs.append(str(message)))
+    monkeypatch.setattr(ggpbot, "daily_loss_cooldown_active", lambda: True)
+    symbol = "BTC/USDT:USDT"
+    event_id = "authorized-event"
+    ggpbot._ENTRY_AUTHORITY_LOCAL.context = {
+        "entry_authority": "UNIFIED_WATCHLIST", "event_id": event_id,
+    }
+    ggpbot._ENTRY_AUTHORITY_LOCAL.authorization = {
+        "authority": "UNIFIED_WATCHLIST", "event_id": event_id,
+        "symbol": ggpbot.roro_canonical_symbol(symbol), "side": "BUY",
+    }
+    try:
+        result = ggpbot.execute_entry(
+            "BUY", symbol, 100.0, 98.0, 101.0, 102.0, 5.0,
+            "authorized test path", 1.0, "INSTITUTIONAL", "RORO_INSTITUTIONAL", "TREND",
+        )
+        assert result is False
+        assert not any("[ENTRY_AUTHORITY_REJECT]" in line for line in logs)
+        assert any("[ENTRY_BLOCKED]" in line for line in logs)
+    finally:
+        ggpbot._ENTRY_AUTHORITY_LOCAL.authorization = None
+        ggpbot._ENTRY_AUTHORITY_LOCAL.context = None
