@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional, List, Tuple
 from dataclasses import replace
-import hashlib
 import math
 import time
 
@@ -19,7 +18,6 @@ from roro_institutional import (
     ReversalEngine, ContinuationEngine, UnifiedEntryAuthority, DecisionState,
     StructuralStopLossEngine,
     confirmed_ema9_session_vwap_cross,
-    cross_precedes_retest,
 )
 from roro_additional_setups import EarlyExpansionEngine, RangeLiquidityEngine
 from roro_opportunity_pipeline import validate_closed_frame, classify_regime, confirmed_swings
@@ -529,60 +527,25 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         additional_candidates=(expansion, range_liquidity),
     )
 
-    # EMA9 / Session VWAP is the mandatory closed-candle event gate for every
-    # institutional setup. EMA50 is recorded as advisory context, never a veto.
+    # EMA9 / Session VWAP is contextual evidence, never a mandatory gate.
+    # Institutional location + structure + closed-candle price action authorize entry.
     cross = confirmed_ema9_session_vwap_cross(closed, side, max_age_bars=12)
     if decision.state == DecisionState.ENTRY_READY.value:
-        if not cross.get("confirmed"):
-            decision = replace(
-                decision,
-                state=DecisionState.REJECTED.value,
-                reason="ema9_session_vwap_cross_not_confirmed",
-                rejection_reasons=tuple(decision.rejection_reasons) + ("ema9_session_vwap_cross_not_confirmed",),
-                structural_stop=None,
+        cross_context = (
+            "CONFIRMED_ALIGNED" if cross.get("confirmed")
+            else str(cross.get("reason") or "NOT_CONFIRMED").upper()
+        )
+        cross_evidence = (f"ema9_vwap_context:{cross_context}",)
+        if cross.get("confirmed"):
+            cross_evidence += (
+                "ema9_session_vwap_cross",
+                f"ema9_vwap_cross_ts:{int(cross['cross_timestamp'])}",
+                f"ema50_context:{cross.get('ema50_context', 'UNKNOWN')}",
             )
-        else:
-            cross_ts = int(cross["cross_timestamp"])
-            retest_ts = None
-            for evidence_item in decision.evidence:
-                evidence_text = str(evidence_item)
-                if evidence_text.startswith("retest_timestamp:"):
-                    try:
-                        retest_ts = int(evidence_text.split(":", 1)[1])
-                    except (TypeError, ValueError):
-                        retest_ts = None
-                    break
-            if not cross_precedes_retest(cross_ts, retest_ts):
-                decision = replace(
-                    decision,
-                    state=DecisionState.REJECTED.value,
-                    reason="ema9_vwap_cross_must_precede_structural_retest",
-                    rejection_reasons=tuple(decision.rejection_reasons) + ("cross_after_or_missing_retest_timestamp",),
-                    structural_stop=None,
-                )
-            else:
-                cross_event_id = hashlib.sha256(
-                    f"{canonical_symbol(symbol)}|{side}|EMA9_SESSION_VWAP_CROSS|{cross_ts}".encode()
-                ).hexdigest()[:24]
-                if AUTHORITY.is_consumed(cross_event_id):
-                    decision = replace(
-                        decision,
-                        state=DecisionState.REJECTED.value,
-                        reason="ema9_vwap_cross_event_already_consumed",
-                        rejection_reasons=tuple(decision.rejection_reasons) + ("ema9_vwap_cross_event_already_consumed",),
-                        structural_stop=None,
-                        event_id=cross_event_id,
-                    )
-                else:
-                    decision = replace(
-                        decision,
-                        event_id=cross_event_id,
-                        evidence=tuple(decision.evidence) + (
-                            "ema9_session_vwap_cross",
-                            f"ema9_vwap_cross_ts:{cross_ts}",
-                            f"ema50_context:{cross.get('ema50_context', 'UNKNOWN')}",
-                        ),
-                    )
+        decision = replace(
+            decision,
+            evidence=tuple(decision.evidence) + cross_evidence,
+        )
     reg, liq, ob, fvg = context["regime"], context["liquidity"], context["order_block"], context["fvg"]
     ob_state = "UNKNOWN"
     if isinstance(ob, dict):
