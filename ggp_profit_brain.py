@@ -189,6 +189,25 @@ def classify_profit_mode(context: Dict[str, Any]) -> Tuple[str, str, Tuple[str, 
     return STANDARD_MODE, "range_conditions_not_proven_keep_two_stage_50_50", tuple(evidence or ("insufficient_range_evidence",))
 
 
+def advance_profit_mode(current_mode: str, candidate_mode: str,
+                        previous_candidate: str = "", candidate_count: int = 0):
+    """Start in scalp mode; promote to trend only after two distinct closed candles.
+
+    Any non-trend or unavailable classification keeps the trade in RANGE_SCALP.
+    The same candle cannot increment the confirmation counter twice.
+    """
+    current = str(current_mode or RANGE_MODE).upper()
+    if current not in {RANGE_MODE, TREND_MODE}:
+        current = RANGE_MODE
+    candidate = TREND_MODE if str(candidate_mode or "").upper() == TREND_MODE else RANGE_MODE
+    if candidate == current:
+        return current, candidate, 0, False
+    count = int(candidate_count or 0) + 1 if str(previous_candidate or "").upper() == candidate else 1
+    if count >= 2:
+        return candidate, candidate, 0, True
+    return current, candidate, count, False
+
+
 def range_target_price(side: str, entry_price: float, target_move_pct: float) -> float:
     side = str(side or "").upper()
     entry = _number(entry_price, 0.0) or 0.0
