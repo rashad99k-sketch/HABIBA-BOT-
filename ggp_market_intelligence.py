@@ -67,6 +67,31 @@ def _num(value: Any) -> Optional[float]:
         return None
 
 
+def _normalize_reason_codes(value: Any, *, source: str) -> Tuple[str, ...]:
+    """Normalize classifier reason output at the intelligence boundary.
+
+    Classifiers are expected to return tuples of strings. Accept a legacy
+    single string as one reason so a contract drift cannot crash watchlist
+    analysis; reject all other malformed shapes rather than hiding them.
+    """
+    if value is None:
+        return ()
+    if isinstance(value, str):
+        return (value,) if value else ()
+    if isinstance(value, (tuple, list)):
+        if any(not isinstance(item, str) for item in value):
+            raise TypeError(f"{source} must contain only strings")
+        return tuple(item for item in value if item)
+    if isinstance(value, set):
+        if any(not isinstance(item, str) for item in value):
+            raise TypeError(f"{source} must contain only strings")
+        return tuple(sorted(item for item in value if item))
+    raise TypeError(
+        f"{source} must be str, tuple, list, set, or None; "
+        f"got {type(value).__name__}"
+    )
+
+
 def classify_trading_mode(*, regime: str = "UNKNOWN", adx: Any = None,
                           continuation_probability: Any = None,
                           liquidity_quality: str = "UNKNOWN",
@@ -238,11 +263,13 @@ def build_intelligence_decision(*, regime: str = "UNKNOWN", adx: Any = None,
         causal_zone_valid=causal_zone_valid, displacement_atr=displacement_atr,
         continuation_probability=continuation_probability, volatility_atr=volatility_atr)
     confidence = min(mode_conf, behavior_conf) if behavior != EntryBehavior.WAIT_FOR_STRUCTURE.value else 0.0
+    normalized_mode_reasons = _normalize_reason_codes(mode_reasons, source="mode_reasons")
+    normalized_behavior_reasons = _normalize_reason_codes(behavior_reasons, source="behavior_reasons")
     return IntelligenceDecision(
         mode=mode, entry_behavior=behavior, zone_event=ZoneEvent.INSUFFICIENT_DATA.value,
         confidence=round(confidence, 3), reference_level=_num(bos_level),
         reference_low=_num(reference_low), reference_high=_num(reference_high),
-        reason_codes=tuple(mode_reasons + behavior_reasons), confirmed=False,
+        reason_codes=normalized_mode_reasons + normalized_behavior_reasons, confirmed=False,
         source_timestamp=None)
 
 
