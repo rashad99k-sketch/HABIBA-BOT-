@@ -27,6 +27,9 @@ REVERSAL = ReversalEngine()
 CONTINUATION = ContinuationEngine()
 AUTHORITY = UnifiedEntryAuthority()
 
+EXPANSION = EarlyExpansionEngine()
+RANGE_LIQUIDITY = RangeLiquidityEngine()
+
 TIMEFRAME_SECONDS = 900
 
 
@@ -514,7 +517,12 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
     context = _build_context(closed, side)
     rev = REVERSAL.analyze(symbol, side, closed, context=context)
     cont = CONTINUATION.analyze(symbol, side, closed, context=context)
-    decision = AUTHORITY.decide(rev, cont, risk_ok=True)
+    expansion = EXPANSION.analyze(symbol, side, closed, context=context)
+    range_liquidity = RANGE_LIQUIDITY.analyze(symbol, side, closed, context=context)
+    decision = AUTHORITY.decide(
+        rev, cont, risk_ok=True,
+        additional_candidates=(expansion, range_liquidity),
+    )
     reg, liq, ob, fvg = context["regime"], context["liquidity"], context["order_block"], context["fvg"]
     ob_state = "UNKNOWN"
     if isinstance(ob, dict):
@@ -594,7 +602,13 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         "symbol": canonical_symbol(symbol), "exchange_symbol": exchange_symbol(symbol),
         "side": side, "price": context["price"], "market_regime": reg.state,
         "regime_direction": reg.direction, "market_structure": context["structure"],
-        "setup_type": "REVERSAL_ENGINE" if "REVERSAL" in decision.setup_type or decision.setup_type == "FAILED_AUCTION_REVERSAL" else "TREND_CONTINUATION_ENGINE" if "CONTINUATION" in decision.setup_type else "NONE",
+        "setup_type": (
+            "REVERSAL_ENGINE" if "REVERSAL" in decision.setup_type or decision.setup_type == "FAILED_AUCTION_REVERSAL"
+            else "TREND_CONTINUATION_ENGINE" if "CONTINUATION" in decision.setup_type
+            else "EARLY_EXPANSION_ENGINE" if "EXPANSION" in decision.setup_type
+            else "RANGE_LIQUIDITY_ENGINE" if "RANGE_LIQUIDITY" in decision.setup_type
+            else "NONE"
+        ),
         "decision_setup_type": decision.setup_type, "decision_state": decision.state,
         "decision_reason": decision.reason, "evidence": d.get("evidence", []),
         "rejection_reasons": d.get("rejection_reasons", []), "event_id": decision.event_id,
@@ -615,13 +629,18 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         "entry_zone_low": _intelligence.get("reference_low"),
         "entry_zone_high": _intelligence.get("reference_high"),
         "adx": float(_adx_value) if np.isfinite(_adx_value) else None,
-        "reversal": _decision_result(rev), "continuation": _decision_result(cont), "entry_status": decision.state,
+        "reversal": _decision_result(rev), "continuation": _decision_result(cont),
+        "early_expansion": _decision_result(expansion),
+        "range_liquidity": _decision_result(range_liquidity),
+        "entry_status": decision.state,
         "icons": {
             "regime": "📈" if reg.direction == "BULLISH" else "📉" if reg.direction == "BEARISH" else "⚪",
             "structure": "🧭" if context["structure"].get("confirmed") else "⚪",
             "liquidity": "💧" if liq_name not in ("UNKNOWN", "NONE") else "⚪",
             "sweep": "🧲" if liq_name in ("SWEEP", "GRAB") else "⚪",
             "failed_auction": "🪤" if liq_name == "FAILED_AUCTION" else "⚪",
+            "early_expansion": "🚀" if expansion.state == DecisionState.ENTRY_READY.value else "🟡" if expansion.state.startswith("WAITING") else "⚪",
+            "range_liquidity": "↔️" if range_liquidity.state == DecisionState.ENTRY_READY.value else "🟡" if range_liquidity.state.startswith("WAITING") else "⚪",
             "ob": "🧱" if ob_ok else "⚪", "fvg": "🟪" if fvg_ok else "⚪",
             "golden_zone": "🌟" if golden.get("state") == "GOLDEN_CONFLUENCE" else "🟨" if golden.get("score", 0) >= 35 else "⚪",
             "volume": "📊" if context["volume_confirmed"] else "⚪",
