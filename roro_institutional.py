@@ -511,6 +511,7 @@ class ReversalEngine:
                 int(x.timestamp.iloc[sweep_idx]), level, None, 60.0,
             )
         retest_idx = None; retest_zone = ""; retest_zone_ts = None
+        retest_zone_low = retest_zone_high = None
         for r in range(bos_idx + 1, len(x) - 1):
             candle = x.iloc[r]
             candle_ts = int(candle.timestamp)
@@ -522,6 +523,7 @@ class ReversalEngine:
                 if touched and held:
                     retest_idx, retest_zone = r, zname
                     retest_zone_ts = available_ts
+                    retest_zone_low, retest_zone_high = float(zlow), float(zhigh)
                     break
             if retest_idx is not None:
                 break
@@ -546,7 +548,10 @@ class ReversalEngine:
                                          "waiting_for_retest_trigger_close", event_evidence,
                                          ("directional_trigger_pending",), _event_id(symbol, side, setup_name, int(x.timestamp.iloc[sweep_idx])),
                                          int(x.timestamp.iloc[sweep_idx]), level, None, 80.0)
-        stop, stop_reason = StructuralStopLossEngine.calculate(side, setup_name, float(last.close), extreme, atr)
+        stop_anchor = extreme
+        if retest_zone_low is not None and retest_zone_high is not None:
+            stop_anchor = min(stop_anchor, retest_zone_low) if side == "BUY" else max(stop_anchor, retest_zone_high)
+        stop, stop_reason = StructuralStopLossEngine.calculate(side, setup_name, float(last.close), stop_anchor, atr)
         if stop is None:
             return InstitutionalDecision(DecisionState.REJECTED.value, setup_name, side,
                                          stop_reason, rejection_reasons=(stop_reason,))
@@ -650,6 +655,7 @@ class ContinuationEngine:
             # Strict location-first mode must retest an actual validated OB/FVG/SR zone.
             zones.insert(0, (float(causal_level), float(causal_level), "CAUSAL_LEVEL", int(x.timestamp.iloc[bos_idx])))
         retest_idx = None; pullback_type = None; retest_zone = None; retest_zone_ts = None
+        retest_zone_low = retest_zone_high = None
         for r in range(bos_idx + 1, len(x) - 1):
             candle = x.iloc[r]
             candle_ts = int(candle.timestamp)
@@ -661,6 +667,7 @@ class ContinuationEngine:
                 if touches and holds:
                     retest_idx, pullback_type, retest_zone = r, "RETEST" if zname == "BOS_LEVEL" else "PULLBACK", zname
                     retest_zone_ts = available_ts
+                    retest_zone_low, retest_zone_high = float(zlow), float(zhigh)
                     break
             if retest_idx is not None:
                 break
@@ -709,7 +716,12 @@ class ContinuationEngine:
                                          "waiting_for_post_retest_trigger", (bos_name, f"{pullback_type}:{retest_zone}"),
                                          ("continuation_trigger_pending",), _event_id(symbol, side, "TREND_CONTINUATION_RETEST", int(x.timestamp.iloc[bos_idx])),
                                          int(x.timestamp.iloc[bos_idx]), broken_level, None, 70.0)
-        stop, stop_reason = StructuralStopLossEngine.calculate(side, "TREND_CONTINUATION_RETEST", float(last.close), extreme, atr)
+        stop_anchor = extreme
+        if retest_zone_low is not None and retest_zone_high is not None:
+            stop_anchor = min(stop_anchor, retest_zone_low) if bullish else max(stop_anchor, retest_zone_high)
+        stop, stop_reason = StructuralStopLossEngine.calculate(
+            side, "TREND_CONTINUATION_RETEST", float(last.close), stop_anchor, atr
+        )
         if stop is None:
             return InstitutionalDecision(DecisionState.REJECTED.value, "TREND_CONTINUATION_RETEST", side,
                                          stop_reason, rejection_reasons=(stop_reason,))
