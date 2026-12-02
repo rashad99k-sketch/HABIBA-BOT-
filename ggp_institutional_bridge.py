@@ -776,7 +776,7 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
             }
         previous = out.get(key, {})
         best.pop("data_unavailable_since", None)
-        best["last_successful_analysis_at"] = now if frame is not None else previous.get("last_successful_analysis_at")
+        best["last_successful_analysis_at"] = time.time() if frame is not None else previous.get("last_successful_analysis_at")
         best["first_seen"] = previous.get("first_seen", time.time())
         best["discovery_sources"] = list(candidate.get("sources", []))
         best["discovery_score"] = float(candidate.get("score", 0) or 0)
