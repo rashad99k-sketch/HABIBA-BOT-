@@ -10686,7 +10686,10 @@ def smart_opportunity_selection():
 
     watchlist = MEMORY.get("watchlist", {})
     ready = [(sym, item) for sym, item in watchlist.items()
-             if isinstance(item, dict) and item.get("decision_state") == "ENTRY_READY"]
+             if isinstance(item, dict) and (
+                 item.get("decision_state") == "ENTRY_READY"
+                 or item.get("fresh_revalidation_required")
+             )]
     def _location_first_rank(pair):
         _, candidate = pair
         side_value = str(candidate.get("side") or "").upper()
@@ -10767,6 +10770,10 @@ def smart_opportunity_selection():
             )
             fresh.update(_enrich_with_existing_gpp_engines(closed_df, fresh.get("side"), fresh))
             item.update(fresh)
+            # A restored candidate becomes ordinary Watchlist state only after this
+            # fresh closed-candle institutional re-analysis succeeds.
+            item["fresh_revalidation_required"] = False
+            item.pop("restored_from_persistence", None)
             item["source"] = item.get("source") or "unified_watchlist"
             if item.get("decision_state") != "ENTRY_READY":
                 continue
