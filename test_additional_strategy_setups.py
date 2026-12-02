@@ -77,7 +77,9 @@ def _expansion_frame():
 
     # A closed bullish displacement after compression.
     open_[238], close[238], high[238], low[238], volume[238] = 100.0, 104.0, 104.05, 99.98, 2000.0
-    for i in range(239, n):
+    for i in range(239, 246):
+        open_[i], close[i], high[i], low[i], volume[i] = 101.0, 101.0, 101.05, 100.95, 1000.0
+    for i in range(246, n):
         open_[i], close[i], high[i], low[i], volume[i] = 100.2, 100.2, 100.25, 100.15, 1000.0
     # Retest the breakout level into the bullish institutional zone eight bars later.
     open_[246], close[246], high[246], low[246], volume[246] = 100.15, 100.2, 100.3, 100.0, 1100.0
