@@ -318,8 +318,20 @@ def _decision_result(decision) -> Dict[str, Any]:
 
 
 def merge_candidates(memory: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
-    """Merge all candidate feeds without losing valid CCXT symbols or direction."""
+    """Merge fresh discovery feeds and retain active institutional setups between scans."""
     merged: Dict[str, Dict[str, Any]] = {}
+    active_states = {"ENTRY_READY", "WAITING_FOR_RETEST", "WAITING_FOR_CONFIRMATION", "NO_CHASE"}
+    retained_watchlist = []
+    for watchlist_key, watchlist_item in (memory.get("watchlist") or {}).items():
+        if not isinstance(watchlist_item, dict):
+            continue
+        if str(watchlist_item.get("decision_state") or "").upper() not in active_states:
+            continue
+        retained = dict(watchlist_item)
+        retained.setdefault("symbol", watchlist_key)
+        retained["source"] = "institutional_watchlist_retention"
+        retained["watchlist_retained"] = True
+        retained_watchlist.append(retained)
     sources = (
         ("professional_scan_candidates", memory.get("professional_scan_candidates", []), None),
         ("rf_watchlist", memory.get("rf_watchlist", []), None),
@@ -330,6 +342,7 @@ def merge_candidates(memory: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
         ("top_candidates", memory.get("top_candidates", []), None),
         ("candidates", memory.get("candidates", []), None),
         ("roro_watchlist", memory.get("roro_watchlist", {}), None),
+        ("institutional_watchlist_retention", retained_watchlist, None),
     )
     for source, values, implied_side in sources:
         values = list(values.values()) if isinstance(values, dict) else list(values or [])
@@ -707,6 +720,9 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
                              max_items: int = 150, batch_size: int = 24, enrich=None) -> Dict[str, Dict[str, Any]]:
     """Rotate all discovery sources in bounded batches and analyze both BUY/SELL."""
     out = memory.setdefault("watchlist", {})
+    for old_key, old_value in list(out.items()):
+        if isinstance(old_value, dict) and str(old_value.get("decision_state") or "").upper() in {"REJECTED", "EXPIRED", "INVALIDATED"}:
+            out.pop(old_key, None)
     items = merge_candidates(memory)
     def candidate_rank(pair):
         key, item = pair
@@ -741,8 +757,12 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
     if not ordered:
         memory["unified_watchlist_last_update"] = time.time()
         return out
-    limit = min(max(1, int(max_items)), len(ordered))
-    candidates = ordered[:limit]
+    requested_limit = max(1, int(max_items))
+    retained_candidates = [pair for pair in ordered if bool(pair[1].get("watchlist_retained"))]
+    fresh_candidates = [pair for pair in ordered if not bool(pair[1].get("watchlist_retained"))]
+    # Active institutional setups are never starved by a large fresh-discovery batch.
+    limit = max(requested_limit, len(retained_candidates))
+    candidates = retained_candidates + fresh_candidates[:max(0, limit - len(retained_candidates))]
     cursor = int(memory.get("unified_watchlist_cursor", 0)) % len(candidates)
     count = min(max(1, int(batch_size)), len(candidates))
     selected = [candidates[(cursor + i) % len(candidates)] for i in range(count)]
@@ -756,11 +776,25 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
         else:
             fetch_error = "missing_or_invalid_market_data" if frame is None else None
         if frame is None:
-            best = {"symbol": key, "exchange_symbol": candidate["exchange_symbol"], "side": "UNKNOWN",
-                    "decision_state": "UNKNOWN", "entry_status": "UNKNOWN",
+            previous = out.get(key, {}) if isinstance(out.get(key), dict) else {}
+            previous_state = str(previous.get("decision_state") or "").upper()
+            if previous_state in {"ENTRY_READY", "WAITING_FOR_RETEST", "WAITING_FOR_CONFIRMATION", "NO_CHASE"}:
+                best = {
+                    **previous,
+                    "symbol": key, "exchange_symbol": candidate["exchange_symbol"],
+                    "decision_state": "WAITING_FOR_CONFIRMATION",
+                    "entry_status": "WAITING_FOR_CONFIRMATION",
                     "decision_reason": fetch_error or "market_data_unavailable",
                     "rejection_reasons": [fetch_error or "market_data_unavailable"],
-                    "data_quality": "DATA_UNAVAILABLE", "last_update": time.time(), "icons": {"status": "⚪"}}
+                    "data_quality": "DATA_UNAVAILABLE",
+                    "last_update": time.time(), "last_updated": time.time(),
+                }
+            else:
+                best = {"symbol": key, "exchange_symbol": candidate["exchange_symbol"], "side": "UNKNOWN",
+                        "decision_state": "UNKNOWN", "entry_status": "UNKNOWN",
+                        "decision_reason": fetch_error or "market_data_unavailable",
+                        "rejection_reasons": [fetch_error or "market_data_unavailable"],
+                        "data_quality": "DATA_UNAVAILABLE", "last_update": time.time(), "icons": {"status": "⚪"}}
         else:
             results = [analyze_symbol(candidate["exchange_symbol"], side, frame) for side in ("BUY", "SELL")]
             for result in results:
@@ -796,6 +830,11 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
                 for row in results
             }
         previous = out.get(key, {})
+        terminal_states = {"REJECTED", "EXPIRED", "INVALIDATED"}
+        if str(best.get("decision_state") or "").upper() in terminal_states:
+            # Failed institutional setups leave the active Watchlist immediately.
+            out.pop(key, None)
+            continue
         best["first_seen"] = previous.get("first_seen", time.time())
         best["discovery_sources"] = list(candidate.get("sources", []))
         best["discovery_score"] = float(candidate.get("score", 0) or 0)
