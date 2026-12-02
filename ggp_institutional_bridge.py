@@ -720,6 +720,9 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
                              max_items: int = 150, batch_size: int = 24, enrich=None) -> Dict[str, Dict[str, Any]]:
     """Rotate all discovery sources in bounded batches and analyze both BUY/SELL."""
     out = memory.setdefault("watchlist", {})
+    for old_key, old_value in list(out.items()):
+        if isinstance(old_value, dict) and str(old_value.get("decision_state") or "").upper() in {"REJECTED", "EXPIRED", "INVALIDATED"}:
+            out.pop(old_key, None)
     items = merge_candidates(memory)
     def candidate_rank(pair):
         key, item = pair
@@ -754,8 +757,12 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
     if not ordered:
         memory["unified_watchlist_last_update"] = time.time()
         return out
-    limit = min(max(1, int(max_items)), len(ordered))
-    candidates = ordered[:limit]
+    requested_limit = max(1, int(max_items))
+    retained_candidates = [pair for pair in ordered if bool(pair[1].get("watchlist_retained"))]
+    fresh_candidates = [pair for pair in ordered if not bool(pair[1].get("watchlist_retained"))]
+    # Active institutional setups are never starved by a large fresh-discovery batch.
+    limit = max(requested_limit, len(retained_candidates))
+    candidates = retained_candidates + fresh_candidates[:max(0, limit - len(retained_candidates))]
     cursor = int(memory.get("unified_watchlist_cursor", 0)) % len(candidates)
     count = min(max(1, int(batch_size)), len(candidates))
     selected = [candidates[(cursor + i) % len(candidates)] for i in range(count)]
