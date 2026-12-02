@@ -2868,7 +2868,7 @@ def _verified_market_reduce_impl(symbol, qty=None, *, ratio=None, target_remaini
     tolerance = max(before*0.002, 1e-10)
     if filled <= tolerance:
         if order_status in {"REJECTED", "CANCELED", "CANCELLED", "EXPIRED"} and post_status == "OPEN":
-            STATE.update({"pending_close_order_id": None, "pending_close_client_order_id": None, "pending_close_reason": None
+            STATE.update({"pending_close_order_id": None, "pending_close_client_order_id": None, "pending_close_reason": None,
                           "pending_close_before_qty": 0.0, "pending_close_requested_qty": 0.0,
                           "pending_close_target_remaining_qty": None, "pending_close_started_at": 0.0,
                           "execution_unresolved": False, "close_reconciliation_required": False})
@@ -2907,7 +2907,7 @@ def _verified_market_reduce_impl(symbol, qty=None, *, ratio=None, target_remaini
                       "last_close_pnl_source": pnl_source, "last_close_verified": True,
                       "last_exchange_close_status": post_status, "execution_unresolved": False,
                       "close_reconciliation_required": False, "close_verified": post_status == "FLAT",
-                      "pending_close_order_id": None, "pending_close_client_order_id": None, "pending_close_reason": None
+                      "pending_close_order_id": None, "pending_close_client_order_id": None, "pending_close_reason": None,
                       "pending_close_before_qty": 0.0, "pending_close_requested_qty": 0.0,
                       "pending_close_target_remaining_qty": None, "pending_close_started_at": 0.0,
                       "last_close_pnl_complete": bool(STATE.get("last_close_pnl_complete", True) and pnl_source == "BINGX_ORDER_REALIZED_PNL")})
