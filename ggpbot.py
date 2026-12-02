@@ -6096,43 +6096,38 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         if institutional_ctx:
             setup = str(institutional_ctx.get("setup_type", "")).upper()
             evidence = [str(x).lower() for x in institutional_ctx.get("evidence", [])]
-            cross_gate_valid = (
-                "ema9_session_vwap_cross" in evidence
-                and any(ev.startswith("ema9_vwap_cross_ts:") for ev in evidence)
-            )
             if setup in ("REVERSAL_ENGINE", "LIQUIDITY_SWEEP_REVERSAL"):
                 required = ("prior_liquidity_pool", "sweep", "reclaim", "closed_mss", "directional_trigger")
-                valid = all(any(token in ev for ev in evidence) for token in required) and any(ev.startswith("post_mss_retest:") for ev in evidence) and cross_gate_valid
+                valid = all(any(token in ev for ev in evidence) for token in required) and any(ev.startswith("post_mss_retest:") for ev in evidence)
             elif setup == "FAILED_AUCTION_REVERSAL":
                 required = ("failed_auction", "outside_acceptance_failed", "reclaim", "closed_mss", "directional_trigger")
                 valid = (
                     all(any(token in ev for ev in evidence) for token in required)
                     and any(ev.startswith("post_mss_retest:") for ev in evidence)
-                    and cross_gate_valid
+                   
                 )
             elif setup in ("TREND_CONTINUATION_ENGINE", "TREND_CONTINUATION_RETEST"):
                 has_bos = any("bos" in ev for ev in evidence)
                 has_displacement = any("displacement" in ev for ev in evidence)
                 has_retest = any(token in ev for ev in evidence for token in ("retest:", "pullback:", "micro_pullback:"))
                 has_trigger = any("post_retest_trigger" in ev for ev in evidence)
-                valid = has_bos and has_displacement and has_retest and has_trigger and cross_gate_valid
+                valid = has_bos and has_displacement and has_retest and has_trigger
             elif setup == "EARLY_EXPANSION_RETEST":
                 required = ("prior_compression", "atr_expansion", "volume_expansion",
                             "closed_breakout", "post_breakout_retest", "post_retest_trigger")
                 valid = (
                     all(any(token in ev for ev in evidence) for token in required)
                     and any("institutional_zone_retest:" in ev for ev in evidence)
-                    and cross_gate_valid
+                   
                 )
             elif setup == "RANGE_LIQUIDITY_REVERSAL":
                 required = ("range_regime", "adx:", "liquidity_sweep",
                             "rejection_candle", "volume_ratio:")
                 location_confirmed = any(
                     "institutional_location_confirmation:" in ev
-                    or "institutional_liquidity_confirmation" in ev
                     for ev in evidence
                 )
-                valid = all(any(token in ev for ev in evidence) for token in required) and location_confirmed and cross_gate_valid
+                valid = all(any(token in ev for ev in evidence) for token in required) and location_confirmed
             else:
                 valid = False
             if not valid:
@@ -10790,22 +10785,46 @@ def smart_opportunity_selection():
                             "available_timestamp": sr_candidate.get("confirmed_at_timestamp"),
                         })
                         location_candidates.append(sr_candidate)
+            candidate_evidence = [str(x) for x in (item.get("evidence") or [])]
+            retested_zone_kind = None
+            zone_prefixes = (
+                "post_mss_retest:", "pullback:", "retest:", "micro_pullback:",
+                "institutional_zone_retest:", "institutional_location_confirmation:",
+            )
+            for evidence_item in candidate_evidence:
+                lowered = evidence_item.lower()
+                for prefix in zone_prefixes:
+                    if lowered.startswith(prefix):
+                        retested_zone_kind = evidence_item.split(":", 1)[1].split(":", 1)[0].strip().upper()
+                        break
+                if retested_zone_kind:
+                    break
+            if retested_zone_kind not in {"ORDER_BLOCK", "FVG", "SUPPORT", "RESISTANCE"}:
+                item["decision_state"] = "REJECTED"
+                item["rejection_reason"] = "institutional_retest_zone_missing_from_evidence"
+                continue
             location_checks = [
                 validate_location_zone(
                     zone, side, price, float(atr_value), latest_closed_ts, timeframe_ms,
-                    max_age_bars=48, max_distance_atr=1.5,
+                    max_age_bars=48, max_distance_atr=0.50,
                 )
                 for zone in location_candidates
             ]
-            actionable_locations = [check for check in location_checks if check.get("valid")]
+            actionable_locations = [
+                check for check in location_checks
+                if check.get("valid") and check.get("kind") == retested_zone_kind
+            ]
             if not actionable_locations:
                 item["decision_state"] = "NO_CHASE"
-                item["rejection_reason"] = "ENTRY_WINDOW_MISSED_EXECUTION_PRICE_OUTSIDE_INSTITUTIONAL_ZONE"
+                item["rejection_reason"] = "ENTRY_PRICE_TOO_FAR_FROM_RETESTED_INSTITUTIONAL_ZONE"
                 log_execution(
-                    f"[LOCATION_FIRST] {exchange_sym} {side} blocked: no actionable zone within 1.5 ATR at execution price",
+                    f"[LOCATION_FIRST] {exchange_sym} {side} blocked: execution price is not within 0.50 ATR of the retested {retested_zone_kind} zone",
                     "WARN",
                 )
                 continue
+            selected_location = min(
+                actionable_locations, key=lambda check: float(check.get("distance_atr", float("inf")))
+            )
 
             setup = str(item.get("decision_setup_type") or item.get("setup_type", "")).upper()
             if not any(token in setup for token in ("REVERSAL", "CONTINUATION", "EXPANSION")):
@@ -10848,7 +10867,30 @@ def smart_opportunity_selection():
                     "WARN",
                 )
                 continue
+            # The stop must sit beyond the distal edge of the exact retested zone,
+            # with a volatility-scaled clearance. Do not tighten a structural stop
+            # merely to force an entry.
+            stop_clearance = max(0.25 * stop_atr, stop_entry * 0.0004)
+            zone_low = float(selected_location["low"])
+            zone_high = float(selected_location["high"])
+            stop_outside_zone = (
+                stop_price <= zone_low - stop_clearance
+                if side == "BUY"
+                else stop_price >= zone_high + stop_clearance
+            )
+            if not stop_outside_zone:
+                item["decision_state"] = "REJECTED"
+                item["rejection_reason"] = "structural_stop_not_beyond_retested_zone"
+                log_execution(
+                    f"[STRUCTURAL_STOP_REJECT] {exchange_sym} {side}: stop is not beyond distal edge of {retested_zone_kind}",
+                    "WARN",
+                )
+                continue
             item["stop_distance_atr_at_execution"] = round(stop_distance_atr, 4)
+            item["stop_zone_clearance_atr"] = round(
+                (zone_low - stop_price) / stop_atr if side == "BUY"
+                else (stop_price - zone_high) / stop_atr, 4
+            )
             _, tp1, tp2 = compute_sl_tp(
                 price, side, classification, float(atr_value), closed_df, symbol=exchange_sym
             )
