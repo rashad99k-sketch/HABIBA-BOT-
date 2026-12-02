@@ -10787,21 +10787,33 @@ def smart_opportunity_selection():
                         location_candidates.append(sr_candidate)
             candidate_evidence = [str(x) for x in (item.get("evidence") or [])]
             retested_zone_kind = None
+            retested_zone_bounds = None
             zone_prefixes = (
                 "post_mss_retest:", "pullback:", "retest:", "micro_pullback:",
                 "institutional_zone_retest:", "institutional_location_confirmation:",
             )
             for evidence_item in candidate_evidence:
                 lowered = evidence_item.lower()
+                if lowered.startswith("retested_zone_bounds:"):
+                    try:
+                        _, low_text, high_text = evidence_item.split(":", 2)
+                        retested_zone_bounds = (float(low_text), float(high_text))
+                    except (TypeError, ValueError):
+                        retested_zone_bounds = None
                 for prefix in zone_prefixes:
                     if lowered.startswith(prefix):
                         retested_zone_kind = evidence_item.split(":", 1)[1].split(":", 1)[0].strip().upper()
                         break
-                if retested_zone_kind:
+                if retested_zone_kind and retested_zone_bounds:
                     break
-            if retested_zone_kind not in {"ORDER_BLOCK", "FVG", "SUPPORT", "RESISTANCE"}:
+            if (
+                retested_zone_kind not in {"ORDER_BLOCK", "FVG", "SUPPORT", "RESISTANCE"}
+                or retested_zone_bounds is None
+                or not all(np.isfinite(v) and v > 0 for v in retested_zone_bounds)
+                or retested_zone_bounds[0] >= retested_zone_bounds[1]
+            ):
                 item["decision_state"] = "REJECTED"
-                item["rejection_reason"] = "institutional_retest_zone_missing_from_evidence"
+                item["rejection_reason"] = "exact_institutional_retest_zone_missing_from_evidence"
                 continue
             location_checks = [
                 validate_location_zone(
@@ -10810,9 +10822,16 @@ def smart_opportunity_selection():
                 )
                 for zone in location_candidates
             ]
+            expected_zone_low, expected_zone_high = retested_zone_bounds
+            zone_match_tolerance = max(float(atr_value) * 1e-6, abs(expected_zone_low) * 1e-10)
             actionable_locations = [
                 check for check in location_checks
-                if check.get("valid") and check.get("kind") == retested_zone_kind
+                if (
+                    check.get("valid")
+                    and check.get("kind") == retested_zone_kind
+                    and abs(float(check.get("low", 0.0)) - expected_zone_low) <= zone_match_tolerance
+                    and abs(float(check.get("high", 0.0)) - expected_zone_high) <= zone_match_tolerance
+                )
             ]
             if not actionable_locations:
                 item["decision_state"] = "NO_CHASE"
