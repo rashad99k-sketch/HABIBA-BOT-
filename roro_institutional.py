@@ -682,7 +682,7 @@ class ContinuationEngine:
             zones.insert(0, (float(causal_level), float(causal_level), "CAUSAL_LEVEL", int(x.timestamp.iloc[bos_idx])))
         retest_idx = None; pullback_type = None; retest_zone = None; retest_zone_ts = None
         retest_zone_low = retest_zone_high = None
-        for r in range(bos_idx + 1, len(x) - 1):
+        for r in range(bos_idx + 1, min(len(x) - 1, bos_idx + MAX_RETEST_WAIT_BARS + 1)):
             candle = x.iloc[r]
             candle_ts = int(candle.timestamp)
             for zlow, zhigh, zname, available_ts in zones:
