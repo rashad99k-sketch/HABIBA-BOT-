@@ -107,6 +107,16 @@ def _trend_confirmation_context(df: pd.DataFrame) -> Dict[str, float]:
     }
 
 
+def cross_precedes_retest(cross_timestamp: Any, retest_timestamp: Any) -> bool:
+    """A closed EMA9/VWAP cross must occur before or on the structural retest candle."""
+    try:
+        cross_ts = int(cross_timestamp)
+        retest_ts = int(retest_timestamp)
+        return cross_ts > 0 and retest_ts > 0 and cross_ts <= retest_ts
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
 def confirmed_ema9_session_vwap_cross(
     df: pd.DataFrame, side: str, max_age_bars: int = 12
 ) -> Dict[str, Any]:
@@ -576,9 +586,13 @@ class ReversalEngine:
             return InstitutionalDecision(DecisionState.REJECTED.value, setup_name, side,
                                          stop_reason, rejection_reasons=(stop_reason,))
         if failed_auction:
-            evidence = ("failed_auction", "outside_acceptance_failed", "reclaim", "closed_mss", f"post_mss_retest:{retest_zone}", "directional_trigger")
+            evidence = ("failed_auction", "outside_acceptance_failed", "reclaim", "closed_mss",
+                        f"post_mss_retest:{retest_zone}", "directional_trigger",
+                        f"retest_timestamp:{int(x.timestamp.iloc[retest_idx])}")
         else:
-            evidence = ("prior_liquidity_pool", "sweep", "reclaim", "closed_mss", f"post_mss_retest:{retest_zone}", "directional_trigger")
+            evidence = ("prior_liquidity_pool", "sweep", "reclaim", "closed_mss",
+                        f"post_mss_retest:{retest_zone}", "directional_trigger",
+                        f"retest_timestamp:{int(x.timestamp.iloc[retest_idx])}")
         ts = int(x.timestamp.iloc[sweep_idx])
         score = 75.0 + (10.0 if context.get("volume_confirmed") else 0.0) + (5.0 if context.get("order_block") else 0.0)
         location_event_id = (
@@ -764,7 +778,8 @@ class ContinuationEngine:
                     "trend_ema20_ema50_alignment", "session_vwap_alignment", "ema50_ema200_alignment",
                     f"adx:{adx_value:.2f}", f"di_plus:{trend_ctx['di_plus']:.2f}",
                     f"di_minus:{trend_ctx['di_minus']:.2f}", f"momentum_pct:{trend_ctx['momentum_pct']:.4f}",
-                    f"bos_volume_ratio:{volume_ratio:.2f}")
+                    f"bos_volume_ratio:{volume_ratio:.2f}",
+                    f"retest_timestamp:{int(x.timestamp.iloc[retest_idx])}")
         ts = int(x.timestamp.iloc[bos_idx])
         score = 70.0 + (10.0 if context.get("volume_confirmed") else 0.0) + (5.0 if context.get("order_block") else 0.0)
         location_event_id = (
