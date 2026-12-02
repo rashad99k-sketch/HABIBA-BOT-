@@ -10782,11 +10782,18 @@ def smart_opportunity_selection():
                 continue
 
             setup = str(item.get("decision_setup_type") or item.get("setup_type", "")).upper()
-            if not ("REVERSAL" in setup or "CONTINUATION" in setup):
+            if not any(token in setup for token in ("REVERSAL", "CONTINUATION", "EXPANSION")):
                 item["decision_state"] = "REJECTED"
                 item["rejection_reason"] = "unsupported_setup_type"
                 continue
-            classification = "REVERSAL" if "REVERSAL" in setup else "TREND"
+            # Map strategy setup families onto HABIBA's existing SL/TP and
+            # execution classifications; do not create a second order path.
+            if "RANGE_LIQUIDITY" in setup or "REVERSAL" in setup:
+                classification = "REVERSAL"
+            elif "EXPANSION" in setup:
+                classification = "EARLY_TREND"
+            else:
+                classification = "TREND"
             sl = item.get("structural_stop")
             if sl is None or not np.isfinite(float(sl)) or float(sl) <= 0:
                 item["decision_state"] = "REJECTED"
