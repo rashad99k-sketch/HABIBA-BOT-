@@ -176,7 +176,7 @@ def test_active_institutional_watchlist_candidate_is_reanalyzed_without_discover
     }
     out = bridge.update_unified_watchlist(memory, lambda _: frame(), max_items=1, batch_size=1)
     assert memory["unified_watchlist_source_count"] == 1
-    assert len(seen) == 1
+    assert seen == [("ETH", "BUY"), ("ETH", "SELL")]
     assert "ETH" in out
     assert out["ETH"]["decision_state"] == "WAITING_FOR_RETEST"
 
