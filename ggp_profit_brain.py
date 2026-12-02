@@ -109,7 +109,7 @@ def classify_profit_mode(context: Dict[str, Any]) -> Tuple[str, str, Tuple[str, 
     ctx = context if isinstance(context, dict) else {}
     side = str(ctx.get("side") or "").upper()
     if side not in {"BUY", "SELL"}:
-        return STANDARD_MODE, "invalid_side_default_two_stage", ("invalid_side",)
+        return RANGE_MODE, "invalid_side_keep_initial_scalp_until_context_valid", ("invalid_side",)
 
     regime = str(ctx.get("regime") or "UNKNOWN").upper()
     state = str(ctx.get("trade_state") or "UNKNOWN").upper()
@@ -184,9 +184,9 @@ def classify_profit_mode(context: Dict[str, Any]) -> Tuple[str, str, Tuple[str, 
     if range_confirmed or weak_market_confirmed or thin_market_confirmed:
         return RANGE_MODE, "confirmed_range_weak_market_or_thin_liquidity", tuple(evidence)
 
-    # Crucial fail-safe: indicator/API gaps do not automatically force a short
-    # scalp or a full-position exit. Keep the canonical 50/50 management model.
-    return STANDARD_MODE, "range_conditions_not_proven_keep_two_stage_50_50", tuple(evidence or ("insufficient_range_evidence",))
+    # Until a directional trend is positively confirmed, keep the position in
+    # its initial scalp phase. Missing/weak evidence must never promote a runner.
+    return RANGE_MODE, "trend_not_confirmed_keep_initial_scalp_mode", tuple(evidence or ("trend_confirmation_pending",))
 
 
 def range_target_price(side: str, entry_price: float, target_move_pct: float) -> float:
