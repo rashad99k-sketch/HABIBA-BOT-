@@ -16,6 +16,9 @@ from roro_institutional import (
     DecisionState,
     InstitutionalDecision,
     StructuralStopLossEngine,
+    MAX_BOS_AGE_BARS,
+    MAX_RETEST_WAIT_BARS,
+    MAX_TRIGGER_WAIT_BARS,
     _atr,
 )
 from location_authority import validate_location_zone
@@ -189,6 +192,12 @@ class EarlyExpansionEngine:
             return _decision(DecisionState.WAITING_FOR_CONFIRMATION.value, setup, side,
                              "expansion_breakout_not_confirmed", rejection=("expansion_breakout_not_confirmed",))
         breakout_idx, level, ratio, volume_ratio = expansion_candidates[-1]
+        if len(x) - 1 - breakout_idx > MAX_BOS_AGE_BARS:
+            return _decision(DecisionState.EXPIRED.value, setup, side,
+                             "expansion_breakout_window_expired",
+                             rejection=("breakout_older_than_max_entry_window",),
+                             event_id=_event_id(symbol, side, setup, int(x.timestamp.iloc[breakout_idx])),
+                             ts=int(x.timestamp.iloc[breakout_idx]), invalidation=level)
         # The breakout retest must occur at a fresh, side-aligned institutional
         # location (OB/FVG/confirmed S/R), not merely at an arbitrary price level.
         last = x.iloc[-1]
@@ -196,7 +205,7 @@ class EarlyExpansionEngine:
             context or {}, side, float(last.close), atr, int(last.timestamp)
         )
         retest_idx, retest_zone = None, None
-        for i in range(breakout_idx + 1, len(x) - 1):
+        for i in range(breakout_idx + 1, min(len(x) - 1, breakout_idx + MAX_RETEST_WAIT_BARS + 1)):
             row = x.iloc[i]
             touched_breakout = (
                 float(row.low) <= level + 0.20 * atr
@@ -219,6 +228,12 @@ class EarlyExpansionEngine:
                              rejection=("institutional_zone_retest_pending",),
                              event_id=_event_id(symbol, side, setup, int(x.timestamp.iloc[breakout_idx])),
                              ts=int(x.timestamp.iloc[breakout_idx]), invalidation=level, score=58.0)
+        if len(x) - 1 - retest_idx > MAX_TRIGGER_WAIT_BARS:
+            return _decision(DecisionState.EXPIRED.value, setup, side,
+                             "post_breakout_retest_trigger_expired",
+                             rejection=("trigger_not_confirmed_within_retest_window",),
+                             event_id=_event_id(symbol, side, setup, int(x.timestamp.iloc[breakout_idx])),
+                             ts=int(x.timestamp.iloc[breakout_idx]), invalidation=level)
         retest = x.iloc[retest_idx]
         if side == "BUY":
             trigger = float(last.close) > float(retest.high) and float(last.close) > float(last.open)
