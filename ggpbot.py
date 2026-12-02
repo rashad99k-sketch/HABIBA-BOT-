@@ -5887,6 +5887,13 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
     institutional_entry_ctx = _get_institutional_entry_context()
     authorization = getattr(_ENTRY_AUTHORITY_LOCAL, "authorization", None)
     canonical = roro_canonical_symbol(symbol)
+    allowed_setups = {
+        "LIQUIDITY_SWEEP_REVERSAL",
+        "FAILED_AUCTION_REVERSAL",
+        "TREND_CONTINUATION_RETEST",
+        "EARLY_EXPANSION_RETEST",
+        "RANGE_LIQUIDITY_REVERSAL",
+    }
     authorized = (
         isinstance(authorization, dict)
         and authorization.get("authority") == "UNIFIED_WATCHLIST"
@@ -5895,6 +5902,8 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         and authorization.get("symbol") == canonical
         and authorization.get("side") == side
         and institutional_entry_ctx.get("entry_authority") == "UNIFIED_WATCHLIST"
+        and institutional_entry_ctx.get("setup_type") in allowed_setups
+        and str(entry_type or "").upper() == "RORO_INSTITUTIONAL"
     )
     if not authorized:
         log_execution(
@@ -7872,6 +7881,19 @@ def monitor_watchlist():
             return True
     return False
 
+# Legacy scan functions are retained as discovery compatibility hooks only.
+# Their former independent entry logic is disabled; the unified institutional
+# Watchlist is the sole authority that may call execute_entry.
+def monitor_watchlist():
+    refresh_unified_institutional_watchlist(force=True)
+    return False
+
+
+def radar_entry_scan():
+    refresh_unified_institutional_watchlist(force=True)
+    return False
+
+
 # ========== TRADE MANAGEMENT ==========
 UPDATE_INTERVAL_SEC = 5
 
@@ -8085,6 +8107,9 @@ def manage_take_profit(price, atr):
     return "HOLD"
 
 def scaling_logic(symbol, df, ind):
+    """Legacy scale-in is disabled: all exposure increases require a new institutional authorization."""
+    return False
+
     if not STATE["open"] or STATE.get("scale_ins", 0) >= MAX_SCALE_INS:
         return False
     pnl_pct = (df['close'].iloc[-1] - STATE["entry"])/STATE["entry"]*100 if STATE["side"]=="BUY" else (STATE["entry"]-df['close'].iloc[-1])/STATE["entry"]*100
@@ -9255,6 +9280,10 @@ def data():
 
 @app.route("/trade", methods=["POST"])
 def manual_trade():
+    return jsonify({
+        "error": "Manual entry is disabled; new positions must pass the unified institutional Watchlist."
+    }), 403
+
     if daily_loss_cooldown_active():
         return jsonify({"error": "New entries paused by daily drawdown cooldown"}), 423
     if RECOVERY_BLOCK_ENTRIES or STATE.get("execution_unresolved") or STATE.get("close_reconciliation_required"):
@@ -10643,11 +10672,9 @@ RECOVERY_BLOCK_ENTRIES = False
 
 
 def _get_institutional_entry_context():
-    """Return this thread's entry context; never borrow another thread's authorization."""
+    """Fail closed: entry context is never borrowed from shared process state."""
     local_context = getattr(_ENTRY_AUTHORITY_LOCAL, "context", None)
-    if isinstance(local_context, dict):
-        return local_context
-    return globals().get("_INSTITUTIONAL_ENTRY_CONTEXT") or {} or {}
+    return local_context if isinstance(local_context, dict) else {}
 
 
 def smart_opportunity_selection():
