@@ -10346,6 +10346,27 @@ def _restore_institutional_watchlist():
 
 _RESTORED_WATCHLIST_COUNT = _restore_institutional_watchlist()
 
+_WATCHLIST_LAST_PERSIST_TS = 0.0
+WATCHLIST_PERSIST_INTERVAL_SEC = _env_int_range(
+    "INSTITUTIONAL_WATCHLIST_PERSIST_INTERVAL_SEC", 60, 15, 600
+)
+
+
+def _persist_institutional_watchlist(now=None):
+    """Persist at a bounded cadence; candidate state is not an execution journal."""
+    global _WATCHLIST_LAST_PERSIST_TS
+    journal = globals().get("INSTITUTIONAL_TRADE_JOURNAL")
+    timestamp = float(time.time() if now is None else now)
+    if journal is None or timestamp - _WATCHLIST_LAST_PERSIST_TS < WATCHLIST_PERSIST_INTERVAL_SEC:
+        return False
+    _save_watchlist_snapshot(
+        journal, MEMORY.get("watchlist", {}), now=timestamp,
+        max_items=INSTITUTIONAL_WATCHLIST_MAX_SYMBOLS,
+    )
+    _WATCHLIST_LAST_PERSIST_TS = timestamp
+    return True
+
+
 # Daily drawdown pause: separate from trade lifecycle and persisted independently.
 LOSS_COOLDOWN_SECONDS = _env_int_range("LOSS_COOLDOWN_SECONDS", 600, 60, 3600)
 _LOSS_COOLDOWN_LOCK = threading.RLock()
@@ -10605,15 +10626,10 @@ def refresh_unified_institutional_watchlist(force=False):
             "closed_candles_only": True,
         })
         # Persist only bounded candidate metadata through the existing SQLite journal.
+        # A 60-second default cadence avoids turning each Watchlist refresh into a DB write.
         # Persistence failure is observable but never changes entry/execution authority.
         try:
-            if INSTITUTIONAL_TRADE_JOURNAL is not None:
-                _save_watchlist_snapshot(
-                    INSTITUTIONAL_TRADE_JOURNAL,
-                    MEMORY.get("watchlist", {}),
-                    now=now,
-                    max_items=INSTITUTIONAL_WATCHLIST_MAX_SYMBOLS,
-                )
+            _persist_institutional_watchlist(now)
         except Exception as persistence_exc:
             log_execution(
                 f"[WATCHLIST_PERSISTENCE] save unavailable: {type(persistence_exc).__name__}: {persistence_exc}",
