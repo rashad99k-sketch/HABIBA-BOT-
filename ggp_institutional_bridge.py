@@ -7,6 +7,8 @@ existing single order-entry function.
 from __future__ import annotations
 
 from typing import Any, Dict, Optional, List, Tuple
+from dataclasses import replace
+import hashlib
 import math
 import time
 
@@ -16,6 +18,7 @@ import pandas as pd
 from roro_institutional import (
     ReversalEngine, ContinuationEngine, UnifiedEntryAuthority, DecisionState,
     StructuralStopLossEngine,
+    confirmed_ema9_session_vwap_cross,
 )
 from roro_additional_setups import EarlyExpansionEngine, RangeLiquidityEngine
 from roro_opportunity_pipeline import validate_closed_frame, classify_regime, confirmed_swings
@@ -524,6 +527,43 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         rev, cont, risk_ok=True,
         additional_candidates=(expansion, range_liquidity),
     )
+
+    # EMA9 / Session VWAP is the mandatory closed-candle event gate for every
+    # institutional setup. EMA50 is recorded as advisory context, never a veto.
+    cross = confirmed_ema9_session_vwap_cross(closed, side, max_age_bars=12)
+    if decision.state == DecisionState.ENTRY_READY.value:
+        if not cross.get("confirmed"):
+            decision = replace(
+                decision,
+                state=DecisionState.REJECTED.value,
+                reason="ema9_session_vwap_cross_not_confirmed",
+                rejection_reasons=tuple(decision.rejection_reasons) + ("ema9_session_vwap_cross_not_confirmed",),
+                structural_stop=None,
+            )
+        else:
+            cross_ts = int(cross["cross_timestamp"])
+            cross_event_id = hashlib.sha256(
+                f"{canonical_symbol(symbol)}|{side}|EMA9_SESSION_VWAP_CROSS|{cross_ts}".encode()
+            ).hexdigest()[:24]
+            if AUTHORITY.is_consumed(cross_event_id):
+                decision = replace(
+                    decision,
+                    state=DecisionState.REJECTED.value,
+                    reason="ema9_vwap_cross_event_already_consumed",
+                    rejection_reasons=tuple(decision.rejection_reasons) + ("ema9_vwap_cross_event_already_consumed",),
+                    structural_stop=None,
+                    event_id=cross_event_id,
+                )
+            else:
+                decision = replace(
+                    decision,
+                    event_id=cross_event_id,
+                    evidence=tuple(decision.evidence) + (
+                        "ema9_session_vwap_cross",
+                        f"ema9_vwap_cross_ts:{cross_ts}",
+                        f"ema50_context:{cross.get('ema50_context', 'UNKNOWN')}",
+                    ),
+                )
     reg, liq, ob, fvg = context["regime"], context["liquidity"], context["order_block"], context["fvg"]
     ob_state = "UNKNOWN"
     if isinstance(ob, dict):
@@ -613,6 +653,7 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         "decision_setup_type": decision.setup_type, "decision_state": decision.state,
         "decision_reason": decision.reason, "evidence": d.get("evidence", []),
         "rejection_reasons": d.get("rejection_reasons", []), "event_id": decision.event_id,
+        "ema9_vwap_cross": cross,
         "origin_timestamp": decision.origin_timestamp, "structural_stop": decision.structural_stop,
         "invalidation_level": decision.invalidation_level, "score": float(decision.score),
         "last_updated": time.time(), "last_update": time.time(), "data_quality": "VALID_CLOSED_CANDLES",
