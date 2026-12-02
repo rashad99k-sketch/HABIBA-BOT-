@@ -593,6 +593,7 @@ class ReversalEngine:
         else:
             evidence = ("prior_liquidity_pool", "sweep", "reclaim", "closed_mss",
                         f"post_mss_retest:{retest_zone}", "directional_trigger",
+                        f"retested_zone_bounds:{retest_zone_low:.12g}:{retest_zone_high:.12g}",
                         f"retest_timestamp:{int(x.timestamp.iloc[retest_idx])}")
         ts = int(x.timestamp.iloc[sweep_idx])
         score = 75.0 + (10.0 if context.get("volume_confirmed") else 0.0) + (5.0 if context.get("order_block") else 0.0)
