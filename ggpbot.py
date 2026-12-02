@@ -7579,19 +7579,9 @@ def apply_overrides_v1(df, atr_val, score):
     return score
 
 def decide_and_execute_v1(symbol, side, total_score, reasons, price, sl, tp1, tp2):
-    if total_score < 5:
-        return False
-    df = get_ohlcv_safe(symbol, 100)
-    if df is None:
-        return False
-    ob = get_orderbook_cached(symbol, 10)
-    atr_val = compute_atr(df).iloc[-1] if len(df) > 14 else price * 0.01
-    should_enter, classification, narrative = evaluate_with_narrative(symbol, side, price, atr_val, df, ob, side)
-    if not should_enter:
-        return False
-    reason_str = f"DECISION_V1 score={total_score} reasons={reasons} | NARR={narrative['classification']}"
-    return execute_entry(side, symbol, price, sl, tp1, tp2, total_score, reason_str, atr_val,
-                         trade_type="DECISION_V1", entry_type="V1", classification=classification)
+    """Legacy V1 is discovery-only; execution authority belongs to Unified Watchlist."""
+    return False
+
 
 def decision_score(df, ob, atr_val, side):
     vol_state = classify_volume(df)
@@ -9583,55 +9573,26 @@ def sniper_engine_v2():
             tp1_move, tp2_move = SNIPER_V2_TP1_MOVE_PCT / 100.0, SNIPER_V2_TP2_MOVE_PCT / 100.0
             tp1 = price * (1.0 - tp1_move if side == "SELL" else 1.0 + tp1_move)
             tp2 = price * (1.0 - tp2_move if side == "SELL" else 1.0 + tp2_move)
-            _INSTITUTIONAL_ENTRY_CONTEXT = {
-                "setup_type": setup, "event_id": event_id, "evidence": evidence,
-                "structural_stop": structural_stop, "pullback_type": "SNIPER_ZONE_RETEST",
-                "trading_mode": "SNIPER",
-                "entry_behavior": "RETEST",
-                "entry_zone_low": safe_float(zone.get("low"), 0.0),
-                "entry_zone_high": safe_float(zone.get("high"), 0.0),
-                "entry_behavior_confidence": 0.88,
-                "entry_behavior_reasons": ["sniper_pivot_retest", "liquidity_mss_confirmed"],
-                "market_intelligence": {
-                    "mode": "SNIPER", "entry_behavior": "RETEST",
-                    "reference_low": safe_float(zone.get("low"), 0.0),
-                    "reference_high": safe_float(zone.get("high"), 0.0),
-                    "zone_side": side,
-                },
-                "exchange_symbol": symbol, "sniper_v2": True,
-                "capital_allocation_tier": "STANDARD_20_PERCENT",
-                "sizing_eligible_strong": False, "sizing_balance_basis": "WALLET_TOTAL",
-                "candle_timeframe": str(INTERVAL),
-                "closed_candle_frame": closed.copy(),
-                "closed_candle_source": "SNIPER_V2_CONFIRMED_FRAME",
-                "closed_candle_timestamp": int(closed["timestamp"].iloc[-1]),
+            # Sniper V2 is a discovery source only. Unified Watchlist re-runs
+            # institutional analysis and issues the only valid entry capability.
+            canonical = roro_canonical_symbol(symbol)
+            roro_feed = MEMORY.setdefault("roro_watchlist", {})
+            roro_feed[canonical] = {
+                "symbol": canonical, "exchange_symbol": symbol, "side": side,
+                "score": safe_float(authority.get("score"), 0.0),
+                "source": "sniper_v2_discovery", "sources": ["sniper_v2_discovery"],
+                "sides": [side], "sniper_zone_type": str(zone.get("type") or ""),
+                "sniper_zone_low": safe_float(zone.get("low"), 0.0),
+                "sniper_zone_high": safe_float(zone.get("high"), 0.0),
+                "sniper_confirmation_count": int(count),
+                "sniper_last_pivot_timestamp": int(zone.get("pivot_timestamp") or 0),
+                "discovered_at": time.time(),
             }
-            try:
-                ok = execute_entry(
-                    side, symbol, price, structural_stop, float(tp1), float(tp2), 9.0,
-                    f"SNIPER_V2 {zone['type']} PIVOT_RETEST confirmation={count} "
-                    f"zone={zone['low']:.12g}-{zone['high']:.12g} RORO={setup}",
-                    atr_value, trade_type="SNIPER_V2", entry_type="SNIPER_V2",
-                    classification="SNIPER_V2",
-                )
-            finally:
-                _INSTITUTIONAL_ENTRY_CONTEXT = None
-            if ok:
-                zone["state"] = "USED"
-                SNIPER_ZONES.pop(key, None)
-                SNIPER_V2_METRICS["entries"] += 1
-                if INSTITUTIONAL_TRADE_JOURNAL:
-                    _persist_trade_journal_start(setup, authority)
-                    trade_id = str(STATE.get("trade_id") or "")
-                    if trade_id:
-                        INSTITUTIONAL_TRADE_JOURNAL.consume_event(event_id, trade_id)
-                RORO_ENTRY_AUTHORITY.consume(event_id)
-                log_execution(
-                    f"[SNIPER_V2] EXECUTED {side} {symbol} event={event_id} "
-                    f"margin_target=20% wallet leverage={LEVERAGE}x TP1=0.4% TP2=1.0%",
-                    "SUCCESS",
-                )
-                return True
+            zone["state"] = "PROMOTED_TO_UNIFIED_WATCHLIST"
+            SNIPER_ZONES.pop(key, None)
+            SNIPER_V2_METRICS["promoted"] = int(SNIPER_V2_METRICS.get("promoted", 0)) + 1
+            log_execution(f"[SNIPER_V2] PROMOTED {side} {symbol} to Unified Watchlist; no order submitted", "INFO")
+            continue
         SNIPER_V2_METRICS["state"] = "IDLE"
         return False
     except Exception as exc:
