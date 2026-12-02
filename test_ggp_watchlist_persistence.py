@@ -110,3 +110,26 @@ def test_snapshot_limit_is_enforced():
     snapshot = build_watchlist_snapshot(watchlist, now=1000, max_items=40)
     assert len(snapshot["items"]) == 40
     assert "COIN149" in snapshot["items"]
+
+
+def test_existing_trade_journal_sqlite_runtime_state_round_trip(tmp_path):
+    from roro_trade_journal import TradeJournal
+
+    journal = TradeJournal(str(tmp_path / "watchlist-journal.sqlite3"))
+    watchlist = {
+        "BTC/USDT:USDT": {
+            "symbol": "BTC/USDT:USDT",
+            "side": "BUY",
+            "decision_state": "ENTRY_READY",
+            "event_id": "btc-event-1",
+            "market_intelligence": {"mode": "TREND", "confidence": 0.82},
+            "last_update": 5000,
+        }
+    }
+
+    assert save_watchlist_snapshot(journal, watchlist, now=5000)
+    restored = load_watchlist_snapshot(journal, now=5100)
+
+    assert restored["BTC/USDT:USDT"]["event_id"] == "btc-event-1"
+    assert restored["BTC/USDT:USDT"]["market_intelligence"]["mode"] == "TREND"
+    assert restored["BTC/USDT:USDT"]["fresh_revalidation_required"] is True
