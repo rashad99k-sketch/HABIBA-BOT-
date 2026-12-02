@@ -325,3 +325,16 @@ def test_ema9_vwap_cross_must_precede_or_match_the_structural_retest():
     assert cross_precedes_retest(0, 100) is False
     assert cross_precedes_retest(200, 100) is False
     assert cross_precedes_retest(None, 100) is False
+
+
+
+def test_range_liquidity_requires_the_sweep_rejection_candle_to_touch_the_institutional_zone():
+    frame, boundary = _range_sweep_frame("BUY")
+    context = _range_location_context(frame, boundary, "BUY")
+    # Keep the zone close enough to match the range boundary, but outside the
+    # actual rejection candle's high/low. Proximity alone must not authorize entry.
+    context["support_resistance"]["supports"][0]["low"] = boundary + 0.31
+    context["support_resistance"]["supports"][0]["high"] = boundary + 0.34
+    result = RangeLiquidityEngine().analyze("BTC", "BUY", frame, context=context)
+    assert result.state == DecisionState.WAITING_FOR_CONFIRMATION.value
+    assert result.reason == "institutional_zone_not_touched"
