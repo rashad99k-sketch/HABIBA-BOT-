@@ -882,21 +882,9 @@ def test_open_position_reports_held_trade_lock_without_releasing_it(monkeypatch)
     monkeypatch.setattr(ggpbot, "_ACTIVE_TRADE", True)
     messages = []
     monkeypatch.setattr(ggpbot, "log_execution", lambda message, *args, **kwargs: messages.append(str(message)))
-    event_id = "held-lock-test"
-    ggpbot._ENTRY_AUTHORITY_LOCAL.context = {
-        "entry_authority": "UNIFIED_WATCHLIST", "event_id": event_id,
-    }
-    ggpbot._ENTRY_AUTHORITY_LOCAL.authorization = {
-        "authority": "UNIFIED_WATCHLIST", "event_id": event_id,
-        "symbol": ggpbot.roro_canonical_symbol("BTC/USDT:USDT"), "side": "BUY",
-    }
-    try:
-        assert ggpbot.open_position("BUY", 1.0, "BTC/USDT:USDT") is None
-        assert ggpbot._ACTIVE_TRADE is True
-        assert any("[ENTRY_LOCKED]" in message for message in messages)
-    finally:
-        ggpbot._ENTRY_AUTHORITY_LOCAL.authorization = None
-        ggpbot._ENTRY_AUTHORITY_LOCAL.context = None
+    assert ggpbot.open_position("BUY", 1.0, "BTC/USDT:USDT") is None
+    assert ggpbot._ACTIVE_TRADE is True
+    assert any("[ENTRY_LOCKED]" in message for message in messages)
 
 
 # --------------------------------------------------------------------------- #

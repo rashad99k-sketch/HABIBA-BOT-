@@ -2471,7 +2471,7 @@ class TradeManagementBoard:
         smart = ctx.get("smart_money") if isinstance(ctx.get("smart_money"), dict) else {}
         continuation = safe_float(ctx.get("continuation_probability"), 0.5)
         trade_state = str(ctx.get("trade_state") or "UNKNOWN").upper()
-        profit_mode = str(ctx.get("profit_mode") or RANGE_MODE).upper()
+        profit_mode = str(ctx.get("profit_mode") or "TWO_STAGE_50_50").upper()
 
         def decision(action, reason, **params):
             result = TradeDecision(action, params=params, reason=reason)
@@ -3239,7 +3239,7 @@ class LiveTradeManager:
         tp1 = safe_float(STATE.get("tp1_price", STATE.get("synthetic_tp1")))
         tp2 = safe_float(STATE.get("tp2_price"))
         remaining = safe_float(STATE.get("remaining_qty"), safe_float(STATE.get("qty")))
-        mode = str(STATE.get("profit_mode") or RANGE_MODE)
+        mode = str(STATE.get("profit_mode") or STANDARD_MODE)
         if mode == RANGE_MODE:
             phase = f"RANGE_TARGET={safe_float(STATE.get('range_target_price')):.8f}"
         elif STATE.get("tp1_hit"):
@@ -3500,7 +3500,7 @@ class LiveTradeManager:
                 "trend_expansion": bool(momentum.get("trend_expansion", False)),
             }
             candidate_mode, candidate_reason, candidate_evidence = classify_profit_mode(mode_context)
-            current_mode = str(STATE.get("profit_mode") or RANGE_MODE)
+            current_mode = str(STATE.get("profit_mode") or STANDARD_MODE)
             last_mode_ts = safe_float(STATE.get("profit_mode_last_candle_ts"), 0.0)
             if closed_candle_ts > last_mode_ts:
                 STATE["profit_mode_last_candle_ts"] = closed_candle_ts
@@ -3508,12 +3508,10 @@ class LiveTradeManager:
                     STATE["profit_mode_candidate"] = candidate_mode
                     STATE["profit_mode_candidate_count"] = 0
                 elif not STATE.get("profit_mode"):
-                    # Every new position starts in scalp mode. A trend promotion
-                    # needs two consecutive completed-candle confirmations.
-                    current_mode = RANGE_MODE
-                    STATE["profit_mode"] = RANGE_MODE
+                    current_mode = candidate_mode
+                    STATE["profit_mode"] = current_mode
                     STATE["profit_mode_candidate"] = candidate_mode
-                    STATE["profit_mode_candidate_count"] = 1 if candidate_mode != RANGE_MODE else 0
+                    STATE["profit_mode_candidate_count"] = 0
                 else:
                     if STATE.get("profit_mode_candidate") == candidate_mode:
                         STATE["profit_mode_candidate_count"] = int(STATE.get("profit_mode_candidate_count", 0)) + 1
@@ -3802,7 +3800,7 @@ class LiveTradeManager:
                 "timestamp": safe_float(STATE.get("opposing_liquidity_timestamp"), 0.0),
             },
 
-            "profit_mode": STATE.get("profit_mode", RANGE_MODE),
+            "profit_mode": STATE.get("profit_mode", STANDARD_MODE),
             "profit_mode_reason": STATE.get("profit_mode_reason", ""),
             "entry_mode": str(STATE.get("trading_mode") or "UNCLASSIFIED"),
             "entry_behavior": str(STATE.get("entry_behavior") or "WAIT_FOR_STRUCTURE"),
@@ -3952,7 +3950,7 @@ class LiveTradeManager:
         common = {
             "symbol": symbol, "side": side, "price": current_price,
             "roe_pct": safe_float(STATE.get("roe_pct")),
-            "profit_mode": str(STATE.get("profit_mode") or RANGE_MODE),
+            "profit_mode": str(STATE.get("profit_mode") or STANDARD_MODE),
             "reason": str(decision.reason), "trade_id": str(STATE.get("trade_id") or ""),
         }
         if action in (TradeDecisionType.MOVE_SL, TradeDecisionType.BREAKEVEN, TradeDecisionType.LOCK_PROFITS):
@@ -5385,25 +5383,6 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
     if side not in ("BUY", "SELL"):
         log_execution(f"[ENTRY] Invalid order side: {side!r}", "ERROR")
         return None
-    # Defense in depth: no direct caller (including legacy scale-in hooks) may
-    # reach BingX MARKET entry without the matching Unified Watchlist capability.
-    entry_context = _get_institutional_entry_context()
-    authorization = getattr(_ENTRY_AUTHORITY_LOCAL, "authorization", None)
-    canonical = roro_canonical_symbol(symbol)
-    if not (
-        isinstance(authorization, dict)
-        and authorization.get("authority") == "UNIFIED_WATCHLIST"
-        and authorization.get("event_id")
-        and authorization.get("event_id") == entry_context.get("event_id")
-        and authorization.get("symbol") == canonical
-        and authorization.get("side") == side
-        and entry_context.get("entry_authority") == "UNIFIED_WATCHLIST"
-    ):
-        log_execution(
-            f"[OPEN_POSITION_REJECT] {sym} {side}: missing matching Unified Watchlist authorization",
-            "WARN", debounce_key=f"open_position_authority_reject:{canonical}:{side}", debounce_sec=30,
-        )
-        return None
     with _TRADE_LOCK:
         if _ACTIVE_TRADE:
             # Keep the single-position gate closed, but make the reason visible.
@@ -5880,42 +5859,18 @@ def record_entry_data_rejection(symbol, side, diagnostic, *, stage="INSTITUTIONA
 
 
 def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, trade_type, entry_type, classification):
-    side = str(side or "").strip().upper()
-    if side not in {"BUY", "SELL"}:
-        log_execution(f"[ENTRY_DIRECTION_REJECT] invalid side={side!r}; expected BUY or SELL", "ERROR")
-        return False
-    institutional_entry_ctx = _get_institutional_entry_context()
-    authorization = getattr(_ENTRY_AUTHORITY_LOCAL, "authorization", None)
-    canonical = roro_canonical_symbol(symbol)
-    allowed_setups = {
-        "LIQUIDITY_SWEEP_REVERSAL",
-        "FAILED_AUCTION_REVERSAL",
-        "TREND_CONTINUATION_RETEST",
-        "EARLY_EXPANSION_RETEST",
-        "RANGE_LIQUIDITY_REVERSAL",
-    }
-    authorized = (
-        isinstance(authorization, dict)
-        and authorization.get("authority") == "UNIFIED_WATCHLIST"
-        and authorization.get("event_id")
-        and authorization.get("event_id") == institutional_entry_ctx.get("event_id")
-        and authorization.get("symbol") == canonical
-        and authorization.get("side") == side
-        and institutional_entry_ctx.get("entry_authority") == "UNIFIED_WATCHLIST"
-        and institutional_entry_ctx.get("setup_type") in allowed_setups
-        and str(entry_type or "").upper() == "RORO_INSTITUTIONAL"
-    )
-    if not authorized:
-        log_execution(
-            f"[ENTRY_AUTHORITY_REJECT] {symbol} {side}: only the same-thread Unified Watchlist event may open a position",
-            "WARN", debounce_key=f"entry_authority_reject:{canonical}:{side}", debounce_sec=30,
-        )
-        return False
     if daily_loss_cooldown_active():
         log_execution(f"[ENTRY_BLOCKED] drawdown cooldown active; {symbol} {side} rejected", "WARN",
                       debounce_key=f"loss_cooldown_entry:{symbol}", debounce_sec=15)
         return False
+    # Canonicalize once at the strategy/execution boundary so every downstream
+    # risk, position, SL/TP and management branch sees the same direction token.
+    side = str(side or "").strip().upper()
+    if side not in {"BUY", "SELL"}:
+        log_execution(f"[ENTRY_DIRECTION_REJECT] invalid side={side!r}; expected BUY or SELL", "ERROR")
+        return False
     trade_id = uuid.uuid4().hex
+    institutional_entry_ctx = globals().get("_INSTITUTIONAL_ENTRY_CONTEXT") or {}
     entry_spread_pct = safe_float(institutional_entry_ctx.get("spread_pct"), 0.0) or 0.0
     entry_liquidity_quality = str(institutional_entry_ctx.get("liquidity_quality") or "UNKNOWN")
     entry_orderbook_depth = safe_float(institutional_entry_ctx.get("orderbook_depth_usdt"), 0.0) or 0.0
@@ -6095,7 +6050,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
     except Exception as sizing_exc:
         log_execution(f"[SIZING_REJECT] {symbol}: {type(sizing_exc).__name__}: {sizing_exc}", "ERROR")
         return False
-    institutional_ctx = _get_institutional_entry_context()
+    institutional_ctx = globals().get("_INSTITUTIONAL_ENTRY_CONTEXT")
     if not PAPER_MODE and MODE_LIVE and institutional_ctx:
         df, candle_diagnostic = resolve_entry_closed_candles(symbol, institutional_ctx)
         if df is None:
@@ -6137,7 +6092,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
     )
 
     if not PAPER_MODE and MODE_LIVE:
-        institutional_ctx = _get_institutional_entry_context()
+        institutional_ctx = globals().get("_INSTITUTIONAL_ENTRY_CONTEXT")
         if institutional_ctx:
             setup = str(institutional_ctx.get("setup_type", "")).upper()
             evidence = [str(x).lower() for x in institutional_ctx.get("evidence", [])]
@@ -6146,33 +6101,13 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 valid = all(any(token in ev for ev in evidence) for token in required) and any(ev.startswith("post_mss_retest:") for ev in evidence)
             elif setup == "FAILED_AUCTION_REVERSAL":
                 required = ("failed_auction", "outside_acceptance_failed", "reclaim", "closed_mss", "directional_trigger")
-                valid = (
-                    all(any(token in ev for ev in evidence) for token in required)
-                    and any(ev.startswith("post_mss_retest:") for ev in evidence)
-                   
-                )
+                valid = all(any(token in ev for ev in evidence) for token in required) and any(ev.startswith("post_mss_retest:") for ev in evidence)
             elif setup in ("TREND_CONTINUATION_ENGINE", "TREND_CONTINUATION_RETEST"):
                 has_bos = any("bos" in ev for ev in evidence)
                 has_displacement = any("displacement" in ev for ev in evidence)
                 has_retest = any(token in ev for ev in evidence for token in ("retest:", "pullback:", "micro_pullback:"))
                 has_trigger = any("post_retest_trigger" in ev for ev in evidence)
                 valid = has_bos and has_displacement and has_retest and has_trigger
-            elif setup == "EARLY_EXPANSION_RETEST":
-                required = ("prior_compression", "atr_expansion", "volume_expansion",
-                            "closed_breakout", "post_breakout_retest", "post_retest_trigger")
-                valid = (
-                    all(any(token in ev for ev in evidence) for token in required)
-                    and any("institutional_zone_retest:" in ev for ev in evidence)
-                   
-                )
-            elif setup == "RANGE_LIQUIDITY_REVERSAL":
-                required = ("range_regime", "adx:", "liquidity_sweep",
-                            "rejection_candle", "volume_ratio:")
-                location_confirmed = any(
-                    "institutional_location_confirmation:" in ev
-                    for ev in evidence
-                )
-                valid = all(any(token in ev for ev in evidence) for token in required) and location_confirmed
             else:
                 valid = False
             if not valid:
@@ -7741,17 +7676,144 @@ def near_key_zone(df, price):
     return False
 
 # ========== MONITOR WATCHLIST ==========
-# Legacy scan entry points now forward discovery to the institutional Watchlist.
-# Their former independent trade-decision loops are intentionally removed.
 def monitor_watchlist():
-    """Compatibility hook: legacy RF watcher is discovery-only."""
-    refresh_unified_institutional_watchlist(force=True)
-    return False
-
-
-def radar_entry_scan():
-    """Compatibility hook: legacy Radar is discovery-only."""
-    refresh_unified_institutional_watchlist(force=True)
+    watchlist = MEMORY.get("rf_watchlist", [])
+    for c in watchlist:
+        sym = c["symbol"]
+        df = get_ohlcv_safe(sym, 150)
+        if df is None or not validate_dataframe(df, 100):
+            continue
+        ob = get_orderbook_cached(sym, limit=10)
+        if ob is not None:
+            price = df['close'].iloc[-1]
+            atr_val = compute_atr(df).iloc[-1] if len(df) > 14 else price * 0.01
+            for side_try in ("BUY", "SELL"):
+                should_enter, classification, reason_str = check_institutional_entry(sym, side_try, df, ob, atr_val, price)
+                if should_enter:
+                    should_enter_narr, final_class, narrative = evaluate_with_narrative(sym, side_try, price, atr_val, df, ob, side_try)
+                    if not should_enter_narr:
+                        continue
+                    sl, tp1, tp2 = compute_sl_tp(price, side_try, "REVERSAL", atr_val, df)
+                    ok = execute_entry(side_try, sym, price, sl, tp1, tp2, 85, reason_str, atr_val,
+                                       trade_type="INSTITUTIONAL_V3", entry_type="SMART_EARLY", classification=classification)
+                    if ok:
+                        return True
+            decision, dec_side, dec_info = smart_decision(df, ob, sym)
+            if decision == "STOP_HUNT":
+                price = df['close'].iloc[-1]
+                atr_val = compute_atr(df).iloc[-1] if len(df) > 14 else price * 0.01
+                should_enter, classification, narrative = evaluate_with_narrative(sym, dec_side, price, atr_val, df, ob, dec_side)
+                if not should_enter:
+                    continue
+                sl, tp1, tp2 = compute_sl_tp(price, dec_side, "REVERSAL", atr_val, df)
+                reason_str = f"SMART_STOP_HUNT mode={dec_info.get('mode')} | NARR={narrative['classification']}"
+                ok = execute_entry(dec_side, sym, price, sl, tp1, tp2, 8, reason_str, atr_val,
+                                   trade_type="SMART", entry_type="STOP_HUNT", classification=classification)
+                if ok:
+                    return True
+            elif decision == "EXHAUSTION_ENTRY":
+                price = df['close'].iloc[-1]
+                atr_val = compute_atr(df).iloc[-1] if len(df) > 14 else price * 0.01
+                should_enter, classification, narrative = evaluate_with_narrative(sym, dec_side, price, atr_val, df, ob, dec_side)
+                if not should_enter:
+                    continue
+                sl, tp1, tp2 = compute_sl_tp(price, dec_side, "REVERSAL", atr_val, df)
+                reason_str = f"SMART_EXHAUSTION zone={dec_info.get('zone')} mode={dec_info.get('mode')} | NARR={narrative['classification']}"
+                ok = execute_entry(dec_side, sym, price, sl, tp1, tp2, 8, reason_str, atr_val,
+                                   trade_type="SMART", entry_type="EXHAUSTION", classification=classification)
+                if ok:
+                    return True
+        rf_engine = RFEngine(period=20, multiplier=3.5)
+        rf = rf_engine.compute(df)
+        if not rf["triggered"]:
+            continue
+        side = rf["signal"]
+        if side is None:
+            continue
+        price = df['close'].iloc[-1]
+        atr_val = compute_atr(df).iloc[-1] if len(df) > 14 else price * 0.01
+        adx_series = compute_adx(df)
+        adx_val = adx_series.iloc[-1] if adx_series is not None else 20.0
+        volume_state = classify_volume(df)
+        should_enter, classification, narrative = evaluate_with_narrative(sym, side, price, atr_val, df, ob, side)
+        if not should_enter:
+            continue
+        if is_late_entry(df, side):
+            continue
+        ob_v1 = get_orderbook_cached(sym, limit=10)
+        if ob_v1 is not None:
+            total_v1, scn_v1, dir_v1, reasons_v1 = decision_score_v1(df, ob_v1, atr_val, side)
+            total_v1 = apply_overrides_v1(df, atr_val, total_v1)
+            if dir_v1 and total_v1 >= 5:
+                sl_v1, tp1_v1, tp2_v1 = compute_sl_tp(price, dir_v1,
+                                                       "REVERSAL" if scn_v1 in ("TRAP","REVERSAL") else "EARLY_TREND",
+                                                       atr_val, df)
+                ok = decide_and_execute_v1(sym, dir_v1, total_v1, reasons_v1, price, sl_v1, tp1_v1, tp2_v1)
+                if ok:
+                    return True
+        ob = get_orderbook_cached(sym, limit=10)
+        if ob is not None:
+            total_score, scenario_name, scenario_dir, all_reasons = decision_score(df, ob, atr_val, side)
+            if total_score >= 7:
+                sl, tp1, tp2 = compute_sl_tp(price, scenario_dir, "REVERSAL" if scenario_name=="REVERSAL" else "EARLY_TREND", atr_val, df)
+                reason_str = f"UNIFIED_SNIPER ({scenario_name}) score={total_score} | NARR={narrative['classification']} | {'+'.join(all_reasons[:3])}"
+                ok = execute_entry(scenario_dir, sym, price, sl, tp1, tp2, total_score, reason_str, atr_val,
+                                   trade_type="SCENARIO_ENGINE", entry_type="UNIFIED_SNIPER", classification=classification)
+                if ok:
+                    return True
+            elif total_score >= 5:
+                sl, tp1, tp2 = compute_sl_tp(price, scenario_dir, "EARLY_TREND", atr_val, df)
+                reason_str = f"UNIFIED_EARLY ({scenario_name}) score={total_score} | NARR={narrative['classification']} | {'+'.join(all_reasons[:3])}"
+                ok = execute_entry(scenario_dir, sym, price, sl, tp1, tp2, total_score, reason_str, atr_val,
+                                   trade_type="SCENARIO_ENGINE", entry_type="UNIFIED_EARLY", classification=classification)
+                if ok:
+                    return True
+        ob = get_orderbook_cached(sym, limit=10)
+        if ob is None:
+            continue
+        else:
+            early_score_val, early_reasons = early_score(df, ob, atr_val, side)
+            if early_score_val >= 6:
+                sl, tp1, tp2 = compute_sl_tp(price, side, "EARLY_TREND", atr_val, df)
+                reason_str = f"EARLY_SNIPER ({','.join(early_reasons)}) score={early_score_val} | NARR={narrative['classification']}"
+                ok = execute_entry(side, sym, price, sl, tp1, tp2, early_score_val, reason_str, atr_val,
+                                   trade_type="EARLY_ENGINE", entry_type="EARLY_SNIPER", classification=classification)
+                if ok:
+                    return True
+            elif early_score_val >= 4:
+                sl, tp1, tp2 = compute_sl_tp(price, side, "EARLY_TREND", atr_val, df)
+                reason_str = f"EARLY_ENTRY ({','.join(early_reasons)}) score={early_score_val} | NARR={narrative['classification']}"
+                ok = execute_entry(side, sym, price, sl, tp1, tp2, early_score_val, reason_str, atr_val,
+                                   trade_type="EARLY_ENGINE", entry_type="EARLY_ENTRY", classification=classification)
+                if ok:
+                    return True
+        supports, resistances = get_clustered_zones(df, lookback=120, cluster_pct=0.002)
+        location = detect_location(df, price, supports, resistances, threshold=0.003)
+        if side == "BUY" and location != "LOW":
+            continue
+        if side == "SELL" and location != "HIGH":
+            continue
+        scenario = advanced_detect_scenario(df, side, atr_val, volume_state)
+        if scenario == "NONE":
+            continue
+        decision, adv_class = advanced_decision_engine(scenario, adx_val, volume_state, location)
+        if decision != "ENTER":
+            continue
+        if scenario == "TRAP_REVERSAL":
+            leg_class = "REVERSAL"
+        elif scenario == "TREND_CONTINUATION":
+            leg_class = "EARLY_TREND"
+        else:
+            leg_class = "TREND_CONTINUATION"
+        sl, tp1, tp2 = compute_sl_tp(price, side, leg_class, atr_val, df)
+        reason_str = f"ADV SMC {adv_class} | {scenario} | RF {side} | Loc {location} | NARR={narrative['classification']}"
+        trade_type = "SMC_ADV"
+        TRADE_STATE["zone"] = "support" if side=="BUY" else "resistance"
+        TRADE_STATE["location"] = location
+        TRADE_STATE["reason"] = [scenario, adv_class, location, narrative['classification']]
+        ok = execute_entry(side, sym, price, sl, tp1, tp2, 0, reason_str, atr_val, trade_type, adv_class, classification)
+        if ok:
+            return True
     return False
 
 # ========== TRADE MANAGEMENT ==========
@@ -7967,9 +8029,29 @@ def manage_take_profit(price, atr):
     return "HOLD"
 
 def scaling_logic(symbol, df, ind):
-    """Legacy scale-in is disabled; additional exposure is not a new authorized entry."""
+    if not STATE["open"] or STATE.get("scale_ins", 0) >= MAX_SCALE_INS:
+        return False
+    pnl_pct = (df['close'].iloc[-1] - STATE["entry"])/STATE["entry"]*100 if STATE["side"]=="BUY" else (STATE["entry"]-df['close'].iloc[-1])/STATE["entry"]*100
+    if pnl_pct < SCALE_IN_PROFIT_PCT:
+        return False
+    if abs(df['close'].iloc[-1] - STATE["entry"])/STATE["entry"] < 0.005:
+        additional_qty = STATE["qty"] * SCALE_IN_SIZE_PCT
+        sym_norm = normalize_symbol(symbol)
+        try:
+            market = ex.market(sym_norm)
+            precision = market['precision']['amount']
+            qty = math.floor(additional_qty / precision) * precision
+        except:
+            qty = additional_qty
+        if qty > 0:
+            order = open_position(STATE["side"], qty, symbol, stop_loss=STATE.get("synthetic_sl", STATE.get("sl")))
+            if order:
+                STATE["qty"] += qty
+                STATE["remaining_qty"] += qty
+                STATE["scale_ins"] = STATE.get("scale_ins", 0) + 1
+                log_execution(f"Scaled in {qty:.6f} at {df['close'].iloc[-1]:.4f}", "SUCCESS")
+                return True
     return False
-
 
 def council_exit(df, price):
     """Deprecated observer-only compatibility hook; LiveTradeManager owns exits."""
@@ -8073,10 +8155,107 @@ def refresh_radar_watchlist():
     log_execution(f"Radar refreshed: {len(updated)} symbols remain in watchlist", "INFO")
 
 def radar_entry_scan():
-    """Compatibility hook: legacy Radar is discovery-only; unified Watchlist owns entry."""
-    refresh_unified_institutional_watchlist(force=True)
+    if not MEMORY.get("radar_top5"):
+        return
+    now = time.time()
+    for entry in MEMORY["radar_top5"]:
+        sym = entry["symbol"]
+        last = LAST_ENTRY_PER_SYMBOL.get(sym, 0)
+        if now - last < RADAR_COOLDOWN_SEC:
+            continue
+        df = get_ohlcv_safe(sym, 120)
+        if df is None or not validate_dataframe(df, 80):
+            continue
+        price = df['close'].iloc[-1]
+        atr_val = compute_atr(df).iloc[-1]
+        ob = get_orderbook_cached(sym, limit=10)
+        if ob is None:
+            continue
+        for side_try in ("BUY", "SELL"):
+            should_enter, classification, reason_str = check_institutional_entry(sym, side_try, df, ob, atr_val, price)
+            if should_enter:
+                should_enter_narr, final_class, narrative = evaluate_with_narrative(sym, side_try, price, atr_val, df, ob, side_try)
+                if not should_enter_narr:
+                    continue
+                sl, tp1, tp2 = compute_sl_tp(price, side_try, "REVERSAL", atr_val, df)
+                ok = execute_entry(side_try, sym, price, sl, tp1, tp2, 85, reason_str, atr_val,
+                                   trade_type="RADAR_INST", entry_type="SMART_EARLY", classification=classification)
+                if ok:
+                    LAST_ENTRY_PER_SYMBOL[sym] = now
+                    return True
+        decision, dec_side, dec_info = smart_decision(df, ob, sym)
+        if decision == "STOP_HUNT":
+            should_enter, classification, narrative = evaluate_with_narrative(sym, dec_side, price, atr_val, df, ob, dec_side)
+            if not should_enter:
+                continue
+            sl, tp1, tp2 = compute_sl_tp(price, dec_side, "REVERSAL", atr_val, df)
+            reason_str = f"RADAR_STOP_HUNT mode={dec_info.get('mode')} | NARR={narrative['classification']}"
+            ok = execute_entry(dec_side, sym, price, sl, tp1, tp2, 8, reason_str, atr_val,
+                               trade_type="RADAR_SMART", entry_type="RADAR_STOP_HUNT", classification=classification)
+            if ok:
+                LAST_ENTRY_PER_SYMBOL[sym] = now
+                return True
+        elif decision == "EXHAUSTION_ENTRY":
+            should_enter, classification, narrative = evaluate_with_narrative(sym, dec_side, price, atr_val, df, ob, dec_side)
+            if not should_enter:
+                continue
+            sl, tp1, tp2 = compute_sl_tp(price, dec_side, "REVERSAL", atr_val, df)
+            reason_str = f"RADAR_EXHAUSTION zone={dec_info.get('zone')} mode={dec_info.get('mode')} | NARR={narrative['classification']}"
+            ok = execute_entry(dec_side, sym, price, sl, tp1, tp2, 8, reason_str, atr_val,
+                               trade_type="RADAR_SMART", entry_type="RADAR_EXHAUSTION", classification=classification)
+            if ok:
+                LAST_ENTRY_PER_SYMBOL[sym] = now
+                return True
+        total_v1, scn_v1, dir_v1, reasons_v1 = decision_score_v1(df, ob, atr_val, "BUY")
+        total_v1 = apply_overrides_v1(df, atr_val, total_v1)
+        if dir_v1 and total_v1 >= 5:
+            should_enter, classification, narrative = evaluate_with_narrative(sym, dir_v1, price, atr_val, df, ob, dir_v1)
+            if not should_enter:
+                continue
+            sl_v1, tp1_v1, tp2_v1 = compute_sl_tp(price, dir_v1,
+                                                   "REVERSAL" if scn_v1 in ("TRAP","REVERSAL") else "EARLY_TREND",
+                                                   atr_val, df)
+            ok = decide_and_execute_v1(sym, dir_v1, total_v1, reasons_v1, price, sl_v1, tp1_v1, tp2_v1)
+            if ok:
+                LAST_ENTRY_PER_SYMBOL[sym] = now
+                return True
+        total_score, scenario_name, scenario_dir, all_reasons = decision_score(df, ob, atr_val, "BUY")
+        if total_score >= 7:
+            should_enter, classification, narrative = evaluate_with_narrative(sym, scenario_dir, price, atr_val, df, ob, scenario_dir)
+            if not should_enter:
+                continue
+            sl, tp1, tp2 = compute_sl_tp(price, scenario_dir, "EARLY_TREND", atr_val, df)
+            reason_str = f"RADAR_UNIFIED_SNIPER ({scenario_name}) score={total_score} | NARR={narrative['classification']}"
+            ok = execute_entry(scenario_dir, sym, price, sl, tp1, tp2, total_score, reason_str, atr_val,
+                               trade_type="RADAR_SCENARIO", entry_type="RADAR_SNIPER", classification=classification)
+            if ok:
+                LAST_ENTRY_PER_SYMBOL[sym] = now
+                return True
+        elif total_score >= 5:
+            should_enter, classification, narrative = evaluate_with_narrative(sym, scenario_dir, price, atr_val, df, ob, scenario_dir)
+            if not should_enter:
+                continue
+            sl, tp1, tp2 = compute_sl_tp(price, scenario_dir, "EARLY_TREND", atr_val, df)
+            reason_str = f"RADAR_UNIFIED_EARLY ({scenario_name}) score={total_score} | NARR={narrative['classification']}"
+            ok = execute_entry(scenario_dir, sym, price, sl, tp1, tp2, total_score, reason_str, atr_val,
+                               trade_type="RADAR_SCENARIO", entry_type="RADAR_EARLY", classification=classification)
+            if ok:
+                LAST_ENTRY_PER_SYMBOL[sym] = now
+                return True
+        for side in ("BUY", "SELL"):
+            es, reasons = early_score(df, ob, atr_val, side)
+            if es >= 6:
+                should_enter, classification, narrative = evaluate_with_narrative(sym, side, price, atr_val, df, ob, side)
+                if not should_enter:
+                    continue
+                sl, tp1, tp2 = compute_sl_tp(price, side, "EARLY_TREND", atr_val, df)
+                reason_str = f"RADAR_EARLY ({','.join(reasons)}) score={es} | NARR={narrative['classification']}"
+                ok = execute_entry(side, sym, price, sl, tp1, tp2, es, reason_str, atr_val,
+                                   trade_type="RADAR_EARLY", entry_type="RADAR_SNIPER", classification=classification)
+                if ok:
+                    LAST_ENTRY_PER_SYMBOL[sym] = now
+                    return True
     return False
-
 
 def compute_zone_strength(df, level, zone_type, atr, ob):
     price = df['close'].iloc[-1]
@@ -8846,7 +9025,7 @@ def decision_feed():
                 "open": active,
                 "symbol": STATE.get("current_symbol"),
                 "side": STATE.get("side"),
-                "profit_mode": STATE.get("profit_mode", RANGE_MODE),
+                "profit_mode": STATE.get("profit_mode", STANDARD_MODE),
                 "tp1_hit": bool(STATE.get("tp1_hit")),
                 "tp2_hit": bool(STATE.get("tp2_hit")),
                 "remaining_qty": safe_float(STATE.get("remaining_qty")),
@@ -9020,10 +9199,34 @@ def data():
 
 @app.route("/trade", methods=["POST"])
 def manual_trade():
-    return jsonify({
-        "error": "Manual entry is disabled; new positions must pass the unified institutional Watchlist."
-    }), 403
-
+    if daily_loss_cooldown_active():
+        return jsonify({"error": "New entries paused by daily drawdown cooldown"}), 423
+    if RECOVERY_BLOCK_ENTRIES or STATE.get("execution_unresolved") or STATE.get("close_reconciliation_required"):
+        return jsonify({"error": "Entry blocked until existing exchange/recovery state is reconciled"}), 409
+    data = request.json or {}
+    side = data.get("side")
+    if not side or side not in ["BUY","SELL"]:
+        return jsonify({"error": "Invalid side"}),400
+    if STATE["open"]:
+        return jsonify({"error": "Position open"}),400
+    sync_position_state(DEFAULT_SYMBOL)
+    if STATE["open"]:
+        return jsonify({"error": "Already in position (synced with exchange)"}),400
+    if INSUFFICIENT_MARGIN_COOLDOWN_UNTIL and time.time() < INSUFFICIENT_MARGIN_COOLDOWN_UNTIL:
+        return jsonify({"error": "Insufficient margin cooldown active"}),400
+    price = get_ticker_safe(DEFAULT_SYMBOL)
+    if not price or price <= 0:
+        return jsonify({"error": "No price"}),400
+    df = get_ohlcv_safe(DEFAULT_SYMBOL, 100)
+    if df is None:
+        return jsonify({"error": "No data"}),500
+    atr = compute_atr(df).iloc[-1]
+    sl = price - atr*1.6 if side=="BUY" else price + atr*1.6
+    tp1 = price*1.006 if side=="BUY" else price*0.994
+    tp2 = price*1.02 if side=="BUY" else price*0.98
+    classification = "SNIPER"
+    ok = execute_entry(side, DEFAULT_SYMBOL, price, sl, tp1, tp2, 80, "Manual override", atr, "HYBRID", "MANUAL", classification)
+    return jsonify({"message": "Done" if ok else "Failed"}),200 if ok else 500
 
 @app.route("/close", methods=["POST"])
 def manual_close():
@@ -9716,31 +9919,55 @@ def sniper_engine_v2():
             tp1_move, tp2_move = SNIPER_V2_TP1_MOVE_PCT / 100.0, SNIPER_V2_TP2_MOVE_PCT / 100.0
             tp1 = price * (1.0 - tp1_move if side == "SELL" else 1.0 + tp1_move)
             tp2 = price * (1.0 - tp2_move if side == "SELL" else 1.0 + tp2_move)
-            # Sniper V2 is discovery-only. A confirmed pivot/retest is promoted
-            # into the same persistent institutional Watchlist; it cannot open
-            # or consume an entry event itself.
-            retained = MEMORY.setdefault("roro_watchlist", {})
-            retained[key] = {
-                "symbol": key, "exchange_symbol": roro_exchange_symbol(symbol),
-                "side": side, "side_hint": side,
-                "score": float(authority.get("score", 0) or 0),
-                "source": "sniper_v2_discovery",
-                "sniper_v2_zone": {
-                    "type": str(zone.get("type") or ""),
-                    "low": safe_float(zone.get("low"), 0.0),
-                    "high": safe_float(zone.get("high"), 0.0),
-                    "confirmation_candle_ts": candle_ts,
+            _INSTITUTIONAL_ENTRY_CONTEXT = {
+                "setup_type": setup, "event_id": event_id, "evidence": evidence,
+                "structural_stop": structural_stop, "pullback_type": "SNIPER_ZONE_RETEST",
+                "trading_mode": "SNIPER",
+                "entry_behavior": "RETEST",
+                "entry_zone_low": safe_float(zone.get("low"), 0.0),
+                "entry_zone_high": safe_float(zone.get("high"), 0.0),
+                "entry_behavior_confidence": 0.88,
+                "entry_behavior_reasons": ["sniper_pivot_retest", "liquidity_mss_confirmed"],
+                "market_intelligence": {
+                    "mode": "SNIPER", "entry_behavior": "RETEST",
+                    "reference_low": safe_float(zone.get("low"), 0.0),
+                    "reference_high": safe_float(zone.get("high"), 0.0),
+                    "zone_side": side,
                 },
-                "last_update": time.time(),
+                "exchange_symbol": symbol, "sniper_v2": True,
+                "capital_allocation_tier": "STANDARD_20_PERCENT",
+                "sizing_eligible_strong": False, "sizing_balance_basis": "WALLET_TOTAL",
+                "candle_timeframe": str(INTERVAL),
+                "closed_candle_frame": closed.copy(),
+                "closed_candle_source": "SNIPER_V2_CONFIRMED_FRAME",
+                "closed_candle_timestamp": int(closed["timestamp"].iloc[-1]),
             }
-            zone["state"] = "PROMOTED_TO_UNIFIED_WATCHLIST"
-            zone["institutional_event_id"] = event_id
-            SNIPER_V2_METRICS["watchlist_promotions"] = int(SNIPER_V2_METRICS.get("watchlist_promotions", 0)) + 1
-            log_execution(
-                f"[SNIPER_V2] {key} promoted as discovery hint; Unified Watchlist owns re-analysis and entry",
-                "INFO",
-            )
-            continue
+            try:
+                ok = execute_entry(
+                    side, symbol, price, structural_stop, float(tp1), float(tp2), 9.0,
+                    f"SNIPER_V2 {zone['type']} PIVOT_RETEST confirmation={count} "
+                    f"zone={zone['low']:.12g}-{zone['high']:.12g} RORO={setup}",
+                    atr_value, trade_type="SNIPER_V2", entry_type="SNIPER_V2",
+                    classification="SNIPER_V2",
+                )
+            finally:
+                _INSTITUTIONAL_ENTRY_CONTEXT = None
+            if ok:
+                zone["state"] = "USED"
+                SNIPER_ZONES.pop(key, None)
+                SNIPER_V2_METRICS["entries"] += 1
+                if INSTITUTIONAL_TRADE_JOURNAL:
+                    _persist_trade_journal_start(setup, authority)
+                    trade_id = str(STATE.get("trade_id") or "")
+                    if trade_id:
+                        INSTITUTIONAL_TRADE_JOURNAL.consume_event(event_id, trade_id)
+                RORO_ENTRY_AUTHORITY.consume(event_id)
+                log_execution(
+                    f"[SNIPER_V2] EXECUTED {side} {symbol} event={event_id} "
+                    f"margin_target=20% wallet leverage={LEVERAGE}x TP1=0.4% TP2=1.0%",
+                    "SUCCESS",
+                )
+                return True
         SNIPER_V2_METRICS["state"] = "IDLE"
         return False
     except Exception as exc:
@@ -10204,8 +10431,7 @@ def daily_loss_cooldown_active():
 
 
 def _integration_fetch_frame(symbol):
-    # 250 closed candles provide enough history for the EMA200 trend gate.
-    return _get_scanner_frame(roro_exchange_symbol(symbol), 250)
+    return _get_scanner_frame(roro_exchange_symbol(symbol), 150)
 
 # Per-symbol stateful trend/context engines. Keeping these instances separate avoids
 # one asset's trend state leaking into another asset's Watchlist decision.
@@ -10363,7 +10589,7 @@ def cleanup_watchlist(ttl=900):
     # Snapshot before iteration: scanner threads may add/remove watchlist keys.
     for key, value in wl.copy().items():
         age=now-float(value.get("last_update", value.get("last_updated", now)) or now)
-        if age>ttl and value.get("decision_state") not in ("ENTRY_READY","WAITING_FOR_RETEST","WAITING_FOR_CONFIRMATION","NO_CHASE"):
+        if age>ttl and value.get("decision_state") not in ("ENTRY_READY","WAITING_FOR_RETEST","WAITING_FOR_CONFIRMATION"):
             wl.pop(key,None)
     if INSTITUTIONAL_RESOURCE_MANAGER:
         INSTITUTIONAL_RESOURCE_MANAGER.cleanup(preserve_keys=())
@@ -10378,15 +10604,8 @@ def check_institutional_entry(symbol, side, df, ob, atr, price):
     except Exception as exc:
         return False, None, f"institutional_analysis_error: {exc}"
 
-_ENTRY_AUTHORITY_LOCAL = threading.local()
 _INSTITUTIONAL_ENTRY_CONTEXT = None
 RECOVERY_BLOCK_ENTRIES = False
-
-
-def _get_institutional_entry_context():
-    """Fail closed: entry context is never borrowed from shared process state."""
-    local_context = getattr(_ENTRY_AUTHORITY_LOCAL, "context", None)
-    return local_context if isinstance(local_context, dict) else {}
 
 
 def smart_opportunity_selection():
@@ -10463,7 +10682,6 @@ def smart_opportunity_selection():
     ready.sort(key=_location_first_rank, reverse=True)
     # Bound entry revalidation work per loop; the rotating Watchlist analyzes the rest.
     for canonical, item in ready[:8]:
-        event_id = ""
         try:
             side = str(item.get("side", "")).upper()
             if side not in ("BUY", "SELL"):
@@ -10546,131 +10764,34 @@ def smart_opportunity_selection():
                             "available_timestamp": sr_candidate.get("confirmed_at_timestamp"),
                         })
                         location_candidates.append(sr_candidate)
-            candidate_evidence = [str(x) for x in (item.get("evidence") or [])]
-            retested_zone_kind = None
-            retested_zone_bounds = None
-            zone_prefixes = (
-                "post_mss_retest:", "pullback:", "retest:", "micro_pullback:",
-                "institutional_zone_retest:", "institutional_location_confirmation:",
-            )
-            for evidence_item in candidate_evidence:
-                lowered = evidence_item.lower()
-                if lowered.startswith("retested_zone_bounds:"):
-                    try:
-                        _, low_text, high_text = evidence_item.split(":", 2)
-                        retested_zone_bounds = (float(low_text), float(high_text))
-                    except (TypeError, ValueError):
-                        retested_zone_bounds = None
-                for prefix in zone_prefixes:
-                    if lowered.startswith(prefix):
-                        retested_zone_kind = evidence_item.split(":", 1)[1].split(":", 1)[0].strip().upper()
-                        break
-                if retested_zone_kind and retested_zone_bounds:
-                    break
-            if (
-                retested_zone_kind not in {"ORDER_BLOCK", "FVG", "SUPPORT", "RESISTANCE"}
-                or retested_zone_bounds is None
-                or not all(np.isfinite(v) and v > 0 for v in retested_zone_bounds)
-                or retested_zone_bounds[0] >= retested_zone_bounds[1]
-            ):
-                item["decision_state"] = "REJECTED"
-                item["rejection_reason"] = "exact_institutional_retest_zone_missing_from_evidence"
-                continue
             location_checks = [
                 validate_location_zone(
                     zone, side, price, float(atr_value), latest_closed_ts, timeframe_ms,
-                    max_age_bars=48, max_distance_atr=0.50,
+                    max_age_bars=48, max_distance_atr=1.5,
                 )
                 for zone in location_candidates
             ]
-            expected_zone_low, expected_zone_high = retested_zone_bounds
-            zone_match_tolerance = max(float(atr_value) * 1e-6, abs(expected_zone_low) * 1e-10)
-            actionable_locations = [
-                check for check in location_checks
-                if (
-                    check.get("valid")
-                    and check.get("kind") == retested_zone_kind
-                    and abs(float(check.get("low", 0.0)) - expected_zone_low) <= zone_match_tolerance
-                    and abs(float(check.get("high", 0.0)) - expected_zone_high) <= zone_match_tolerance
-                )
-            ]
+            actionable_locations = [check for check in location_checks if check.get("valid")]
             if not actionable_locations:
                 item["decision_state"] = "NO_CHASE"
-                item["rejection_reason"] = "ENTRY_PRICE_TOO_FAR_FROM_RETESTED_INSTITUTIONAL_ZONE"
+                item["rejection_reason"] = "ENTRY_WINDOW_MISSED_EXECUTION_PRICE_OUTSIDE_INSTITUTIONAL_ZONE"
                 log_execution(
-                    f"[LOCATION_FIRST] {exchange_sym} {side} blocked: execution price is not within 0.50 ATR of the retested {retested_zone_kind} zone",
+                    f"[LOCATION_FIRST] {exchange_sym} {side} blocked: no actionable zone within 1.5 ATR at execution price",
                     "WARN",
                 )
                 continue
-            selected_location = min(
-                actionable_locations, key=lambda check: float(check.get("distance_atr", float("inf")))
-            )
 
             setup = str(item.get("decision_setup_type") or item.get("setup_type", "")).upper()
-            if not any(token in setup for token in ("REVERSAL", "CONTINUATION", "EXPANSION")):
+            if not ("REVERSAL" in setup or "CONTINUATION" in setup):
                 item["decision_state"] = "REJECTED"
                 item["rejection_reason"] = "unsupported_setup_type"
                 continue
-            # Map strategy setup families onto HABIBA's existing SL/TP and
-            # execution classifications; do not create a second order path.
-            if "RANGE_LIQUIDITY" in setup or "REVERSAL" in setup:
-                classification = "REVERSAL"
-            elif "EXPANSION" in setup:
-                classification = "EARLY_TREND"
-            else:
-                classification = "TREND"
+            classification = "REVERSAL" if "REVERSAL" in setup else "TREND"
             sl = item.get("structural_stop")
             if sl is None or not np.isfinite(float(sl)) or float(sl) <= 0:
                 item["decision_state"] = "REJECTED"
                 item["rejection_reason"] = "structural_stop_missing"
                 continue
-            # Revalidate the structural stop against the actual handoff price.
-            # A stop that was valid at signal time may become too tight after drift.
-            stop_price = float(sl)
-            stop_entry = float(price)
-            stop_atr = float(atr_value)
-            if not all(np.isfinite(v) and v > 0 for v in (stop_price, stop_entry, stop_atr)):
-                item["decision_state"] = "REJECTED"
-                item["rejection_reason"] = "structural_stop_geometry_unavailable"
-                continue
-            if (side == "BUY" and stop_price >= stop_entry) or (side == "SELL" and stop_price <= stop_entry):
-                item["decision_state"] = "REJECTED"
-                item["rejection_reason"] = "structural_stop_wrong_side_at_execution"
-                continue
-            stop_distance_atr = abs(stop_entry - stop_price) / stop_atr
-            if stop_distance_atr < 0.50:
-                item["decision_state"] = "REJECTED"
-                item["rejection_reason"] = "structural_stop_inside_atr_noise_band_at_execution"
-                log_execution(
-                    f"[STRUCTURAL_STOP_REJECT] {exchange_sym} {side}: "
-                    f"distance={stop_distance_atr:.3f} ATR < 0.500 ATR at handoff price",
-                    "WARN",
-                )
-                continue
-            # The stop must sit beyond the distal edge of the exact retested zone,
-            # with a volatility-scaled clearance. Do not tighten a structural stop
-            # merely to force an entry.
-            stop_clearance = max(0.25 * stop_atr, stop_entry * 0.0004)
-            zone_low = float(selected_location["low"])
-            zone_high = float(selected_location["high"])
-            stop_outside_zone = (
-                stop_price <= zone_low - stop_clearance
-                if side == "BUY"
-                else stop_price >= zone_high + stop_clearance
-            )
-            if not stop_outside_zone:
-                item["decision_state"] = "REJECTED"
-                item["rejection_reason"] = "structural_stop_not_beyond_retested_zone"
-                log_execution(
-                    f"[STRUCTURAL_STOP_REJECT] {exchange_sym} {side}: stop is not beyond distal edge of {retested_zone_kind}",
-                    "WARN",
-                )
-                continue
-            item["stop_distance_atr_at_execution"] = round(stop_distance_atr, 4)
-            item["stop_zone_clearance_atr"] = round(
-                (zone_low - stop_price) / stop_atr if side == "BUY"
-                else (stop_price - zone_high) / stop_atr, 4
-            )
             _, tp1, tp2 = compute_sl_tp(
                 price, side, classification, float(atr_value), closed_df, symbol=exchange_sym
             )
@@ -10681,10 +10802,9 @@ def smart_opportunity_selection():
             evidence = list(item.get("evidence") or [])
             market_intelligence = item.get("market_intelligence") if isinstance(item.get("market_intelligence"), dict) else {}
 
-            entry_context = {
-                "entry_authority": "UNIFIED_WATCHLIST",
+            _INSTITUTIONAL_ENTRY_CONTEXT = {
                 "setup_type": setup,
-                "event_id": event_id,
+                "event_id": item.get("event_id"),
                 "evidence": evidence,
                 "structural_stop": float(sl),
                 "trading_mode": str(item.get("trading_mode") or market_intelligence.get("mode") or "UNCLASSIFIED"),
@@ -10695,6 +10815,7 @@ def smart_opportunity_selection():
                 "entry_behavior_confidence": safe_float(item.get("entry_behavior_confidence", market_intelligence.get("confidence")), 0.0),
                 "entry_behavior_reasons": list(item.get("entry_behavior_reasons") or market_intelligence.get("reason_codes") or []),
                 "market_intelligence": dict(market_intelligence),
+
                 "pullback_type": next((x.split(":", 1)[0] for x in evidence
                                         if any(t in x.lower() for t in ("pullback:", "retest:", "micro_pullback:"))), None),
                 "exchange_symbol": exchange_sym,
@@ -10703,26 +10824,18 @@ def smart_opportunity_selection():
                 "closed_candle_source": "UNIFIED_WATCHLIST_AUTHORIZED_FRAME",
                 "closed_candle_timestamp": int(closed_df["timestamp"].iloc[-1]),
             }
-            _INSTITUTIONAL_ENTRY_CONTEXT = entry_context
-            _ENTRY_AUTHORITY_LOCAL.context = entry_context
-            _ENTRY_AUTHORITY_LOCAL.authorization = {
-                "authority": "UNIFIED_WATCHLIST", "event_id": event_id,
-                "symbol": canonical, "side": side,
-            }
             reason = "UNIFIED_INSTITUTIONAL_ENTRY | " + " | ".join(evidence)
             try:
                 is_strong = is_strong_candidate(item)
                 sizing_class = "SNIPER" if is_strong else "TREND"
                 item["capital_allocation_tier"] = "STRONG_30_PERCENT" if is_strong else "STANDARD_20_PERCENT"
-                entry_context["capital_allocation_tier"] = item["capital_allocation_tier"]
-                entry_context["sizing_eligible_strong"] = bool(is_strong)
+                _INSTITUTIONAL_ENTRY_CONTEXT["capital_allocation_tier"] = item["capital_allocation_tier"]
+                _INSTITUTIONAL_ENTRY_CONTEXT["sizing_eligible_strong"] = bool(is_strong)
                 ok = execute_entry(side, exchange_sym, price, float(sl), float(tp1), float(tp2),
                                    float(item.get("score", 0) or 0), reason, float(atr_value),
                                    trade_type=classification, entry_type="RORO_INSTITUTIONAL",
                                    classification=sizing_class)
             finally:
-                _ENTRY_AUTHORITY_LOCAL.authorization = None
-                _ENTRY_AUTHORITY_LOCAL.context = None
                 _INSTITUTIONAL_ENTRY_CONTEXT = None
             if ok:
                 item["entry_status"] = "EXECUTED_VIA_GGP_EXECUTE_ENTRY"
@@ -10734,35 +10847,9 @@ def smart_opportunity_selection():
                 RORO_ENTRY_AUTHORITY.consume(event_id)
                 log_execution(f"[INSTITUTIONAL_ENTRY] {setup} {side} {exchange_sym} event={event_id}", "SUCCESS")
                 return True
-            # One institutional event gets one execution attempt. A failed
-            # handoff is discarded and consumed; a later, genuinely new event
-            # can re-enter through discovery and the Watchlist.
-            item["decision_state"] = "REJECTED"
-            item["entry_status"] = "ENTRY_ATTEMPT_FAILED"
-            item["rejection_reason"] = "institutional_entry_execution_failed"
-            item["decision_reason"] = "institutional_entry_execution_failed"
-            item["rejection_reasons"] = ["institutional_entry_execution_failed"]
-            item["entry_failure_timestamp"] = time.time()
-            if event_id:
-                RORO_ENTRY_AUTHORITY.consume(event_id)
-            MEMORY.setdefault("watchlist", {}).pop(canonical, None)
-            log_execution(
-                f"[INSTITUTIONAL_ENTRY_DISCARDED] {canonical} event={event_id or 'MISSING'} "
-                f"execution failed; candidate removed until a new event is discovered",
-                "WARN",
-            )
         except Exception as exc:
-            _ENTRY_AUTHORITY_LOCAL.authorization = None
-            _ENTRY_AUTHORITY_LOCAL.context = None
             _INSTITUTIONAL_ENTRY_CONTEXT = None
-            if event_id:
-                RORO_ENTRY_AUTHORITY.consume(event_id)
-            MEMORY.setdefault("watchlist", {}).pop(canonical, None)
-            log_execution(
-                f"[INSTITUTIONAL_ENTRY_DISCARDED] candidate {canonical} event={event_id or 'MISSING'} "
-                f"failed: {type(exc).__name__}: {exc}",
-                "ERROR",
-            )
+            log_execution(f"[INSTITUTIONAL_ENTRY] candidate {canonical} failed: {type(exc).__name__}: {exc}", "ERROR")
     return False
 
 # Explicit alias for auditability; old radar paths remain available but feed the unified store.
@@ -12322,7 +12409,7 @@ _original_execute_entry_for_journal = execute_entry
 def execute_entry(*args, **kwargs):
     result = _original_execute_entry_for_journal(*args, **kwargs)
     if result and STATE.get("open"):
-        ctx = _get_institutional_entry_context() or {}
+        ctx = globals().get("_INSTITUTIONAL_ENTRY_CONTEXT") or {}
         _persist_trade_journal_start(ctx.get("setup_type"))
     return result
 

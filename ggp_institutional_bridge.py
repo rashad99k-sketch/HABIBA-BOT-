@@ -7,7 +7,6 @@ existing single order-entry function.
 from __future__ import annotations
 
 from typing import Any, Dict, Optional, List, Tuple
-from dataclasses import replace
 import math
 import time
 
@@ -17,9 +16,7 @@ import pandas as pd
 from roro_institutional import (
     ReversalEngine, ContinuationEngine, UnifiedEntryAuthority, DecisionState,
     StructuralStopLossEngine,
-    confirmed_ema9_session_vwap_cross,
 )
-from roro_additional_setups import EarlyExpansionEngine, RangeLiquidityEngine
 from roro_opportunity_pipeline import validate_closed_frame, classify_regime, confirmed_swings
 from roro_confluence import classify_liquidity, find_causal_order_block, LiquidityEvent
 from ggp_market_intelligence import (build_intelligence_decision, classify_price_pattern,
@@ -29,9 +26,6 @@ from ggp_market_intelligence import (build_intelligence_decision, classify_price
 REVERSAL = ReversalEngine()
 CONTINUATION = ContinuationEngine()
 AUTHORITY = UnifiedEntryAuthority()
-
-EXPANSION = EarlyExpansionEngine()
-RANGE_LIQUIDITY = RangeLiquidityEngine()
 
 TIMEFRAME_SECONDS = 900
 
@@ -318,20 +312,8 @@ def _decision_result(decision) -> Dict[str, Any]:
 
 
 def merge_candidates(memory: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
-    """Merge fresh discovery feeds and retain active institutional setups between scans."""
+    """Merge all candidate feeds without losing valid CCXT symbols or direction."""
     merged: Dict[str, Dict[str, Any]] = {}
-    active_states = {"ENTRY_READY", "WAITING_FOR_RETEST", "WAITING_FOR_CONFIRMATION", "NO_CHASE"}
-    retained_watchlist = []
-    for watchlist_key, watchlist_item in (memory.get("watchlist") or {}).items():
-        if not isinstance(watchlist_item, dict):
-            continue
-        if str(watchlist_item.get("decision_state") or "").upper() not in active_states:
-            continue
-        retained = dict(watchlist_item)
-        retained.setdefault("symbol", watchlist_key)
-        retained["source"] = "institutional_watchlist_retention"
-        retained["watchlist_retained"] = True
-        retained_watchlist.append(retained)
     sources = (
         ("professional_scan_candidates", memory.get("professional_scan_candidates", []), None),
         ("rf_watchlist", memory.get("rf_watchlist", []), None),
@@ -342,7 +324,6 @@ def merge_candidates(memory: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
         ("top_candidates", memory.get("top_candidates", []), None),
         ("candidates", memory.get("candidates", []), None),
         ("roro_watchlist", memory.get("roro_watchlist", {}), None),
-        ("institutional_watchlist_retention", retained_watchlist, None),
     )
     for source, values, implied_side in sources:
         values = list(values.values()) if isinstance(values, dict) else list(values or [])
@@ -533,32 +514,7 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
     context = _build_context(closed, side)
     rev = REVERSAL.analyze(symbol, side, closed, context=context)
     cont = CONTINUATION.analyze(symbol, side, closed, context=context)
-    expansion = EXPANSION.analyze(symbol, side, closed, context=context)
-    range_liquidity = RANGE_LIQUIDITY.analyze(symbol, side, closed, context=context)
-    decision = AUTHORITY.decide(
-        rev, cont, risk_ok=True,
-        additional_candidates=(expansion, range_liquidity),
-    )
-
-    # EMA9 / Session VWAP is contextual evidence, never a mandatory gate.
-    # Institutional location + structure + closed-candle price action authorize entry.
-    cross = confirmed_ema9_session_vwap_cross(closed, side, max_age_bars=12)
-    if decision.state == DecisionState.ENTRY_READY.value:
-        cross_context = (
-            "CONFIRMED_ALIGNED" if cross.get("confirmed")
-            else str(cross.get("reason") or "NOT_CONFIRMED").upper()
-        )
-        cross_evidence = (f"ema9_vwap_context:{cross_context}",)
-        if cross.get("confirmed"):
-            cross_evidence += (
-                "ema9_session_vwap_cross",
-                f"ema9_vwap_cross_ts:{int(cross['cross_timestamp'])}",
-                f"ema50_context:{cross.get('ema50_context', 'UNKNOWN')}",
-            )
-        decision = replace(
-            decision,
-            evidence=tuple(decision.evidence) + cross_evidence,
-        )
+    decision = AUTHORITY.decide(rev, cont, risk_ok=True)
     reg, liq, ob, fvg = context["regime"], context["liquidity"], context["order_block"], context["fvg"]
     ob_state = "UNKNOWN"
     if isinstance(ob, dict):
@@ -638,17 +594,10 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         "symbol": canonical_symbol(symbol), "exchange_symbol": exchange_symbol(symbol),
         "side": side, "price": context["price"], "market_regime": reg.state,
         "regime_direction": reg.direction, "market_structure": context["structure"],
-        "setup_type": (
-            "RANGE_LIQUIDITY_ENGINE" if "RANGE_LIQUIDITY" in decision.setup_type
-            else "EARLY_EXPANSION_ENGINE" if "EXPANSION" in decision.setup_type
-            else "REVERSAL_ENGINE" if "REVERSAL" in decision.setup_type or decision.setup_type == "FAILED_AUCTION_REVERSAL"
-            else "TREND_CONTINUATION_ENGINE" if "CONTINUATION" in decision.setup_type
-            else "NONE"
-        ),
+        "setup_type": "REVERSAL_ENGINE" if "REVERSAL" in decision.setup_type or decision.setup_type == "FAILED_AUCTION_REVERSAL" else "TREND_CONTINUATION_ENGINE" if "CONTINUATION" in decision.setup_type else "NONE",
         "decision_setup_type": decision.setup_type, "decision_state": decision.state,
         "decision_reason": decision.reason, "evidence": d.get("evidence", []),
         "rejection_reasons": d.get("rejection_reasons", []), "event_id": decision.event_id,
-        "ema9_vwap_cross": cross,
         "origin_timestamp": decision.origin_timestamp, "structural_stop": decision.structural_stop,
         "invalidation_level": decision.invalidation_level, "score": float(decision.score),
         "last_updated": time.time(), "last_update": time.time(), "data_quality": "VALID_CLOSED_CANDLES",
@@ -666,18 +615,13 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         "entry_zone_low": _intelligence.get("reference_low"),
         "entry_zone_high": _intelligence.get("reference_high"),
         "adx": float(_adx_value) if np.isfinite(_adx_value) else None,
-        "reversal": _decision_result(rev), "continuation": _decision_result(cont),
-        "early_expansion": _decision_result(expansion),
-        "range_liquidity": _decision_result(range_liquidity),
-        "entry_status": decision.state,
+        "reversal": _decision_result(rev), "continuation": _decision_result(cont), "entry_status": decision.state,
         "icons": {
             "regime": "📈" if reg.direction == "BULLISH" else "📉" if reg.direction == "BEARISH" else "⚪",
             "structure": "🧭" if context["structure"].get("confirmed") else "⚪",
             "liquidity": "💧" if liq_name not in ("UNKNOWN", "NONE") else "⚪",
             "sweep": "🧲" if liq_name in ("SWEEP", "GRAB") else "⚪",
             "failed_auction": "🪤" if liq_name == "FAILED_AUCTION" else "⚪",
-            "early_expansion": "🚀" if expansion.state == DecisionState.ENTRY_READY.value else "🟡" if expansion.state.startswith("WAITING") else "⚪",
-            "range_liquidity": "↔️" if range_liquidity.state == DecisionState.ENTRY_READY.value else "🟡" if range_liquidity.state.startswith("WAITING") else "⚪",
             "ob": "🧱" if ob_ok else "⚪", "fvg": "🟪" if fvg_ok else "⚪",
             "golden_zone": "🌟" if golden.get("state") == "GOLDEN_CONFLUENCE" else "🟨" if golden.get("score", 0) >= 35 else "⚪",
             "volume": "📊" if context["volume_confirmed"] else "⚪",
@@ -720,9 +664,6 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
                              max_items: int = 150, batch_size: int = 24, enrich=None) -> Dict[str, Dict[str, Any]]:
     """Rotate all discovery sources in bounded batches and analyze both BUY/SELL."""
     out = memory.setdefault("watchlist", {})
-    for old_key, old_value in list(out.items()):
-        if isinstance(old_value, dict) and str(old_value.get("decision_state") or "").upper() in {"REJECTED", "EXPIRED", "INVALIDATED"}:
-            out.pop(old_key, None)
     items = merge_candidates(memory)
     def candidate_rank(pair):
         key, item = pair
@@ -757,12 +698,8 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
     if not ordered:
         memory["unified_watchlist_last_update"] = time.time()
         return out
-    requested_limit = max(1, int(max_items))
-    retained_candidates = [pair for pair in ordered if bool(pair[1].get("watchlist_retained"))]
-    fresh_candidates = [pair for pair in ordered if not bool(pair[1].get("watchlist_retained"))]
-    # Active institutional setups are never starved by a large fresh-discovery batch.
-    limit = max(requested_limit, len(retained_candidates))
-    candidates = retained_candidates + fresh_candidates[:max(0, limit - len(retained_candidates))]
+    limit = min(max(1, int(max_items)), len(ordered))
+    candidates = ordered[:limit]
     cursor = int(memory.get("unified_watchlist_cursor", 0)) % len(candidates)
     count = min(max(1, int(batch_size)), len(candidates))
     selected = [candidates[(cursor + i) % len(candidates)] for i in range(count)]
@@ -776,25 +713,11 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
         else:
             fetch_error = "missing_or_invalid_market_data" if frame is None else None
         if frame is None:
-            previous = out.get(key, {}) if isinstance(out.get(key), dict) else {}
-            previous_state = str(previous.get("decision_state") or "").upper()
-            if previous_state in {"ENTRY_READY", "WAITING_FOR_RETEST", "WAITING_FOR_CONFIRMATION", "NO_CHASE"}:
-                best = {
-                    **previous,
-                    "symbol": key, "exchange_symbol": candidate["exchange_symbol"],
-                    "decision_state": "WAITING_FOR_CONFIRMATION",
-                    "entry_status": "WAITING_FOR_CONFIRMATION",
+            best = {"symbol": key, "exchange_symbol": candidate["exchange_symbol"], "side": "UNKNOWN",
+                    "decision_state": "UNKNOWN", "entry_status": "UNKNOWN",
                     "decision_reason": fetch_error or "market_data_unavailable",
                     "rejection_reasons": [fetch_error or "market_data_unavailable"],
-                    "data_quality": "DATA_UNAVAILABLE",
-                    "last_update": time.time(), "last_updated": time.time(),
-                }
-            else:
-                best = {"symbol": key, "exchange_symbol": candidate["exchange_symbol"], "side": "UNKNOWN",
-                        "decision_state": "UNKNOWN", "entry_status": "UNKNOWN",
-                        "decision_reason": fetch_error or "market_data_unavailable",
-                        "rejection_reasons": [fetch_error or "market_data_unavailable"],
-                        "data_quality": "DATA_UNAVAILABLE", "last_update": time.time(), "icons": {"status": "⚪"}}
+                    "data_quality": "DATA_UNAVAILABLE", "last_update": time.time(), "icons": {"status": "⚪"}}
         else:
             results = [analyze_symbol(candidate["exchange_symbol"], side, frame) for side in ("BUY", "SELL")]
             for result in results:
@@ -830,11 +753,6 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
                 for row in results
             }
         previous = out.get(key, {})
-        terminal_states = {"REJECTED", "EXPIRED", "INVALIDATED"}
-        if str(best.get("decision_state") or "").upper() in terminal_states:
-            # Failed institutional setups leave the active Watchlist immediately.
-            out.pop(key, None)
-            continue
         best["first_seen"] = previous.get("first_seen", time.time())
         best["discovery_sources"] = list(candidate.get("sources", []))
         best["discovery_score"] = float(candidate.get("score", 0) or 0)

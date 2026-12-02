@@ -9,7 +9,7 @@ on:
       - '.env.example'
       - '.github/workflows/position-sizing-regression.yml'
   push:
-    branches: [main, 'feat/habiba-new-bot-strategy-integration']
+    branches: [main]
     paths:
       - '**.py'
       - 'requirements.txt'

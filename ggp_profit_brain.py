@@ -101,15 +101,15 @@ def ema_trend_context(df_closed: Any, side: str, atr: float = 0.0) -> Dict[str, 
 
 
 def classify_profit_mode(context: Dict[str, Any]) -> Tuple[str, str, Tuple[str, ...]]:
-    """Start in scalp mode and promote to TREND_RIDE only on confirmed evidence.
+    """Classify only from observed evidence; UNKNOWN never means RANGE_SCALP.
 
-    A trend promotion requires aligned regime, ADX, directional DI, continuation
-    and momentum. Missing or mixed data keeps the initial scalp phase active.
+    RANGE_SCALP is deliberately gated by multiple independent signs of a weak,
+    choppy or thin market. Missing data falls back to the safer 50/50 plan.
     """
     ctx = context if isinstance(context, dict) else {}
     side = str(ctx.get("side") or "").upper()
     if side not in {"BUY", "SELL"}:
-        return RANGE_MODE, "invalid_side_keep_initial_scalp_until_context_valid", ("invalid_side",)
+        return STANDARD_MODE, "invalid_side_default_two_stage", ("invalid_side",)
 
     regime = str(ctx.get("regime") or "UNKNOWN").upper()
     state = str(ctx.get("trade_state") or "UNKNOWN").upper()
@@ -184,9 +184,9 @@ def classify_profit_mode(context: Dict[str, Any]) -> Tuple[str, str, Tuple[str, 
     if range_confirmed or weak_market_confirmed or thin_market_confirmed:
         return RANGE_MODE, "confirmed_range_weak_market_or_thin_liquidity", tuple(evidence)
 
-    # Until a directional trend is positively confirmed, keep the position in
-    # its initial scalp phase. Missing/weak evidence must never promote a runner.
-    return RANGE_MODE, "trend_not_confirmed_keep_initial_scalp_mode", tuple(evidence or ("trend_confirmation_pending",))
+    # Crucial fail-safe: indicator/API gaps do not automatically force a short
+    # scalp or a full-position exit. Keep the canonical 50/50 management model.
+    return STANDARD_MODE, "range_conditions_not_proven_keep_two_stage_50_50", tuple(evidence or ("insufficient_range_evidence",))
 
 
 def range_target_price(side: str, entry_price: float, target_move_pct: float) -> float:

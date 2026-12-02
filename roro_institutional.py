@@ -17,11 +17,6 @@ import pandas as pd
 from location_authority import validate_location_zone
 
 
-MAX_BOS_AGE_BARS = 12
-MAX_RETEST_WAIT_BARS = 8
-MAX_TRIGGER_WAIT_BARS = 3
-
-
 class DecisionState(str, Enum):
     ENTRY_READY = "ENTRY_READY"
     WAITING_FOR_CONFIRMATION = "WAITING_FOR_CONFIRMATION"
@@ -72,127 +67,6 @@ def _atr(df: pd.DataFrame, period: int = 14) -> float:
     value = tr.rolling(period).mean().iloc[-1]
     return float(value) if pd.notna(value) and float(value) > 0 else float("nan")
 
-def _trend_confirmation_context(df: pd.DataFrame) -> Dict[str, float]:
-    """Closed-candle trend filters adapted from the standalone strategy."""
-    close = df.close.astype(float)
-    e50 = close.ewm(span=50, adjust=False, min_periods=50).mean()
-    e200 = close.ewm(span=200, adjust=False, min_periods=200).mean()
-    session_id = (df.timestamp.astype("int64") // 86_400_000)
-    typical = (df.open + df.high + df.low + df.close) / 4.0
-    volume = df.volume.astype(float)
-    session_vwap = ((typical * volume).groupby(session_id).cumsum()
-                    / volume.groupby(session_id).cumsum().replace(0, float("nan")))
-    up = df.high.diff()
-    down = -df.low.diff()
-    plus_dm = pd.Series(0.0, index=df.index)
-    minus_dm = pd.Series(0.0, index=df.index)
-    plus_dm[(up > down) & (up > 0)] = up[(up > down) & (up > 0)]
-    minus_dm[(down > up) & (down > 0)] = down[(down > up) & (down > 0)]
-    tr = pd.concat([df.high - df.low, (df.high - df.close.shift(1)).abs(),
-                    (df.low - df.close.shift(1)).abs()], axis=1).max(axis=1)
-    smooth_tr = tr.ewm(alpha=1 / 14, adjust=False, min_periods=14).mean()
-    plus_di = 100.0 * plus_dm.ewm(alpha=1 / 14, adjust=False, min_periods=14).mean() / smooth_tr.replace(0, float("nan"))
-    minus_di = 100.0 * minus_dm.ewm(alpha=1 / 14, adjust=False, min_periods=14).mean() / smooth_tr.replace(0, float("nan"))
-    dx = 100.0 * (plus_di - minus_di).abs() / (plus_di + minus_di).replace(0, float("nan"))
-    adx = dx.ewm(alpha=1 / 14, adjust=False, min_periods=14).mean()
-    momentum = close.pct_change(5) * 100.0
-    return {
-        "ema50": float(e50.iloc[-1]) if pd.notna(e50.iloc[-1]) else float("nan"),
-        "ema200": float(e200.iloc[-1]) if pd.notna(e200.iloc[-1]) else float("nan"),
-        "vwap": float(session_vwap.iloc[-1]) if pd.notna(session_vwap.iloc[-1]) else float("nan"),
-        "adx": float(adx.iloc[-1]) if pd.notna(adx.iloc[-1]) else float("nan"),
-        "di_plus": float(plus_di.iloc[-1]) if pd.notna(plus_di.iloc[-1]) else float("nan"),
-        "di_minus": float(minus_di.iloc[-1]) if pd.notna(minus_di.iloc[-1]) else float("nan"),
-        "momentum_pct": float(momentum.iloc[-1]) if pd.notna(momentum.iloc[-1]) else float("nan"),
-    }
-
-
-def cross_precedes_retest(cross_timestamp: Any, retest_timestamp: Any) -> bool:
-    """A closed EMA9/VWAP cross must occur before or on the structural retest candle."""
-    try:
-        cross_ts = int(cross_timestamp)
-        retest_ts = int(retest_timestamp)
-        return cross_ts > 0 and retest_ts > 0 and cross_ts <= retest_ts
-    except (TypeError, ValueError, OverflowError):
-        return False
-
-
-def confirmed_ema9_session_vwap_cross(
-    df: pd.DataFrame, side: str, max_age_bars: int = 12
-) -> Dict[str, Any]:
-    """Confirm a recent EMA9/UTC-session-VWAP cross on closed candles.
-
-    VWAP uses OHLC4 and resets at 00:00 UTC for 24/7 crypto markets. EMA50 is
-    returned as advisory context only; it never vetoes a confirmed cross.
-    """
-    direction = str(side or "").upper()
-    if direction not in {"BUY", "SELL"}:
-        return {"confirmed": False, "reason": "invalid_side"}
-    if not _valid_frame(df) or len(df) < 20:
-        return {"confirmed": False, "reason": "insufficient_closed_data"}
-    try:
-        age_limit = int(max_age_bars)
-    except (TypeError, ValueError, OverflowError):
-        return {"confirmed": False, "reason": "invalid_cross_age_limit"}
-    if age_limit < 1:
-        return {"confirmed": False, "reason": "invalid_cross_age_limit"}
-
-    x = df.copy().sort_values("timestamp").drop_duplicates("timestamp").reset_index(drop=True)
-    close = pd.to_numeric(x.close, errors="coerce").astype(float)
-    volume = pd.to_numeric(x.volume, errors="coerce").astype(float)
-    typical = (
-        pd.to_numeric(x.open, errors="coerce").astype(float)
-        + pd.to_numeric(x.high, errors="coerce").astype(float)
-        + pd.to_numeric(x.low, errors="coerce").astype(float)
-        + close
-    ) / 4.0
-    session_id = pd.to_numeric(x.timestamp, errors="coerce").astype("int64") // 86_400_000
-    cumulative_volume = volume.groupby(session_id).cumsum()
-    vwap = (typical * volume).groupby(session_id).cumsum() / cumulative_volume.replace(0, float("nan"))
-    ema9 = close.ewm(span=9, adjust=False, min_periods=9).mean()
-    spread = ema9 - vwap
-    if not (math.isfinite(float(spread.iloc[-1])) and pd.notna(vwap.iloc[-1])):
-        return {"confirmed": False, "reason": "ema9_or_vwap_unavailable"}
-    current_aligned = float(spread.iloc[-1]) > 0 if direction == "BUY" else float(spread.iloc[-1]) < 0
-    if not current_aligned:
-        return {"confirmed": False, "reason": "ema9_vwap_not_directionally_aligned"}
-
-    start = max(1, len(x) - age_limit)
-    cross_idx = None
-    for i in range(len(x) - 1, start - 1, -1):
-        # A UTC session reset is an anchor change, not a tradable EMA/VWAP cross.
-        if int(session_id.iloc[i]) != int(session_id.iloc[i - 1]):
-            continue
-        previous = float(spread.iloc[i - 1])
-        current = float(spread.iloc[i])
-        crossed = (previous <= 0 < current) if direction == "BUY" else (previous >= 0 > current)
-        if crossed:
-            cross_idx = i
-            break
-    if cross_idx is None:
-        return {
-            "confirmed": False, "reason": "no_recent_closed_ema9_session_vwap_cross",
-            "ema9": float(ema9.iloc[-1]), "vwap": float(vwap.iloc[-1]),
-        }
-
-    ema50 = close.ewm(span=50, adjust=False, min_periods=50).mean()
-    ema50_value = float(ema50.iloc[-1]) if pd.notna(ema50.iloc[-1]) else float("nan")
-    ema50_context = (
-        "ABOVE" if math.isfinite(ema50_value) and float(close.iloc[-1]) > ema50_value
-        else "BELOW" if math.isfinite(ema50_value) and float(close.iloc[-1]) < ema50_value
-        else "NEUTRAL" if math.isfinite(ema50_value) else "UNKNOWN"
-    )
-    return {
-        "confirmed": True, "reason": "closed_ema9_session_vwap_cross_confirmed",
-        "cross_timestamp": int(x.timestamp.iloc[cross_idx]),
-        "cross_age_bars": int(len(x) - 1 - cross_idx),
-        "ema9": float(ema9.iloc[-1]), "vwap": float(vwap.iloc[-1]),
-        "spread": float(spread.iloc[-1]), "ema50": ema50_value,
-        "ema50_context": ema50_context,
-        "session_anchor": "UTC_00:00",
-        "source": "OHLC4",
-    }
-
 
 def _event_id(symbol: str, side: str, setup: str, ts: Any) -> str:
     raw = f"{symbol}|{side}|{setup}|{int(ts)}".encode()
@@ -221,49 +95,22 @@ def _closed(df: pd.DataFrame, now_ms: Optional[int] = None, timeframe_ms: int = 
 class StructuralStopLossEngine:
     @staticmethod
     def calculate(side: str, setup_type: str, entry: float, extreme: float, atr: float,
-                  tick_size: Optional[float] = None, max_risk_pct: Optional[float] = None,
-                  buffer_atr: float = 0.30, min_stop_distance_atr: float = 0.50) -> Tuple[Optional[float], str]:
-        """Place the stop beyond the actual invalidation extreme, not inside its noise band.
-
-        The buffer is volatility-scaled. If the resulting structural distance is too
-        small, reject the setup rather than tightening the stop to force an entry.
-        Risk sizing remains responsible for reducing quantity or rejecting a wide stop.
-        """
+                  tick_size: Optional[float] = None, max_risk_pct: Optional[float] = None) -> Tuple[Optional[float], str]:
         side = str(side).upper()
-        try:
-            values = (float(entry), float(extreme), float(atr), float(buffer_atr), float(min_stop_distance_atr))
-            if side not in {"BUY", "SELL"} or not all(math.isfinite(v) for v in values):
-                return None, "invalid_stop_inputs"
-            entry, extreme, atr, buffer_atr, min_stop_distance_atr = values
-            if entry <= 0 or atr <= 0 or buffer_atr <= 0 or min_stop_distance_atr < 0:
-                return None, "invalid_stop_inputs"
-            if tick_size is not None and (not math.isfinite(float(tick_size)) or float(tick_size) <= 0):
-                return None, "invalid_stop_tick_size"
-            if max_risk_pct is not None and (not math.isfinite(float(max_risk_pct)) or float(max_risk_pct) <= 0):
-                return None, "invalid_stop_risk_limit"
-        except (TypeError, ValueError, OverflowError):
+        if side not in {"BUY", "SELL"} or not all(math.isfinite(float(v)) for v in (entry, extreme, atr)) or atr <= 0:
             return None, "invalid_stop_inputs"
-
-        # Match the source strategy's 0.30 ATR structural buffer and 0.05% price floor.
-        # The independent spread gate remains active before order submission.
-        buffer = max(atr * buffer_atr, abs(entry) * 0.0005)
-        stop = extreme - buffer if side == "BUY" else extreme + buffer
-        if tick_size is not None:
-            tick = float(tick_size)
-            stop = math.floor(stop / tick) * tick if side == "BUY" else math.ceil(stop / tick) * tick
+        # A small volatility-aware buffer protects the invalidation point without
+        # widening the stop to rescue an invalid trade.
+        buffer = max(atr * 0.10, abs(entry) * 0.0002)
+        stop = float(extreme) - buffer if side == "BUY" else float(extreme) + buffer
+        if tick_size and tick_size > 0:
+            stop = math.floor(stop / tick_size) * tick_size if side == "BUY" else math.ceil(stop / tick_size) * tick_size
         if (side == "BUY" and stop >= entry) or (side == "SELL" and stop <= entry):
             return None, "stop_wrong_side"
-
-        distance_atr = abs(entry - stop) / atr
-        if distance_atr < min_stop_distance_atr:
-            return None, "stop_inside_atr_noise_band"
         risk_pct = abs(entry - stop) / entry * 100.0
         if max_risk_pct is not None and risk_pct > float(max_risk_pct):
             return None, "structural_risk_exceeds_limit"
-        return stop, (
-            f"structural_stop:{setup_type}:distance_atr={distance_atr:.3f}:"
-            f"buffer_atr={buffer / atr:.3f}:risk_pct={risk_pct:.4f}"
-        )
+        return stop, f"structural_stop:{setup_type}:risk_pct={risk_pct:.4f}"
 
 
 def _confirmed_pivots(df: pd.DataFrame, end: Optional[int] = None, left_right: int = 2):
@@ -515,13 +362,6 @@ class ReversalEngine:
                                          "waiting_for_closed_mss_after_liquidity_event", event_evidence, ("closed_mss_pending",),
                                          _event_id(symbol, side, setup_name, int(x.timestamp.iloc[sweep_idx])),
                                          int(x.timestamp.iloc[sweep_idx]), level, None, 35.0)
-        if len(x) - 1 - bos_idx > MAX_BOS_AGE_BARS:
-            return InstitutionalDecision(
-                DecisionState.EXPIRED.value, setup_name, side, "mss_retest_window_expired",
-                rejection_reasons=("mss_older_than_max_entry_window",),
-                event_id=_event_id(symbol, side, setup_name, int(x.timestamp.iloc[sweep_idx])),
-                origin_timestamp=int(x.timestamp.iloc[sweep_idx]), invalidation_level=level,
-            )
         # A retest must occur on a candle AFTER the MSS candle, followed by a later trigger candle.
         zones = _zone_retest_candidates(context, float(structural_level), atr, side)
         if context.get("location_first_required") and not zones:
@@ -534,8 +374,7 @@ class ReversalEngine:
                 int(x.timestamp.iloc[sweep_idx]), level, None, 60.0,
             )
         retest_idx = None; retest_zone = ""; retest_zone_ts = None
-        retest_zone_low = retest_zone_high = None
-        for r in range(bos_idx + 1, min(len(x) - 1, bos_idx + MAX_RETEST_WAIT_BARS + 1)):
+        for r in range(bos_idx + 1, len(x) - 1):
             candle = x.iloc[r]
             candle_ts = int(candle.timestamp)
             for zlow, zhigh, zname, available_ts in zones:
@@ -546,7 +385,6 @@ class ReversalEngine:
                 if touched and held:
                     retest_idx, retest_zone = r, zname
                     retest_zone_ts = available_ts
-                    retest_zone_low, retest_zone_high = float(zlow), float(zhigh)
                     break
             if retest_idx is not None:
                 break
@@ -558,13 +396,6 @@ class ReversalEngine:
                                          event_evidence, missing,
                                          _event_id(symbol, side, setup_name, int(x.timestamp.iloc[sweep_idx])),
                                          int(x.timestamp.iloc[sweep_idx]), level, None, 65.0)
-        if len(x) - 1 - retest_idx > MAX_TRIGGER_WAIT_BARS:
-            return InstitutionalDecision(
-                DecisionState.EXPIRED.value, setup_name, side, "post_mss_retest_trigger_expired",
-                rejection_reasons=("trigger_not_confirmed_within_retest_window",),
-                event_id=_event_id(symbol, side, setup_name, int(x.timestamp.iloc[sweep_idx])),
-                origin_timestamp=int(x.timestamp.iloc[sweep_idx]), invalidation_level=level,
-            )
         last = x.iloc[-1]; retest = x.iloc[retest_idx]
         if side == "BUY":
             trigger = float(last.close) > float(retest.high) and float(last.close) > float(last.open)
@@ -578,23 +409,14 @@ class ReversalEngine:
                                          "waiting_for_retest_trigger_close", event_evidence,
                                          ("directional_trigger_pending",), _event_id(symbol, side, setup_name, int(x.timestamp.iloc[sweep_idx])),
                                          int(x.timestamp.iloc[sweep_idx]), level, None, 80.0)
-        stop_anchor = extreme
-        if retest_zone_low is not None and retest_zone_high is not None:
-            stop_anchor = min(stop_anchor, retest_zone_low) if side == "BUY" else max(stop_anchor, retest_zone_high)
-        stop, stop_reason = StructuralStopLossEngine.calculate(side, setup_name, float(last.close), stop_anchor, atr)
+        stop, stop_reason = StructuralStopLossEngine.calculate(side, setup_name, float(last.close), extreme, atr)
         if stop is None:
             return InstitutionalDecision(DecisionState.REJECTED.value, setup_name, side,
                                          stop_reason, rejection_reasons=(stop_reason,))
         if failed_auction:
-            evidence = ("failed_auction", "outside_acceptance_failed", "reclaim", "closed_mss",
-                        f"post_mss_retest:{retest_zone}", "directional_trigger",
-                        f"retested_zone_bounds:{retest_zone_low:.12g}:{retest_zone_high:.12g}",
-                        f"retest_timestamp:{int(x.timestamp.iloc[retest_idx])}")
+            evidence = ("failed_auction", "outside_acceptance_failed", "reclaim", "closed_mss", f"post_mss_retest:{retest_zone}", "directional_trigger")
         else:
-            evidence = ("prior_liquidity_pool", "sweep", "reclaim", "closed_mss",
-                        f"post_mss_retest:{retest_zone}", "directional_trigger",
-                        f"retested_zone_bounds:{retest_zone_low:.12g}:{retest_zone_high:.12g}",
-                        f"retest_timestamp:{int(x.timestamp.iloc[retest_idx])}")
+            evidence = ("prior_liquidity_pool", "sweep", "reclaim", "closed_mss", f"post_mss_retest:{retest_zone}", "directional_trigger")
         ts = int(x.timestamp.iloc[sweep_idx])
         score = 75.0 + (10.0 if context.get("volume_confirmed") else 0.0) + (5.0 if context.get("order_block") else 0.0)
         location_event_id = (
@@ -615,36 +437,16 @@ class ContinuationEngine:
                 context: Optional[Dict[str, Any]] = None) -> InstitutionalDecision:
         x = _closed(frame, now_ms)
         side = str(side).upper()
-        if side not in {"BUY", "SELL"} or len(x) < 200:
-            return InstitutionalDecision(DecisionState.REJECTED.value, "TREND_CONTINUATION_RETEST", side, "insufficient_closed_data_for_ema200", rejection_reasons=("insufficient_closed_data_for_ema200",))
+        if side not in {"BUY", "SELL"} or len(x) < 55:
+            return InstitutionalDecision(DecisionState.REJECTED.value, "TREND_CONTINUATION_RETEST", side, "insufficient_closed_data", rejection_reasons=("insufficient_closed_data",))
         context = context or {}
         atr = _atr(x)
         if not math.isfinite(atr):
             return InstitutionalDecision(DecisionState.REJECTED.value, "TREND_CONTINUATION_RETEST", side, "atr_unavailable", rejection_reasons=("atr_unavailable",))
         last = x.iloc[-1]
-        trend_ctx = _trend_confirmation_context(x)
-        bullish = side == "BUY"
-        adx_value = trend_ctx["adx"]
-        di_aligned = trend_ctx["di_plus"] > trend_ctx["di_minus"] if bullish else trend_ctx["di_minus"] > trend_ctx["di_plus"]
-        trend_aligned = (
-            trend_ctx["ema50"] > trend_ctx["ema200"]
-            and float(last.close) > trend_ctx["ema50"]
-            and float(last.close) > trend_ctx["vwap"]
-            and trend_ctx["momentum_pct"] > 0
-        ) if bullish else (
-            trend_ctx["ema50"] < trend_ctx["ema200"]
-            and float(last.close) < trend_ctx["ema50"]
-            and float(last.close) < trend_ctx["vwap"]
-            and trend_ctx["momentum_pct"] < 0
-        )
-        if (not math.isfinite(adx_value) or adx_value < 22.0 or not di_aligned
-                or not all(math.isfinite(trend_ctx[k]) for k in ("ema50", "ema200", "vwap", "di_plus", "di_minus", "momentum_pct"))
-                or not trend_aligned):
-            return InstitutionalDecision(DecisionState.REJECTED.value, "TREND_CONTINUATION_RETEST", side,
-                                         "vwap_ema_adx_di_momentum_not_aligned",
-                                         rejection_reasons=("adx_22_vwap_ema50_ema200_di_momentum_gate_failed",))
         e20 = x.close.ewm(span=20, adjust=False).mean()
         e50 = x.close.ewm(span=50, adjust=False).mean()
+        bullish = side == "BUY"
         aligned = (float(e20.iloc[-1]) > float(e50.iloc[-1]) and float(e20.iloc[-1]) > float(e20.iloc[-4]) and float(last.close) >= float(e20.iloc[-1])) if bullish else (float(e20.iloc[-1]) < float(e50.iloc[-1]) and float(e20.iloc[-1]) < float(e20.iloc[-4]) and float(last.close) <= float(e20.iloc[-1]))
         if not aligned:
             return InstitutionalDecision(DecisionState.REJECTED.value, "TREND_CONTINUATION_RETEST", side,
@@ -668,13 +470,6 @@ class ContinuationEngine:
             return InstitutionalDecision(DecisionState.WAITING_FOR_CONFIRMATION.value, "TREND_CONTINUATION_RETEST", side,
                                          "waiting_for_closed_bos_and_displacement", rejection_reasons=("closed_bos_pending",))
         bos_idx, broken_level, bos_name = bos_event
-        if len(x) - 1 - bos_idx > MAX_BOS_AGE_BARS:
-            return InstitutionalDecision(
-                DecisionState.EXPIRED.value, "TREND_CONTINUATION_RETEST", side,
-                "bos_retest_window_expired", rejection_reasons=("bos_older_than_max_entry_window",),
-                event_id=_event_id(symbol, side, "TREND_CONTINUATION_RETEST", int(x.timestamp.iloc[bos_idx])),
-                origin_timestamp=int(x.timestamp.iloc[bos_idx]), invalidation_level=broken_level,
-            )
         volume_base = float(x.volume.iloc[max(0, bos_idx - 20):bos_idx].mean())
         volume_ratio = float(x.volume.iloc[bos_idx]) / volume_base if volume_base > 0 else 0.0
         if volume_ratio < 0.85:
@@ -698,8 +493,7 @@ class ContinuationEngine:
             # Strict location-first mode must retest an actual validated OB/FVG/SR zone.
             zones.insert(0, (float(causal_level), float(causal_level), "CAUSAL_LEVEL", int(x.timestamp.iloc[bos_idx])))
         retest_idx = None; pullback_type = None; retest_zone = None; retest_zone_ts = None
-        retest_zone_low = retest_zone_high = None
-        for r in range(bos_idx + 1, min(len(x) - 1, bos_idx + MAX_RETEST_WAIT_BARS + 1)):
+        for r in range(bos_idx + 1, len(x) - 1):
             candle = x.iloc[r]
             candle_ts = int(candle.timestamp)
             for zlow, zhigh, zname, available_ts in zones:
@@ -710,7 +504,6 @@ class ContinuationEngine:
                 if touches and holds:
                     retest_idx, pullback_type, retest_zone = r, "RETEST" if zname == "BOS_LEVEL" else "PULLBACK", zname
                     retest_zone_ts = available_ts
-                    retest_zone_low, retest_zone_high = float(zlow), float(zhigh)
                     break
             if retest_idx is not None:
                 break
@@ -747,14 +540,6 @@ class ContinuationEngine:
                                          "waiting_for_pullback_or_retest", (bos_name, "displacement",), ("retest_pending",),
                                          _event_id(symbol, side, "TREND_CONTINUATION_RETEST", int(x.timestamp.iloc[bos_idx])),
                                          int(x.timestamp.iloc[bos_idx]), broken_level, None, 60.0)
-        if len(x) - 1 - retest_idx > MAX_TRIGGER_WAIT_BARS:
-            return InstitutionalDecision(
-                DecisionState.EXPIRED.value, "TREND_CONTINUATION_RETEST", side,
-                "post_bos_retest_trigger_expired",
-                rejection_reasons=("trigger_not_confirmed_within_retest_window",),
-                event_id=_event_id(symbol, side, "TREND_CONTINUATION_RETEST", int(x.timestamp.iloc[bos_idx])),
-                origin_timestamp=int(x.timestamp.iloc[bos_idx]), invalidation_level=broken_level,
-            )
         retest = x.iloc[retest_idx]
         if bullish:
             trigger = float(last.close) > float(retest.high) and float(last.close) > float(last.open)
@@ -767,22 +552,11 @@ class ContinuationEngine:
                                          "waiting_for_post_retest_trigger", (bos_name, f"{pullback_type}:{retest_zone}"),
                                          ("continuation_trigger_pending",), _event_id(symbol, side, "TREND_CONTINUATION_RETEST", int(x.timestamp.iloc[bos_idx])),
                                          int(x.timestamp.iloc[bos_idx]), broken_level, None, 70.0)
-        stop_anchor = extreme
-        if retest_zone_low is not None and retest_zone_high is not None:
-            stop_anchor = min(stop_anchor, retest_zone_low) if bullish else max(stop_anchor, retest_zone_high)
-        stop, stop_reason = StructuralStopLossEngine.calculate(
-            side, "TREND_CONTINUATION_RETEST", float(last.close), stop_anchor, atr
-        )
+        stop, stop_reason = StructuralStopLossEngine.calculate(side, "TREND_CONTINUATION_RETEST", float(last.close), extreme, atr)
         if stop is None:
             return InstitutionalDecision(DecisionState.REJECTED.value, "TREND_CONTINUATION_RETEST", side,
                                          stop_reason, rejection_reasons=(stop_reason,))
-        evidence = (bos_name, "displacement", f"{pullback_type}:{retest_zone}", "post_retest_trigger",
-                    "trend_ema20_ema50_alignment", "session_vwap_alignment", "ema50_ema200_alignment",
-                    f"adx:{adx_value:.2f}", f"di_plus:{trend_ctx['di_plus']:.2f}",
-                    f"di_minus:{trend_ctx['di_minus']:.2f}", f"momentum_pct:{trend_ctx['momentum_pct']:.4f}",
-                    f"bos_volume_ratio:{volume_ratio:.2f}",
-                    f"retested_zone_bounds:{retest_zone_low:.12g}:{retest_zone_high:.12g}",
-                    f"retest_timestamp:{int(x.timestamp.iloc[retest_idx])}")
+        evidence = (bos_name, "displacement", f"{pullback_type}:{retest_zone}", "post_retest_trigger", "trend_ema20_ema50_alignment", f"bos_volume_ratio:{volume_ratio:.2f}")
         ts = int(x.timestamp.iloc[bos_idx])
         score = 70.0 + (10.0 if context.get("volume_confirmed") else 0.0) + (5.0 if context.get("order_block") else 0.0)
         location_event_id = (
@@ -800,18 +574,14 @@ class UnifiedEntryAuthority:
     def __init__(self):
         self._consumed = set()
 
-    def decide(self, reversal: InstitutionalDecision, continuation: InstitutionalDecision,
-               risk_ok: bool = True, additional_candidates=()) -> InstitutionalDecision:
-        # Keep the original two-engine API compatible while allowing additional
-        # execution-free setup engines to compete under this same authority.
-        decisions = [reversal, continuation]
-        decisions.extend(d for d in (additional_candidates or ()) if isinstance(d, InstitutionalDecision))
-        candidates = [d for d in decisions if d.state == DecisionState.ENTRY_READY.value]
+    def decide(self, reversal: InstitutionalDecision, continuation: InstitutionalDecision, risk_ok: bool = True) -> InstitutionalDecision:
+        candidates = [d for d in (reversal, continuation) if d.state == DecisionState.ENTRY_READY.value]
         if not risk_ok:
             base = candidates[0] if candidates else reversal
             return InstitutionalDecision(DecisionState.REJECTED.value, base.setup_type, base.side, "risk_gate_failed", base.evidence, ("risk_gate_failed",), base.event_id, base.origin_timestamp, base.invalidation_level, base.structural_stop, base.score)
         if not candidates:
-            waiting = [d for d in decisions if d.state in {DecisionState.WAITING_FOR_CONFIRMATION.value, DecisionState.WAITING_FOR_RETEST.value}]
+            # Shadow-only exhaustion/acceptance paths are intentionally not executable.
+            waiting = [d for d in (reversal, continuation) if d.state in {DecisionState.WAITING_FOR_CONFIRMATION.value, DecisionState.WAITING_FOR_RETEST.value}]
             return waiting[0] if waiting else InstitutionalDecision(DecisionState.REJECTED.value, "UNKNOWN", reversal.side, "no_structural_setup", rejection_reasons=("no_structural_setup",))
         candidate = max(candidates, key=lambda d: d.score)
         if not candidate.event_id or candidate.event_id in self._consumed:
@@ -819,9 +589,6 @@ class UnifiedEntryAuthority:
         # Decision evaluation is side-effect free. Consumption occurs only after
         # the existing execution engine confirms an accepted entry and persists it.
         return candidate
-
-    def is_consumed(self, event_id: str) -> bool:
-        return bool(event_id and event_id in self._consumed)
 
     def consume(self, event_id: str) -> bool:
         if not event_id or event_id in self._consumed:

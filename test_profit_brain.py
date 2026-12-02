@@ -6,10 +6,10 @@ from ggp_profit_brain import (
 from ggp_market_intelligence import build_scalp_target
 
 
-def test_unknown_or_missing_data_keeps_new_position_in_initial_scalp_mode():
+def test_unknown_or_missing_data_does_not_trigger_full_close_range_mode():
     mode, reason, _ = classify_profit_mode({"side": "BUY", "regime": "UNKNOWN"})
-    assert mode == RANGE_MODE
-    assert "trend_not_confirmed" in reason
+    assert mode == STANDARD_MODE
+    assert "not_proven" in reason
 
 
 def test_confirmed_trend_selects_trend_ride():
@@ -32,14 +32,14 @@ def test_range_scalp_requires_multiple_weak_market_evidence():
     assert "low_relative_volume" in evidence
 
 
-def test_low_volume_without_confirmed_trend_stays_in_initial_scalp_mode():
+def test_low_volume_alone_does_not_activate_range_scalp():
     mode, _, _ = classify_profit_mode({
         "side": "SELL", "regime": "UNKNOWN", "trade_state": "UNKNOWN",
         "adx": 24, "adx_slope": 1.0, "continuation_probability": 0.66,
         "di_plus": 15, "di_minus": 23, "volume_ratio": 0.60,
         "momentum_strength": 60,
     })
-    assert mode == RANGE_MODE
+    assert mode == STANDARD_MODE
 
 
 def test_range_target_is_conservative_when_thin_or_weak():
