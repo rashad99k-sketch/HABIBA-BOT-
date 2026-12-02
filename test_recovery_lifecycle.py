@@ -499,6 +499,8 @@ def test_close_timeout_blocks_and_does_not_resubmit(tmp_path, monkeypatch):
     assert ggpbot.safe_close_position("BTC/USDT:USDT", close_reason="TP1") is False
     assert len([c for c in ex.create_calls if c[1] == "market"]) == 1
     assert ggpbot.STATE["execution_unresolved"] is True
+    assert ggpbot.STATE["pending_close_client_order_id"]
+    assert ggpbot.STATE["pending_close_before_qty"] == 2.0
 
 
 def test_close_timeout_persists_client_identity_and_recovers_accepted_order(monkeypatch):
@@ -552,6 +554,81 @@ def test_close_reconciliation_keeps_hold_when_exchange_cannot_find_client_order(
     ) is False
     assert ggpbot.STATE["execution_unresolved"] is True
     assert ggpbot.STATE["close_reconciliation_required"] is True
+
+
+def test_close_reconciliation_recovers_after_temporary_api_outage(monkeypatch):
+    class FlakyLookup(MockExchange):
+        def __init__(self):
+            super().__init__(position=_long_position(qty=1.5))
+            self.lookups = 0
+
+        def fetch_order(self, order_id, symbol=None, params=None):
+            self.lookups += 1
+            if self.lookups == 1:
+                raise RuntimeError("temporary API outage")
+            return {"id": "close-flaky", "clientOrderId": "GGP-C-RECOVER-1",
+                    "status": "closed", "filled": 0.5, "average": 101.0}
+
+    ex = FlakyLookup()
+    monkeypatch.setattr(ggpbot, "ex", ex)
+    _fresh_state()
+    ggpbot.STATE.update({
+        "open": True, "execution_unresolved": True, "close_reconciliation_required": True,
+        "pending_close_client_order_id": "GGP-C-RECOVER-1",
+        "pending_close_reason": "TP1", "pending_close_before_qty": 2.0,
+        "pending_close_requested_qty": 1.0, "initial_qty": 2.0,
+    })
+    snap = SimpleNamespace(qty=1.5)
+    assert ggpbot._resolve_pending_close_from_snapshot("BTC/USDT:USDT", snap) is False
+    assert ggpbot.STATE["execution_unresolved"] is True
+    assert ggpbot._resolve_pending_close_from_snapshot("BTC/USDT:USDT", snap) is True
+    assert ggpbot.STATE["execution_unresolved"] is False
+    assert ggpbot.STATE["remaining_qty"] == 1.5
+    assert ggpbot.STATE["tp1_hit"] is False
+
+
+def test_rejected_close_without_position_delta_releases_execution_gate(monkeypatch):
+    class RejectedLookup(MockExchange):
+        def fetch_order(self, order_id, symbol=None, params=None):
+            return {"id": "close-rejected", "clientOrderId": "GGP-C-REJECT-1",
+                    "status": "rejected", "filled": 0.0}
+
+    monkeypatch.setattr(ggpbot, "ex", RejectedLookup(position=_long_position(qty=2.0)))
+    _fresh_state()
+    ggpbot.STATE.update({
+        "open": True, "execution_unresolved": True, "close_reconciliation_required": True,
+        "pending_close_client_order_id": "GGP-C-REJECT-1",
+        "pending_close_reason": "TP1", "pending_close_before_qty": 2.0,
+    })
+    assert ggpbot._resolve_pending_close_from_snapshot(
+        "BTC/USDT:USDT", SimpleNamespace(qty=2.0)
+    ) is True
+    assert ggpbot.STATE["execution_unresolved"] is False
+    assert ggpbot.STATE["pending_close_client_order_id"] is None
+
+
+def test_restart_recovers_persisted_pending_close_by_client_id(tmp_path, monkeypatch):
+    journal, _ = _seed_journal(tmp_path, snapshot_overrides={
+        "execution_unresolved": True, "close_reconciliation_required": True,
+        "pending_close_order_id": None, "pending_close_client_order_id": "GGP-C-RESTART-1",
+        "pending_close_reason": "TP1", "pending_close_before_qty": 2.0,
+        "pending_close_requested_qty": 1.0, "pending_close_started_at": time.time(),
+    })
+    class RestartLookup(MockExchange):
+        def fetch_order(self, order_id, symbol=None, params=None):
+            if str(order_id) == "GGP-C-RESTART-1":
+                return {"id": "close-restart", "clientOrderId": "GGP-C-RESTART-1",
+                        "status": "closed", "filled": 1.0, "average": 105.0}
+            return None
+
+    monkeypatch.setattr(ggpbot, "INSTITUTIONAL_TRADE_JOURNAL", journal)
+    monkeypatch.setattr(ggpbot, "ex", RestartLookup(
+        position=_long_position(qty=1.0), open_orders=[_native_stop(qty=1.0)]))
+    _fresh_state()
+    assert ggpbot.startup_trade_recovery() is True
+    assert ggpbot.STATE["execution_unresolved"] is False
+    assert ggpbot.STATE["tp1_hit"] is True
+    assert ggpbot.STATE["remaining_qty"] == 1.0
 
 
 def test_accepted_close_that_leaves_position_open_is_not_verified(tmp_path, monkeypatch):
