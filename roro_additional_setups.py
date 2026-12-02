@@ -18,6 +18,7 @@ from roro_institutional import (
     StructuralStopLossEngine,
     _atr,
 )
+from location_authority import validate_location_zone
 
 
 def _event_id(symbol: str, side: str, setup: str, timestamp: int) -> str:
@@ -29,8 +30,11 @@ def _valid_frame(frame: pd.DataFrame) -> bool:
     required = {"timestamp", "open", "high", "low", "close", "volume"}
     if not isinstance(frame, pd.DataFrame) or len(frame) < 60 or not required.issubset(frame.columns):
         return False
-    values = frame[list(required)].apply(pd.to_numeric, errors="coerce")
-    if values.isna().any().any() or not frame.timestamp.is_monotonic_increasing:
+    values = frame.loc[:, sorted(required)].apply(pd.to_numeric, errors="coerce")
+    if values.isna().any().any() or not np.isfinite(values.to_numpy(dtype=float)).all():
+        return False
+    timestamps = values["timestamp"].to_numpy(dtype=float)
+    if len(timestamps) > 1 and not np.all(np.diff(timestamps) > 0):
         return False
     if (values.volume < 0).any() or (values[["open", "high", "low", "close"]] <= 0).any().any():
         return False
@@ -39,6 +43,70 @@ def _valid_frame(frame: pd.DataFrame) -> bool:
     if (values.low > values[["open", "close", "high"]].min(axis=1)).any():
         return False
     return True
+
+
+def _institutional_zones(context: Dict[str, Any], side: str, price: float,
+                         atr: float, latest_timestamp: int):
+    """Return only fresh, side-aligned OB/FVG/SR zones validated by HABIBA."""
+    timeframe_ms = int((context or {}).get("timeframe_ms", 900_000) or 900_000)
+    expected_sr = "SUPPORT" if side == "BUY" else "RESISTANCE"
+    candidates = []
+    ob = (context or {}).get("order_block")
+    if isinstance(ob, dict):
+        try:
+            candidates.append({
+                **ob, "kind": "ORDER_BLOCK", "low": float(ob["low"]),
+                "high": float(ob["high"]),
+                "available_timestamp": ob.get("impulse_timestamp", ob.get("timestamp")),
+            })
+        except (KeyError, TypeError, ValueError):
+            pass
+    fvg = (context or {}).get("fvg")
+    if isinstance(fvg, dict):
+        try:
+            candidates.append({
+                **fvg, "kind": "FVG", "low": float(fvg["lower"]),
+                "high": float(fvg["upper"]),
+                "available_timestamp": fvg.get("timestamp"),
+            })
+        except (KeyError, TypeError, ValueError):
+            pass
+    sr = (context or {}).get("support_resistance")
+    if isinstance(sr, dict):
+        for zone in sr.get("supports" if side == "BUY" else "resistances", []):
+            if not isinstance(zone, dict):
+                continue
+            try:
+                candidates.append({
+                    **zone, "kind": expected_sr,
+                    "low": float(zone["low"]), "high": float(zone["high"]),
+                    "available_timestamp": zone.get("confirmed_at_timestamp"),
+                })
+            except (KeyError, TypeError, ValueError):
+                continue
+
+    valid = []
+    for zone in candidates:
+        result = validate_location_zone(
+            zone, side, float(price), float(atr), int(latest_timestamp),
+            timeframe_ms, max_age_bars=48, max_distance_atr=1.5,
+        )
+        if result.get("valid"):
+            valid.append({
+                "kind": result["kind"], "low": float(result["low"]),
+                "high": float(result["high"]),
+                "available_timestamp": int(result["available_timestamp"]),
+            })
+    return valid
+
+
+def _row_touches_zone(row: Any, zone: Dict[str, Any], atr: float,
+                      tolerance_atr: float = 0.20) -> bool:
+    tolerance = float(atr) * float(tolerance_atr)
+    return (
+        float(row.low) <= float(zone["high"]) + tolerance
+        and float(row.high) >= float(zone["low"]) - tolerance
+    )
 
 
 def _decision(state: str, setup: str, side: str, reason: str,
@@ -121,25 +189,37 @@ class EarlyExpansionEngine:
             return _decision(DecisionState.WAITING_FOR_CONFIRMATION.value, setup, side,
                              "expansion_breakout_not_confirmed", rejection=("expansion_breakout_not_confirmed",))
         breakout_idx, level, ratio, volume_ratio = expansion_candidates[-1]
-        # A retest must occur after the breakout and before the final trigger candle.
-        retest_idx = None
+        # The breakout retest must occur at a fresh, side-aligned institutional
+        # location (OB/FVG/confirmed S/R), not merely at an arbitrary price level.
+        last = x.iloc[-1]
+        zones = _institutional_zones(
+            context or {}, side, float(last.close), atr, int(last.timestamp)
+        )
+        retest_idx, retest_zone = None, None
         for i in range(breakout_idx + 1, len(x) - 1):
             row = x.iloc[i]
-            touched = (
-                float(row.low) <= level + 0.20 * atr and float(row.high) >= level - 0.20 * atr
+            touched_breakout = (
+                float(row.low) <= level + 0.20 * atr
+                and float(row.high) >= level - 0.20 * atr
             )
             held = float(row.close) > level if side == "BUY" else float(row.close) < level
-            if touched and held:
-                retest_idx = i
+            if not (touched_breakout and held):
+                continue
+            for zone in zones:
+                if _row_touches_zone(row, zone, atr):
+                    retest_idx, retest_zone = i, zone
+                    break
+            if retest_idx is not None:
                 break
         if retest_idx is None:
+            reason = "fresh_institutional_zone_unavailable" if not zones else "breakout_retest_not_at_institutional_zone"
             return _decision(DecisionState.WAITING_FOR_RETEST.value, setup, side,
-                             "post_breakout_retest_pending",
+                             reason,
                              evidence=("prior_compression", "atr_volume_expansion", "closed_breakout"),
-                             rejection=("post_breakout_retest_pending",),
+                             rejection=("institutional_zone_retest_pending",),
                              event_id=_event_id(symbol, side, setup, int(x.timestamp.iloc[breakout_idx])),
-                             ts=int(x.timestamp.iloc[breakout_idx]), invalidation=level, score=62.0)
-        last, retest = x.iloc[-1], x.iloc[retest_idx]
+                             ts=int(x.timestamp.iloc[breakout_idx]), invalidation=level, score=58.0)
+        retest = x.iloc[retest_idx]
         if side == "BUY":
             trigger = float(last.close) > float(retest.high) and float(last.close) > float(last.open)
             extreme = min(float(retest.low), float(x.low.iloc[breakout_idx]))
@@ -153,13 +233,15 @@ class EarlyExpansionEngine:
                              evidence=("prior_compression", "atr_volume_expansion", "closed_breakout", "retest"),
                              rejection=("directional_trigger_pending",), event_id=event,
                              ts=int(x.timestamp.iloc[breakout_idx]), invalidation=level, score=72.0)
-        stop, stop_reason = StructuralStopLossEngine.calculate(side, setup, float(last.close), extreme, atr)
+        stop_anchor = min(extreme, float(retest_zone["low"])) if side == "BUY" else max(extreme, float(retest_zone["high"]))
+        stop, stop_reason = StructuralStopLossEngine.calculate(side, setup, float(last.close), stop_anchor, atr)
         if stop is None:
             return _decision(DecisionState.REJECTED.value, setup, side, stop_reason, rejection=(stop_reason,))
         return _decision(
             DecisionState.ENTRY_READY.value, setup, side, "compression_expansion_retest_confirmed",
             evidence=("prior_compression", f"atr_expansion:{ratio:.2f}", f"volume_expansion:{volume_ratio:.2f}",
-                      "closed_breakout", "post_breakout_retest", "post_retest_trigger"),
+                      "closed_breakout", "post_breakout_retest", "post_retest_trigger",
+                      f"institutional_zone_retest:{retest_zone['kind']}"),
             event_id=event, ts=int(x.timestamp.iloc[breakout_idx]), invalidation=level,
             stop=stop, score=82.0,
         )
@@ -231,6 +313,35 @@ class RangeLiquidityEngine:
             sweep = float(last.high) > boundary and float(last.close) < boundary
             rejection = wick > 1.3 * max(body, 1e-12) and float(last.close) <= float(last.low) + 0.35 * candle_range
             extreme = float(last.high)
+        # A wick through a local 20-candle extreme is not enough by itself.
+        # Require corroboration from a validated institutional zone or a matching
+        # independent liquidity sweep classified by HABIBA's market context.
+        latest_ts = int(last.timestamp)
+        zones = _institutional_zones(
+            context or {}, side, float(last.close), atr, latest_ts
+        )
+        zone_match = next((
+            zone for zone in zones
+            if abs(float(zone["low"]) - boundary) <= 0.35 * atr
+            or abs(float(zone["high"]) - boundary) <= 0.35 * atr
+            or (float(zone["low"]) <= boundary <= float(zone["high"]))
+        ), None)
+        liquidity = (context or {}).get("liquidity")
+        liq_event = str(getattr(liquidity, "event", "") or "").upper()
+        liq_direction = str(getattr(liquidity, "direction", "") or "").upper()
+        liq_level = getattr(liquidity, "level", None)
+        expected_direction = "BULLISH" if side == "BUY" else "BEARISH"
+        liquidity_match = False
+        try:
+            liquidity_match = (
+                liq_event in {"SWEEP", "GRAB"}
+                and liq_direction == expected_direction
+                and liq_level is not None
+                and math.isfinite(float(liq_level))
+                and abs(float(liq_level) - boundary) <= 0.35 * atr
+            )
+        except (TypeError, ValueError):
+            liquidity_match = False
         if not sweep or not rejection or volume_ratio < 0.80:
             return _decision(DecisionState.WAITING_FOR_CONFIRMATION.value, setup, side,
                              "range_sweep_rejection_not_confirmed",
@@ -238,13 +349,25 @@ class RangeLiquidityEngine:
                              rejection=("sweep_rejection_or_volume_missing",),
                              event_id=_event_id(symbol, side, setup, int(last.timestamp)),
                              ts=int(last.timestamp), invalidation=boundary, score=48.0)
-        stop, stop_reason = StructuralStopLossEngine.calculate(side, setup, float(last.close), extreme, atr)
+        if zone_match is None and not liquidity_match:
+            return _decision(DecisionState.WAITING_FOR_CONFIRMATION.value, setup, side,
+                             "institutional_location_confirmation_missing",
+                             evidence=(f"adx:{adx_value:.2f}",),
+                             rejection=("no_aligned_institutional_zone_or_liquidity_sweep",),
+                             event_id=_event_id(symbol, side, setup, int(last.timestamp)),
+                             ts=int(last.timestamp), invalidation=boundary, score=52.0)
+        stop_anchor = extreme
+        if zone_match is not None:
+            stop_anchor = min(stop_anchor, float(zone_match["low"])) if side == "BUY" else max(stop_anchor, float(zone_match["high"]))
+        stop, stop_reason = StructuralStopLossEngine.calculate(side, setup, float(last.close), stop_anchor, atr)
         if stop is None:
             return _decision(DecisionState.REJECTED.value, setup, side, stop_reason, rejection=(stop_reason,))
         return _decision(
             DecisionState.ENTRY_READY.value, setup, side, "range_edge_sweep_rejection_confirmed",
             evidence=("range_regime", f"adx:{adx_value:.2f}", "liquidity_sweep", "rejection_candle",
-                      f"volume_ratio:{volume_ratio:.2f}"),
+                      f"volume_ratio:{volume_ratio:.2f}",
+                      f"institutional_location_confirmation:{zone_match['kind']}" if zone_match is not None
+                      else "institutional_liquidity_confirmation"),
             event_id=_event_id(symbol, side, setup, int(last.timestamp)),
             ts=int(last.timestamp), invalidation=boundary, stop=stop, score=74.0,
         )
