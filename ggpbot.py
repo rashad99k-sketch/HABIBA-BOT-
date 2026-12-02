@@ -11371,8 +11371,41 @@ def _resolve_pending_close_from_snapshot(symbol, snap):
     if not terminal:
         return False
     before = safe_float(STATE.get("pending_close_before_qty"))
+    requested = safe_float(STATE.get("pending_close_requested_qty"))
     after = safe_float(snap.qty)
     filled_by_delta = max(0.0, before-after) if before > 0 else 0.0
+    info = order.get("info") if isinstance(order.get("info"), dict) else {}
+    reported_fill = None
+    for fill_value in (
+        order.get("filled"), order.get("executedQty"), order.get("cumExecQty"),
+        info.get("executedQty"), info.get("cumExecQty"), info.get("filled"),
+    ):
+        if fill_value not in (None, ""):
+            try:
+                parsed_fill = float(fill_value)
+                if math.isfinite(parsed_fill) and parsed_fill >= 0:
+                    reported_fill = parsed_fill
+                    break
+            except (TypeError, ValueError):
+                continue
+    fill_tolerance = max(before * 0.002, requested * 0.002, 1e-10)
+    if filled_by_delta > fill_tolerance:
+        # A position delta alone cannot identify which order caused the reduction.
+        # Require the terminal exchange order's executed quantity to agree with
+        # the independently observed position delta before releasing the gate.
+        if reported_fill is None:
+            log_execution(
+                f"[CLOSE_RECOVERY] order={order_id} has position_delta={filled_by_delta:.10f} "
+                "but no authoritative filled quantity; keeping execution unresolved", "ERROR"
+            )
+            return False
+        if reported_fill > requested + fill_tolerance or abs(reported_fill - filled_by_delta) > fill_tolerance:
+            log_execution(
+                f"[CLOSE_RECOVERY] fill mismatch order={order_id} order_filled={reported_fill:.10f} "
+                f"position_delta={filled_by_delta:.10f} requested={requested:.10f}; keeping execution unresolved",
+                "ERROR"
+            )
+            return False
     if before > 0 and filled_by_delta <= max(before*0.002, 1e-10):
         # A terminal rejected/cancelled order with no position delta is safe to clear.
         if status in {"REJECTED", "CANCELED", "CANCELLED", "EXPIRED"}:
@@ -11388,7 +11421,6 @@ def _resolve_pending_close_from_snapshot(symbol, snap):
     if status in {"REJECTED", "CANCELED", "CANCELLED", "EXPIRED"} and filled_by_delta <= 0:
         return False
     reason = str(STATE.get("pending_close_reason") or "BOT_EXECUTED_CLOSE")
-    info = order.get("info") if isinstance(order.get("info"), dict) else {}
     avg = safe_float(order.get("average") or order.get("price") or info.get("avgPrice"))
     realized = None
     for key in ("realizedPnl", "realizedProfit", "realized_pnl", "profit"):
