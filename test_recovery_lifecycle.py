@@ -579,8 +579,12 @@ def test_close_reconciliation_recovers_after_temporary_api_outage(monkeypatch):
         "pending_close_requested_qty": 1.0, "initial_qty": 2.0,
     })
     snap = SimpleNamespace(qty=1.5)
+    # First call: direct lookup fails; incomplete order-list results must not
+    # fabricate a not-found terminal outcome.
     assert ggpbot._resolve_pending_close_from_snapshot("BTC/USDT:USDT", snap) is False
     assert ggpbot.STATE["execution_unresolved"] is True
+    # Second call: exchange order lookup becomes available and confirms the
+    # terminal order + matching exchange position delta.
     assert ggpbot._resolve_pending_close_from_snapshot("BTC/USDT:USDT", snap) is True
     assert ggpbot.STATE["execution_unresolved"] is False
     assert ggpbot.STATE["remaining_qty"] == 1.5
