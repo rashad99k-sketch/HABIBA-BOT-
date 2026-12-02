@@ -324,6 +324,15 @@ def merge_candidates(memory: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
         ("top_candidates", memory.get("top_candidates", []), None),
         ("candidates", memory.get("candidates", []), None),
         ("roro_watchlist", memory.get("roro_watchlist", {}), None),
+        ("unified_watchlist_active", [
+            item for item in memory.get("watchlist", {}).values()
+            if isinstance(item, dict) and item.get("decision_state") in {
+                DecisionState.ENTRY_READY.value,
+                DecisionState.WAITING_FOR_RETEST.value,
+                DecisionState.WAITING_FOR_CONFIRMATION.value,
+                "NO_CHASE",
+            }
+        ], None),
     )
     for source, values, implied_side in sources:
         values = list(values.values()) if isinstance(values, dict) else list(values or [])
@@ -713,11 +722,24 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
         else:
             fetch_error = "missing_or_invalid_market_data" if frame is None else None
         if frame is None:
-            best = {"symbol": key, "exchange_symbol": candidate["exchange_symbol"], "side": "UNKNOWN",
-                    "decision_state": "UNKNOWN", "entry_status": "UNKNOWN",
-                    "decision_reason": fetch_error or "market_data_unavailable",
-                    "rejection_reasons": [fetch_error or "market_data_unavailable"],
-                    "data_quality": "DATA_UNAVAILABLE", "last_update": time.time(), "icons": {"status": "⚪"}}
+            previous = out.get(key, {}) if isinstance(out.get(key), dict) else {}
+            unavailable_since = float(previous.get("data_unavailable_since", 0) or time.time())
+            best = {
+                **previous,
+                "symbol": key,
+                "exchange_symbol": candidate["exchange_symbol"],
+                "side": previous.get("side", "UNKNOWN"),
+                "decision_state": DecisionState.WAITING_FOR_CONFIRMATION.value,
+                "entry_status": "WAITING_FOR_CONFIRMATION",
+                "event_id": None,
+                "structural_stop": None,
+                "decision_reason": fetch_error or "market_data_unavailable",
+                "rejection_reasons": [fetch_error or "market_data_unavailable"],
+                "data_quality": "DATA_UNAVAILABLE",
+                "data_unavailable_since": unavailable_since,
+                "last_update": time.time(),
+                "icons": {**(previous.get("icons") or {}), "status": "🟡"},
+            }
         else:
             results = [analyze_symbol(candidate["exchange_symbol"], side, frame) for side in ("BUY", "SELL")]
             for result in results:
@@ -753,6 +775,8 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
                 for row in results
             }
         previous = out.get(key, {})
+        best.pop("data_unavailable_since", None)
+        best["last_successful_analysis_at"] = now if frame is not None else previous.get("last_successful_analysis_at")
         best["first_seen"] = previous.get("first_seen", time.time())
         best["discovery_sources"] = list(candidate.get("sources", []))
         best["discovery_score"] = float(candidate.get("score", 0) or 0)
@@ -763,8 +787,13 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
     now = time.time()
     protected = {"ENTRY_READY", "WAITING_FOR_RETEST", "WAITING_FOR_CONFIRMATION", "NO_CHASE"}
     for key, value in list(out.items()):
+        unavailable_since = float(value.get("data_unavailable_since", 0) or 0)
         age = now - float(value.get("last_update", value.get("last_updated", now)) or now)
-        if age > 1800 and value.get("decision_state") not in protected:
+        unavailable_age = now - unavailable_since if unavailable_since > 0 else 0.0
+        terminal = value.get("decision_state") in {
+            DecisionState.REJECTED.value, DecisionState.INVALIDATED.value, DecisionState.EXPIRED.value,
+        }
+        if terminal or (unavailable_age > 1800) or (age > 1800 and value.get("decision_state") not in protected):
             out.pop(key, None)
     memory["unified_watchlist_last_update"] = now
     memory["unified_watchlist_last_batch_count"] = len(selected)
