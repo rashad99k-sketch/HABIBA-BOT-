@@ -192,3 +192,69 @@ def test_unified_authority_exposes_consumed_cross_event_for_no_reuse():
     assert authority.consume("ema-vwap-event") is True
     assert authority.is_consumed("ema-vwap-event") is True
     assert authority.consume("ema-vwap-event") is False
+
+
+def _range_sweep_frame(side="BUY"):
+    n = 100
+    ts = np.arange(n, dtype=np.int64) * 900_000 + 1_700_006_400_000
+    i = np.arange(n)
+    close = 100.0 + 0.01 * i + 0.6 * np.sin(i * 2.0 * np.pi / 16.0)
+    open_ = np.r_[close[0], close[:-1]].copy()
+    high = np.maximum(open_, close) + 0.08
+    low = np.minimum(open_, close) - 0.08
+    volume = np.full(n, 1000.0)
+    if side == "BUY":
+        boundary = float(np.min(low[-21:-1]))
+        open_[-1] = boundary + 0.25
+        low[-1] = boundary - 0.20
+        close[-1] = boundary + 0.15
+        high[-1] = boundary + 0.30
+    else:
+        boundary = float(np.max(high[-21:-1]))
+        open_[-1] = boundary - 0.25
+        high[-1] = boundary + 0.20
+        close[-1] = boundary - 0.15
+        low[-1] = boundary - 0.30
+    frame = pd.DataFrame({
+        "timestamp": ts, "open": open_, "high": high, "low": low,
+        "close": close, "volume": volume,
+    })
+    return frame, boundary
+
+
+def _range_location_context(frame, boundary, side):
+    zone = {
+        "low": boundary - 0.05, "high": boundary + 0.05,
+        "type": "SUPPORT" if side == "BUY" else "RESISTANCE",
+        "status": "CONFIRMED", "strength": 6.0,
+        "confirmed_at_timestamp": int(frame.timestamp.iloc[-10]),
+    }
+    return {
+        "timeframe_ms": 900_000,
+        "support_resistance": {
+            "supports": [zone] if side == "BUY" else [],
+            "resistances": [zone] if side == "SELL" else [],
+        },
+    }
+
+
+def test_range_liquidity_confirms_bullish_and_bearish_sweeps_at_aligned_sr_zones():
+    for side in ("BUY", "SELL"):
+        frame, boundary = _range_sweep_frame(side)
+        result = RangeLiquidityEngine().analyze(
+            "BTC", side, frame,
+            context=_range_location_context(frame, boundary, side),
+        )
+        assert result.state == DecisionState.ENTRY_READY.value
+        assert any("institutional_location_confirmation:" in e for e in result.evidence)
+        if side == "BUY":
+            assert result.structural_stop < float(frame.low.iloc[-1])
+        else:
+            assert result.structural_stop > float(frame.high.iloc[-1])
+
+
+def test_range_liquidity_does_not_authorize_sweep_without_institutional_location():
+    frame, _ = _range_sweep_frame("BUY")
+    result = RangeLiquidityEngine().analyze("BTC", "BUY", frame, context={})
+    assert result.state == DecisionState.WAITING_FOR_CONFIRMATION.value
+    assert result.reason == "institutional_location_confirmation_missing"
