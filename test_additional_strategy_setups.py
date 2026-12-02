@@ -340,5 +340,3 @@ def test_range_liquidity_requires_the_sweep_rejection_candle_to_touch_the_instit
     result = RangeLiquidityEngine().analyze("BTC", "BUY", frame, context=context)
     assert result.state == DecisionState.WAITING_FOR_CONFIRMATION.value
     assert result.reason == "institutional_zone_not_touched"
-
-# CI validation branch marker for the PR #84 institutional zone-first regression.
