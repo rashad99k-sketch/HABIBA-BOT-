@@ -10303,6 +10303,49 @@ except Exception as _integration_init_error:
     INSTITUTIONAL_TRADE_JOURNAL = None
     log_execution(f"[INTEGRATION] optional persistence unavailable: {_integration_init_error}", "WARN")
 
+from ggp_watchlist_persistence import (
+    load_watchlist_snapshot as _load_watchlist_snapshot,
+    save_watchlist_snapshot as _save_watchlist_snapshot,
+)
+
+try:
+    WATCHLIST_PERSISTENCE_TTL_SEC = max(
+        300, min(86400, int(os.getenv("INSTITUTIONAL_WATCHLIST_TTL_SEC", "21600")))
+    )
+except (TypeError, ValueError, OverflowError):
+    WATCHLIST_PERSISTENCE_TTL_SEC = 21600
+
+
+def _restore_institutional_watchlist():
+    """Restore candidate metadata only; every restored READY candidate is revalidated."""
+    journal = globals().get("INSTITUTIONAL_TRADE_JOURNAL")
+    if journal is None:
+        return 0
+    try:
+        restored = _load_watchlist_snapshot(
+            journal, now=time.time(), ttl_sec=WATCHLIST_PERSISTENCE_TTL_SEC,
+            max_items=INSTITUTIONAL_WATCHLIST_MAX_SYMBOLS,
+        )
+        target = MEMORY.setdefault("watchlist", {})
+        for key, row in restored.items():
+            target.setdefault(key, row)
+        if restored:
+            log_execution(
+                f"[WATCHLIST_PERSISTENCE] restored={len(restored)} candidates; "
+                "fresh exchange-candle revalidation is mandatory before entry",
+                "INFO",
+            )
+        return len(restored)
+    except Exception as exc:
+        log_execution(
+            f"[WATCHLIST_PERSISTENCE] restore unavailable: {type(exc).__name__}: {exc}",
+            "WARN",
+        )
+        return 0
+
+
+_RESTORED_WATCHLIST_COUNT = _restore_institutional_watchlist()
+
 # Daily drawdown pause: separate from trade lifecycle and persisted independently.
 LOSS_COOLDOWN_SECONDS = _env_int_range("LOSS_COOLDOWN_SECONDS", 600, 60, 3600)
 _LOSS_COOLDOWN_LOCK = threading.RLock()
@@ -10561,6 +10604,22 @@ def refresh_unified_institutional_watchlist(force=False):
             "refresh_seconds": INSTITUTIONAL_WATCHLIST_REFRESH_SECONDS,
             "closed_candles_only": True,
         })
+        # Persist only bounded candidate metadata through the existing SQLite journal.
+        # Persistence failure is observable but never changes entry/execution authority.
+        try:
+            if INSTITUTIONAL_TRADE_JOURNAL is not None:
+                _save_watchlist_snapshot(
+                    INSTITUTIONAL_TRADE_JOURNAL,
+                    MEMORY.get("watchlist", {}),
+                    now=now,
+                    max_items=INSTITUTIONAL_WATCHLIST_MAX_SYMBOLS,
+                )
+        except Exception as persistence_exc:
+            log_execution(
+                f"[WATCHLIST_PERSISTENCE] save unavailable: {type(persistence_exc).__name__}: {persistence_exc}",
+                "WARN",
+            )
+
         _last_unified_watchlist_refresh = now
         MEMORY["_unified_watchlist_refresh_ok"] = True
         if INSTITUTIONAL_RESOURCE_MANAGER:
