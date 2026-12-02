@@ -7744,14 +7744,15 @@ def near_key_zone(df, price):
 # Legacy scan entry points now forward discovery to the institutional Watchlist.
 # Their former independent trade-decision loops are intentionally removed.
 def monitor_watchlist():
+    """Compatibility hook: legacy RF watcher is discovery-only."""
     refresh_unified_institutional_watchlist(force=True)
     return False
 
 
 def radar_entry_scan():
+    """Compatibility hook: legacy Radar is discovery-only."""
     refresh_unified_institutional_watchlist(force=True)
     return False
-
 
 # ========== TRADE MANAGEMENT ==========
 UPDATE_INTERVAL_SEC = 5
