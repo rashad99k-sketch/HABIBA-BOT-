@@ -501,6 +501,59 @@ def test_close_timeout_blocks_and_does_not_resubmit(tmp_path, monkeypatch):
     assert ggpbot.STATE["execution_unresolved"] is True
 
 
+def test_close_timeout_persists_client_identity_and_recovers_accepted_order(monkeypatch):
+    class AcceptedAfterLostResponse(MockExchange):
+        def __init__(self):
+            super().__init__(position=_long_position(qty=1.0))
+            self.close_order = None
+
+        def fetch_order(self, order_id, symbol=None, params=None):
+            if self.close_order and (
+                str(order_id) == str(self.close_order.get("clientOrderId"))
+                or str(order_id) == str(self.close_order.get("id"))
+            ):
+                return self.close_order
+            return super().fetch_order(order_id, symbol, params)
+
+    ex = AcceptedAfterLostResponse()
+    ex.close_order = {"id": "close-42", "clientOrderId": "GGP-C-T-SCEN-abc123",
+                      "status": "closed", "filled": 1.0, "average": 102.0}
+    monkeypatch.setattr(ggpbot, "ex", ex)
+    _fresh_state()
+    ggpbot.STATE.update({
+        "open": True, "side": "BUY", "current_symbol": "BTC/USDT:USDT",
+        "entry": 100.0, "qty": 2.0, "initial_qty": 2.0, "remaining_qty": 2.0,
+        "execution_unresolved": True, "close_reconciliation_required": True,
+        "pending_close_order_id": None, "pending_close_client_order_id": "GGP-C-T-SCEN-abc123",
+        "pending_close_reason": "TP1", "pending_close_before_qty": 2.0,
+        "pending_close_requested_qty": 1.0, "pending_close_started_at": time.time(),
+    })
+    snap = SimpleNamespace(qty=1.0)
+    assert ggpbot._resolve_pending_close_from_snapshot("BTC/USDT:USDT", snap) is True
+    assert ggpbot.STATE["execution_unresolved"] is False
+    assert ggpbot.STATE["close_reconciliation_required"] is False
+    assert ggpbot.STATE["pending_close_order_id"] is None
+    assert ggpbot.STATE["pending_close_client_order_id"] is None
+    assert ggpbot.STATE["remaining_qty"] == 1.0
+    assert ggpbot.STATE["tp1_hit"] is True
+
+
+def test_close_reconciliation_keeps_hold_when_exchange_cannot_find_client_order(monkeypatch):
+    ex = MockExchange(position=_long_position(qty=2.0))
+    monkeypatch.setattr(ggpbot, "ex", ex)
+    _fresh_state()
+    ggpbot.STATE.update({
+        "open": True, "execution_unresolved": True, "close_reconciliation_required": True,
+        "pending_close_client_order_id": "GGP-C-UNKNOWN-123",
+        "pending_close_reason": "TP1", "pending_close_before_qty": 2.0,
+    })
+    assert ggpbot._resolve_pending_close_from_snapshot(
+        "BTC/USDT:USDT", SimpleNamespace(qty=2.0)
+    ) is False
+    assert ggpbot.STATE["execution_unresolved"] is True
+    assert ggpbot.STATE["close_reconciliation_required"] is True
+
+
 def test_accepted_close_that_leaves_position_open_is_not_verified(tmp_path, monkeypatch):
     journal, trade_id = _seed_journal(tmp_path)
     monkeypatch.setattr(ggpbot, "INSTITUTIONAL_TRADE_JOURNAL", journal)
