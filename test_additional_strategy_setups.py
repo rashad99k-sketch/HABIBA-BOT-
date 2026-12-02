@@ -110,6 +110,7 @@ def test_early_expansion_requires_institutional_zone_retest_and_confirms_valid_s
     )
     assert result.state == DecisionState.ENTRY_READY.value
     assert any(e.startswith("institutional_zone_retest:ORDER_BLOCK") for e in result.evidence)
+    assert any(e.startswith("retested_zone_bounds:") for e in result.evidence)
     assert any(e.startswith("retest_timestamp:") for e in result.evidence)
     assert result.structural_stop < 100.05
 
@@ -251,6 +252,7 @@ def test_range_liquidity_confirms_bullish_and_bearish_sweeps_at_aligned_sr_zones
         )
         assert result.state == DecisionState.ENTRY_READY.value
         assert any("institutional_location_confirmation:" in e for e in result.evidence)
+        assert any(e.startswith("retested_zone_bounds:") for e in result.evidence)
         assert any(e.startswith("retest_timestamp:") for e in result.evidence)
         if side == "BUY":
             assert result.structural_stop < float(frame.low.iloc[-1])
