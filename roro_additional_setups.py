@@ -338,9 +338,13 @@ class RangeLiquidityEngine:
         )
         zone_match = next((
             zone for zone in zones
-            if abs(float(zone["low"]) - boundary) <= 0.35 * atr
-            or abs(float(zone["high"]) - boundary) <= 0.35 * atr
-            or (float(zone["low"]) <= boundary <= float(zone["high"]))
+            if (
+                abs(float(zone["low"]) - boundary) <= 0.35 * atr
+                or abs(float(zone["high"]) - boundary) <= 0.35 * atr
+                or (float(zone["low"]) <= boundary <= float(zone["high"]))
+            )
+            # The sweep/rejection candle must actually trade into the institutional zone.
+            and _row_touches_zone(last, zone, atr, tolerance_atr=0.0)
         ), None)
         liquidity = (context or {}).get("liquidity")
         liq_event = str(getattr(liquidity, "event", "") or "").upper()
@@ -365,11 +369,11 @@ class RangeLiquidityEngine:
                              rejection=("sweep_rejection_or_volume_missing",),
                              event_id=_event_id(symbol, side, setup, int(last.timestamp)),
                              ts=int(last.timestamp), invalidation=boundary, score=48.0)
-        if zone_match is None and not liquidity_match:
+        if zone_match is None:
             return _decision(DecisionState.WAITING_FOR_CONFIRMATION.value, setup, side,
-                             "institutional_location_confirmation_missing",
+                             "institutional_zone_not_touched",
                              evidence=(f"adx:{adx_value:.2f}",),
-                             rejection=("no_aligned_institutional_zone_or_liquidity_sweep",),
+                             rejection=("sweep_must_interact_with_aligned_ob_fvg_or_sr_zone",),
                              event_id=_event_id(symbol, side, setup, int(last.timestamp)),
                              ts=int(last.timestamp), invalidation=boundary, score=52.0)
         stop_anchor = extreme
@@ -382,8 +386,8 @@ class RangeLiquidityEngine:
             DecisionState.ENTRY_READY.value, setup, side, "range_edge_sweep_rejection_confirmed",
             evidence=("range_regime", f"adx:{adx_value:.2f}", "liquidity_sweep", "rejection_candle",
                       f"volume_ratio:{volume_ratio:.2f}",
-                      f"institutional_location_confirmation:{zone_match['kind']}" if zone_match is not None
-                      else "institutional_liquidity_confirmation",
+                      f"institutional_location_confirmation:{zone_match['kind']}",
+                      *(("independent_liquidity_sweep_confirmation",) if liquidity_match else ()),
                       f"retest_timestamp:{latest_ts}"),
             event_id=_event_id(symbol, side, setup, int(last.timestamp)),
             ts=int(last.timestamp), invalidation=boundary, stop=stop, score=74.0,
