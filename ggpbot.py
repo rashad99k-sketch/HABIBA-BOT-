@@ -2426,7 +2426,7 @@ class InstitutionalTradeBrain:
 
 # ========== NEW TRADE MANAGEMENT BOARD (INSTITUTIONAL GRADE) ==========
 from enum import Enum as PyEnum
-from ggp_profit_brain import (classify_profit_mode, range_target_price, target_reached,
+from ggp_profit_brain import (classify_profit_mode, advance_profit_mode, range_target_price, target_reached,
                               select_range_target_pct, tp2_reassessment, thesis_failure_action,
                               adaptive_trail_multiplier, ema_trend_context, adaptive_range_target_price,
                               RANGE_MODE, TREND_MODE, STANDARD_MODE)
@@ -3500,31 +3500,28 @@ class LiveTradeManager:
                 "trend_expansion": bool(momentum.get("trend_expansion", False)),
             }
             candidate_mode, candidate_reason, candidate_evidence = classify_profit_mode(mode_context)
-            current_mode = str(STATE.get("profit_mode") or STANDARD_MODE)
+            current_mode = str(STATE.get("profit_mode") or RANGE_MODE)
             last_mode_ts = safe_float(STATE.get("profit_mode_last_candle_ts"), 0.0)
             if closed_candle_ts > last_mode_ts:
                 STATE["profit_mode_last_candle_ts"] = closed_candle_ts
-                if candidate_mode == current_mode:
-                    STATE["profit_mode_candidate"] = candidate_mode
-                    STATE["profit_mode_candidate_count"] = 0
-                elif not STATE.get("profit_mode"):
-                    current_mode = candidate_mode
-                    STATE["profit_mode"] = current_mode
-                    STATE["profit_mode_candidate"] = candidate_mode
-                    STATE["profit_mode_candidate_count"] = 0
-                else:
-                    if STATE.get("profit_mode_candidate") == candidate_mode:
-                        STATE["profit_mode_candidate_count"] = int(STATE.get("profit_mode_candidate_count", 0)) + 1
-                    else:
-                        STATE["profit_mode_candidate"] = candidate_mode
-                        STATE["profit_mode_candidate_count"] = 1
-                    # Require two completed candles before changing an established mode.
-                    if STATE["profit_mode_candidate_count"] >= 2:
-                        current_mode = candidate_mode
-                        STATE["profit_mode"] = current_mode
-                        STATE["profit_mode_candidate_count"] = 0
+                next_mode, pending_mode, pending_count, changed = advance_profit_mode(
+                    current_mode=current_mode,
+                    candidate_mode=candidate_mode,
+                    previous_candidate=STATE.get("profit_mode_candidate"),
+                    candidate_count=STATE.get("profit_mode_candidate_count", 0),
+                )
+                STATE["profit_mode"] = next_mode
+                STATE["profit_mode_candidate"] = pending_mode
+                STATE["profit_mode_candidate_count"] = pending_count
+                current_mode = next_mode
                 STATE["profit_mode_reason"] = candidate_reason
                 STATE["profit_mode_evidence"] = list(candidate_evidence)
+                if changed:
+                    log_execution(
+                        f"[PROFIT_MODE_TRANSITION] {STATE.get('current_symbol')} {side}: "
+                        f"{next_mode} confirmed on 2 distinct closed candles",
+                        "INFO",
+                    )
                 # Build one opposing-liquidity snapshot from completed candles per candle.
                 if closed_candle_ts > safe_float(STATE.get("opposing_liquidity_timestamp"), 0.0):
                     try:
@@ -5245,7 +5242,7 @@ STATE = {
     "peak_roe": 0.0,
     "peak_drawdown_roe": 0.0,
     "ema_profit_state": "INSUFFICIENT_DATA",
-    "profit_mode": None, "profit_mode_reason": "", "profit_mode_evidence": [],
+    "profit_mode": RANGE_MODE, "profit_mode_reason": "new_trade_starts_in_scalp", "profit_mode_evidence": [],
     "profit_mode_candidate": None, "profit_mode_candidate_count": 0, "profit_mode_last_candle_ts": 0.0,
     "range_target_price": 0.0, "range_target_move_pct": 0.0, "range_target_reason": "",
 
@@ -6263,7 +6260,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "orderbook_depth_usdt": entry_orderbook_depth,
             "synthetic_tp1": tp1,
             "trade_id": trade_id,
-            "profit_mode": None, "profit_mode_reason": "", "profit_mode_evidence": [],
+            "profit_mode": RANGE_MODE, "profit_mode_reason": "new_trade_starts_in_scalp", "profit_mode_evidence": [],
             "profit_mode_candidate": None, "profit_mode_candidate_count": 0, "profit_mode_last_candle_ts": 0.0,
             "range_target_price": 0.0, "range_target_move_pct": 0.0, "range_target_reason": "",
             "opposing_liquidity_status": "UNKNOWN", "opposing_liquidity_level": 0.0,
@@ -6398,7 +6395,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "recovery_hold": bool(order.get("protection_unverified", False)),
             "native_sl_status": "VERIFIED" if order.get("native_sl_verified") else ("PAPER_SIMULATED" if PAPER_MODE else "UNVERIFIED"),
             "execution_unresolved": bool(order.get("protection_unverified", False)),
-            "profit_mode": None, "profit_mode_reason": "", "profit_mode_evidence": [],
+            "profit_mode": RANGE_MODE, "profit_mode_reason": "new_trade_starts_in_scalp", "profit_mode_evidence": [],
             "profit_mode_candidate": None, "profit_mode_candidate_count": 0, "profit_mode_last_candle_ts": 0.0,
             "range_target_price": 0.0, "range_target_move_pct": 0.0, "range_target_reason": "",
             "opposing_liquidity_status": "UNKNOWN", "opposing_liquidity_level": 0.0,
