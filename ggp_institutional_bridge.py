@@ -17,6 +17,7 @@ from roro_institutional import (
     ReversalEngine, ContinuationEngine, UnifiedEntryAuthority, DecisionState,
     StructuralStopLossEngine,
 )
+from roro_additional_setups import EarlyExpansionEngine, RangeLiquidityEngine
 from roro_opportunity_pipeline import validate_closed_frame, classify_regime, confirmed_swings
 from roro_confluence import classify_liquidity, find_causal_order_block, LiquidityEvent
 from ggp_market_intelligence import (build_intelligence_decision, classify_price_pattern,
