@@ -7757,7 +7757,7 @@ def finalize_trade_with_reality(symbol, close_reason=None):
                   "trail_stop": 0.0, "be_done": False, "close_verified": False,
                   "execution_unresolved": unresolved_execution,
                   "close_reconciliation_required": close_reconciliation_required,
-                  "recovery_hold": recovery_hold_active, "profit_mode": None, "range_target_price": 0.0,
+                  "recovery_hold": recovery_hold_active, "profit_mode": RANGE_MODE, "range_target_price": 0.0,
                   "range_target_move_pct": 0.0, "tp1_filled_qty": 0.0, "tp2_filled_qty": 0.0,
                   "last_close_verified": False, "last_close_order_id": None,
                   "last_close_filled_qty": 0.0, "last_close_realized_pnl": 0.0,
