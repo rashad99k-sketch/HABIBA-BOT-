@@ -564,7 +564,9 @@ def test_close_reconciliation_recovers_after_temporary_api_outage(monkeypatch):
 
         def fetch_order(self, order_id, symbol=None, params=None):
             self.lookups += 1
-            if self.lookups == 1:
+            # safe_api_call performs three bounded attempts for read-only
+            # exchange calls. Model a full transient outage window, then recovery.
+            if self.lookups <= 3:
                 raise RuntimeError("temporary API outage")
             return {"id": "close-flaky", "clientOrderId": "GGP-C-RECOVER-1",
                     "status": "closed", "filled": 0.5, "average": 101.0}
@@ -593,6 +595,47 @@ def test_close_reconciliation_recovers_after_temporary_api_outage(monkeypatch):
     assert ggpbot.STATE["execution_unresolved"] is False
     assert ggpbot.STATE["remaining_qty"] == 1.5
     assert ggpbot.STATE["tp1_hit"] is False
+
+
+def test_close_reconciliation_rejects_order_fill_position_delta_mismatch(monkeypatch):
+    class MismatchedFill(MockExchange):
+        def fetch_order(self, order_id, symbol=None, params=None):
+            return {"id": "close-mismatch", "clientOrderId": "GGP-C-MISMATCH-1",
+                    "status": "closed", "filled": 0.25, "average": 101.0}
+
+    monkeypatch.setattr(ggpbot, "ex", MismatchedFill(position=_long_position(qty=1.5)))
+    _fresh_state()
+    ggpbot.STATE.update({
+        "open": True, "execution_unresolved": True, "close_reconciliation_required": True,
+        "pending_close_client_order_id": "GGP-C-MISMATCH-1",
+        "pending_close_reason": "TP1", "pending_close_before_qty": 2.0,
+        "pending_close_requested_qty": 1.0, "initial_qty": 2.0,
+    })
+    assert ggpbot._resolve_pending_close_from_snapshot(
+        "BTC/USDT:USDT", SimpleNamespace(qty=1.5)
+    ) is False
+    assert ggpbot.STATE["execution_unresolved"] is True
+    assert ggpbot.STATE["pending_close_client_order_id"] == "GGP-C-MISMATCH-1"
+
+
+def test_close_reconciliation_rejects_missing_authoritative_fill_quantity(monkeypatch):
+    class MissingFill(MockExchange):
+        def fetch_order(self, order_id, symbol=None, params=None):
+            return {"id": "close-no-fill-data", "clientOrderId": "GGP-C-NOFILL-1",
+                    "status": "closed", "average": 101.0}
+
+    monkeypatch.setattr(ggpbot, "ex", MissingFill(position=_long_position(qty=1.5)))
+    _fresh_state()
+    ggpbot.STATE.update({
+        "open": True, "execution_unresolved": True, "close_reconciliation_required": True,
+        "pending_close_client_order_id": "GGP-C-NOFILL-1",
+        "pending_close_reason": "TP1", "pending_close_before_qty": 2.0,
+        "pending_close_requested_qty": 1.0, "initial_qty": 2.0,
+    })
+    assert ggpbot._resolve_pending_close_from_snapshot(
+        "BTC/USDT:USDT", SimpleNamespace(qty=1.5)
+    ) is False
+    assert ggpbot.STATE["execution_unresolved"] is True
 
 
 def test_rejected_close_without_position_delta_releases_execution_gate(monkeypatch):
