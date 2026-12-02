@@ -68,7 +68,7 @@ def _expansion_frame():
     close = np.full(n, 100.0)
     for i in range(220):
         close[i] = 100.0 + 0.5 * np.sin(i * 1.1)
-    for i in range(220, 233):
+    for i in range(220, 238):
         close[i] = 100.0 + 0.015 * np.sin(i * 1.2)
     open_ = np.r_[close[0], close[:-1]].copy()
     high = np.maximum(open_, close) + 0.03
@@ -76,12 +76,12 @@ def _expansion_frame():
     volume = np.full(n, 1000.0)
 
     # A closed bullish displacement after compression.
-    open_[233], close[233], high[233], low[233], volume[233] = 100.0, 104.0, 104.05, 99.98, 2000.0
-    # Retest of the breakout level into the bullish institutional zone.
-    open_[234], close[234], high[234], low[234], volume[234] = 100.15, 100.2, 100.3, 100.0, 1100.0
-    for i in range(235, n):
+    open_[238], close[238], high[238], low[238], volume[238] = 100.0, 104.0, 104.05, 99.98, 2000.0
+    for i in range(239, n):
         open_[i], close[i], high[i], low[i], volume[i] = 100.2, 100.2, 100.25, 100.15, 1000.0
-    # Final closed directional trigger.
+    # Retest the breakout level into the bullish institutional zone eight bars later.
+    open_[246], close[246], high[246], low[246], volume[246] = 100.15, 100.2, 100.3, 100.0, 1100.0
+    # Final closed directional trigger within three candles of the retest.
     open_[-1], close[-1], high[-1], low[-1], volume[-1] = 100.2, 100.4, 100.45, 100.18, 1100.0
     return pd.DataFrame({
         "timestamp": ts, "open": open_, "high": high, "low": low,
