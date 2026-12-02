@@ -10724,6 +10724,7 @@ def smart_opportunity_selection():
     ready.sort(key=_location_first_rank, reverse=True)
     # Bound entry revalidation work per loop; the rotating Watchlist analyzes the rest.
     for canonical, item in ready[:8]:
+        event_id = ""
         try:
             side = str(item.get("side", "")).upper()
             if side not in ("BUY", "SELL"):
@@ -10994,11 +10995,35 @@ def smart_opportunity_selection():
                 RORO_ENTRY_AUTHORITY.consume(event_id)
                 log_execution(f"[INSTITUTIONAL_ENTRY] {setup} {side} {exchange_sym} event={event_id}", "SUCCESS")
                 return True
+            # One institutional event gets one execution attempt. A failed
+            # handoff is discarded and consumed; a later, genuinely new event
+            # can re-enter through discovery and the Watchlist.
+            item["decision_state"] = "REJECTED"
+            item["entry_status"] = "ENTRY_ATTEMPT_FAILED"
+            item["rejection_reason"] = "institutional_entry_execution_failed"
+            item["decision_reason"] = "institutional_entry_execution_failed"
+            item["rejection_reasons"] = ["institutional_entry_execution_failed"]
+            item["entry_failure_timestamp"] = time.time()
+            if event_id:
+                RORO_ENTRY_AUTHORITY.consume(event_id)
+            MEMORY.setdefault("watchlist", {}).pop(canonical, None)
+            log_execution(
+                f"[INSTITUTIONAL_ENTRY_DISCARDED] {canonical} event={event_id or 'MISSING'} "
+                f"execution failed; candidate removed until a new event is discovered",
+                "WARN",
+            )
         except Exception as exc:
             _ENTRY_AUTHORITY_LOCAL.authorization = None
             _ENTRY_AUTHORITY_LOCAL.context = None
             _INSTITUTIONAL_ENTRY_CONTEXT = None
-            log_execution(f"[INSTITUTIONAL_ENTRY] candidate {canonical} failed: {type(exc).__name__}: {exc}", "ERROR")
+            if event_id:
+                RORO_ENTRY_AUTHORITY.consume(event_id)
+            MEMORY.setdefault("watchlist", {}).pop(canonical, None)
+            log_execution(
+                f"[INSTITUTIONAL_ENTRY_DISCARDED] candidate {canonical} event={event_id or 'MISSING'} "
+                f"failed: {type(exc).__name__}: {exc}",
+                "ERROR",
+            )
     return False
 
 # Explicit alias for auditability; old radar paths remain available but feed the unified store.
