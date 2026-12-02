@@ -264,7 +264,7 @@ def test_range_liquidity_does_not_authorize_sweep_without_institutional_location
     frame, _ = _range_sweep_frame("BUY")
     result = RangeLiquidityEngine().analyze("BTC", "BUY", frame, context={})
     assert result.state == DecisionState.WAITING_FOR_CONFIRMATION.value
-    assert result.reason == "institutional_location_confirmation_missing"
+    assert result.reason == "institutional_zone_not_touched"
 
 
 def test_ema9_vwap_session_reset_is_not_misclassified_as_a_real_cross():
