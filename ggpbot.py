@@ -6113,8 +6113,9 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             if not valid:
                 log_execution(f"[ENTRY] Institutional authorization incomplete for {setup}; LIVE blocked", "ERROR")
                 return False
-            # ADX, EMA and VWAP remain contextual evidence. They are not universal entry gates.
-            log_execution(f"[ENTRY] Institutional setup authorized: {setup}; ADX={adx_val:.1f} treated as context, not a hard cross gate", "INFO")
+            # The global ADX >= 18 hard gate has already passed above.
+            # EMA/VWAP remain contextual here; this does not weaken the ADX floor.
+            log_execution(f"[ENTRY] Institutional setup authorized: {setup}; global ADX gate passed at {adx_val:.1f}", "INFO")
         else:
             # Legacy/manual entry path keeps its existing stricter safeguards.
             if not (25 <= adx_val <= 38):
