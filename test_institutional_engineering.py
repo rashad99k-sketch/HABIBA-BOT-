@@ -125,7 +125,7 @@ def test_temporary_market_data_failure_keeps_candidate_waiting_not_unknown():
         }
     }}
     bridge.update_unified_watchlist(memory, lambda _symbol: None, max_items=20, batch_size=20)
-    candidate = memory["watchlist"]["BTC/USDT:USDT"]
+    candidate = memory["watchlist"]["BTC"]
     assert candidate["decision_state"] == DecisionState.WAITING_FOR_CONFIRMATION.value
     assert candidate["data_quality"] == "DATA_UNAVAILABLE"
     assert candidate["event_id"] is None
