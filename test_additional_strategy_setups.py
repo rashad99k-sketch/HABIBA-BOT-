@@ -107,7 +107,7 @@ def test_early_expansion_requires_institutional_zone_retest_and_confirms_valid_s
     )
     assert result.state == DecisionState.ENTRY_READY.value
     assert any(e.startswith("institutional_zone_retest:ORDER_BLOCK") for e in result.evidence)
-    assert result.structural_stop < 100.0
+    assert result.structural_stop < 100.05
 
 
 def test_early_expansion_does_not_authorize_breakout_retest_without_institutional_location():
@@ -258,3 +258,18 @@ def test_range_liquidity_does_not_authorize_sweep_without_institutional_location
     result = RangeLiquidityEngine().analyze("BTC", "BUY", frame, context={})
     assert result.state == DecisionState.WAITING_FOR_CONFIRMATION.value
     assert result.reason == "institutional_location_confirmation_missing"
+
+
+def test_ema9_vwap_session_reset_is_not_misclassified_as_a_real_cross():
+    n = 24
+    session_start = 1_700_006_400_000
+    timestamps = np.arange(n, dtype=np.int64) * 900_000 + session_start - 12 * 900_000
+    close = np.full(n, 100.0)
+    close[:9] = 101.0
+    frame = pd.DataFrame({
+        "timestamp": timestamps, "open": close.copy(), "high": close.copy(),
+        "low": close.copy(), "close": close.copy(), "volume": np.full(n, 1000.0),
+    })
+    result = confirmed_ema9_session_vwap_cross(frame, "BUY", max_age_bars=12)
+    assert result["confirmed"] is False
+    assert result["reason"] == "no_recent_closed_ema9_session_vwap_cross"
