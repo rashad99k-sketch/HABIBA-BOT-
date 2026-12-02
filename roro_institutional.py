@@ -129,22 +129,48 @@ def _closed(df: pd.DataFrame, now_ms: Optional[int] = None, timeframe_ms: int = 
 class StructuralStopLossEngine:
     @staticmethod
     def calculate(side: str, setup_type: str, entry: float, extreme: float, atr: float,
-                  tick_size: Optional[float] = None, max_risk_pct: Optional[float] = None) -> Tuple[Optional[float], str]:
+                  tick_size: Optional[float] = None, max_risk_pct: Optional[float] = None,
+                  buffer_atr: float = 0.20, min_stop_distance_atr: float = 0.35) -> Tuple[Optional[float], str]:
+        """Place the stop beyond the actual invalidation extreme, not inside its noise band.
+
+        The buffer is volatility-scaled. If the resulting structural distance is too
+        small, reject the setup rather than tightening the stop to force an entry.
+        Risk sizing remains responsible for reducing quantity or rejecting a wide stop.
+        """
         side = str(side).upper()
-        if side not in {"BUY", "SELL"} or not all(math.isfinite(float(v)) for v in (entry, extreme, atr)) or atr <= 0:
+        try:
+            values = (float(entry), float(extreme), float(atr), float(buffer_atr), float(min_stop_distance_atr))
+            if side not in {"BUY", "SELL"} or not all(math.isfinite(v) for v in values):
+                return None, "invalid_stop_inputs"
+            entry, extreme, atr, buffer_atr, min_stop_distance_atr = values
+            if entry <= 0 or atr <= 0 or buffer_atr <= 0 or min_stop_distance_atr < 0:
+                return None, "invalid_stop_inputs"
+            if tick_size is not None and (not math.isfinite(float(tick_size)) or float(tick_size) <= 0):
+                return None, "invalid_stop_tick_size"
+            if max_risk_pct is not None and (not math.isfinite(float(max_risk_pct)) or float(max_risk_pct) <= 0):
+                return None, "invalid_stop_risk_limit"
+        except (TypeError, ValueError, OverflowError):
             return None, "invalid_stop_inputs"
-        # A small volatility-aware buffer protects the invalidation point without
-        # widening the stop to rescue an invalid trade.
-        buffer = max(atr * 0.10, abs(entry) * 0.0002)
-        stop = float(extreme) - buffer if side == "BUY" else float(extreme) + buffer
-        if tick_size and tick_size > 0:
-            stop = math.floor(stop / tick_size) * tick_size if side == "BUY" else math.ceil(stop / tick_size) * tick_size
+
+        # Stay outside the wick/zone invalidation point by at least 0.20 ATR.
+        buffer = max(atr * buffer_atr, abs(entry) * 0.0002)
+        stop = extreme - buffer if side == "BUY" else extreme + buffer
+        if tick_size is not None:
+            tick = float(tick_size)
+            stop = math.floor(stop / tick) * tick if side == "BUY" else math.ceil(stop / tick) * tick
         if (side == "BUY" and stop >= entry) or (side == "SELL" and stop <= entry):
             return None, "stop_wrong_side"
+
+        distance_atr = abs(entry - stop) / atr
+        if distance_atr < min_stop_distance_atr:
+            return None, "stop_inside_atr_noise_band"
         risk_pct = abs(entry - stop) / entry * 100.0
         if max_risk_pct is not None and risk_pct > float(max_risk_pct):
             return None, "structural_risk_exceeds_limit"
-        return stop, f"structural_stop:{setup_type}:risk_pct={risk_pct:.4f}"
+        return stop, (
+            f"structural_stop:{setup_type}:distance_atr={distance_atr:.3f}:"
+            f"buffer_atr={buffer / atr:.3f}:risk_pct={risk_pct:.4f}"
+        )
 
 
 def _confirmed_pivots(df: pd.DataFrame, end: Optional[int] = None, left_right: int = 2):
