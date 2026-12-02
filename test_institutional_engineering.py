@@ -1,5 +1,6 @@
 import pandas as pd
 
+import ggp_institutional_bridge as bridge
 from roro_institutional import (
     DecisionState,
     InstitutionalDecision,
@@ -94,3 +95,66 @@ def test_open_trade_snapshot_restores_profit_and_pending_close_state_after_reope
     assert row["state"]["trail_stop"] == 1985.0
     assert row["state"]["profit_mode"] == "TREND_RIDE"
     assert row["remaining_qty"] == 1.0
+
+
+def test_active_watchlist_candidates_are_merged_even_when_scanners_drop_them():
+    memory = {"watchlist": {
+        "BTC/USDT:USDT": {
+            "symbol": "BTC/USDT:USDT",
+            "exchange_symbol": "BTC/USDT:USDT",
+            "side": "BUY",
+            "decision_state": DecisionState.WAITING_FOR_RETEST.value,
+            "last_update": 1_700_000_000.0,
+        }
+    }}
+    merged = bridge.merge_candidates(memory)
+    assert "BTC/USDT:USDT" in merged
+    assert "unified_watchlist_active" in merged["BTC/USDT:USDT"]["sources"]
+
+
+def test_temporary_market_data_failure_keeps_candidate_waiting_not_unknown():
+    memory = {"watchlist": {
+        "BTC/USDT:USDT": {
+            "symbol": "BTC/USDT:USDT",
+            "exchange_symbol": "BTC/USDT:USDT",
+            "side": "BUY",
+            "decision_state": DecisionState.ENTRY_READY.value,
+            "event_id": "old-event",
+            "structural_stop": 98.0,
+            "last_update": 1_700_000_000.0,
+        }
+    }}
+    bridge.update_unified_watchlist(memory, lambda _symbol: None, max_items=20, batch_size=20)
+    candidate = memory["watchlist"]["BTC/USDT:USDT"]
+    assert candidate["decision_state"] == DecisionState.WAITING_FOR_CONFIRMATION.value
+    assert candidate["data_quality"] == "DATA_UNAVAILABLE"
+    assert candidate["event_id"] is None
+    assert candidate["structural_stop"] is None
+    assert candidate["data_unavailable_since"] > 0
+
+
+def test_active_candidate_is_reanalyzed_in_both_directions_without_scanner_feed(monkeypatch):
+    memory = {"watchlist": {
+        "ETH/USDT:USDT": {
+            "symbol": "ETH/USDT:USDT",
+            "exchange_symbol": "ETH/USDT:USDT",
+            "side": "BUY",
+            "decision_state": DecisionState.WAITING_FOR_RETEST.value,
+            "last_update": 1_700_000_000.0,
+        }
+    }}
+    calls = []
+    def fake_analyze(symbol, side, frame):
+        calls.append((symbol, side))
+        return {
+            "symbol": symbol, "side": side,
+            "decision_state": DecisionState.WAITING_FOR_RETEST.value,
+            "decision_setup_type": "TREND_CONTINUATION_RETEST",
+            "score": 50, "golden_zone": {"score": 5},
+            "last_update": 1_700_000_100.0,
+        }
+    monkeypatch.setattr(bridge, "analyze_symbol", fake_analyze)
+    bridge.update_unified_watchlist(memory, lambda _symbol: object(), max_items=20, batch_size=20)
+    assert ("ETH/USDT:USDT", "BUY") in calls
+    assert ("ETH/USDT:USDT", "SELL") in calls
+    assert memory["watchlist"]["ETH/USDT:USDT"]["decision_state"] == DecisionState.WAITING_FOR_RETEST.value
