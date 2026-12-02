@@ -19,6 +19,7 @@ from roro_institutional import (
     ReversalEngine, ContinuationEngine, UnifiedEntryAuthority, DecisionState,
     StructuralStopLossEngine,
     confirmed_ema9_session_vwap_cross,
+    cross_precedes_retest,
 )
 from roro_additional_setups import EarlyExpansionEngine, RangeLiquidityEngine
 from roro_opportunity_pipeline import validate_closed_frame, classify_regime, confirmed_swings
@@ -542,28 +543,46 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             )
         else:
             cross_ts = int(cross["cross_timestamp"])
-            cross_event_id = hashlib.sha256(
-                f"{canonical_symbol(symbol)}|{side}|EMA9_SESSION_VWAP_CROSS|{cross_ts}".encode()
-            ).hexdigest()[:24]
-            if AUTHORITY.is_consumed(cross_event_id):
+            retest_ts = None
+            for evidence_item in decision.evidence:
+                evidence_text = str(evidence_item)
+                if evidence_text.startswith("retest_timestamp:"):
+                    try:
+                        retest_ts = int(evidence_text.split(":", 1)[1])
+                    except (TypeError, ValueError):
+                        retest_ts = None
+                    break
+            if not cross_precedes_retest(cross_ts, retest_ts):
                 decision = replace(
                     decision,
                     state=DecisionState.REJECTED.value,
-                    reason="ema9_vwap_cross_event_already_consumed",
-                    rejection_reasons=tuple(decision.rejection_reasons) + ("ema9_vwap_cross_event_already_consumed",),
+                    reason="ema9_vwap_cross_must_precede_structural_retest",
+                    rejection_reasons=tuple(decision.rejection_reasons) + ("cross_after_or_missing_retest_timestamp",),
                     structural_stop=None,
-                    event_id=cross_event_id,
                 )
             else:
-                decision = replace(
-                    decision,
-                    event_id=cross_event_id,
-                    evidence=tuple(decision.evidence) + (
-                        "ema9_session_vwap_cross",
-                        f"ema9_vwap_cross_ts:{cross_ts}",
-                        f"ema50_context:{cross.get('ema50_context', 'UNKNOWN')}",
-                    ),
-                )
+                cross_event_id = hashlib.sha256(
+                    f"{canonical_symbol(symbol)}|{side}|EMA9_SESSION_VWAP_CROSS|{cross_ts}".encode()
+                ).hexdigest()[:24]
+                if AUTHORITY.is_consumed(cross_event_id):
+                    decision = replace(
+                        decision,
+                        state=DecisionState.REJECTED.value,
+                        reason="ema9_vwap_cross_event_already_consumed",
+                        rejection_reasons=tuple(decision.rejection_reasons) + ("ema9_vwap_cross_event_already_consumed",),
+                        structural_stop=None,
+                        event_id=cross_event_id,
+                    )
+                else:
+                    decision = replace(
+                        decision,
+                        event_id=cross_event_id,
+                        evidence=tuple(decision.evidence) + (
+                            "ema9_session_vwap_cross",
+                            f"ema9_vwap_cross_ts:{cross_ts}",
+                            f"ema50_context:{cross.get('ema50_context', 'UNKNOWN')}",
+                        ),
+                    )
     reg, liq, ob, fvg = context["regime"], context["liquidity"], context["order_block"], context["fvg"]
     ob_state = "UNKNOWN"
     if isinstance(ob, dict):
