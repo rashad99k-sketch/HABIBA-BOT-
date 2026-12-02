@@ -6054,7 +6054,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
     except Exception as sizing_exc:
         log_execution(f"[SIZING_REJECT] {symbol}: {type(sizing_exc).__name__}: {sizing_exc}", "ERROR")
         return False
-    institutional_ctx = globals().get("_INSTITUTIONAL_ENTRY_CONTEXT")
+    institutional_ctx = _get_institutional_entry_context()
     if not PAPER_MODE and MODE_LIVE and institutional_ctx:
         df, candle_diagnostic = resolve_entry_closed_candles(symbol, institutional_ctx)
         if df is None:
@@ -6096,7 +6096,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
     )
 
     if not PAPER_MODE and MODE_LIVE:
-        institutional_ctx = globals().get("_INSTITUTIONAL_ENTRY_CONTEXT")
+        institutional_ctx = _get_institutional_entry_context()
         if institutional_ctx:
             setup = str(institutional_ctx.get("setup_type", "")).upper()
             evidence = [str(x).lower() for x in institutional_ctx.get("evidence", [])]
@@ -9082,8 +9082,8 @@ def run_scanner_v2(symbols=None):
 SNIPER_ZONES = {}
 
 # ========== SNIPER V2 — CLOSED-CANDLE, RORO-AUTHORIZED ==========
-# Stateful zone watcher. It is a signal provider only: actual orders still pass
-# through execute_entry(), which remains the only entry gateway.
+# Stateful zone watcher. Discovery only: it promotes candidates into the
+# unified RORO Watchlist and never creates an execution capability or submits orders.
 SNIPER_ZONES = {}
 SNIPER_V2_LAST_PIVOT_TS = {}
 SNIPER_V2_ENABLED = _env_bool("SNIPER_V2_ENABLED", True)
@@ -10509,6 +10509,21 @@ def smart_opportunity_selection():
                 RORO_ENTRY_AUTHORITY.consume(event_id)
                 log_execution(f"[INSTITUTIONAL_ENTRY] {setup} {side} {exchange_sym} event={event_id}", "SUCCESS")
                 return True
+            # A normal failed attempt consumes this exact event. If exchange state
+            # is ambiguous, retain the candidate in recovery hold and block all entries.
+            if STATE.get("execution_unresolved") or STATE.get("recovery_hold") or MEMORY.get("position_status") == "UNKNOWN":
+                item["decision_state"] = "WAITING_FOR_CONFIRMATION"
+                item["entry_status"] = "RECOVERY_HOLD"
+                item["rejection_reason"] = "execution_state_requires_exchange_reconciliation"
+                MEMORY["position_status"] = "UNKNOWN"
+                globals()["RECOVERY_BLOCK_ENTRIES"] = True
+            else:
+                RORO_ENTRY_AUTHORITY.consume(event_id)
+                item["decision_state"] = "REJECTED"
+                item["entry_status"] = "FAILED_CONSUMED"
+                item["event_id"] = None
+                item["rejection_reason"] = "institutional_execution_attempt_failed"
+                MEMORY.setdefault("watchlist", {}).pop(canonical, None)
         except Exception as exc:
             _INSTITUTIONAL_ENTRY_CONTEXT = None
             log_execution(f"[INSTITUTIONAL_ENTRY] candidate {canonical} failed: {type(exc).__name__}: {exc}", "ERROR")
