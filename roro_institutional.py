@@ -755,6 +755,9 @@ class UnifiedEntryAuthority:
         # the existing execution engine confirms an accepted entry and persists it.
         return candidate
 
+    def is_consumed(self, event_id: str) -> bool:
+        return bool(event_id and event_id in self._consumed)
+
     def consume(self, event_id: str) -> bool:
         if not event_id or event_id in self._consumed:
             return False
