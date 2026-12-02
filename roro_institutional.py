@@ -588,6 +588,7 @@ class ReversalEngine:
         if failed_auction:
             evidence = ("failed_auction", "outside_acceptance_failed", "reclaim", "closed_mss",
                         f"post_mss_retest:{retest_zone}", "directional_trigger",
+                        f"retested_zone_bounds:{retest_zone_low:.12g}:{retest_zone_high:.12g}",
                         f"retest_timestamp:{int(x.timestamp.iloc[retest_idx])}")
         else:
             evidence = ("prior_liquidity_pool", "sweep", "reclaim", "closed_mss",
@@ -779,6 +780,7 @@ class ContinuationEngine:
                     f"adx:{adx_value:.2f}", f"di_plus:{trend_ctx['di_plus']:.2f}",
                     f"di_minus:{trend_ctx['di_minus']:.2f}", f"momentum_pct:{trend_ctx['momentum_pct']:.4f}",
                     f"bos_volume_ratio:{volume_ratio:.2f}",
+                    f"retested_zone_bounds:{retest_zone_low:.12g}:{retest_zone_high:.12g}",
                     f"retest_timestamp:{int(x.timestamp.iloc[retest_idx])}")
         ts = int(x.timestamp.iloc[bos_idx])
         score = 70.0 + (10.0 if context.get("volume_confirmed") else 0.0) + (5.0 if context.get("order_block") else 0.0)
