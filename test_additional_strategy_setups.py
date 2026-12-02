@@ -298,7 +298,7 @@ def test_early_expansion_expires_when_breakout_is_older_than_twelve_closed_candl
 
 def test_early_expansion_rejects_retest_after_eight_bar_window():
     frame = _expansion_frame()
-    frame.loc[246, ["open", "high", "low", "close", "volume"]] = [100.2, 100.25, 100.15, 100.2, 1000.0]
+    frame.loc[246, ["open", "high", "low", "close", "volume"]] = [101.0, 101.05, 100.95, 101.0, 1000.0]
     frame.loc[247, ["open", "high", "low", "close", "volume"]] = [100.15, 100.3, 100.0, 100.2, 1100.0]
     result = EarlyExpansionEngine().analyze(
         "BTC", "BUY", frame, context=_bullish_ob_context(frame)
