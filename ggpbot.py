@@ -5236,7 +5236,7 @@ STATE = {
     "last_close_reason": None, "last_close_fill_price": None, "last_close_filled_qty": 0.0,
     "last_close_realized_pnl": 0.0, "last_close_pnl_source": None, "last_close_pnl_complete": True,
     "bot_close_order_ids": [],
-    "pending_close_order_id": None, "pending_close_reason": None,
+    "pending_close_order_id": None, "pending_close_client_order_id": None, "pending_close_reason": None,
     "pending_close_before_qty": 0.0, "pending_close_requested_qty": 0.0,
     "pending_close_target_remaining_qty": None, "pending_close_started_at": 0.0,
     "structural_invalidation": False, "thesis_failure_reasons": [],
@@ -6215,7 +6215,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "close_verified": False, "last_close_verified": False, "last_close_order_id": None,
             "last_close_reason": None, "last_close_fill_price": None, "last_close_filled_qty": 0.0,
             "last_close_realized_pnl": 0.0, "last_close_pnl_source": None, "last_close_pnl_complete": True,
-            "bot_close_order_ids": [], "pending_close_order_id": None, "pending_close_reason": None,
+            "bot_close_order_ids": [], "pending_close_order_id": None, "pending_close_client_order_id": None, "pending_close_reason": None,
             "pending_close_before_qty": 0.0, "pending_close_requested_qty": 0.0,
             "pending_close_target_remaining_qty": None, "pending_close_started_at": 0.0,
             "structural_invalidation": False, "thesis_failure_reasons": [],
@@ -6350,7 +6350,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "close_verified": False, "last_close_verified": False, "last_close_order_id": None,
             "last_close_reason": None, "last_close_fill_price": None, "last_close_filled_qty": 0.0,
             "last_close_realized_pnl": 0.0, "last_close_pnl_source": None, "last_close_pnl_complete": True,
-            "bot_close_order_ids": [], "pending_close_order_id": None, "pending_close_reason": None,
+            "bot_close_order_ids": [], "pending_close_order_id": None, "pending_close_client_order_id": None, "pending_close_reason": None,
             "pending_close_before_qty": 0.0, "pending_close_requested_qty": 0.0,
             "pending_close_target_remaining_qty": None, "pending_close_started_at": 0.0,
             "structural_invalidation": False, "thesis_failure_reasons": [],
@@ -11374,7 +11374,7 @@ def _resolve_pending_close_from_snapshot(symbol, snap):
     if before > 0 and filled_by_delta <= max(before*0.002, 1e-10):
         # A terminal rejected/cancelled order with no position delta is safe to clear.
         if status in {"REJECTED", "CANCELED", "CANCELLED", "EXPIRED"}:
-            STATE.update({"pending_close_order_id": None, "pending_close_reason": None,
+            STATE.update({"pending_close_order_id": None, "pending_close_client_order_id": None, "pending_close_reason": None,
                           "pending_close_before_qty": 0.0, "pending_close_requested_qty": 0.0,
                           "pending_close_target_remaining_qty": None, "pending_close_started_at": 0.0,
                           "execution_unresolved": False, "close_reconciliation_required": False})
@@ -11406,7 +11406,7 @@ def _resolve_pending_close_from_snapshot(symbol, snap):
                   "last_close_realized_pnl": safe_float(STATE.get("last_close_realized_pnl"), 0.0)+realized,
                   "last_close_pnl_source": "BINGX_ORDER_REALIZED_PNL" if complete else "REALIZED_PNL_UNAVAILABLE",
                   "last_close_pnl_complete": bool(STATE.get("last_close_pnl_complete", True) and complete),
-                  "pending_close_order_id": None, "pending_close_reason": None,
+                  "pending_close_order_id": None, "pending_close_client_order_id": None, "pending_close_reason": None,
                   "pending_close_before_qty": 0.0, "pending_close_requested_qty": 0.0,
                   "pending_close_target_remaining_qty": None, "pending_close_started_at": 0.0,
                   "execution_unresolved": False, "close_reconciliation_required": False,
