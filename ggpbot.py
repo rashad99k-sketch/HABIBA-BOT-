@@ -5385,6 +5385,25 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
     if side not in ("BUY", "SELL"):
         log_execution(f"[ENTRY] Invalid order side: {side!r}", "ERROR")
         return None
+    # Defense in depth: no direct caller (including legacy scale-in hooks) may
+    # reach BingX MARKET entry without the matching Unified Watchlist capability.
+    entry_context = _get_institutional_entry_context()
+    authorization = getattr(_ENTRY_AUTHORITY_LOCAL, "authorization", None)
+    canonical = roro_canonical_symbol(symbol)
+    if not (
+        isinstance(authorization, dict)
+        and authorization.get("authority") == "UNIFIED_WATCHLIST"
+        and authorization.get("event_id")
+        and authorization.get("event_id") == entry_context.get("event_id")
+        and authorization.get("symbol") == canonical
+        and authorization.get("side") == side
+        and entry_context.get("entry_authority") == "UNIFIED_WATCHLIST"
+    ):
+        log_execution(
+            f"[OPEN_POSITION_REJECT] {sym} {side}: missing matching Unified Watchlist authorization",
+            "WARN", debounce_key=f"open_position_authority_reject:{canonical}:{side}", debounce_sec=30,
+        )
+        return None
     with _TRADE_LOCK:
         if _ACTIVE_TRADE:
             # Keep the single-position gate closed, but make the reason visible.
