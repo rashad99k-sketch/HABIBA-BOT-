@@ -10439,7 +10439,8 @@ def daily_loss_cooldown_active():
 
 
 def _integration_fetch_frame(symbol):
-    return _get_scanner_frame(roro_exchange_symbol(symbol), 150)
+    # 250 closed candles provide enough history for the EMA200 trend gate.
+    return _get_scanner_frame(roro_exchange_symbol(symbol), 250)
 
 # Per-symbol stateful trend/context engines. Keeping these instances separate avoids
 # one asset's trend state leaking into another asset's Watchlist decision.
