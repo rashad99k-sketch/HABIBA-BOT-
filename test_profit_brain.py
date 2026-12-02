@@ -1,6 +1,6 @@
 from ggp_profit_brain import (
     RANGE_MODE, TREND_MODE, STANDARD_MODE,
-    classify_profit_mode, range_target_price, target_reached,
+    classify_profit_mode, advance_profit_mode, range_target_price, target_reached,
     select_range_target_pct, tp2_reassessment,
 )
 from ggp_market_intelligence import build_scalp_target
@@ -136,3 +136,34 @@ def test_opposing_liquidity_scalp_plan_has_two_ordered_50_50_targets():
     assert 100.0 < buy["tp1_target_price"] < buy["target_price"] < 100.90
     assert 99.10 < sell["target_price"] < sell["tp1_target_price"] < 100.0
     assert build_scalp_target("BUY", 100.0, 100.20)["status"] == "NO_TARGET"
+
+
+def test_new_position_starts_scalp_and_requires_two_distinct_candles_for_trend():
+    current, pending, count, changed = advance_profit_mode(
+        RANGE_MODE, TREND_MODE, "", 0
+    )
+    assert (current, pending, count, changed) == (RANGE_MODE, TREND_MODE, 1, False)
+
+    # Repeated evaluation of the same candle is prevented by the caller's candle timestamp gate.
+    current, pending, count, changed = advance_profit_mode(
+        current, TREND_MODE, pending, count
+    )
+    assert (current, pending, count, changed) == (TREND_MODE, TREND_MODE, 0, True)
+
+
+def test_missing_or_nontrend_evidence_keeps_position_in_scalp_mode():
+    current, pending, count, changed = advance_profit_mode(
+        RANGE_MODE, STANDARD_MODE, "", 0
+    )
+    assert (current, pending, count, changed) == (RANGE_MODE, RANGE_MODE, 0, False)
+
+
+def test_trend_mode_returns_to_scalp_after_two_closed_candle_confirmations():
+    current, pending, count, changed = advance_profit_mode(
+        TREND_MODE, RANGE_MODE, "", 0
+    )
+    assert (current, pending, count, changed) == (TREND_MODE, RANGE_MODE, 1, False)
+    current, pending, count, changed = advance_profit_mode(
+        current, RANGE_MODE, pending, count
+    )
+    assert (current, pending, count, changed) == (RANGE_MODE, RANGE_MODE, 0, True)
