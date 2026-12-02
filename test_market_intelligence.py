@@ -438,7 +438,12 @@ def test_entry_context_passes_mode_behavior_and_zone_to_trade_state():
     assert '"trading_mode": str(item.get("trading_mode") or market_intelligence.get("mode")' in source
     assert '"entry_zone_low": safe_float(item.get("entry_zone_low", market_intelligence.get("reference_low"))' in source
     assert '"entry_zone_high": safe_float(item.get("entry_zone_high", market_intelligence.get("reference_high"))' in source
-    assert '"trading_mode": "SNIPER"' in source
+    sniper_start = source.index("def sniper_engine_v2():")
+    sniper_end = source.index("def _run_sniper_scan_if_due(", sniper_start)
+    sniper_source = source[sniper_start:sniper_end]
+    assert '"source": "sniper_v2_discovery"' in sniper_source
+    assert "PROMOTED_TO_UNIFIED_WATCHLIST" in sniper_source
+    assert "execute_entry(" not in sniper_source
 
 
 def test_failed_breakout_streak_increments_on_each_adjacent_reentry_candle():
