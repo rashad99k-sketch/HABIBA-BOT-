@@ -443,6 +443,7 @@ def test_matching_unified_authority_passes_the_entry_gate(monkeypatch):
     event_id = "authorized-event"
     ggpbot._ENTRY_AUTHORITY_LOCAL.context = {
         "entry_authority": "UNIFIED_WATCHLIST", "event_id": event_id,
+        "setup_type": "TREND_CONTINUATION_RETEST",
     }
     ggpbot._ENTRY_AUTHORITY_LOCAL.authorization = {
         "authority": "UNIFIED_WATCHLIST", "event_id": event_id,
