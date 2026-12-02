@@ -2773,6 +2773,24 @@ def _verified_market_reduce_impl(symbol, qty=None, *, ratio=None, target_remaini
             mode_result.mode, close_side.upper(), opening=False, closing=True,
             reduce_only_required=(mode_result.mode is PositionMode.ONE_WAY),
         )
+        # Persist an idempotency/reconciliation identity BEFORE the non-idempotent
+        # MARKET write. If the HTTP response is lost, recovery can still query BingX.
+        close_client_order_id = (
+            f"GGP-C-{str(STATE.get('trade_id') or 'TRADE')[:8]}-{uuid.uuid4().hex[:12]}"
+        )[:32]
+        close_params["clientOrderId"] = close_client_order_id
+        STATE.update({
+            "pending_close_order_id": None,
+            "pending_close_client_order_id": close_client_order_id,
+            "pending_close_reason": str(close_reason),
+            "pending_close_before_qty": before,
+            "pending_close_requested_qty": requested,
+            "pending_close_target_remaining_qty": target_remaining_qty,
+            "pending_close_started_at": time.time(),
+            "execution_unresolved": True,
+            "close_reconciliation_required": True,
+        })
+        _persist_trade_journal_snapshot(force=True) if "_persist_trade_journal_snapshot" in globals() else None
         # Do not wrap create_order in safe_api_call: an ambiguous MARKET order must not be retried.
         order = ex.create_order(sym, "market", close_side, requested,
                                 params=close_params)
@@ -2782,7 +2800,8 @@ def _verified_market_reduce_impl(symbol, qty=None, *, ratio=None, target_remaini
         if not order_id:
             return _close_failure("close response has no order ID; submission outcome is ambiguous")
         order_id = str(order_id)
-        STATE.update({"pending_close_order_id": order_id, "pending_close_reason": str(close_reason),
+        STATE.update({"pending_close_order_id": order_id, "pending_close_client_order_id": close_client_order_id,
+                      "pending_close_reason": str(close_reason),
                       "pending_close_before_qty": before, "pending_close_requested_qty": requested,
                       "pending_close_target_remaining_qty": target_remaining_qty,
                       "pending_close_started_at": time.time(), "execution_unresolved": True,
@@ -2849,7 +2868,7 @@ def _verified_market_reduce_impl(symbol, qty=None, *, ratio=None, target_remaini
     tolerance = max(before*0.002, 1e-10)
     if filled <= tolerance:
         if order_status in {"REJECTED", "CANCELED", "CANCELLED", "EXPIRED"} and post_status == "OPEN":
-            STATE.update({"pending_close_order_id": None, "pending_close_reason": None,
+            STATE.update({"pending_close_order_id": None, "pending_close_client_order_id": None, "pending_close_reason": None
                           "pending_close_before_qty": 0.0, "pending_close_requested_qty": 0.0,
                           "pending_close_target_remaining_qty": None, "pending_close_started_at": 0.0,
                           "execution_unresolved": False, "close_reconciliation_required": False})
@@ -2888,7 +2907,7 @@ def _verified_market_reduce_impl(symbol, qty=None, *, ratio=None, target_remaini
                       "last_close_pnl_source": pnl_source, "last_close_verified": True,
                       "last_exchange_close_status": post_status, "execution_unresolved": False,
                       "close_reconciliation_required": False, "close_verified": post_status == "FLAT",
-                      "pending_close_order_id": None, "pending_close_reason": None,
+                      "pending_close_order_id": None, "pending_close_client_order_id": None, "pending_close_reason": None
                       "pending_close_before_qty": 0.0, "pending_close_requested_qty": 0.0,
                       "pending_close_target_remaining_qty": None, "pending_close_started_at": 0.0,
                       "last_close_pnl_complete": bool(STATE.get("last_close_pnl_complete", True) and pnl_source == "BINGX_ORDER_REALIZED_PNL")})
@@ -11296,17 +11315,55 @@ def _clear_confirmed_flat(symbol, reason="EXCHANGE_FLAT_CONFIRMED"):
 
 
 def _resolve_pending_close_from_snapshot(symbol, snap):
-    """Resolve an ambiguous bot close after a fresh OPEN snapshot and terminal order read."""
+    """Resolve an ambiguous bot close using its persisted exchange/client identity.
+
+    An absent exchange response is never proof that a MARKET request was not accepted.
+    The resolver only releases the gate after a terminal order result and a matching
+    exchange position delta (or a terminal no-fill rejection/cancellation).
+    """
     order_id = STATE.get("pending_close_order_id")
-    if not order_id:
+    client_order_id = STATE.get("pending_close_client_order_id")
+    if not order_id and not client_order_id:
         return not bool(STATE.get("execution_unresolved"))
-    try:
-        order = safe_api_call(ex.fetch_order, str(order_id), normalize_symbol(symbol)) if hasattr(ex, "fetch_order") else None
-    except Exception as exc:
-        log_execution(f"[CLOSE_RECOVERY] cannot read pending order {order_id}: {exc}", "WARN")
-        return False
+    order = None
+    if callable(getattr(ex, "fetch_order", None)):
+        try:
+            if order_id:
+                order = safe_api_call(ex.fetch_order, str(order_id), normalize_symbol(symbol))
+            else:
+                try:
+                    order = safe_api_call(ex.fetch_order, str(client_order_id), normalize_symbol(symbol),
+                                          {"clientOrderId": str(client_order_id)})
+                except TypeError:
+                    order = safe_api_call(ex.fetch_order, str(client_order_id), normalize_symbol(symbol))
+        except Exception as exc:
+            log_execution(f"[CLOSE_RECOVERY] cannot read pending order id={order_id or 'unknown'} client_id={client_order_id}: {exc}", "WARN")
+    # Some CCXT/BingX versions only expose client ids in open/closed order lists.
+    if not isinstance(order, dict) and client_order_id:
+        for method_name in ("fetch_open_orders", "fetch_closed_orders"):
+            method = getattr(ex, method_name, None)
+            if not callable(method):
+                continue
+            try:
+                rows = safe_api_call(method, normalize_symbol(symbol))
+            except Exception:
+                continue
+            for candidate in rows or []:
+                if not isinstance(candidate, dict):
+                    continue
+                info = candidate.get("info") if isinstance(candidate.get("info"), dict) else {}
+                candidate_client_id = (candidate.get("clientOrderId") or candidate.get("client_order_id")
+                                       or info.get("clientOrderId") or info.get("clientOrderID"))
+                if str(candidate_client_id or "") == str(client_order_id):
+                    order = candidate
+                    break
+            if isinstance(order, dict):
+                break
     if not isinstance(order, dict):
         return False
+    order_id = order.get("id") or (order.get("info") or {}).get("orderId") or order_id
+    if order_id:
+        STATE["pending_close_order_id"] = str(order_id)
     status = str(order.get("status") or "UNKNOWN").upper()
     terminal = status in {"CLOSED", "FILLED", "CANCELED", "CANCELLED", "REJECTED", "EXPIRED"}
     if not terminal:
