@@ -438,7 +438,8 @@ def test_entry_context_passes_mode_behavior_and_zone_to_trade_state():
     assert '"trading_mode": str(item.get("trading_mode") or market_intelligence.get("mode")' in source
     assert '"entry_zone_low": safe_float(item.get("entry_zone_low", market_intelligence.get("reference_low"))' in source
     assert '"entry_zone_high": safe_float(item.get("entry_zone_high", market_intelligence.get("reference_high"))' in source
-    assert '"trading_mode": "SNIPER"' in source
+    assert '"source": "sniper_v2_discovery"' in source
+    assert '"PROMOTED_TO_UNIFIED_WATCHLIST"' in source
 
 
 def test_failed_breakout_streak_increments_on_each_adjacent_reentry_candle():
@@ -597,7 +598,7 @@ def test_trade_management_context_exposes_entry_mode_separately_from_profit_mode
     from pathlib import Path
     source = Path("ggpbot.py").read_text(encoding="utf-8")
     assert '"entry_mode": str(STATE.get("trading_mode") or "UNCLASSIFIED")' in source
-    assert '"profit_mode": STATE.get("profit_mode", STANDARD_MODE)' in source
+    assert '"profit_mode": STATE.get("profit_mode", RANGE_MODE)' in source
     assert '"entry_mode": str(ctx.get("entry_mode") or "UNCLASSIFIED")' in source
     assert 'management_mode={current_mode}' in source
 
@@ -841,7 +842,7 @@ def test_trade_entry_modes_remain_distinct_from_profit_management_modes():
     from pathlib import Path
     source = Path("ggpbot.py").read_text(encoding="utf-8")
     assert '"trading_mode": str(institutional_entry_ctx.get("trading_mode")' in source
-    assert '"profit_mode": STATE.get("profit_mode", STANDARD_MODE)' in source
+    assert '"profit_mode": STATE.get("profit_mode", RANGE_MODE)' in source
     assert '"opposing_liquidity": {' in source
 
 
