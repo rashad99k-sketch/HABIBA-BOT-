@@ -10839,12 +10839,12 @@ def smart_opportunity_selection():
                 item["rejection_reason"] = "structural_stop_wrong_side_at_execution"
                 continue
             stop_distance_atr = abs(stop_entry - stop_price) / stop_atr
-            if stop_distance_atr < 0.35:
+            if stop_distance_atr < 0.50:
                 item["decision_state"] = "REJECTED"
                 item["rejection_reason"] = "structural_stop_inside_atr_noise_band_at_execution"
                 log_execution(
                     f"[STRUCTURAL_STOP_REJECT] {exchange_sym} {side}: "
-                    f"distance={stop_distance_atr:.3f} ATR < 0.350 ATR at handoff price",
+                    f"distance={stop_distance_atr:.3f} ATR < 0.500 ATR at handoff price",
                     "WARN",
                 )
                 continue
