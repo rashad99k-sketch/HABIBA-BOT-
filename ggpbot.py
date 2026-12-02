@@ -6111,11 +6111,19 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             elif setup == "EARLY_EXPANSION_RETEST":
                 required = ("prior_compression", "atr_expansion", "volume_expansion",
                             "closed_breakout", "post_breakout_retest", "post_retest_trigger")
-                valid = all(any(token in ev for ev in evidence) for token in required)
+                valid = (
+                    all(any(token in ev for ev in evidence) for token in required)
+                    and any("institutional_zone_retest:" in ev for ev in evidence)
+                )
             elif setup == "RANGE_LIQUIDITY_REVERSAL":
                 required = ("range_regime", "adx:", "liquidity_sweep",
                             "rejection_candle", "volume_ratio:")
-                valid = all(any(token in ev for ev in evidence) for token in required)
+                location_confirmed = any(
+                    "institutional_location_confirmation:" in ev
+                    or "institutional_liquidity_confirmation" in ev
+                    for ev in evidence
+                )
+                valid = all(any(token in ev for ev in evidence) for token in required) and location_confirmed
             else:
                 valid = False
             if not valid:
