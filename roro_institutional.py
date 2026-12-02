@@ -102,6 +102,83 @@ def _trend_confirmation_context(df: pd.DataFrame) -> Dict[str, float]:
     }
 
 
+def confirmed_ema9_session_vwap_cross(
+    df: pd.DataFrame, side: str, max_age_bars: int = 12
+) -> Dict[str, Any]:
+    """Confirm a recent EMA9/UTC-session-VWAP cross on closed candles.
+
+    VWAP uses OHLC4 and resets at 00:00 UTC for 24/7 crypto markets. EMA50 is
+    returned as advisory context only; it never vetoes a confirmed cross.
+    """
+    direction = str(side or "").upper()
+    if direction not in {"BUY", "SELL"}:
+        return {"confirmed": False, "reason": "invalid_side"}
+    if not _valid_frame(df) or len(df) < 20:
+        return {"confirmed": False, "reason": "insufficient_closed_data"}
+    try:
+        age_limit = int(max_age_bars)
+    except (TypeError, ValueError, OverflowError):
+        return {"confirmed": False, "reason": "invalid_cross_age_limit"}
+    if age_limit < 1:
+        return {"confirmed": False, "reason": "invalid_cross_age_limit"}
+
+    x = df.copy().sort_values("timestamp").drop_duplicates("timestamp").reset_index(drop=True)
+    close = pd.to_numeric(x.close, errors="coerce").astype(float)
+    volume = pd.to_numeric(x.volume, errors="coerce").astype(float)
+    typical = (
+        pd.to_numeric(x.open, errors="coerce").astype(float)
+        + pd.to_numeric(x.high, errors="coerce").astype(float)
+        + pd.to_numeric(x.low, errors="coerce").astype(float)
+        + close
+    ) / 4.0
+    session_id = pd.to_numeric(x.timestamp, errors="coerce").astype("int64") // 86_400_000
+    cumulative_volume = volume.groupby(session_id).cumsum()
+    vwap = (typical * volume).groupby(session_id).cumsum() / cumulative_volume.replace(0, float("nan"))
+    ema9 = close.ewm(span=9, adjust=False, min_periods=9).mean()
+    spread = ema9 - vwap
+    if not (math.isfinite(float(spread.iloc[-1])) and pd.notna(vwap.iloc[-1])):
+        return {"confirmed": False, "reason": "ema9_or_vwap_unavailable"}
+    current_aligned = float(spread.iloc[-1]) > 0 if direction == "BUY" else float(spread.iloc[-1]) < 0
+    if not current_aligned:
+        return {"confirmed": False, "reason": "ema9_vwap_not_directionally_aligned"}
+
+    start = max(1, len(x) - age_limit)
+    cross_idx = None
+    for i in range(len(x) - 1, start - 1, -1):
+        # A UTC session reset is an anchor change, not a tradable EMA/VWAP cross.
+        if int(session_id.iloc[i]) != int(session_id.iloc[i - 1]):
+            continue
+        previous = float(spread.iloc[i - 1])
+        current = float(spread.iloc[i])
+        crossed = (previous <= 0 < current) if direction == "BUY" else (previous >= 0 > current)
+        if crossed:
+            cross_idx = i
+            break
+    if cross_idx is None:
+        return {
+            "confirmed": False, "reason": "no_recent_closed_ema9_session_vwap_cross",
+            "ema9": float(ema9.iloc[-1]), "vwap": float(vwap.iloc[-1]),
+        }
+
+    ema50 = close.ewm(span=50, adjust=False, min_periods=50).mean()
+    ema50_value = float(ema50.iloc[-1]) if pd.notna(ema50.iloc[-1]) else float("nan")
+    ema50_context = (
+        "ABOVE" if math.isfinite(ema50_value) and float(close.iloc[-1]) > ema50_value
+        else "BELOW" if math.isfinite(ema50_value) and float(close.iloc[-1]) < ema50_value
+        else "NEUTRAL" if math.isfinite(ema50_value) else "UNKNOWN"
+    )
+    return {
+        "confirmed": True, "reason": "closed_ema9_session_vwap_cross_confirmed",
+        "cross_timestamp": int(x.timestamp.iloc[cross_idx]),
+        "cross_age_bars": int(len(x) - 1 - cross_idx),
+        "ema9": float(ema9.iloc[-1]), "vwap": float(vwap.iloc[-1]),
+        "spread": float(spread.iloc[-1]), "ema50": ema50_value,
+        "ema50_context": ema50_context,
+        "session_anchor": "UTC_00:00",
+        "source": "OHLC4",
+    }
+
+
 def _event_id(symbol: str, side: str, setup: str, ts: Any) -> str:
     raw = f"{symbol}|{side}|{setup}|{int(ts)}".encode()
     return hashlib.sha256(raw).hexdigest()[:24]
