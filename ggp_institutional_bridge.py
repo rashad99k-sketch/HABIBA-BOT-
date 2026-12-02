@@ -604,10 +604,10 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         "side": side, "price": context["price"], "market_regime": reg.state,
         "regime_direction": reg.direction, "market_structure": context["structure"],
         "setup_type": (
-            "REVERSAL_ENGINE" if "REVERSAL" in decision.setup_type or decision.setup_type == "FAILED_AUCTION_REVERSAL"
-            else "TREND_CONTINUATION_ENGINE" if "CONTINUATION" in decision.setup_type
+            "RANGE_LIQUIDITY_ENGINE" if "RANGE_LIQUIDITY" in decision.setup_type
             else "EARLY_EXPANSION_ENGINE" if "EXPANSION" in decision.setup_type
-            else "RANGE_LIQUIDITY_ENGINE" if "RANGE_LIQUIDITY" in decision.setup_type
+            else "REVERSAL_ENGINE" if "REVERSAL" in decision.setup_type or decision.setup_type == "FAILED_AUCTION_REVERSAL"
+            else "TREND_CONTINUATION_ENGINE" if "CONTINUATION" in decision.setup_type
             else "NONE"
         ),
         "decision_setup_type": decision.setup_type, "decision_state": decision.state,
