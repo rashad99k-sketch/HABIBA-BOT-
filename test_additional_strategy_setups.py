@@ -2,6 +2,7 @@ import numpy as np
 import pandas as pd
 
 from roro_additional_setups import EarlyExpansionEngine, RangeLiquidityEngine
+from roro_institutional import StructuralStopLossEngine
 from roro_institutional import (
     ContinuationEngine,
     DecisionState,
@@ -58,3 +59,93 @@ def test_unified_authority_accepts_additional_setup_without_a_parallel_authority
     assert selected is expansion
     assert authority.consume("expansion-event") is True
     assert authority.decide(reversal, continuation, additional_candidates=(expansion,)).reason == "duplicate_event"
+
+
+def _expansion_frame():
+    n = 250
+    ts = np.arange(n, dtype=np.int64) * 900_000 + 1_700_000_000_000
+    close = np.full(n, 100.0)
+    for i in range(220):
+        close[i] = 100.0 + 0.5 * np.sin(i * 1.1)
+    for i in range(220, 233):
+        close[i] = 100.0 + 0.015 * np.sin(i * 1.2)
+    open_ = np.r_[close[0], close[:-1]].copy()
+    high = np.maximum(open_, close) + 0.03
+    low = np.minimum(open_, close) - 0.03
+    volume = np.full(n, 1000.0)
+
+    # A closed bullish displacement after compression.
+    open_[233], close[233], high[233], low[233], volume[233] = 100.0, 104.0, 104.05, 99.98, 2000.0
+    # Retest of the breakout level into the bullish institutional zone.
+    open_[234], close[234], high[234], low[234], volume[234] = 100.15, 100.2, 100.3, 100.0, 1100.0
+    for i in range(235, n):
+        open_[i], close[i], high[i], low[i], volume[i] = 100.2, 100.2, 100.25, 100.15, 1000.0
+    # Final closed directional trigger.
+    open_[-1], close[-1], high[-1], low[-1], volume[-1] = 100.2, 100.4, 100.45, 100.18, 1100.0
+    return pd.DataFrame({
+        "timestamp": ts, "open": open_, "high": high_, "low": low_,
+        "close": close, "volume": volume,
+    })
+
+
+def _bullish_ob_context(frame):
+    return {
+        "timeframe_ms": 900_000,
+        "order_block": {
+            "low": 100.05, "high": 100.25, "direction": "BULLISH",
+            "zone_definition": "BULLISH_LOW_TO_OPEN", "strength": 7.0,
+            "impulse_timestamp": int(frame.timestamp.iloc[220]),
+        },
+    }
+
+
+def test_early_expansion_requires_institutional_zone_retest_and_confirms_valid_sequence():
+    frame = _expansion_frame()
+    result = EarlyExpansionEngine().analyze(
+        "BTC", "BUY", frame, context=_bullish_ob_context(frame)
+    )
+    assert result.state == DecisionState.ENTRY_READY.value
+    assert any(e.startswith("institutional_zone_retest:ORDER_BLOCK") for e in result.evidence)
+    assert result.structural_stop < 100.0
+
+
+def test_early_expansion_does_not_authorize_breakout_retest_without_institutional_location():
+    result = EarlyExpansionEngine().analyze("BTC", "BUY", _expansion_frame(), context={})
+    assert result.state == DecisionState.WAITING_FOR_RETEST.value
+    assert result.reason == "fresh_institutional_zone_unavailable"
+
+
+def test_early_expansion_excludes_the_current_unclosed_candle():
+    frame = _expansion_frame()
+    now_ms = int(frame.timestamp.iloc[-1]) + 900_000 - 1
+    result = EarlyExpansionEngine().analyze(
+        "BTC", "BUY", frame, now_ms=now_ms, context=_bullish_ob_context(frame)
+    )
+    assert result.state != DecisionState.ENTRY_READY.value
+
+
+def test_structural_stop_is_outside_wick_with_volatility_buffer_for_both_sides():
+    buy_stop, buy_reason = StructuralStopLossEngine.calculate("BUY", "TEST", 100.0, 99.7, 1.0)
+    sell_stop, sell_reason = StructuralStopLossEngine.calculate("SELL", "TEST", 100.0, 100.3, 1.0)
+    assert buy_stop == 99.5
+    assert sell_stop == 100.5
+    assert "buffer_atr=0.200" in buy_reason
+    assert "buffer_atr=0.200" in sell_reason
+
+
+def test_structural_stop_rejects_a_level_inside_the_atr_noise_band():
+    stop, reason = StructuralStopLossEngine.calculate("BUY", "TEST", 100.0, 99.9, 1.0)
+    assert stop is None
+    assert reason == "stop_inside_atr_noise_band"
+
+
+def test_structural_stop_respects_tick_rounding_and_risk_cap():
+    buy_stop, _ = StructuralStopLossEngine.calculate(
+        "BUY", "TEST", 100.0, 99.7, 1.0, tick_size=0.1
+    )
+    rejected, reason = StructuralStopLossEngine.calculate(
+        "BUY", "TEST", 100.0, 99.0, 1.0, max_risk_pct=0.5
+    )
+    assert buy_stop == 99.5
+    assert rejected is None
+    assert reason == "structural_risk_exceeds_limit"
