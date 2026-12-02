@@ -6105,7 +6105,11 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 valid = all(any(token in ev for ev in evidence) for token in required) and any(ev.startswith("post_mss_retest:") for ev in evidence) and cross_gate_valid
             elif setup == "FAILED_AUCTION_REVERSAL":
                 required = ("failed_auction", "outside_acceptance_failed", "reclaim", "closed_mss", "directional_trigger")
-                valid = all(any(token in ev for ev in evidence) for token in required) and any(ev.startswith("post_mss_retest:") for ev in evidence)
+                valid = (
+                    all(any(token in ev for ev in evidence) for token in required)
+                    and any(ev.startswith("post_mss_retest:") for ev in evidence)
+                    and cross_gate_valid
+                )
             elif setup in ("TREND_CONTINUATION_ENGINE", "TREND_CONTINUATION_RETEST"):
                 has_bos = any("bos" in ev for ev in evidence)
                 has_displacement = any("displacement" in ev for ev in evidence)
