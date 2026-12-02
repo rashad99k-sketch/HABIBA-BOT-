@@ -147,3 +147,75 @@ def test_decision_serializer_flattens_tuple_evidence():
     assert result["evidence"] == ["sweep", "reclaim", "closed_mss"]
     assert result["rejection_reasons"] == ["trigger_pending"]
     assert all(isinstance(value, str) for value in result["evidence"] + result["rejection_reasons"])
+
+
+def test_active_institutional_watchlist_candidate_is_reanalyzed_without_discovery_source(monkeypatch):
+    import ggp_institutional_bridge as bridge
+
+    seen = []
+    def fake_analyze(symbol, side, source_frame, now_ms=None):
+        seen.append((canonical_symbol(symbol), side))
+        return {
+            "symbol": canonical_symbol(symbol), "exchange_symbol": "ETH/USDT:USDT", "side": side,
+            "decision_state": "WAITING_FOR_RETEST", "entry_status": "WAITING_FOR_RETEST",
+            "decision_setup_type": "LIQUIDITY_SWEEP_REVERSAL", "decision_reason": "retest pending",
+            "event_id": f"{side}-pending", "structural_stop": None, "score": 60,
+            "evidence": ["sweep"], "rejection_reasons": [],
+            "data_quality": "VALID_CLOSED_CANDLES", "icons": {"status": "🟡"},
+        }
+
+    monkeypatch.setattr(bridge, "analyze_symbol", fake_analyze)
+    memory = {
+        "watchlist": {
+            "ETH": {
+                "symbol": "ETH", "exchange_symbol": "ETH/USDT:USDT", "side": "BUY",
+                "decision_state": "WAITING_FOR_RETEST", "last_update": __import__("time").time(),
+                "score": 60,
+            }
+        }
+    }
+    out = bridge.update_unified_watchlist(memory, lambda _: frame(), max_items=1, batch_size=1)
+    assert memory["unified_watchlist_source_count"] == 1
+    assert len(seen) == 1
+    assert "ETH" in out
+    assert out["ETH"]["decision_state"] == "WAITING_FOR_RETEST"
+
+
+def test_terminal_institutional_rejection_removes_candidate_from_active_watchlist(monkeypatch):
+    import ggp_institutional_bridge as bridge
+
+    def fake_analyze(symbol, side, source_frame, now_ms=None):
+        return {
+            "symbol": canonical_symbol(symbol), "exchange_symbol": "ETH/USDT:USDT", "side": side,
+            "decision_state": "REJECTED", "entry_status": "REJECTED",
+            "decision_setup_type": "LIQUIDITY_SWEEP_REVERSAL", "decision_reason": "zone invalidated",
+            "event_id": None, "structural_stop": None, "score": 0,
+            "evidence": [], "rejection_reasons": ["zone_invalidated"],
+            "data_quality": "VALID_CLOSED_CANDLES", "icons": {"status": "⚪"},
+        }
+
+    monkeypatch.setattr(bridge, "analyze_symbol", fake_analyze)
+    memory = {
+        "rf_watchlist": [{"symbol": "ETH/USDT:USDT", "side": "BUY", "score": 5}],
+        "watchlist": {
+            "ETH": {"symbol": "ETH", "exchange_symbol": "ETH/USDT:USDT",
+                    "decision_state": "WAITING_FOR_RETEST", "last_update": __import__("time").time()}
+        },
+    }
+    out = bridge.update_unified_watchlist(memory, lambda _: frame(), max_items=5, batch_size=5)
+    assert "ETH" not in out
+
+
+def test_transient_market_data_failure_keeps_candidate_waiting_not_authorized():
+    memory = {
+        "watchlist": {
+            "SOL": {
+                "symbol": "SOL", "exchange_symbol": "SOL/USDT:USDT", "side": "SELL",
+                "decision_state": "ENTRY_READY", "event_id": "pending-event",
+                "last_update": __import__("time").time(), "score": 70,
+            }
+        }
+    }
+    out = update_unified_watchlist(memory, lambda _: None, max_items=1, batch_size=1)
+    assert out["SOL"]["decision_state"] == "WAITING_FOR_CONFIRMATION"
+    assert out["SOL"]["data_quality"] == "DATA_UNAVAILABLE"
