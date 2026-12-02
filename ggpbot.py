@@ -10741,7 +10741,15 @@ def smart_opportunity_selection():
         # Location proximity and quality lead; score is only the final tie-breaker.
         return (location_distance <= 1.5, -location_distance, location_quality, score)
 
-    ready.sort(key=_location_first_rank, reverse=True)
+    # Restored rows are revalidated first so a large persisted Watchlist cannot
+    # leave older candidates waiting behind already-fresh ENTRY_READY rows.
+    ready.sort(
+        key=lambda pair: (
+            bool(pair[1].get("fresh_revalidation_required")),
+            *_location_first_rank(pair),
+        ),
+        reverse=True,
+    )
     # Bound entry revalidation work per loop; the rotating Watchlist analyzes the rest.
     for canonical, item in ready[:8]:
         try:
