@@ -130,10 +130,10 @@ def test_early_expansion_excludes_the_current_unclosed_candle():
 def test_structural_stop_is_outside_wick_with_volatility_buffer_for_both_sides():
     buy_stop, buy_reason = StructuralStopLossEngine.calculate("BUY", "TEST", 100.0, 99.7, 1.0)
     sell_stop, sell_reason = StructuralStopLossEngine.calculate("SELL", "TEST", 100.0, 100.3, 1.0)
-    assert buy_stop == 99.5
-    assert sell_stop == 100.5
-    assert "buffer_atr=0.200" in buy_reason
-    assert "buffer_atr=0.200" in sell_reason
+    assert buy_stop == 99.4
+    assert sell_stop == 100.6
+    assert "buffer_atr=0.300" in buy_reason
+    assert "buffer_atr=0.300" in sell_reason
 
 
 def test_structural_stop_rejects_a_level_inside_the_atr_noise_band():
@@ -149,7 +149,7 @@ def test_structural_stop_respects_tick_rounding_and_risk_cap():
     rejected, reason = StructuralStopLossEngine.calculate(
         "BUY", "TEST", 100.0, 99.0, 1.0, max_risk_pct=0.5
     )
-    assert buy_stop == 99.5
+    assert buy_stop == 99.4
     assert rejected is None
     assert reason == "structural_risk_exceeds_limit"
 
