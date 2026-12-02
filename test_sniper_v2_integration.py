@@ -428,6 +428,7 @@ def test_entry_capability_is_bound_to_thread_event_symbol_side_and_setup(monkeyp
 def test_open_position_rejects_direct_order_without_capability(monkeypatch):
     logs = []
     monkeypatch.setattr(ggpbot, "log_execution", lambda message, *args, **kwargs: logs.append(str(message)))
+    ggpbot._ACTIVE_TRADE = False
     ggpbot._ENTRY_AUTHORITY_LOCAL.context = None
     assert ggpbot.open_position("BUY", 1.0, "BTC/USDT:USDT") is None
     assert any("ORDER_GATE_REJECT" in message for message in logs)
