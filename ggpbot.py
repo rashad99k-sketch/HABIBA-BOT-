@@ -6108,6 +6108,14 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 has_retest = any(token in ev for ev in evidence for token in ("retest:", "pullback:", "micro_pullback:"))
                 has_trigger = any("post_retest_trigger" in ev for ev in evidence)
                 valid = has_bos and has_displacement and has_retest and has_trigger
+            elif setup == "EARLY_EXPANSION_RETEST":
+                required = ("prior_compression", "atr_expansion", "volume_expansion",
+                            "closed_breakout", "post_breakout_retest", "post_retest_trigger")
+                valid = all(any(token in ev for ev in evidence) for token in required)
+            elif setup == "RANGE_LIQUIDITY_REVERSAL":
+                required = ("range_regime", "adx:", "liquidity_sweep",
+                            "rejection_candle", "volume_ratio:")
+                valid = all(any(token in ev for ev in evidence) for token in required)
             else:
                 valid = False
             if not valid:
