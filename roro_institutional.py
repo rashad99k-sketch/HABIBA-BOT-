@@ -17,6 +17,11 @@ import pandas as pd
 from location_authority import validate_location_zone
 
 
+MAX_BOS_AGE_BARS = 12
+MAX_RETEST_WAIT_BARS = 8
+MAX_TRIGGER_WAIT_BARS = 3
+
+
 class DecisionState(str, Enum):
     ENTRY_READY = "ENTRY_READY"
     WAITING_FOR_CONFIRMATION = "WAITING_FOR_CONFIRMATION"
@@ -499,6 +504,13 @@ class ReversalEngine:
                                          "waiting_for_closed_mss_after_liquidity_event", event_evidence, ("closed_mss_pending",),
                                          _event_id(symbol, side, setup_name, int(x.timestamp.iloc[sweep_idx])),
                                          int(x.timestamp.iloc[sweep_idx]), level, None, 35.0)
+        if len(x) - 1 - bos_idx > MAX_BOS_AGE_BARS:
+            return InstitutionalDecision(
+                DecisionState.EXPIRED.value, setup_name, side, "mss_retest_window_expired",
+                rejection_reasons=("mss_older_than_max_entry_window",),
+                event_id=_event_id(symbol, side, setup_name, int(x.timestamp.iloc[sweep_idx])),
+                origin_timestamp=int(x.timestamp.iloc[sweep_idx]), invalidation_level=level,
+            )
         # A retest must occur on a candle AFTER the MSS candle, followed by a later trigger candle.
         zones = _zone_retest_candidates(context, float(structural_level), atr, side)
         if context.get("location_first_required") and not zones:
@@ -512,7 +524,7 @@ class ReversalEngine:
             )
         retest_idx = None; retest_zone = ""; retest_zone_ts = None
         retest_zone_low = retest_zone_high = None
-        for r in range(bos_idx + 1, len(x) - 1):
+        for r in range(bos_idx + 1, min(len(x) - 1, bos_idx + MAX_RETEST_WAIT_BARS + 1)):
             candle = x.iloc[r]
             candle_ts = int(candle.timestamp)
             for zlow, zhigh, zname, available_ts in zones:
@@ -535,6 +547,13 @@ class ReversalEngine:
                                          event_evidence, missing,
                                          _event_id(symbol, side, setup_name, int(x.timestamp.iloc[sweep_idx])),
                                          int(x.timestamp.iloc[sweep_idx]), level, None, 65.0)
+        if len(x) - 1 - retest_idx > MAX_TRIGGER_WAIT_BARS:
+            return InstitutionalDecision(
+                DecisionState.EXPIRED.value, setup_name, side, "post_mss_retest_trigger_expired",
+                rejection_reasons=("trigger_not_confirmed_within_retest_window",),
+                event_id=_event_id(symbol, side, setup_name, int(x.timestamp.iloc[sweep_idx])),
+                origin_timestamp=int(x.timestamp.iloc[sweep_idx]), invalidation_level=level,
+            )
         last = x.iloc[-1]; retest = x.iloc[retest_idx]
         if side == "BUY":
             trigger = float(last.close) > float(retest.high) and float(last.close) > float(last.open)
@@ -632,6 +651,13 @@ class ContinuationEngine:
             return InstitutionalDecision(DecisionState.WAITING_FOR_CONFIRMATION.value, "TREND_CONTINUATION_RETEST", side,
                                          "waiting_for_closed_bos_and_displacement", rejection_reasons=("closed_bos_pending",))
         bos_idx, broken_level, bos_name = bos_event
+        if len(x) - 1 - bos_idx > MAX_BOS_AGE_BARS:
+            return InstitutionalDecision(
+                DecisionState.EXPIRED.value, "TREND_CONTINUATION_RETEST", side,
+                "bos_retest_window_expired", rejection_reasons=("bos_older_than_max_entry_window",),
+                event_id=_event_id(symbol, side, "TREND_CONTINUATION_RETEST", int(x.timestamp.iloc[bos_idx])),
+                origin_timestamp=int(x.timestamp.iloc[bos_idx]), invalidation_level=broken_level,
+            )
         volume_base = float(x.volume.iloc[max(0, bos_idx - 20):bos_idx].mean())
         volume_ratio = float(x.volume.iloc[bos_idx]) / volume_base if volume_base > 0 else 0.0
         if volume_ratio < 0.85:
@@ -704,6 +730,14 @@ class ContinuationEngine:
                                          "waiting_for_pullback_or_retest", (bos_name, "displacement",), ("retest_pending",),
                                          _event_id(symbol, side, "TREND_CONTINUATION_RETEST", int(x.timestamp.iloc[bos_idx])),
                                          int(x.timestamp.iloc[bos_idx]), broken_level, None, 60.0)
+        if len(x) - 1 - retest_idx > MAX_TRIGGER_WAIT_BARS:
+            return InstitutionalDecision(
+                DecisionState.EXPIRED.value, "TREND_CONTINUATION_RETEST", side,
+                "post_bos_retest_trigger_expired",
+                rejection_reasons=("trigger_not_confirmed_within_retest_window",),
+                event_id=_event_id(symbol, side, "TREND_CONTINUATION_RETEST", int(x.timestamp.iloc[bos_idx])),
+                origin_timestamp=int(x.timestamp.iloc[bos_idx]), invalidation_level=broken_level,
+            )
         retest = x.iloc[retest_idx]
         if bullish:
             trigger = float(last.close) > float(retest.high) and float(last.close) > float(last.open)
