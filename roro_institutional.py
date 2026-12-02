@@ -212,7 +212,7 @@ class StructuralStopLossEngine:
     @staticmethod
     def calculate(side: str, setup_type: str, entry: float, extreme: float, atr: float,
                   tick_size: Optional[float] = None, max_risk_pct: Optional[float] = None,
-                  buffer_atr: float = 0.20, min_stop_distance_atr: float = 0.35) -> Tuple[Optional[float], str]:
+                  buffer_atr: float = 0.30, min_stop_distance_atr: float = 0.50) -> Tuple[Optional[float], str]:
         """Place the stop beyond the actual invalidation extreme, not inside its noise band.
 
         The buffer is volatility-scaled. If the resulting structural distance is too
@@ -234,8 +234,9 @@ class StructuralStopLossEngine:
         except (TypeError, ValueError, OverflowError):
             return None, "invalid_stop_inputs"
 
-        # Stay outside the wick/zone invalidation point by at least 0.20 ATR.
-        buffer = max(atr * buffer_atr, abs(entry) * 0.0002)
+        # Match the source strategy's 0.30 ATR structural buffer and 0.05% price floor.
+        # The independent spread gate remains active before order submission.
+        buffer = max(atr * buffer_atr, abs(entry) * 0.0005)
         stop = extreme - buffer if side == "BUY" else extreme + buffer
         if tick_size is not None:
             tick = float(tick_size)
