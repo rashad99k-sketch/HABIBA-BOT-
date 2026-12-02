@@ -84,7 +84,7 @@ def _expansion_frame():
     # Final closed directional trigger.
     open_[-1], close[-1], high[-1], low[-1], volume[-1] = 100.2, 100.4, 100.45, 100.18, 1100.0
     return pd.DataFrame({
-        "timestamp": ts, "open": open_, "high": high_, "low": low_,
+        "timestamp": ts, "open": open_, "high": high, "low": low,
         "close": close, "volume": volume,
     })
 
