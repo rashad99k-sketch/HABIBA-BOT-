@@ -10816,6 +10816,30 @@ def smart_opportunity_selection():
                 item["decision_state"] = "REJECTED"
                 item["rejection_reason"] = "structural_stop_missing"
                 continue
+            # Revalidate the structural stop against the actual handoff price.
+            # A stop that was valid at signal time may become too tight after drift.
+            stop_price = float(sl)
+            stop_entry = float(price)
+            stop_atr = float(atr_value)
+            if not all(np.isfinite(v) and v > 0 for v in (stop_price, stop_entry, stop_atr)):
+                item["decision_state"] = "REJECTED"
+                item["rejection_reason"] = "structural_stop_geometry_unavailable"
+                continue
+            if (side == "BUY" and stop_price >= stop_entry) or (side == "SELL" and stop_price <= stop_entry):
+                item["decision_state"] = "REJECTED"
+                item["rejection_reason"] = "structural_stop_wrong_side_at_execution"
+                continue
+            stop_distance_atr = abs(stop_entry - stop_price) / stop_atr
+            if stop_distance_atr < 0.35:
+                item["decision_state"] = "REJECTED"
+                item["rejection_reason"] = "structural_stop_inside_atr_noise_band_at_execution"
+                log_execution(
+                    f"[STRUCTURAL_STOP_REJECT] {exchange_sym} {side}: "
+                    f"distance={stop_distance_atr:.3f} ATR < 0.350 ATR at handoff price",
+                    "WARN",
+                )
+                continue
+            item["stop_distance_atr_at_execution"] = round(stop_distance_atr, 4)
             _, tp1, tp2 = compute_sl_tp(
                 price, side, classification, float(atr_value), closed_df, symbol=exchange_sym
             )
