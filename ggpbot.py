@@ -11823,6 +11823,13 @@ def _restore_trade_from_journal(position, journal_row):
             row, snap, position_mode=position_mode, position_side=position_side,
             tp1_fill_verified=tp1_verified)
         STATE.update(candidate)
+        # A restart may occur after a close request was accepted but before its
+        # response/checkpoint. Resolve that durable intent before interpreting the
+        # journal's close_reconciliation_pending flag as a permanent recovery hold.
+        if ("close_reconciliation_pending" in missing
+                and (STATE.get("pending_close_order_id") or STATE.get("pending_close_client_order_id"))):
+            if _resolve_pending_close_from_snapshot(symbol, snap):
+                missing = tuple(item for item in missing if item != "close_reconciliation_pending")
         STATE.update({"margin": snap.margin, "mark_price": snap.mark_price,
                       "unrealized_pnl_usdt": snap.unrealized_pnl, "roe_pct": snap.roe_pct,
                       "leverage": snap.leverage, "liquidation_price": snap.liquidation_price,
