@@ -5871,6 +5871,15 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         return False
     trade_id = uuid.uuid4().hex
     institutional_entry_ctx = globals().get("_INSTITUTIONAL_ENTRY_CONTEXT") or {}
+    # LIVE orders may only originate from the final zone-first Unified Watchlist
+    # authority. This closes legacy/manual and direct Sniper V2 execution bypasses.
+    if not PAPER_MODE and MODE_LIVE:
+        if institutional_entry_ctx.get("entry_authority") != "UNIFIED_WATCHLIST":
+            log_execution(
+                f"[ENTRY_AUTHORITY_REJECT] {symbol} {side}: live order lacks final Unified Watchlist authorization",
+                "ERROR",
+            )
+            return False
     entry_spread_pct = safe_float(institutional_entry_ctx.get("spread_pct"), 0.0) or 0.0
     entry_liquidity_quality = str(institutional_entry_ctx.get("liquidity_quality") or "UNKNOWN")
     entry_orderbook_depth = safe_float(institutional_entry_ctx.get("orderbook_depth_usdt"), 0.0) or 0.0
@@ -9976,6 +9985,15 @@ def sniper_engine_v2():
                 zone["state"] = "USED"
                 SNIPER_ZONES.pop(key, None)
                 SNIPER_V2_METRICS["entries"] += 1
+            elif not PAPER_MODE and MODE_LIVE:
+                # Sniper V2 remains a zone signal provider; it cannot submit a
+                # live order outside the final Unified Watchlist authorization.
+                zone["state"] = "SHADOW_ONLY_UNIFIED_AUTHORITY"
+                zone["blocked_reason"] = "live_entry_requires_unified_watchlist_authority"
+                log_execution(
+                    f"[SNIPER_V2] {key} retained as signal only; live entry belongs to Unified Watchlist",
+                    "INFO",
+                )
                 if INSTITUTIONAL_TRADE_JOURNAL:
                     _persist_trade_journal_start(setup, authority)
                     trade_id = str(STATE.get("trade_id") or "")
@@ -10921,6 +10939,7 @@ def smart_opportunity_selection():
             market_intelligence = item.get("market_intelligence") if isinstance(item.get("market_intelligence"), dict) else {}
 
             _INSTITUTIONAL_ENTRY_CONTEXT = {
+                "entry_authority": "UNIFIED_WATCHLIST",
                 "setup_type": setup,
                 "event_id": item.get("event_id"),
                 "evidence": evidence,
