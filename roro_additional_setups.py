@@ -256,7 +256,8 @@ class EarlyExpansionEngine:
             DecisionState.ENTRY_READY.value, setup, side, "compression_expansion_retest_confirmed",
             evidence=("prior_compression", f"atr_expansion:{ratio:.2f}", f"volume_expansion:{volume_ratio:.2f}",
                       "closed_breakout", "post_breakout_retest", "post_retest_trigger",
-                      f"institutional_zone_retest:{retest_zone['kind']}"),
+                      f"institutional_zone_retest:{retest_zone['kind']}",
+                      f"retest_timestamp:{int(x.timestamp.iloc[retest_idx])}"),
             event_id=event, ts=int(x.timestamp.iloc[breakout_idx]), invalidation=level,
             stop=stop, score=82.0,
         )
@@ -382,7 +383,8 @@ class RangeLiquidityEngine:
             evidence=("range_regime", f"adx:{adx_value:.2f}", "liquidity_sweep", "rejection_candle",
                       f"volume_ratio:{volume_ratio:.2f}",
                       f"institutional_location_confirmation:{zone_match['kind']}" if zone_match is not None
-                      else "institutional_liquidity_confirmation"),
+                      else "institutional_liquidity_confirmation",
+                      f"retest_timestamp:{latest_ts}"),
             event_id=_event_id(symbol, side, setup, int(last.timestamp)),
             ts=int(last.timestamp), invalidation=boundary, stop=stop, score=74.0,
         )
