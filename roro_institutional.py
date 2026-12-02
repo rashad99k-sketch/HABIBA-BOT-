@@ -67,6 +67,40 @@ def _atr(df: pd.DataFrame, period: int = 14) -> float:
     value = tr.rolling(period).mean().iloc[-1]
     return float(value) if pd.notna(value) and float(value) > 0 else float("nan")
 
+def _trend_confirmation_context(df: pd.DataFrame) -> Dict[str, float]:
+    """Closed-candle trend filters adapted from the standalone strategy."""
+    close = df.close.astype(float)
+    e50 = close.ewm(span=50, adjust=False, min_periods=50).mean()
+    e200 = close.ewm(span=200, adjust=False, min_periods=200).mean()
+    session_id = (df.timestamp.astype("int64") // 86_400_000)
+    typical = (df.open + df.high + df.low + df.close) / 4.0
+    volume = df.volume.astype(float)
+    session_vwap = ((typical * volume).groupby(session_id).cumsum()
+                    / volume.groupby(session_id).cumsum().replace(0, float("nan")))
+    up = df.high.diff()
+    down = -df.low.diff()
+    plus_dm = pd.Series(0.0, index=df.index)
+    minus_dm = pd.Series(0.0, index=df.index)
+    plus_dm[(up > down) & (up > 0)] = up[(up > down) & (up > 0)]
+    minus_dm[(down > up) & (down > 0)] = down[(down > up) & (down > 0)]
+    tr = pd.concat([df.high - df.low, (df.high - df.close.shift(1)).abs(),
+                    (df.low - df.close.shift(1)).abs()], axis=1).max(axis=1)
+    smooth_tr = tr.ewm(alpha=1 / 14, adjust=False, min_periods=14).mean()
+    plus_di = 100.0 * plus_dm.ewm(alpha=1 / 14, adjust=False, min_periods=14).mean() / smooth_tr.replace(0, float("nan"))
+    minus_di = 100.0 * minus_dm.ewm(alpha=1 / 14, adjust=False, min_periods=14).mean() / smooth_tr.replace(0, float("nan"))
+    dx = 100.0 * (plus_di - minus_di).abs() / (plus_di + minus_di).replace(0, float("nan"))
+    adx = dx.ewm(alpha=1 / 14, adjust=False, min_periods=14).mean()
+    momentum = close.pct_change(5) * 100.0
+    return {
+        "ema50": float(e50.iloc[-1]) if pd.notna(e50.iloc[-1]) else float("nan"),
+        "ema200": float(e200.iloc[-1]) if pd.notna(e200.iloc[-1]) else float("nan"),
+        "vwap": float(session_vwap.iloc[-1]) if pd.notna(session_vwap.iloc[-1]) else float("nan"),
+        "adx": float(adx.iloc[-1]) if pd.notna(adx.iloc[-1]) else float("nan"),
+        "di_plus": float(plus_di.iloc[-1]) if pd.notna(plus_di.iloc[-1]) else float("nan"),
+        "di_minus": float(minus_di.iloc[-1]) if pd.notna(minus_di.iloc[-1]) else float("nan"),
+        "momentum_pct": float(momentum.iloc[-1]) if pd.notna(momentum.iloc[-1]) else float("nan"),
+    }
+
 
 def _event_id(symbol: str, side: str, setup: str, ts: Any) -> str:
     raw = f"{symbol}|{side}|{setup}|{int(ts)}".encode()
@@ -437,16 +471,36 @@ class ContinuationEngine:
                 context: Optional[Dict[str, Any]] = None) -> InstitutionalDecision:
         x = _closed(frame, now_ms)
         side = str(side).upper()
-        if side not in {"BUY", "SELL"} or len(x) < 55:
-            return InstitutionalDecision(DecisionState.REJECTED.value, "TREND_CONTINUATION_RETEST", side, "insufficient_closed_data", rejection_reasons=("insufficient_closed_data",))
+        if side not in {"BUY", "SELL"} or len(x) < 200:
+            return InstitutionalDecision(DecisionState.REJECTED.value, "TREND_CONTINUATION_RETEST", side, "insufficient_closed_data_for_ema200", rejection_reasons=("insufficient_closed_data_for_ema200",))
         context = context or {}
         atr = _atr(x)
         if not math.isfinite(atr):
             return InstitutionalDecision(DecisionState.REJECTED.value, "TREND_CONTINUATION_RETEST", side, "atr_unavailable", rejection_reasons=("atr_unavailable",))
         last = x.iloc[-1]
+        trend_ctx = _trend_confirmation_context(x)
+        bullish = side == "BUY"
+        adx_value = trend_ctx["adx"]
+        di_aligned = trend_ctx["di_plus"] > trend_ctx["di_minus"] if bullish else trend_ctx["di_minus"] > trend_ctx["di_plus"]
+        trend_aligned = (
+            trend_ctx["ema50"] > trend_ctx["ema200"]
+            and float(last.close) > trend_ctx["ema50"]
+            and float(last.close) > trend_ctx["vwap"]
+            and trend_ctx["momentum_pct"] > 0
+        ) if bullish else (
+            trend_ctx["ema50"] < trend_ctx["ema200"]
+            and float(last.close) < trend_ctx["ema50"]
+            and float(last.close) < trend_ctx["vwap"]
+            and trend_ctx["momentum_pct"] < 0
+        )
+        if (not math.isfinite(adx_value) or adx_value < 22.0 or not di_aligned
+                or not all(math.isfinite(trend_ctx[k]) for k in ("ema50", "ema200", "vwap", "di_plus", "di_minus", "momentum_pct"))
+                or not trend_aligned):
+            return InstitutionalDecision(DecisionState.REJECTED.value, "TREND_CONTINUATION_RETEST", side,
+                                         "vwap_ema_adx_di_momentum_not_aligned",
+                                         rejection_reasons=("adx_22_vwap_ema50_ema200_di_momentum_gate_failed",))
         e20 = x.close.ewm(span=20, adjust=False).mean()
         e50 = x.close.ewm(span=50, adjust=False).mean()
-        bullish = side == "BUY"
         aligned = (float(e20.iloc[-1]) > float(e50.iloc[-1]) and float(e20.iloc[-1]) > float(e20.iloc[-4]) and float(last.close) >= float(e20.iloc[-1])) if bullish else (float(e20.iloc[-1]) < float(e50.iloc[-1]) and float(e20.iloc[-1]) < float(e20.iloc[-4]) and float(last.close) <= float(e20.iloc[-1]))
         if not aligned:
             return InstitutionalDecision(DecisionState.REJECTED.value, "TREND_CONTINUATION_RETEST", side,
@@ -556,7 +610,11 @@ class ContinuationEngine:
         if stop is None:
             return InstitutionalDecision(DecisionState.REJECTED.value, "TREND_CONTINUATION_RETEST", side,
                                          stop_reason, rejection_reasons=(stop_reason,))
-        evidence = (bos_name, "displacement", f"{pullback_type}:{retest_zone}", "post_retest_trigger", "trend_ema20_ema50_alignment", f"bos_volume_ratio:{volume_ratio:.2f}")
+        evidence = (bos_name, "displacement", f"{pullback_type}:{retest_zone}", "post_retest_trigger",
+                    "trend_ema20_ema50_alignment", "session_vwap_alignment", "ema50_ema200_alignment",
+                    f"adx:{adx_value:.2f}", f"di_plus:{trend_ctx['di_plus']:.2f}",
+                    f"di_minus:{trend_ctx['di_minus']:.2f}", f"momentum_pct:{trend_ctx['momentum_pct']:.4f}",
+                    f"bos_volume_ratio:{volume_ratio:.2f}")
         ts = int(x.timestamp.iloc[bos_idx])
         score = 70.0 + (10.0 if context.get("volume_confirmed") else 0.0) + (5.0 if context.get("order_block") else 0.0)
         location_event_id = (
