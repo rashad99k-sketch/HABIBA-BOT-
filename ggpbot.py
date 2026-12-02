@@ -2471,7 +2471,7 @@ class TradeManagementBoard:
         smart = ctx.get("smart_money") if isinstance(ctx.get("smart_money"), dict) else {}
         continuation = safe_float(ctx.get("continuation_probability"), 0.5)
         trade_state = str(ctx.get("trade_state") or "UNKNOWN").upper()
-        profit_mode = str(ctx.get("profit_mode") or "TWO_STAGE_50_50").upper()
+        profit_mode = str(ctx.get("profit_mode") or RANGE_MODE).upper()
 
         def decision(action, reason, **params):
             result = TradeDecision(action, params=params, reason=reason)
@@ -10628,7 +10628,7 @@ def _get_institutional_entry_context():
     local_context = getattr(_ENTRY_AUTHORITY_LOCAL, "context", None)
     if isinstance(local_context, dict):
         return local_context
-    return _get_institutional_entry_context() or {}
+    return globals().get("_INSTITUTIONAL_ENTRY_CONTEXT") or {} or {}
 
 
 def smart_opportunity_selection():
