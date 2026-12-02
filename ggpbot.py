@@ -6096,9 +6096,13 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         if institutional_ctx:
             setup = str(institutional_ctx.get("setup_type", "")).upper()
             evidence = [str(x).lower() for x in institutional_ctx.get("evidence", [])]
+            cross_gate_valid = (
+                "ema9_session_vwap_cross" in evidence
+                and any(ev.startswith("ema9_vwap_cross_ts:") for ev in evidence)
+            )
             if setup in ("REVERSAL_ENGINE", "LIQUIDITY_SWEEP_REVERSAL"):
                 required = ("prior_liquidity_pool", "sweep", "reclaim", "closed_mss", "directional_trigger")
-                valid = all(any(token in ev for ev in evidence) for token in required) and any(ev.startswith("post_mss_retest:") for ev in evidence)
+                valid = all(any(token in ev for ev in evidence) for token in required) and any(ev.startswith("post_mss_retest:") for ev in evidence) and cross_gate_valid
             elif setup == "FAILED_AUCTION_REVERSAL":
                 required = ("failed_auction", "outside_acceptance_failed", "reclaim", "closed_mss", "directional_trigger")
                 valid = all(any(token in ev for ev in evidence) for token in required) and any(ev.startswith("post_mss_retest:") for ev in evidence)
@@ -6107,13 +6111,14 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 has_displacement = any("displacement" in ev for ev in evidence)
                 has_retest = any(token in ev for ev in evidence for token in ("retest:", "pullback:", "micro_pullback:"))
                 has_trigger = any("post_retest_trigger" in ev for ev in evidence)
-                valid = has_bos and has_displacement and has_retest and has_trigger
+                valid = has_bos and has_displacement and has_retest and has_trigger and cross_gate_valid
             elif setup == "EARLY_EXPANSION_RETEST":
                 required = ("prior_compression", "atr_expansion", "volume_expansion",
                             "closed_breakout", "post_breakout_retest", "post_retest_trigger")
                 valid = (
                     all(any(token in ev for ev in evidence) for token in required)
                     and any("institutional_zone_retest:" in ev for ev in evidence)
+                    and cross_gate_valid
                 )
             elif setup == "RANGE_LIQUIDITY_REVERSAL":
                 required = ("range_regime", "adx:", "liquidity_sweep",
@@ -6123,7 +6128,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                     or "institutional_liquidity_confirmation" in ev
                     for ev in evidence
                 )
-                valid = all(any(token in ev for ev in evidence) for token in required) and location_confirmed
+                valid = all(any(token in ev for ev in evidence) for token in required) and location_confirmed and cross_gate_valid
             else:
                 valid = False
             if not valid:
