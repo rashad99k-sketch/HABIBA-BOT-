@@ -11338,7 +11338,8 @@ def _resolve_pending_close_from_snapshot(symbol, snap):
                     order = safe_api_call(ex.fetch_order, str(client_order_id), normalize_symbol(symbol))
         except Exception as exc:
             log_execution(f"[CLOSE_RECOVERY] cannot read pending order id={order_id or 'unknown'} client_id={client_order_id}: {exc}", "WARN")
-    # Some CCXT/BingX versions only expose client ids in open/closed order lists.
+    # A failed direct lookup is a genuine unknown outcome. Order-list endpoints
+    # are only supplementary evidence; they must never clear the gate by omission.
     if not isinstance(order, dict) and client_order_id:
         for method_name in ("fetch_open_orders", "fetch_closed_orders"):
             method = getattr(ex, method_name, None)
@@ -11346,7 +11347,8 @@ def _resolve_pending_close_from_snapshot(symbol, snap):
                 continue
             try:
                 rows = safe_api_call(method, normalize_symbol(symbol))
-            except Exception:
+            except Exception as exc:
+                log_execution(f"[CLOSE_RECOVERY] {method_name} unavailable for client_id={client_order_id}: {exc}", "WARN")
                 continue
             for candidate in rows or []:
                 if not isinstance(candidate, dict):
