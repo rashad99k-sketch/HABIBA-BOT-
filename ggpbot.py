@@ -11829,7 +11829,10 @@ def _restore_trade_from_journal(position, journal_row):
         if ("close_reconciliation_pending" in missing
                 and (STATE.get("pending_close_order_id") or STATE.get("pending_close_client_order_id"))):
             if _resolve_pending_close_from_snapshot(symbol, snap):
-                missing = tuple(item for item in missing if item != "close_reconciliation_pending")
+                resolved_items = {"close_reconciliation_pending"}
+                if STATE.get("tp1_hit"):
+                    resolved_items.add("unverified_position_reduction_requires_tp1_fill_evidence")
+                missing = tuple(item for item in missing if item not in resolved_items)
         STATE.update({"margin": snap.margin, "mark_price": snap.mark_price,
                       "unrealized_pnl_usdt": snap.unrealized_pnl, "roe_pct": snap.roe_pct,
                       "leverage": snap.leverage, "liquidation_price": snap.liquidation_price,
