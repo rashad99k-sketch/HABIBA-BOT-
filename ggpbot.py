@@ -7741,149 +7741,8 @@ def near_key_zone(df, price):
     return False
 
 # ========== MONITOR WATCHLIST ==========
-def monitor_watchlist():
-    watchlist = MEMORY.get("rf_watchlist", [])
-    for c in watchlist:
-        sym = c["symbol"]
-        df = get_ohlcv_safe(sym, 150)
-        if df is None or not validate_dataframe(df, 100):
-            continue
-        ob = get_orderbook_cached(sym, limit=10)
-        if ob is not None:
-            price = df['close'].iloc[-1]
-            atr_val = compute_atr(df).iloc[-1] if len(df) > 14 else price * 0.01
-            for side_try in ("BUY", "SELL"):
-                should_enter, classification, reason_str = check_institutional_entry(sym, side_try, df, ob, atr_val, price)
-                if should_enter:
-                    should_enter_narr, final_class, narrative = evaluate_with_narrative(sym, side_try, price, atr_val, df, ob, side_try)
-                    if not should_enter_narr:
-                        continue
-                    sl, tp1, tp2 = compute_sl_tp(price, side_try, "REVERSAL", atr_val, df)
-                    ok = execute_entry(side_try, sym, price, sl, tp1, tp2, 85, reason_str, atr_val,
-                                       trade_type="INSTITUTIONAL_V3", entry_type="SMART_EARLY", classification=classification)
-                    if ok:
-                        return True
-            decision, dec_side, dec_info = smart_decision(df, ob, sym)
-            if decision == "STOP_HUNT":
-                price = df['close'].iloc[-1]
-                atr_val = compute_atr(df).iloc[-1] if len(df) > 14 else price * 0.01
-                should_enter, classification, narrative = evaluate_with_narrative(sym, dec_side, price, atr_val, df, ob, dec_side)
-                if not should_enter:
-                    continue
-                sl, tp1, tp2 = compute_sl_tp(price, dec_side, "REVERSAL", atr_val, df)
-                reason_str = f"SMART_STOP_HUNT mode={dec_info.get('mode')} | NARR={narrative['classification']}"
-                ok = execute_entry(dec_side, sym, price, sl, tp1, tp2, 8, reason_str, atr_val,
-                                   trade_type="SMART", entry_type="STOP_HUNT", classification=classification)
-                if ok:
-                    return True
-            elif decision == "EXHAUSTION_ENTRY":
-                price = df['close'].iloc[-1]
-                atr_val = compute_atr(df).iloc[-1] if len(df) > 14 else price * 0.01
-                should_enter, classification, narrative = evaluate_with_narrative(sym, dec_side, price, atr_val, df, ob, dec_side)
-                if not should_enter:
-                    continue
-                sl, tp1, tp2 = compute_sl_tp(price, dec_side, "REVERSAL", atr_val, df)
-                reason_str = f"SMART_EXHAUSTION zone={dec_info.get('zone')} mode={dec_info.get('mode')} | NARR={narrative['classification']}"
-                ok = execute_entry(dec_side, sym, price, sl, tp1, tp2, 8, reason_str, atr_val,
-                                   trade_type="SMART", entry_type="EXHAUSTION", classification=classification)
-                if ok:
-                    return True
-        rf_engine = RFEngine(period=20, multiplier=3.5)
-        rf = rf_engine.compute(df)
-        if not rf["triggered"]:
-            continue
-        side = rf["signal"]
-        if side is None:
-            continue
-        price = df['close'].iloc[-1]
-        atr_val = compute_atr(df).iloc[-1] if len(df) > 14 else price * 0.01
-        adx_series = compute_adx(df)
-        adx_val = adx_series.iloc[-1] if adx_series is not None else 20.0
-        volume_state = classify_volume(df)
-        should_enter, classification, narrative = evaluate_with_narrative(sym, side, price, atr_val, df, ob, side)
-        if not should_enter:
-            continue
-        if is_late_entry(df, side):
-            continue
-        ob_v1 = get_orderbook_cached(sym, limit=10)
-        if ob_v1 is not None:
-            total_v1, scn_v1, dir_v1, reasons_v1 = decision_score_v1(df, ob_v1, atr_val, side)
-            total_v1 = apply_overrides_v1(df, atr_val, total_v1)
-            if dir_v1 and total_v1 >= 5:
-                sl_v1, tp1_v1, tp2_v1 = compute_sl_tp(price, dir_v1,
-                                                       "REVERSAL" if scn_v1 in ("TRAP","REVERSAL") else "EARLY_TREND",
-                                                       atr_val, df)
-                ok = decide_and_execute_v1(sym, dir_v1, total_v1, reasons_v1, price, sl_v1, tp1_v1, tp2_v1)
-                if ok:
-                    return True
-        ob = get_orderbook_cached(sym, limit=10)
-        if ob is not None:
-            total_score, scenario_name, scenario_dir, all_reasons = decision_score(df, ob, atr_val, side)
-            if total_score >= 7:
-                sl, tp1, tp2 = compute_sl_tp(price, scenario_dir, "REVERSAL" if scenario_name=="REVERSAL" else "EARLY_TREND", atr_val, df)
-                reason_str = f"UNIFIED_SNIPER ({scenario_name}) score={total_score} | NARR={narrative['classification']} | {'+'.join(all_reasons[:3])}"
-                ok = execute_entry(scenario_dir, sym, price, sl, tp1, tp2, total_score, reason_str, atr_val,
-                                   trade_type="SCENARIO_ENGINE", entry_type="UNIFIED_SNIPER", classification=classification)
-                if ok:
-                    return True
-            elif total_score >= 5:
-                sl, tp1, tp2 = compute_sl_tp(price, scenario_dir, "EARLY_TREND", atr_val, df)
-                reason_str = f"UNIFIED_EARLY ({scenario_name}) score={total_score} | NARR={narrative['classification']} | {'+'.join(all_reasons[:3])}"
-                ok = execute_entry(scenario_dir, sym, price, sl, tp1, tp2, total_score, reason_str, atr_val,
-                                   trade_type="SCENARIO_ENGINE", entry_type="UNIFIED_EARLY", classification=classification)
-                if ok:
-                    return True
-        ob = get_orderbook_cached(sym, limit=10)
-        if ob is None:
-            continue
-        else:
-            early_score_val, early_reasons = early_score(df, ob, atr_val, side)
-            if early_score_val >= 6:
-                sl, tp1, tp2 = compute_sl_tp(price, side, "EARLY_TREND", atr_val, df)
-                reason_str = f"EARLY_SNIPER ({','.join(early_reasons)}) score={early_score_val} | NARR={narrative['classification']}"
-                ok = execute_entry(side, sym, price, sl, tp1, tp2, early_score_val, reason_str, atr_val,
-                                   trade_type="EARLY_ENGINE", entry_type="EARLY_SNIPER", classification=classification)
-                if ok:
-                    return True
-            elif early_score_val >= 4:
-                sl, tp1, tp2 = compute_sl_tp(price, side, "EARLY_TREND", atr_val, df)
-                reason_str = f"EARLY_ENTRY ({','.join(early_reasons)}) score={early_score_val} | NARR={narrative['classification']}"
-                ok = execute_entry(side, sym, price, sl, tp1, tp2, early_score_val, reason_str, atr_val,
-                                   trade_type="EARLY_ENGINE", entry_type="EARLY_ENTRY", classification=classification)
-                if ok:
-                    return True
-        supports, resistances = get_clustered_zones(df, lookback=120, cluster_pct=0.002)
-        location = detect_location(df, price, supports, resistances, threshold=0.003)
-        if side == "BUY" and location != "LOW":
-            continue
-        if side == "SELL" and location != "HIGH":
-            continue
-        scenario = advanced_detect_scenario(df, side, atr_val, volume_state)
-        if scenario == "NONE":
-            continue
-        decision, adv_class = advanced_decision_engine(scenario, adx_val, volume_state, location)
-        if decision != "ENTER":
-            continue
-        if scenario == "TRAP_REVERSAL":
-            leg_class = "REVERSAL"
-        elif scenario == "TREND_CONTINUATION":
-            leg_class = "EARLY_TREND"
-        else:
-            leg_class = "TREND_CONTINUATION"
-        sl, tp1, tp2 = compute_sl_tp(price, side, leg_class, atr_val, df)
-        reason_str = f"ADV SMC {adv_class} | {scenario} | RF {side} | Loc {location} | NARR={narrative['classification']}"
-        trade_type = "SMC_ADV"
-        TRADE_STATE["zone"] = "support" if side=="BUY" else "resistance"
-        TRADE_STATE["location"] = location
-        TRADE_STATE["reason"] = [scenario, adv_class, location, narrative['classification']]
-        ok = execute_entry(side, sym, price, sl, tp1, tp2, 0, reason_str, atr_val, trade_type, adv_class, classification)
-        if ok:
-            return True
-    return False
-
-# Legacy scan functions are retained as discovery compatibility hooks only.
-# Their former independent entry logic is disabled; the unified institutional
-# Watchlist is the sole authority that may call execute_entry.
+# Legacy scan entry points now forward discovery to the institutional Watchlist.
+# Their former independent trade-decision loops are intentionally removed.
 def monitor_watchlist():
     refresh_unified_institutional_watchlist(force=True)
     return False
@@ -8107,32 +7966,9 @@ def manage_take_profit(price, atr):
     return "HOLD"
 
 def scaling_logic(symbol, df, ind):
-    """Legacy scale-in is disabled: all exposure increases require a new institutional authorization."""
+    """Legacy scale-in is disabled; additional exposure is not a new authorized entry."""
     return False
 
-    if not STATE["open"] or STATE.get("scale_ins", 0) >= MAX_SCALE_INS:
-        return False
-    pnl_pct = (df['close'].iloc[-1] - STATE["entry"])/STATE["entry"]*100 if STATE["side"]=="BUY" else (STATE["entry"]-df['close'].iloc[-1])/STATE["entry"]*100
-    if pnl_pct < SCALE_IN_PROFIT_PCT:
-        return False
-    if abs(df['close'].iloc[-1] - STATE["entry"])/STATE["entry"] < 0.005:
-        additional_qty = STATE["qty"] * SCALE_IN_SIZE_PCT
-        sym_norm = normalize_symbol(symbol)
-        try:
-            market = ex.market(sym_norm)
-            precision = market['precision']['amount']
-            qty = math.floor(additional_qty / precision) * precision
-        except:
-            qty = additional_qty
-        if qty > 0:
-            order = open_position(STATE["side"], qty, symbol, stop_loss=STATE.get("synthetic_sl", STATE.get("sl")))
-            if order:
-                STATE["qty"] += qty
-                STATE["remaining_qty"] += qty
-                STATE["scale_ins"] = STATE.get("scale_ins", 0) + 1
-                log_execution(f"Scaled in {qty:.6f} at {df['close'].iloc[-1]:.4f}", "SUCCESS")
-                return True
-    return False
 
 def council_exit(df, price):
     """Deprecated observer-only compatibility hook; LiveTradeManager owns exits."""
@@ -9284,34 +9120,6 @@ def manual_trade():
         "error": "Manual entry is disabled; new positions must pass the unified institutional Watchlist."
     }), 403
 
-    if daily_loss_cooldown_active():
-        return jsonify({"error": "New entries paused by daily drawdown cooldown"}), 423
-    if RECOVERY_BLOCK_ENTRIES or STATE.get("execution_unresolved") or STATE.get("close_reconciliation_required"):
-        return jsonify({"error": "Entry blocked until existing exchange/recovery state is reconciled"}), 409
-    data = request.json or {}
-    side = data.get("side")
-    if not side or side not in ["BUY","SELL"]:
-        return jsonify({"error": "Invalid side"}),400
-    if STATE["open"]:
-        return jsonify({"error": "Position open"}),400
-    sync_position_state(DEFAULT_SYMBOL)
-    if STATE["open"]:
-        return jsonify({"error": "Already in position (synced with exchange)"}),400
-    if INSUFFICIENT_MARGIN_COOLDOWN_UNTIL and time.time() < INSUFFICIENT_MARGIN_COOLDOWN_UNTIL:
-        return jsonify({"error": "Insufficient margin cooldown active"}),400
-    price = get_ticker_safe(DEFAULT_SYMBOL)
-    if not price or price <= 0:
-        return jsonify({"error": "No price"}),400
-    df = get_ohlcv_safe(DEFAULT_SYMBOL, 100)
-    if df is None:
-        return jsonify({"error": "No data"}),500
-    atr = compute_atr(df).iloc[-1]
-    sl = price - atr*1.6 if side=="BUY" else price + atr*1.6
-    tp1 = price*1.006 if side=="BUY" else price*0.994
-    tp2 = price*1.02 if side=="BUY" else price*0.98
-    classification = "SNIPER"
-    ok = execute_entry(side, DEFAULT_SYMBOL, price, sl, tp1, tp2, 80, "Manual override", atr, "HYBRID", "MANUAL", classification)
-    return jsonify({"message": "Done" if ok else "Failed"}),200 if ok else 500
 
 @app.route("/close", methods=["POST"])
 def manual_close():
