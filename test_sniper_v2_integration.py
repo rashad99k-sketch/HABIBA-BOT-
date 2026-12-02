@@ -382,3 +382,58 @@ def test_compute_sl_tp_preserves_two_stage_target_order_for_normal_atr(monkeypat
     assert tp2 < tp1 < 100.0 < sl
     assert tp1 == pytest.approx(99.5)
     assert tp2 == pytest.approx(99.0)
+
+
+def test_execute_entry_rejects_all_calls_without_unified_watchlist_capability(monkeypatch):
+    logs = []
+    monkeypatch.setattr(ggpbot, "log_execution", lambda message, *args, **kwargs: logs.append(str(message)))
+    result = ggpbot.execute_entry(
+        "BUY", "BTC/USDT:USDT", 100.0, 98.0, 101.0, 102.0,
+        5.0, "legacy direct call", 1.0, "LEGACY", "MANUAL", "SNIPER",
+    )
+    assert result is False
+    assert any("ENTRY_AUTHORITY_REJECT" in message for message in logs)
+
+
+def test_entry_capability_is_bound_to_thread_event_symbol_side_and_setup(monkeypatch):
+    symbol = "BTC/USDT:USDT"
+    canonical = ggpbot.roro_canonical_symbol(symbol)
+    event_id = "institutional-event-1"
+    context = {
+        "entry_authority": "UNIFIED_WATCHLIST",
+        "entry_type": "RORO_INSTITUTIONAL",
+        "event_id": event_id,
+        "symbol": canonical,
+        "side": "BUY",
+        "setup_type": "TREND_CONTINUATION_RETEST",
+        "authorization": {
+            "authority": "UNIFIED_WATCHLIST",
+            "event_id": event_id,
+            "symbol": canonical,
+            "side": "BUY",
+        },
+    }
+    ggpbot._ENTRY_AUTHORITY_LOCAL.context = context
+    try:
+        assert ggpbot._entry_authorized_for(symbol, "BUY", "RORO_INSTITUTIONAL")
+        assert not ggpbot._entry_authorized_for(symbol, "SELL", "RORO_INSTITUTIONAL")
+        assert not ggpbot._entry_authorized_for("ETH/USDT:USDT", "BUY", "RORO_INSTITUTIONAL")
+        assert not ggpbot._entry_authorized_for(symbol, "BUY", "MANUAL")
+        context["setup_type"] = "LEGACY_SNIPER"
+        assert not ggpbot._entry_authorized_for(symbol, "BUY", "RORO_INSTITUTIONAL")
+    finally:
+        ggpbot._ENTRY_AUTHORITY_LOCAL.context = None
+
+
+def test_open_position_rejects_direct_order_without_capability(monkeypatch):
+    logs = []
+    monkeypatch.setattr(ggpbot, "log_execution", lambda message, *args, **kwargs: logs.append(str(message)))
+    ggpbot._ENTRY_AUTHORITY_LOCAL.context = None
+    assert ggpbot.open_position("BUY", 1.0, "BTC/USDT:USDT") is None
+    assert any("ORDER_GATE_REJECT" in message for message in logs)
+
+
+def test_manual_trade_endpoint_is_disabled_but_manual_close_route_remains():
+    response = ggpbot.app.test_client().post("/trade", json={"side": "BUY"})
+    assert response.status_code == 403
+    assert "Manual entry is disabled" in response.get_json()["error"]
