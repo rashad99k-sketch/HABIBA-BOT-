@@ -243,8 +243,8 @@ def test_risk_sizing_respects_margin_and_dollar_risk_caps(side):
     )
     assert result.margin_cap == pytest.approx(8.722)
     assert result.required_margin <= result.margin_cap
-    assert result.risk_budget_usdt == pytest.approx(0.65)
-    assert result.estimated_stop_loss <= 0.65 + 1e-9
+    assert result.risk_budget_usdt == pytest.approx(43.61 * 0.015)
+    assert result.estimated_stop_loss <= result.risk_budget_usdt + 1e-9
     assert result.leverage == 20
 
 
@@ -267,7 +267,7 @@ def test_wide_structural_stop_reduces_margin_not_stop_distance():
     )
     assert result.binding_constraint == "RISK_CAP"
     assert result.required_margin < 8.722
-    assert result.estimated_stop_loss <= 0.65 + 1e-9
+    assert result.estimated_stop_loss <= result.risk_budget_usdt + 1e-9
 
 
 def test_tight_stop_can_use_margin_cap_without_exceeding_risk():
@@ -278,7 +278,7 @@ def test_tight_stop_can_use_margin_cap_without_exceeding_risk():
     )
     assert result.binding_constraint == "MARGIN_CAP"
     assert result.required_margin == pytest.approx(8.722)
-    assert result.estimated_stop_loss <= 0.65
+    assert result.estimated_stop_loss <= result.risk_budget_usdt
 
 
 def test_exchange_rounded_quantity_rejects_margin_cap_independently():
@@ -320,7 +320,7 @@ def test_event_age_is_configurable_and_enforced():
 
 
 
-def test_risk_budget_compounds_with_equity_until_hard_cap():
+def test_risk_budget_compounds_with_equity_without_fixed_dollar_cap():
     from macd_extreme_prototype import calculate_risk_sized_order
 
     def budget(balance):
@@ -332,16 +332,22 @@ def test_risk_budget_compounds_with_equity_until_hard_cap():
     assert budget(15.0) == pytest.approx(0.225)
     assert budget(30.0) == pytest.approx(0.45)
     assert budget(40.0) == pytest.approx(0.60)
-    assert budget(50.0) == pytest.approx(0.65)
+    assert budget(50.0) == pytest.approx(0.75)
+    assert budget(100.0) == pytest.approx(1.50)
 
 
-def test_explicit_target_risk_is_only_an_optional_lower_ceiling():
+def test_optional_hard_cap_and_target_risk_are_only_experimental_lower_ceilings():
     from macd_extreme_prototype import calculate_risk_sized_order
     result = calculate_risk_sized_order(
         wallet_balance=40.0, entry_price=100.0, stop_price=99.0,
         side=Side.BUY, target_risk_usdt=0.50,
     )
     assert result.risk_budget_usdt == pytest.approx(0.50)
+    capped = calculate_risk_sized_order(
+        wallet_balance=100.0, entry_price=100.0, stop_price=99.0,
+        side=Side.BUY, hard_risk_cap_usdt=0.65,
+    )
+    assert capped.risk_budget_usdt == pytest.approx(0.65)
 
 
 def test_invalid_event_age_limit_fails_closed():
