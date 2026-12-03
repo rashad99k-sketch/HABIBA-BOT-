@@ -10933,7 +10933,10 @@ def smart_opportunity_selection():
 
     # Bound entry revalidation work per loop; the rotating Watchlist analyzes the rest.
     for canonical, item in ready[:8]:
-        if globals().get("RECOVERY_BLOCK_ENTRIES", False):
+        if (
+            globals().get("RECOVERY_BLOCK_ENTRIES", False)
+            or MEMORY.get("macd_extreme_persistence_ok") is not True
+        ):
             return False
         macd_event_id = str(item.get("macd_event_id") or "")
         reserved_trade_id = ""
