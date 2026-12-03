@@ -262,7 +262,9 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
                                   "test", 0.001, "TREND", "RORO_INSTITUTIONAL", "TREND")
     finally:
         ggpbot._ENTRY_AUTHORITY_LOCAL.context = None
-    return ok, logs, ggpbot.STATE
+    # STATE is process-global and mutable. Snapshot it so a later scenario
+    # cannot overwrite the result captured by an earlier scenario.
+    return ok, logs, dict(ggpbot.STATE)
 
 
 def test_execute_entry_audit_proves_20pct_reached_the_order(monkeypatch):
