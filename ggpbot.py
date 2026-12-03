@@ -10168,7 +10168,9 @@ from ggp_institutional_bridge import (
 from ggp_discovery_scanner import professional_lightweight_scan as _professional_lightweight_scan
 from roro_confluence import ema9_vwap_proximity as _roro_ema9_vwap_proximity, timeframe_seconds as _roro_timeframe_seconds
 from macd_extreme_prototype import MacdConfig
-from macd_extreme_watchlist import MacdExtremeWatchlist, validate_post_cross_retest
+from macd_extreme_watchlist import (
+    MacdExtremeWatchlist, validate_post_cross_retest, validate_structural_stop,
+)
 try:
     from roro_resource_manager import ResourceManager
     from roro_trade_journal import TradeJournal
@@ -11074,8 +11076,20 @@ def smart_opportunity_selection():
             classification = "REVERSAL" if "REVERSAL" in setup else "TREND"
             sl = item.get("structural_stop")
             if sl is None or not np.isfinite(float(sl)) or float(sl) <= 0:
-                item["decision_state"] = "REJECTED"
-                item["rejection_reason"] = "structural_stop_missing"
+                _terminalize_macd_candidate(
+                    canonical, item, macd_event_id, "structural_stop_missing"
+                )
+                continue
+            stop_validation = validate_structural_stop(
+                side, float(sl), price,
+                retest_result.get("selected_zone") or {}, float(atr_value),
+            )
+            item["structural_stop_validation"] = stop_validation
+            if not stop_validation.get("valid"):
+                _terminalize_macd_candidate(
+                    canonical, item, macd_event_id,
+                    str(stop_validation.get("reason") or "structural_stop_not_beyond_retested_zone"),
+                )
                 continue
             _, tp1, tp2 = compute_sl_tp(
                 price, side, classification, float(atr_value), closed_df, symbol=exchange_sym
