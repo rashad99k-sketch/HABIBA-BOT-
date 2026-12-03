@@ -368,21 +368,25 @@ def calculate_risk_sized_order(
     leverage: int = 20,
     margin_allocation_pct: float = 20.0,
     target_risk_usdt: Optional[float] = None,
-    hard_risk_cap_usdt: float = 0.65,
+    hard_risk_cap_usdt: Optional[float] = None,
     max_risk_pct: float = 1.5,
     stop_execution_buffer_pct: float = 0.05,
 ) -> RiskSizedOrder:
-    """Size to a 1.5% realized-equity risk budget, capped at $0.65 USDT.
+    """Size to a compounding 1.5% wallet-equity risk budget.
 
-    ``target_risk_usdt`` is an optional compatibility ceiling; the default compounds
-    with realized wallet equity up to the hard cap.
-    The structural stop is an input and is never tightened to force use of the
-    margin allocation. If the stop is wide, notional and margin shrink.
+    No fixed-dollar ceiling is applied by default: the budget grows and shrinks
+    with the supplied equity. ``hard_risk_cap_usdt`` and ``target_risk_usdt`` are
+    optional lower ceilings for controlled experiments only. Production sizing
+    remains owned by ggp_position_sizing.calculate_position_size.
+    The structural stop is never tightened to force use of the margin allocation.
     """
-    values = (wallet_balance, entry_price, stop_price, contract_size,
-              hard_risk_cap_usdt, max_risk_pct)
+    values = (wallet_balance, entry_price, stop_price, contract_size, max_risk_pct)
     if not all(isfinite(float(v)) and float(v) > 0 for v in values):
         raise ValueError("sizing_inputs_must_be_finite_positive")
+    if hard_risk_cap_usdt is not None and (
+        not isfinite(float(hard_risk_cap_usdt)) or float(hard_risk_cap_usdt) <= 0
+    ):
+        raise ValueError("hard_risk_cap_must_be_finite_positive")
     if side not in (Side.BUY, Side.SELL):
         raise ValueError("invalid_side")
     if side == Side.BUY and stop_price >= entry_price:
@@ -398,7 +402,9 @@ def calculate_risk_sized_order(
     if not (0 <= stop_execution_buffer_pct <= 0.5):
         raise ValueError("invalid_stop_execution_buffer")
     margin_cap = wallet_balance * margin_allocation_pct / 100.0
-    risk_budget = min(hard_risk_cap_usdt, wallet_balance * max_risk_pct / 100.0)
+    risk_budget = wallet_balance * max_risk_pct / 100.0
+    if hard_risk_cap_usdt is not None:
+        risk_budget = min(risk_budget, float(hard_risk_cap_usdt))
     if target_risk_usdt is not None:
         if not isfinite(float(target_risk_usdt)) or float(target_risk_usdt) <= 0:
             raise ValueError("target_risk_must_be_finite_positive")
