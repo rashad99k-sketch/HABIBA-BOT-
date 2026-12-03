@@ -358,6 +358,8 @@ def merge_candidates(memory: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
                 side = str(item.get("side_hint") or implied_side or "").upper()
             if side in {"BUY", "SELL"}:
                 entry["sides"].add(side)
+                if source == "macd_extreme_candidates":
+                    entry["macd_cross_side"] = side
             try:
                 entry["score"] = max(float(entry["score"]), float(item.get("score", 0) or 0))
             except (TypeError, ValueError):
@@ -757,7 +759,7 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
                 result["discovery_score"] = candidate.get("score", 0)
                 result["side_hints"] = list(candidate.get("sides", []))
             macd_event_id = str(candidate.get("macd_event_id") or "")
-            macd_side = str(candidate.get("side") or "").upper()
+            macd_side = str(candidate.get("macd_cross_side") or candidate.get("side") or "").upper()
             if macd_event_id:
                 # A MACD event is directional. Never let the opposite-side
                 # institutional hypothesis inherit its reservation.
@@ -797,7 +799,7 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
             best.update({
                 "macd_event_id": str(candidate.get("macd_event_id")),
                 "macd_cross_timestamp": int(candidate.get("macd_cross_timestamp") or 0),
-                "macd_cross_side": str(candidate.get("side") or "").upper(),
+                "macd_cross_side": str(candidate.get("macd_cross_side") or candidate.get("side") or "").upper(),
                 "macd_atr": candidate.get("macd_atr"),
                 "macd_extreme_percentile": candidate.get("extreme_percentile"),
                 "watchlist_stage": "MACD_CROSS_DETECTED_INSTITUTIONAL_ANALYSIS",
