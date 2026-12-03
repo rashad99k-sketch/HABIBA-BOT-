@@ -114,6 +114,8 @@ def test_central_location_authority_accepts_fresh_side_aligned_ob():
     result = validate_location_zone({
         "kind": "ORDER_BLOCK", "low": 99.0, "high": 100.5,
         "zone_definition": "BULLISH_LOW_TO_OPEN", "strength": 8.0,
+        "valid": True, "status": "FRESH",
+        "validation": {"valid": True, "status": "FRESH"},
         "available_timestamp": 1_699_999_100_000,
     }, "BUY", 100.0, 1.0, 1_700_000_000_000, 900_000)
     assert result["valid"] is True
@@ -154,6 +156,8 @@ def test_central_authority_rejects_nan_order_block_strength():
     result = validate_location_zone({
         "kind": "ORDER_BLOCK", "low": 99.0, "high": 100.5,
         "zone_definition": "BULLISH_LOW_TO_OPEN", "strength": float("nan"),
+        "valid": True, "status": "FRESH",
+        "validation": {"valid": True, "status": "FRESH"},
         "available_timestamp": 1_699_999_100_000,
     }, "BUY", 100.0, 1.0, 1_700_000_000_000, 900_000)
     assert result["valid"] is False
@@ -164,7 +168,9 @@ def test_central_authority_rejects_contradictory_ob_geometry_and_direction():
     result = validate_location_zone({
         "kind": "ORDER_BLOCK", "low": 99.0, "high": 100.5,
         "zone_definition": "BEARISH_OPEN_TO_HIGH", "direction": "BULLISH",
-        "strength": 8.0, "available_timestamp": 1_699_999_100_000,
+        "strength": 8.0, "valid": True, "status": "FRESH",
+        "validation": {"valid": True, "status": "FRESH"},
+        "available_timestamp": 1_699_999_100_000,
     }, "BUY", 100.0, 1.0, 1_700_000_000_000, 900_000)
     assert result["valid"] is False
     assert result["reason"] == "order_block_direction_unconfirmed"
@@ -205,3 +211,32 @@ def test_central_authority_rejects_non_mapping_zone_without_raising():
     result = validate_location_zone(None, "BUY", 100.0, 1.0, 1_700_000_000_000, 900_000)
     assert result["valid"] is False
     assert result["reason"] == "malformed_location_zone"
+
+
+
+def test_central_location_authority_rejects_order_block_without_verified_lifecycle():
+    zone = {
+        "kind": "ORDER_BLOCK", "low": 99.0, "high": 100.5,
+        "zone_definition": "BULLISH_LOW_TO_OPEN", "strength": 8.0,
+        "available_timestamp": 1_699_999_100_000,
+    }
+    result = validate_location_zone(
+        zone, "BUY", 100.0, 1.0, 1_700_000_000_000, 900_000
+    )
+    assert result["valid"] is False
+    assert result["reason"] == "order_block_lifecycle_unverified"
+
+
+def test_central_location_authority_rejects_invalidated_order_block():
+    zone = {
+        "kind": "ORDER_BLOCK", "low": 99.0, "high": 100.5,
+        "zone_definition": "BULLISH_LOW_TO_OPEN", "strength": 8.0,
+        "valid": False, "status": "INVALIDATED",
+        "validation": {"valid": False, "status": "INVALIDATED"},
+        "available_timestamp": 1_699_999_100_000,
+    }
+    result = validate_location_zone(
+        zone, "BUY", 100.0, 1.0, 1_700_000_000_000, 900_000
+    )
+    assert result["valid"] is False
+    assert result["reason"] == "order_block_not_active_or_invalidated"
