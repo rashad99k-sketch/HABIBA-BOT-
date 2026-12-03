@@ -10,7 +10,6 @@ from dataclasses import dataclass, field
 from enum import Enum
 from hashlib import sha256
 from math import isfinite
-from statistics import quantiles
 from typing import Iterable, Optional, Sequence
 
 
@@ -196,6 +195,8 @@ def detect_extreme_cross(
     required = max(config.extreme_lookback + config.slow + config.signal + 3, config.min_history)
     if len(closed) < required:
         return None
+    if int(now_ms) - (closed[-1].timestamp + config.timeframe_ms) > config.max_cross_age_bars * config.timeframe_ms:
+        return None
 
     closes = [c.close for c in closed]
     macd_fast = _ema(closes, config.fast)
@@ -276,6 +277,8 @@ def evaluate_institutional_location(
     closed = _validate_candles(candles, now_ms, timeframe_ms)
     if not closed or not isfinite(atr) or atr <= 0:
         return InstitutionalResult(SetupState.REJECTED, "invalid_or_unclosed_market_data", event.side)
+    if now_ms - (event.cross_timestamp + timeframe_ms) > 4 * timeframe_ms:
+        return InstitutionalResult(SetupState.EXPIRED, "macd_cross_event_expired", event.side)
     if zone is None or not zone.valid:
         return InstitutionalResult(SetupState.WAITING_FOR_RETEST, "no_valid_institutional_zone", event.side)
     if not (0 < zone.low < zone.high and zone.invalidation_price > 0):
