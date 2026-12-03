@@ -198,8 +198,9 @@ def validate_post_cross_retest(
     min_wick_ratio: float = 0.35,
     min_close_location: float = 0.65,
     preferred_zone_kind: Optional[str] = None,
+    allow_cross_candle_entry: bool = False,
 ) -> Dict[str, Any]:
-    """Require a causal pre-cross zone and a later closed directional rejection."""
+    """Validate a causal-zone rejection on a later candle or, when enabled, the MACD cross candle itself."""
     direction = str(side or "").upper()
     if direction not in {"BUY", "SELL"} or int(cross_timestamp or 0) <= 0:
         return {"ready": False, "state": "REJECTED", "reason": "invalid_cross_context"}
@@ -227,17 +228,28 @@ def validate_post_cross_retest(
     if preferred:
         causal.sort(key=lambda zone: str(zone.get("kind") or "").upper() != preferred)
     try:
-        post = frame[frame["timestamp"].astype("int64") > int(cross_timestamp)]
-        if post.empty:
-            return {"ready": False, "state": "WAITING_FOR_RETEST", "reason": "no_closed_candle_after_cross"}
-        candle = post.iloc[-1]
+        if allow_cross_candle_entry:
+            cross_rows = frame[frame["timestamp"].astype("int64") == int(cross_timestamp)]
+            if cross_rows.empty:
+                return {"ready": False, "state": "WAITING_FOR_CONFIRMATION", "reason": "closed_macd_cross_candle_unavailable"}
+            candle = cross_rows.iloc[-1]
+            trigger_type = "CROSS_CANDLE"
+        else:
+            post = frame[frame["timestamp"].astype("int64") > int(cross_timestamp)]
+            if post.empty:
+                return {"ready": False, "state": "WAITING_FOR_RETEST", "reason": "no_closed_candle_after_cross"}
+            candle = post.iloc[-1]
+            trigger_type = "POST_CROSS_RETEST"
         op, hi, lo, cl = (float(candle[k]) for k in ("open", "high", "low", "close"))
         candle_range = hi - lo
         if candle_range <= 0:
-            return {"ready": False, "state": "WAITING_FOR_REJECTION", "reason": "zero_range_post_cross_candle"}
+            return {"ready": False, "state": "WAITING_FOR_REJECTION", "reason": "zero_range_entry_confirmation_candle"}
         touched = [z for z in causal if lo <= z["high"] and hi >= z["low"]]
         if not touched:
-            return {"ready": False, "state": "WAITING_FOR_RETEST", "reason": "post_cross_zone_retest_missing"}
+            return {
+                "ready": False, "state": "WAITING_FOR_RETEST",
+                "reason": "cross_candle_zone_touch_missing" if trigger_type == "CROSS_CANDLE" else "post_cross_zone_retest_missing",
+            }
         if direction == "BUY":
             wick_ratio = max(0.0, min(op, cl) - lo) / candle_range
             close_location = (cl - lo) / candle_range
@@ -253,7 +265,14 @@ def validate_post_cross_retest(
         return {
             "ready": ready,
             "state": "REJECTION_CONFIRMED" if ready else "WAITING_FOR_REJECTION",
-            "reason": "post_cross_retest_rejection_confirmed" if ready else "post_cross_retest_without_directional_rejection",
+            "reason": (
+                ("cross_candle_institutional_rejection_confirmed" if trigger_type == "CROSS_CANDLE"
+                 else "post_cross_retest_rejection_confirmed")
+                if ready else
+                ("cross_candle_without_directional_rejection" if trigger_type == "CROSS_CANDLE"
+                 else "post_cross_retest_without_directional_rejection")
+            ),
+            "trigger_type": trigger_type,
             "timestamp": int(candle["timestamp"]),
             "wick_ratio": float(wick_ratio),
             "close_location": float(close_location),
