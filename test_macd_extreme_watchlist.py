@@ -162,7 +162,7 @@ def test_repository_order_submission_callsites_are_confined_to_reviewed_executio
 
     root = Path(__file__).resolve().parent
     direct_order_api = re.compile(
-        r"\\.(?:create_order|create_market_order|create_limit_order|swapV1PrivatePostTradeOrder)\\s*\\("
+        r"\.(?:create_order|create_market_order|create_limit_order|swapV1PrivatePostTradeOrder)\s*\("
     )
     excluded = {".git", ".venv", "venv", "__pycache__", "site-packages"}
     matches = []
