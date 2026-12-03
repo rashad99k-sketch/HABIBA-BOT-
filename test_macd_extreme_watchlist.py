@@ -317,9 +317,7 @@ def test_macd_event_side_cannot_be_overwritten_by_other_discovery_sources():
     assert merged["BTC"]["macd_event_id"] == "event-buy"
     assert "BUY" in merged["BTC"]["sides"]
     assert "SELL" in merged["BTC"]["sides"]
-    # The directional event contract is applied by the analyzer after both
-    # hypotheses are generated; the opposite scanner hint cannot replace it.
-    assert merged["BTC"]["side"] == "SELL" or merged["BTC"]["side"] == "BUY"
+    assert merged["BTC"]["side"] == "SELL"  # non-event source item is retained as a hint only
 
 
 def test_watchlist_removes_institutionally_rejected_event_and_records_terminal_reason(monkeypatch):
