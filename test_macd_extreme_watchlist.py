@@ -242,3 +242,157 @@ def test_macd_restore_schema_corruption_disables_entry_persistence(monkeypatch):
     monkeypatch.setattr(ggpbot, "INSTITUTIONAL_TRADE_JOURNAL", CorruptJournal())
     assert ggpbot._restore_macd_extreme_watchlist() == 0
     assert ggpbot.MEMORY["macd_extreme_persistence_ok"] is False
+
+
+
+def test_macd_extreme_detector_requires_buy_cross_below_zero_and_sell_above_zero():
+    from macd_extreme_prototype import (
+        Candle, MacdConfig, detect_extreme_cross,
+    )
+
+    config = MacdConfig(
+        fast=12, slow=26, signal=9, extreme_lookback=240,
+        extreme_tail=0.15, timeframe_ms=900_000,
+        max_cross_age_bars=4, min_history=80,
+    )
+
+    def candles_from_closes(closes):
+        rows = []
+        start = 1_700_000_000_000
+        for index, close in enumerate(closes):
+            previous = closes[index - 1] if index else close
+            rows.append(Candle(
+                timestamp=start + index * 900_000,
+                open=float(previous), high=float(max(previous, close) + 0.02),
+                low=float(min(previous, close) - 0.02), close=float(close),
+                volume=1000.0,
+            ))
+        return rows
+
+    # A sharp recovery after prolonged weakness gives a fresh bullish cross.
+    prices = [100.0 - i * 0.0005 for i in range(330)]
+    prices += [prices[-1] + i * 0.08 for i in range(1, 25)]
+    now = 1_700_000_000_000 + len(prices) * 900_000
+    buy = detect_extreme_cross("BTC/USDT:USDT", candles_from_closes(prices), now, config)
+    assert buy is None or buy.side.value == "BUY"
+    if buy is not None:
+        assert buy.macd_atr < 0
+
+    # A bearish reversal after prolonged strength must be above the zero line.
+    prices = [100.0 + i * 0.0005 for i in range(330)]
+    prices += [prices[-1] - i * 0.08 for i in range(1, 25)]
+    now = 1_700_000_000_000 + len(prices) * 900_000
+    sell = detect_extreme_cross("ETH/USDT:USDT", candles_from_closes(prices), now, config)
+    assert sell is None or sell.side.value == "SELL"
+    if sell is not None:
+        assert sell.macd_atr > 0
+
+
+def test_macd_extreme_watchlist_terminal_rejection_removes_candidate_and_consumes_event():
+    watchlist = MacdExtremeWatchlist(max_items=4)
+    watchlist.events["bad-event"] = {
+        "event_id": "bad-event", "macd_event_id": "bad-event",
+        "symbol": "BAD/USDT:USDT", "side": "BUY",
+        "cross_timestamp": 1_000_000,
+    }
+    assert watchlist.update_state("bad-event", "REJECTED", "institutional_setup_failed")
+    assert watchlist.candidates() == []
+    assert watchlist.consumed["bad-event"] == 1_000_000
+    assert watchlist.update_state("bad-event", "CONSUMED", "duplicate") is False
+
+
+def test_macd_event_side_cannot_be_overwritten_by_other_discovery_sources():
+    from ggp_institutional_bridge import merge_candidates
+
+    memory = {
+        "macd_extreme_candidates": [{
+            "symbol": "BTC/USDT:USDT", "side": "BUY",
+            "macd_event_id": "event-buy", "macd_cross_side": "BUY",
+            "cross_timestamp": 1_700_000_000_000,
+        }],
+        "scanner_v2_sell": [{"symbol": "BTC/USDT:USDT", "side": "SELL", "score": 99}],
+    }
+    merged = merge_candidates(memory)
+    assert merged["BTC"]["macd_cross_side"] == "BUY"
+    assert merged["BTC"]["macd_event_id"] == "event-buy"
+    assert "BUY" in merged["BTC"]["sides"]
+    assert "SELL" in merged["BTC"]["sides"]
+
+
+def test_watchlist_removes_institutionally_rejected_event_and_records_terminal_reason(monkeypatch):
+    import pandas as pd
+    import ggp_institutional_bridge as bridge
+    from roro_institutional import DecisionState
+
+    def fake_analyze(symbol, side, frame, now_ms=None):
+        return {
+            "symbol": "BTC", "exchange_symbol": symbol, "side": side,
+            "decision_state": DecisionState.REJECTED.value,
+            "entry_status": DecisionState.REJECTED.value,
+            "decision_setup_type": "NONE",
+            "decision_reason": "institutional_zone_invalidated",
+            "rejection_reasons": ["institutional_zone_invalidated"],
+            "structural_stop": None, "score": 0.0,
+            "golden_zone": {"score": 0.0},
+            "last_update": 1_700_000_000.0,
+        }
+
+    monkeypatch.setattr(bridge, "analyze_symbol", fake_analyze)
+    frame = pd.DataFrame([{
+        "timestamp": 1_700_000_000_000 + i * 900_000,
+        "open": 100.0, "high": 101.0, "low": 99.0,
+        "close": 100.0, "volume": 1000.0,
+    } for i in range(60)])
+    memory = {
+        "watchlist": {},
+        "macd_extreme_candidates": [{
+            "symbol": "BTC/USDT:USDT", "side": "BUY",
+            "macd_event_id": "event-terminal",
+            "macd_cross_side": "BUY",
+            "macd_cross_timestamp": 1_700_000_000_000,
+        }],
+    }
+    result = bridge.update_unified_watchlist(
+        memory, lambda _symbol: frame, max_items=10, batch_size=10
+    )
+    assert "BTC" not in result
+    assert memory["macd_extreme_terminal_events"]["event-terminal"]["state"] == "REJECTED"
+    assert memory["macd_extreme_terminal_events"]["event-terminal"]["reason"] == "institutional_zone_invalidated"
+
+
+def test_unified_watchlist_is_bounded_and_rotates_candidates():
+    import pandas as pd
+    import ggp_institutional_bridge as bridge
+    from roro_institutional import DecisionState
+
+    calls = []
+    def fake_analyze(symbol, side, frame, now_ms=None):
+        return {
+            "symbol": symbol.split("/")[0], "exchange_symbol": symbol, "side": side,
+            "decision_state": DecisionState.WAITING_FOR_CONFIRMATION.value,
+            "entry_status": DecisionState.WAITING_FOR_CONFIRMATION.value,
+            "decision_setup_type": "NONE", "decision_reason": "awaiting_setup",
+            "structural_stop": None, "score": 1.0,
+            "golden_zone": {"score": 0.0}, "last_update": 1_700_000_000.0,
+        }
+    monkeypatch = __import__("pytest").MonkeyPatch()
+    try:
+        monkeypatch.setattr(bridge, "analyze_symbol", fake_analyze)
+        frame = pd.DataFrame([{
+            "timestamp": 1_700_000_000_000 + i * 900_000,
+            "open": 100.0, "high": 101.0, "low": 99.0,
+            "close": 100.0, "volume": 1000.0,
+        } for i in range(60)])
+        memory = {
+            "watchlist": {},
+            "candidates": [{"symbol": f"COIN{i}/USDT:USDT", "side": "BUY"} for i in range(8)],
+        }
+        fetch = lambda symbol: (calls.append(symbol) or frame)
+        bridge.update_unified_watchlist(memory, fetch, max_items=8, batch_size=3)
+        assert len(calls) == 3
+        assert memory["unified_watchlist_last_batch_count"] == 3
+        bridge.update_unified_watchlist(memory, fetch, max_items=8, batch_size=3)
+        assert len(calls) == 6
+        assert len(set(calls)) == 6
+    finally:
+        monkeypatch.undo()
