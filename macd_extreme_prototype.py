@@ -1,8 +1,8 @@
-"""Research-only MACD extreme reversal prototype.
+"""MACD Extreme signal mathematics and research risk-sizing helpers.
 
-This module is intentionally not imported by ggpbot.py and cannot place orders.
-All signal inputs must be completed OHLCV candles. It produces evidence and
-state transitions only; production integration requires a separate review.
+The unified Watchlist imports this module for closed-candle event detection.
+This module itself has no exchange client and cannot place or authorize orders.
+All signal inputs must be completed OHLCV candles.
 """
 from __future__ import annotations
 
