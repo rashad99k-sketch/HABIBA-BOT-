@@ -12469,6 +12469,56 @@ def _attempt_runtime_trade_recovery(symbol, position=None, *, force=False):
         return _recovery_hold(f"runtime_recovery_exception:{type(exc).__name__}:{exc}", symbol=symbol)
 
 
+def _reconcile_pending_macd_entry_events(recovery_state):
+    """Clear durable event reservations only after a final outcome or verified recovery."""
+    journal = globals().get("INSTITUTIONAL_TRADE_JOURNAL")
+    if journal is None:
+        MEMORY["macd_pending_entry_events"] = []
+        return False
+    safe_states = {
+        "PAPER_RECONCILED_FLAT", "PAPER_TRADE_RESTORED",
+        "EXCHANGE_RECONCILED_FLAT", "EXCHANGE_RECONCILED_OPEN",
+    }
+    try:
+        pending = journal.pending_entry_events()
+        MEMORY["macd_pending_entry_events"] = pending
+        if not pending:
+            return True
+        if str(recovery_state or "").upper() not in safe_states:
+            log_execution(
+                f"[MACD_RECOVERY] {len(pending)} pending event reservation(s) retained; "
+                f"recovery_state={recovery_state}",
+                "ERROR",
+            )
+            return False
+        for row in pending:
+            event_id = str(row.get("event_id") or "")
+            trade_id = str(row.get("trade_id") or "")
+            if not event_id or not journal.resolve_entry_event_reservation(
+                event_id, trade_id, outcome=str(recovery_state), consume=True
+            ):
+                raise RuntimeError(f"could_not_resolve_pending_macd_event:{event_id}")
+            _MACD_EXTREME_WATCHLIST.update_state(
+                event_id, "CONSUMED", f"startup_reconciled:{recovery_state}"
+            )
+        if not _persist_macd_extreme_watchlist():
+            raise RuntimeError("macd_watchlist_persistence_failed_after_recovery")
+        MEMORY["macd_extreme_candidates"] = _MACD_EXTREME_WATCHLIST.candidates()
+        MEMORY["macd_pending_entry_events"] = []
+        log_execution(
+            f"[MACD_RECOVERY] resolved={len(pending)} reservation(s) after {recovery_state}",
+            "SUCCESS",
+        )
+        return True
+    except Exception as exc:
+        log_execution(
+            f"[MACD_RECOVERY] pending event reconciliation failed closed: "
+            f"{type(exc).__name__}:{exc}",
+            "ERROR",
+        )
+        return False
+
+
 def startup_trade_recovery():
     """Reconcile persisted journal with BingX before any fresh entry is permitted."""
     global RECOVERY_BLOCK_ENTRIES
@@ -12478,6 +12528,11 @@ def startup_trade_recovery():
             paper["position"] = None
             MEMORY["position_status"] = "FLAT"
             MEMORY["recovery_status"] = "PAPER_RECONCILED_FLAT"
+            if not _reconcile_pending_macd_entry_events("PAPER_RECONCILED_FLAT"):
+                MEMORY["position_status"] = "UNKNOWN"
+                MEMORY["recovery_status"] = "PENDING_MACD_EVENT_RECONCILIATION"
+                RECOVERY_BLOCK_ENTRIES = True
+                return False
             RECOVERY_BLOCK_ENTRIES = False
             return True
         if len(rows) != 1:
@@ -12507,6 +12562,11 @@ def startup_trade_recovery():
             paper["position"] = None
             MEMORY["position_status"] = "FLAT"
             MEMORY["recovery_status"] = "PAPER_CLOSED_TRADE_FINALIZED_AFTER_RESTART"
+            if not _reconcile_pending_macd_entry_events("PAPER_RECONCILED_FLAT"):
+                MEMORY["position_status"] = "UNKNOWN"
+                MEMORY["recovery_status"] = "PENDING_MACD_EVENT_RECONCILIATION"
+                RECOVERY_BLOCK_ENTRIES = True
+                return False
             RECOVERY_BLOCK_ENTRIES = False
             log_execution(f"[PAPER_RECOVERY] Finalized verified pre-restart close for {symbol}; no duplicate close action", "SUCCESS")
             return True
@@ -12554,6 +12614,10 @@ def startup_trade_recovery():
         MEMORY["current_position"] = {"symbol": symbol, "side": side, "qty": remaining_qty, "entry": entry}
         MEMORY["recovery_status"] = "PAPER_TRADE_RESTORED_FROM_JOURNAL"
         update_position_dashboard(symbol, side, entry, remaining_qty)
+        if not _reconcile_pending_macd_entry_events("PAPER_TRADE_RESTORED"):
+            RECOVERY_BLOCK_ENTRIES = True
+            MEMORY["recovery_status"] = "PENDING_MACD_EVENT_RECONCILIATION"
+            return False
         RECOVERY_BLOCK_ENTRIES = False
         log_execution(f"[PAPER_RECOVERY] Restored trade={trade_id} {symbol} {side} remaining={remaining_qty:.10f} TP1={STATE.get('tp1_hit')} TP2={STATE.get('tp2_hit')} trail={STATE.get('trail_activated')}", "SUCCESS")
         return True
@@ -12597,6 +12661,11 @@ def startup_trade_recovery():
                 log_execution(f"[RECOVERY] close diagnosis/finalization pending: {exc}", "WARN")
         MEMORY["position_status"] = "FLAT"
         MEMORY["recovery_status"] = "RECONCILED_FLAT"
+        if not _reconcile_pending_macd_entry_events("EXCHANGE_RECONCILED_FLAT"):
+            MEMORY["position_status"] = "UNKNOWN"
+            MEMORY["recovery_status"] = "PENDING_MACD_EVENT_RECONCILIATION"
+            RECOVERY_BLOCK_ENTRIES = True
+            return False
         RECOVERY_BLOCK_ENTRIES = False
         return True
     if len(positions) != 1:
@@ -12617,6 +12686,10 @@ def startup_trade_recovery():
         if not critical:
             log_execution("[RECOVERY] Position restored but TP/SL state incomplete; new entries blocked and manual review required", "ERROR")
         else:
+            if not _reconcile_pending_macd_entry_events("EXCHANGE_RECONCILED_OPEN"):
+                RECOVERY_BLOCK_ENTRIES = True
+                MEMORY["recovery_status"] = "PENDING_MACD_EVENT_RECONCILIATION"
+                return False
             log_execution(f"[RECOVERY] Restored {symbol_key} {STATE.get('side')} and management stages from SQLite", "SUCCESS")
         return critical
     # Exchange exposure exists but no unique durable trade state. Track exposure and stop all entries.
