@@ -1227,7 +1227,7 @@ def get_bingx_maintenance_tier(symbol, market, notional):
             "maintenance_amount": tier.maintenance_amount,
             "source": "BINGX_PUBLIC_MAINT_MARGIN_RATIO", "fetched_at": time.time(),
         }
-    endpoint = getattr(ex, "publicGetSwapV1MaintMarginRatio", None)
+    endpoint = getattr(ex, "privateGetSwapV1MaintMarginRatio", None)
     if callable(endpoint):
         payload = safe_api_call(lambda: endpoint({"symbol": market_id}))
     else:
@@ -1235,7 +1235,7 @@ def get_bingx_maintenance_tier(symbol, market, notional):
         if not callable(request):
             raise ValueError("BINGX_MAINTENANCE_TIER_ENDPOINT_UNAVAILABLE")
         payload = safe_api_call(lambda: request(
-            "swap/v1/maintMarginRatio", "swap", "GET", {"symbol": market_id}
+            "swap/v1/maintMarginRatio", "private", "GET", {"symbol": market_id}
         ))
     if not isinstance(payload, dict) or safe_float(payload.get("code"), -1) != 0:
         raise ValueError("BINGX_MAINTENANCE_TIER_FETCH_FAILED")
