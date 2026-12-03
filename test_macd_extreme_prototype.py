@@ -332,3 +332,23 @@ def test_explicit_target_risk_is_only_an_optional_lower_ceiling():
         side=Side.BUY, target_risk_usdt=0.50,
     )
     assert result.risk_budget_usdt == pytest.approx(0.50)
+
+
+def test_invalid_event_age_limit_fails_closed():
+    result = evaluate_institutional_location(
+        _event(), _zone(), [_retest_candle()], 2 * TF,
+        atr=1.0, timeframe_ms=TF, max_event_age_bars=0,
+    )
+    assert result.state == SetupState.REJECTED
+    assert result.reason == "invalid_event_age_limit"
+
+
+def test_invalid_rounded_order_buffer_is_rejected():
+    from macd_extreme_prototype import validate_rounded_risk_order
+    with pytest.raises(ValueError, match="invalid_stop_execution_buffer"):
+        validate_rounded_risk_order(
+            quantity=0.1, entry_price=100.0, stop_price=99.0,
+            contract_size=1.0, leverage=20, margin_cap=10.0,
+            risk_budget_usdt=0.65, side=Side.BUY,
+            stop_execution_buffer_pct=2.0,
+        )
