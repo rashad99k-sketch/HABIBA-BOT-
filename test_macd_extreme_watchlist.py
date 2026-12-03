@@ -738,6 +738,7 @@ def test_dashboard_and_scanner_expose_macd_scan_ready_and_verified_entry_states(
     assert '"ENTRY_VERIFIED", "ENTRY_SIMULATED"' in source
     assert '"decision_state": "ENTRY_OPEN" if entry_is_verified else "ENTRY_UNRESOLVED"' in source
     assert "MACD CROSS MONITOR" in source
+    assert "Missing frames" in source
     assert "EXECUTION:" in source
     bridge_source = (Path(__file__).resolve().parent / "ggp_institutional_bridge.py").read_text(encoding="utf-8")
     assert '"ENTRY_OPEN", "ENTRY_UNRESOLVED"' in bridge_source
