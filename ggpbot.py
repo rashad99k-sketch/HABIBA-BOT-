@@ -5325,9 +5325,9 @@ STATE = {
     "market_intelligence": {},
 }
 try:
-    PAPER_INITIAL_BALANCE_USDT = float(os.getenv("PAPER_INITIAL_BALANCE_USDT", "10000"))
+    PAPER_INITIAL_BALANCE_USDT = float(os.getenv("PAPER_INITIAL_BALANCE_USDT", "20"))
 except (TypeError, ValueError, OverflowError):
-    PAPER_INITIAL_BALANCE_USDT = 10000.0
+    PAPER_INITIAL_BALANCE_USDT = 20.0
 if not math.isfinite(PAPER_INITIAL_BALANCE_USDT) or PAPER_INITIAL_BALANCE_USDT <= 0:
     PAPER_INITIAL_BALANCE_USDT = 10000.0
 paper = {"balance": float(PAPER_INITIAL_BALANCE_USDT), "position": None}
