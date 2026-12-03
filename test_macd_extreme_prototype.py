@@ -230,3 +230,80 @@ def test_event_ledger_deduplicates_and_bounds():
     assert ledger.consume("c", 4) is True
     assert len(ledger._seen) == 2
     assert ledger.consume("", 5) is False
+
+
+@pytest.mark.parametrize("side", [Side.BUY, Side.SELL])
+def test_risk_sizing_respects_margin_and_dollar_risk_caps(side):
+    from macd_extreme_prototype import calculate_risk_sized_order
+    entry = 100.0
+    stop = 99.70 if side == Side.BUY else 100.30
+    result = calculate_risk_sized_order(
+        wallet_balance=43.61, entry_price=entry, stop_price=stop,
+        side=side, contract_size=1.0,
+    )
+    assert result.margin_cap == pytest.approx(8.722)
+    assert result.required_margin <= result.margin_cap
+    assert result.risk_budget_usdt == pytest.approx(0.50)
+    assert result.estimated_stop_loss <= 0.50 + 1e-9
+    assert result.leverage == 20
+
+
+def test_small_wallet_risk_is_capped_by_percentage():
+    from macd_extreme_prototype import calculate_risk_sized_order
+    result = calculate_risk_sized_order(
+        wallet_balance=15.0, entry_price=100.0, stop_price=99.0,
+        side=Side.BUY,
+    )
+    assert result.risk_budget_usdt == pytest.approx(0.225)
+    assert result.estimated_stop_loss <= 0.225 + 1e-9
+    assert result.required_margin <= 3.0
+
+
+def test_wide_structural_stop_reduces_margin_not_stop_distance():
+    from macd_extreme_prototype import calculate_risk_sized_order
+    result = calculate_risk_sized_order(
+        wallet_balance=43.61, entry_price=100.0, stop_price=97.0,
+        side=Side.BUY,
+    )
+    assert result.binding_constraint == "RISK_CAP"
+    assert result.required_margin < 8.722
+    assert result.estimated_stop_loss <= 0.50 + 1e-9
+
+
+def test_tight_stop_can_use_margin_cap_without_exceeding_risk():
+    from macd_extreme_prototype import calculate_risk_sized_order
+    result = calculate_risk_sized_order(
+        wallet_balance=43.61, entry_price=100.0, stop_price=99.99,
+        side=Side.BUY,
+    )
+    assert result.binding_constraint == "MARGIN_CAP"
+    assert result.required_margin == pytest.approx(8.722)
+    assert result.estimated_stop_loss <= 0.50
+
+
+def test_exchange_rounded_quantity_is_rechecked():
+    from macd_extreme_prototype import validate_rounded_risk_order
+    with pytest.raises(ValueError, match="rounded_quantity_exceeds_stop_risk_cap"):
+        validate_rounded_risk_order(
+            quantity=2.0, entry_price=100.0, stop_price=99.0,
+            contract_size=1.0, leverage=20, margin_cap=9.0,
+            risk_budget_usdt=0.50, side=Side.BUY,
+        )
+
+
+def test_wrong_leverage_is_rejected_by_risk_sizing():
+    from macd_extreme_prototype import calculate_risk_sized_order
+    with pytest.raises(ValueError, match="20x"):
+        calculate_risk_sized_order(
+            wallet_balance=43.61, entry_price=100.0, stop_price=99.0,
+            side=Side.BUY, leverage=10,
+        )
+
+
+def test_event_age_is_configurable_and_enforced():
+    event = _event(timestamp=0)
+    result = evaluate_institutional_location(
+        event, _zone(), [_retest_candle(timestamp=TF)],
+        4 * TF, atr=1.0, timeframe_ms=TF, max_event_age_bars=2,
+    )
+    assert result.state == SetupState.EXPIRED
