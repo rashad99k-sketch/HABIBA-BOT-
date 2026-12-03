@@ -803,14 +803,11 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
                              "conflicting_directions": [row.get("side") for row in ready],
                              "structural_stop": None, "event_id": None,
                              "icons": {**(best.get("icons") or {}), "status": "⛔", "setup": "⚠️", "stop": "⚪"}})
-            else:
+            elif not macd_event_id:
                 hints = set(candidate.get("sides", []))
                 best = dict(max(results, key=lambda row: (_decision_priority(row), row.get("side") in hints)))
                 best["side_hint_used_as_gate"] = False
-                best["side_selection_reason"] = (
-                    "macd_event_direction_is_hard_gate" if macd_event_id
-                    else "both_directions_analyzed; discovery_side_is_soft_hint"
-                )
+                best["side_selection_reason"] = "both_directions_analyzed; discovery_side_is_soft_hint"
             best["side_analyses"] = {
                 row.get("side"): {"state": row.get("decision_state"), "setup": row.get("decision_setup_type"),
                                   "score": row.get("score"), "reason": row.get("decision_reason"),
