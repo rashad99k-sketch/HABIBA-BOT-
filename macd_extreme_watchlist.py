@@ -5,7 +5,6 @@ entry boundary must independently validate the matching MACD event identity.
 """
 from __future__ import annotations
 
-from dataclasses import asdict
 from typing import Any, Dict, Mapping, Optional
 import time
 
@@ -140,6 +139,7 @@ class MacdExtremeWatchlist:
         if not isinstance(events, list) or not isinstance(consumed, dict):
             return 0
         restored = {}
+        consumed_ids = {str(key) for key in consumed.keys()}
         for row in events[: self.max_items]:
             if not isinstance(row, dict):
                 continue
@@ -147,7 +147,8 @@ class MacdExtremeWatchlist:
             symbol = str(row.get("symbol") or "")
             side = str(row.get("side") or "").upper()
             cross_ts = _number(row.get("cross_timestamp"))
-            if not event_id or not symbol or side not in {"BUY", "SELL"} or cross_ts is None:
+            if (not event_id or event_id in consumed_ids or not symbol
+                    or side not in {"BUY", "SELL"} or cross_ts is None):
                 continue
             if now_ms - (int(cross_ts) + self.config.timeframe_ms) > self.config.max_cross_age_bars * self.config.timeframe_ms:
                 continue
