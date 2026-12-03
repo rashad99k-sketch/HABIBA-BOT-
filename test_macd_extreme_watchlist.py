@@ -742,3 +742,5 @@ def test_dashboard_and_scanner_expose_macd_scan_ready_and_verified_entry_states(
     bridge_source = (Path(__file__).resolve().parent / "ggp_institutional_bridge.py").read_text(encoding="utf-8")
     assert '"ENTRY_OPEN", "ENTRY_UNRESOLVED"' in bridge_source
     assert "entry_needs_recovery" in source
+    assert 'item["macd_execution_status"] = "ENTRY_UNRESOLVED"' in source
+    assert 'item_icons["macd_execution"] = "⚠️"' in source
