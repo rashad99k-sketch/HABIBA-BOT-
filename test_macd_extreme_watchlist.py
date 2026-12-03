@@ -59,7 +59,8 @@ def test_macd_events_are_merged_into_existing_institutional_analyzer():
     assert '("macd_extreme_candidates", memory.get("macd_extreme_candidates", []), None)' in source
     assert 'entry["macd_cross_side"] = side' in source
     assert 'entry["macd_event_id"] = str(item.get("macd_event_id") or item.get("event_id") or "")' in source
-    assert 'directional = [row for row in macd_all_results if str(row.get("side") or "").upper() == macd_side]' in source
+    assert 'analysis_sides = (' in source
+    assert '(macd_side,) if macd_event_id and macd_side in {"BUY", "SELL"}' in source
     assert 'for row in (macd_all_results if macd_event_id else results)' in source
 
 
@@ -405,3 +406,45 @@ def test_unified_watchlist_is_bounded_and_rotates_candidates(monkeypatch):
     bridge.update_unified_watchlist(memory, fetch, max_items=8, batch_size=3)
     assert len(calls) == 6
     assert len(set(calls)) == 6
+
+
+
+def test_macd_event_runs_only_its_directional_institutional_analysis(monkeypatch):
+    import pandas as pd
+    import ggp_institutional_bridge as bridge
+    from roro_institutional import DecisionState
+
+    calls = []
+
+    def fake_analyze(symbol, side, frame, now_ms=None):
+        calls.append(side)
+        return {
+            "symbol": "BTC", "exchange_symbol": symbol, "side": side,
+            "decision_state": DecisionState.WAITING_FOR_CONFIRMATION.value,
+            "entry_status": DecisionState.WAITING_FOR_CONFIRMATION.value,
+            "decision_setup_type": "NONE", "decision_reason": "awaiting_retest",
+            "structural_stop": None, "score": 1.0,
+            "golden_zone": {"score": 0.0}, "last_update": 1_700_000_000.0,
+        }
+
+    monkeypatch.setattr(bridge, "analyze_symbol", fake_analyze)
+    frame = pd.DataFrame([{
+        "timestamp": 1_700_000_000_000 + i * 900_000,
+        "open": 100.0, "high": 101.0, "low": 99.0,
+        "close": 100.0, "volume": 1000.0,
+    } for i in range(60)])
+    memory = {
+        "watchlist": {},
+        "macd_extreme_candidates": [{
+            "symbol": "BTC/USDT:USDT", "side": "BUY",
+            "macd_event_id": "event-buy-only",
+            "macd_cross_side": "BUY",
+            "macd_cross_timestamp": 1_700_000_000_000,
+        }],
+    }
+    result = bridge.update_unified_watchlist(
+        memory, lambda _symbol: frame, max_items=10, batch_size=10
+    )
+    assert calls == ["BUY"]
+    assert result["BTC"]["side"] == "BUY"
+    assert result["BTC"]["macd_event_id"] == "event-buy-only"
