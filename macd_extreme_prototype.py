@@ -378,7 +378,7 @@ def calculate_risk_sized_order(
     margin allocation. If the stop is wide, notional and margin shrink.
     """
     values = (wallet_balance, entry_price, stop_price, contract_size,
-              target_risk_usdt, hard_risk_cap_usdt, max_risk_pct)
+              hard_risk_cap_usdt, max_risk_pct)
     if not all(isfinite(float(v)) and float(v) > 0 for v in values):
         raise ValueError("sizing_inputs_must_be_finite_positive")
     if side not in (Side.BUY, Side.SELL):
