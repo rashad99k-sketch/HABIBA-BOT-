@@ -63,6 +63,7 @@ class MacdConfig:
     timeframe_ms: int = 900_000
     max_cross_age_bars: int = 4
     min_history: int = 80
+    require_extreme: bool = True
 
     def validate(self) -> None:
         if not (2 <= self.fast < self.slow and 2 <= self.signal):
@@ -87,6 +88,7 @@ class MacdEvent:
     extreme_threshold: float
     extreme_percentile: float
     reasons: tuple[str, ...] = ()
+    extreme_confirmed: bool = True
 
 
 @dataclass(frozen=True)
@@ -224,14 +226,10 @@ def detect_extreme_cross(
         return None
     # Both MACD and signal must still be on the extreme side of zero at the cross.
     # This prevents a late crossover after the signal line has already crossed zero.
-    bullish = (
-        macd[i - 1] <= signal[i - 1] and macd[i] > signal[i]
-        and macd[i] < 0 and signal[i] < 0
-    )
-    bearish = (
-        macd[i - 1] >= signal[i - 1] and macd[i] < signal[i]
-        and macd[i] > 0 and signal[i] > 0
-    )
+    # A MACD event is the confirmed line/signal crossover itself. Zero-line
+    # location and historical extremity are context, not discovery vetoes.
+    bullish = macd[i - 1] <= signal[i - 1] and macd[i] > signal[i]
+    bearish = macd[i - 1] >= signal[i - 1] and macd[i] < signal[i]
     if not bullish and not bearish:
         return None
 
@@ -244,9 +242,8 @@ def detect_extreme_cross(
     lower = _percentile(history, tail)
     upper = _percentile(history, 1.0 - tail)
     current = normalized[i]
-    if bullish and current > lower:
-        return None
-    if bearish and current < upper:
+    extreme_confirmed = current <= lower if bullish else current >= upper
+    if config.require_extreme and not extreme_confirmed:
         return None
 
     side = Side.BUY if bullish else Side.SELL
@@ -263,7 +260,11 @@ def detect_extreme_cross(
         histogram_atr=hist[i] / atr[i],
         extreme_threshold=lower if bullish else upper,
         extreme_percentile=rank,
-        reasons=("closed_candle_cross", "macd_normalized_by_atr", "historical_extreme_confirmed"),
+        reasons=(
+            "closed_candle_cross", "macd_normalized_by_atr",
+            "historical_extreme_confirmed" if extreme_confirmed else "historical_extreme_not_confirmed",
+        ),
+        extreme_confirmed=bool(extreme_confirmed),
     )
 
 
