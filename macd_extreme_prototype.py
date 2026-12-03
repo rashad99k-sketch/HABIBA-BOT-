@@ -277,7 +277,7 @@ def evaluate_institutional_location(
     closed = _validate_candles(candles, now_ms, timeframe_ms)
     if not closed or not isfinite(atr) or atr <= 0:
         return InstitutionalResult(SetupState.REJECTED, "invalid_or_unclosed_market_data", event.side)
-    if now_ms - (event.cross_timestamp + timeframe_ms) > 4 * timeframe_ms:
+    if max_event_age_bars < 1 or now_ms - (event.cross_timestamp + timeframe_ms) > max_event_age_bars * timeframe_ms:
         return InstitutionalResult(SetupState.EXPIRED, "macd_cross_event_expired", event.side)
     if zone is None or not zone.valid:
         return InstitutionalResult(SetupState.WAITING_FOR_RETEST, "no_valid_institutional_zone", event.side)
@@ -337,6 +337,110 @@ def evaluate_institutional_location(
         ("macd_extreme_cross", "causal_institutional_zone", "post_cross_retest",
          "closed_directional_rejection"),
     )
+
+
+
+@dataclass(frozen=True)
+class RiskSizedOrder:
+    """Research sizing output; does not submit or authorize an exchange order."""
+    wallet_balance: float
+    margin_cap: float
+    leverage: int
+    target_risk_usdt: float
+    risk_budget_usdt: float
+    notional: float
+    required_margin: float
+    quantity: float
+    estimated_stop_loss: float
+    binding_constraint: str
+
+
+def calculate_risk_sized_order(
+    *,
+    wallet_balance: float,
+    entry_price: float,
+    stop_price: float,
+    side: Side,
+    contract_size: float = 1.0,
+    leverage: int = 20,
+    margin_allocation_pct: float = 20.0,
+    target_risk_usdt: float = 0.50,
+    hard_risk_cap_usdt: float = 0.65,
+    max_risk_pct: float = 1.5,
+    stop_execution_buffer_pct: float = 0.05,
+) -> RiskSizedOrder:
+    """Size to 20% margin ceiling while targeting $0.50 stop risk (hard cap $0.65).
+
+    Risk is additionally capped at 1.5% of wallet balance for small accounts.
+    The structural stop is an input and is never tightened to force use of the
+    margin allocation. If the stop is wide, notional and margin shrink.
+    """
+    values = (wallet_balance, entry_price, stop_price, contract_size,
+              target_risk_usdt, hard_risk_cap_usdt, max_risk_pct)
+    if not all(isfinite(float(v)) and float(v) > 0 for v in values):
+        raise ValueError("sizing_inputs_must_be_finite_positive")
+    if side not in (Side.BUY, Side.SELL):
+        raise ValueError("invalid_side")
+    if side == Side.BUY and stop_price >= entry_price:
+        raise ValueError("buy_stop_must_be_below_entry")
+    if side == Side.SELL and stop_price <= entry_price:
+        raise ValueError("sell_stop_must_be_above_entry")
+    if leverage != 20:
+        raise ValueError("policy_requires_20x_leverage")
+    if not (0 < margin_allocation_pct <= 20.0):
+        raise ValueError("margin_allocation_must_be_between_zero_and_20_percent")
+    if not (0 < max_risk_pct <= 1.5):
+        raise ValueError("max_risk_pct_must_not_exceed_1_5_percent")
+    if not (0 <= stop_execution_buffer_pct <= 0.5):
+        raise ValueError("invalid_stop_execution_buffer")
+    margin_cap = wallet_balance * margin_allocation_pct / 100.0
+    risk_budget = min(target_risk_usdt, hard_risk_cap_usdt,
+                      wallet_balance * max_risk_pct / 100.0)
+    effective_distance = abs(entry_price - stop_price) + entry_price * stop_execution_buffer_pct / 100.0
+    if effective_distance <= 0:
+        raise ValueError("invalid_effective_stop_distance")
+    notional_by_margin = margin_cap * leverage
+    notional_by_risk = risk_budget * entry_price / effective_distance
+    notional = min(notional_by_margin, notional_by_risk)
+    margin = notional / leverage
+    quantity = notional / (entry_price * contract_size)
+    estimated_loss = quantity * contract_size * effective_distance
+    binding = "RISK_CAP" if notional_by_risk < notional_by_margin else "MARGIN_CAP"
+    if not all(isfinite(v) and v > 0 for v in (notional, margin, quantity, estimated_loss)):
+        raise ValueError("calculated_order_size_invalid")
+    if margin > margin_cap * 1.000001 or estimated_loss > risk_budget * 1.000001:
+        raise ValueError("calculated_order_exceeds_policy")
+    return RiskSizedOrder(
+        wallet_balance=wallet_balance, margin_cap=margin_cap, leverage=leverage,
+        target_risk_usdt=target_risk_usdt, risk_budget_usdt=risk_budget,
+        notional=notional, required_margin=margin, quantity=quantity,
+        estimated_stop_loss=estimated_loss, binding_constraint=binding,
+    )
+
+
+def validate_rounded_risk_order(
+    *, quantity: float, entry_price: float, stop_price: float,
+    contract_size: float, leverage: int, margin_cap: float,
+    risk_budget_usdt: float, side: Side, stop_execution_buffer_pct: float = 0.05,
+) -> tuple[float, float]:
+    """Re-check exchange-rounded quantity; reject rather than silently exceed caps."""
+    values = (quantity, entry_price, contract_size, margin_cap, risk_budget_usdt)
+    if not all(isfinite(float(v)) and float(v) > 0 for v in values):
+        raise ValueError("rounded_order_inputs_invalid")
+    if leverage != 20:
+        raise ValueError("policy_requires_20x_leverage")
+    if side == Side.BUY and stop_price >= entry_price:
+        raise ValueError("buy_stop_must_be_below_entry")
+    if side == Side.SELL and stop_price <= entry_price:
+        raise ValueError("sell_stop_must_be_above_entry")
+    effective_distance = abs(entry_price - stop_price) + entry_price * stop_execution_buffer_pct / 100.0
+    margin = quantity * contract_size * entry_price / leverage
+    loss = quantity * contract_size * effective_distance
+    if margin > margin_cap * 1.000001:
+        raise ValueError("rounded_quantity_exceeds_margin_cap")
+    if loss > risk_budget_usdt * 1.000001:
+        raise ValueError("rounded_quantity_exceeds_stop_risk_cap")
+    return margin, loss
 
 
 def assess_trend_promotion(
