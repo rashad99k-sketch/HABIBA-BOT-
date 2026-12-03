@@ -395,7 +395,11 @@ def test_execute_entry_rejects_all_calls_without_unified_watchlist_capability(mo
     assert any("ENTRY_AUTHORITY_REJECT" in message for message in logs)
 
 
-def test_entry_capability_is_bound_to_thread_event_symbol_side_and_setup(monkeypatch):
+def test_entry_capability_is_bound_to_thread_event_symbol_side_and_setup(monkeypatch, tmp_path):
+    from roro_trade_journal import TradeJournal
+
+    journal = TradeJournal(str(tmp_path / "entry-reservations.sqlite3"))
+    monkeypatch.setattr(ggpbot, "INSTITUTIONAL_TRADE_JOURNAL", journal)
     symbol = "BTC/USDT:USDT"
     canonical = ggpbot.roro_canonical_symbol(symbol)
     event_id = "institutional-event-1"
@@ -407,6 +411,11 @@ def test_entry_capability_is_bound_to_thread_event_symbol_side_and_setup(monkeyp
         "symbol": canonical, "side": "BUY", "cross_timestamp": cross_timestamp,
         "decision_state": "ENTRY_READY", "fresh_revalidation_required": False,
     })
+    assert journal.reserve_entry_event(
+        event_id=macd_event_id, trade_id="test-reserved-trade-1",
+        symbol=canonical, side="BUY",
+        metadata={"source": "test_entry_capability"},
+    )
     context = {
         "entry_authority": "UNIFIED_WATCHLIST",
         "entry_type": "RORO_INSTITUTIONAL",
