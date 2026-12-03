@@ -775,24 +775,23 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
             macd_all_results = results
             macd_event_id = str(candidate.get("macd_event_id") or "")
             macd_side = str(candidate.get("macd_cross_side") or candidate.get("side") or "").upper()
-            if macd_event_id:
-                # Evaluate only the event direction for selection/authorization,
-                # while retaining both hypotheses below for operator diagnostics.
-                directional = [row for row in macd_all_results if str(row.get("side") or "").upper() == macd_side]
-                if not directional:
-                    best = {
-                        "symbol": key, "exchange_symbol": candidate["exchange_symbol"],
-                        "side": macd_side, "decision_state": DecisionState.REJECTED.value,
-                        "entry_status": DecisionState.REJECTED.value,
-                        "decision_reason": "MACD_EVENT_DIRECTION_ANALYSIS_MISSING",
-                        "rejection_reasons": ["macd_event_direction_not_analyzed"],
-                        "event_id": None, "structural_stop": None,
-                        "icons": {"status": "⛔", "stop": "⚪"},
-                    }
-                    results = []
-                else:
-                    results = directional
-                    best = dict(directional[0])
+            directional = [row for row in results if str(row.get("side") or "").upper() == macd_side]
+            if macd_event_id and not directional:
+                best = {
+                    "symbol": key, "exchange_symbol": candidate["exchange_symbol"],
+                    "side": macd_side, "decision_state": DecisionState.REJECTED.value,
+                    "entry_status": DecisionState.REJECTED.value,
+                    "decision_reason": "MACD_EVENT_DIRECTION_ANALYSIS_MISSING",
+                    "rejection_reasons": ["macd_event_direction_not_analyzed"],
+                    "event_id": None, "structural_stop": None,
+                    "icons": {"status": "⛔", "stop": "⚪"},
+                }
+                results = []
+            elif macd_event_id:
+                results = directional
+                best = dict(directional[0])
+            else:
+                best = {}
             ready = [row for row in results if row.get("decision_state") == DecisionState.ENTRY_READY.value]
             if macd_event_id and not results:
                 pass  # Keep the explicit terminal rejection prepared above.
