@@ -493,6 +493,90 @@ def _build_context(df: pd.DataFrame, side: str) -> Dict[str, Any]:
     }
 
 
+MACD_CROSS_MAX_AGE_BARS = 24
+
+
+def _macd_confirmation_snapshot(closed: pd.DataFrame, side: Optional[str] = None) -> Dict[str, Any]:
+    """Closed-candle MACD(9,26,12) state and most recent signal-line crossover."""
+    unavailable = {
+        "available": False, "status": "UNAVAILABLE", "confirmation": "UNAVAILABLE",
+        "fast_period": 9, "slow_period": 26, "signal_period": 12,
+        "macd_line": None, "signal_line": None, "histogram": None,
+        "histogram_change": None, "cross_direction": None, "cross_timestamp": None,
+        "cross_age_bars": None, "cross_fresh": False,
+        "cross_max_age_bars": MACD_CROSS_MAX_AGE_BARS,
+    }
+    if not isinstance(closed, pd.DataFrame) or "close" not in closed or len(closed) < 39:
+        return unavailable
+    try:
+        close = pd.to_numeric(closed["close"], errors="coerce")
+        if not np.isfinite(close.to_numpy(dtype=float)).all():
+            return unavailable
+        fast = close.ewm(span=9, adjust=False, min_periods=9).mean()
+        slow = close.ewm(span=26, adjust=False, min_periods=26).mean()
+        macd_line = fast - slow
+        signal_line = macd_line.ewm(span=12, adjust=False, min_periods=12).mean()
+        histogram = macd_line - signal_line
+        line, signal, hist, previous_hist = map(float, (
+            macd_line.iloc[-1], signal_line.iloc[-1], histogram.iloc[-1], histogram.iloc[-2]
+        ))
+        if not all(np.isfinite(v) for v in (line, signal, hist, previous_hist)):
+            return unavailable
+        status = "BULLISH" if line > signal and hist > 0 else "BEARISH" if line < signal and hist < 0 else "NEUTRAL"
+        direction = str(side or "").upper()
+        confirmation = (
+            "ALIGNED" if (direction == "BUY" and status == "BULLISH") or
+                         (direction == "SELL" and status == "BEARISH")
+            else "COUNTER" if (direction == "BUY" and status == "BEARISH") or
+                              (direction == "SELL" and status == "BULLISH")
+            else "NEUTRAL"
+        )
+        cross_index = None
+        cross_direction = None
+        first_index = max(1, len(histogram) - MACD_CROSS_MAX_AGE_BARS - 1)
+        for index in range(first_index, len(histogram)):
+            previous = float(histogram.iloc[index - 1])
+            current = float(histogram.iloc[index])
+            if not (np.isfinite(previous) and np.isfinite(current)):
+                continue
+            if previous <= 0.0 and current > 0.0:
+                cross_index, cross_direction = index, "BULLISH"
+            elif previous >= 0.0 and current < 0.0:
+                cross_index, cross_direction = index, "BEARISH"
+        age = len(histogram) - 1 - cross_index if cross_index is not None else None
+        timestamp = None
+        if cross_index is not None and "timestamp" in closed.columns:
+            timestamp = int(closed["timestamp"].iloc[cross_index])
+        return {
+            "available": True, "status": status, "confirmation": confirmation,
+            "fast_period": 9, "slow_period": 26, "signal_period": 12,
+            "macd_line": line, "signal_line": signal, "histogram": hist,
+            "histogram_change": hist - previous_hist,
+            "histogram_momentum": "RISING" if hist > previous_hist else "FALLING" if hist < previous_hist else "FLAT",
+            "zero_line": "ABOVE" if line > 0 else "BELOW" if line < 0 else "AT",
+            "cross_direction": cross_direction, "cross_timestamp": timestamp,
+            "cross_age_bars": age,
+            "cross_fresh": bool(age is not None and 0 <= age <= MACD_CROSS_MAX_AGE_BARS),
+            "cross_max_age_bars": MACD_CROSS_MAX_AGE_BARS,
+            "source": "VALIDATED_CLOSED_CANDLES",
+        }
+    except (TypeError, ValueError, OverflowError, ZeroDivisionError):
+        return unavailable
+
+
+def _macd_entry_gate(side: str, snapshot: Dict[str, Any]) -> Tuple[bool, str]:
+    """Require a fresh bullish MACD cross for BUY; leave SELL policy unchanged."""
+    if str(side or "").upper() != "BUY":
+        return True, "NOT_REQUIRED_FOR_SELL"
+    if not isinstance(snapshot, dict) or not snapshot.get("available"):
+        return False, "MACD_UNAVAILABLE"
+    if snapshot.get("cross_direction") != "BULLISH" or not snapshot.get("cross_fresh"):
+        return False, "MACD_BULLISH_CROSS_NOT_FRESH"
+    if snapshot.get("confirmation") != "ALIGNED":
+        return False, "MACD_BULLISH_CROSS_NO_LONGER_ALIGNED"
+    return True, "MACD_BULLISH_CROSS_CONFIRMED"
+
+
 def _fvg_matches_side(fvg: Any, side: str) -> bool:
     """Fail-closed FVG direction gate used by the institutional analyzer."""
     direction = str(side or "").upper()
@@ -524,6 +608,10 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
     rev = REVERSAL.analyze(symbol, side, closed, context=context)
     cont = CONTINUATION.analyze(symbol, side, closed, context=context)
     decision = AUTHORITY.decide(rev, cont, risk_ok=True)
+    macd = _macd_confirmation_snapshot(closed, side=side)
+    macd_gate_pass, macd_gate_reason = _macd_entry_gate(side, macd)
+    decision_state = decision.state
+    decision_reason = decision.reason
     reg, liq, ob, fvg = context["regime"], context["liquidity"], context["order_block"], context["fvg"]
     ob_state = "UNKNOWN"
     if isinstance(ob, dict):
@@ -552,6 +640,15 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             ob_ok = False
     fvg_ok = _fvg_matches_side(fvg, side)
     d, golden = _decision_result(decision), context["golden_zone"]
+    d["evidence"] = list(d.get("evidence") or [])
+    d["evidence"].append(
+        f"MACD_9_26_12={macd.get('confirmation', 'UNAVAILABLE')};"
+        f"CROSS={macd.get('cross_direction') or 'NONE'};AGE={macd.get('cross_age_bars')};"
+        f"MACD_ENTRY_GATE={'PASS' if macd_gate_pass else 'BLOCK'}:{macd_gate_reason}"
+    )
+    if decision.state == DecisionState.ENTRY_READY.value and not macd_gate_pass:
+        decision_state = DecisionState.WAITING_FOR_CONFIRMATION.value
+        decision_reason = macd_gate_reason
     # Explainable mode/entry-behavior classification. This is analytical metadata only;
     # UnifiedEntryAuthority and execute_entry remain the sole entry authorization path.
     _liq_conf = getattr(liq, "confidence", 0.0)
@@ -604,8 +701,8 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         "side": side, "price": context["price"], "market_regime": reg.state,
         "regime_direction": reg.direction, "market_structure": context["structure"],
         "setup_type": "REVERSAL_ENGINE" if "REVERSAL" in decision.setup_type or decision.setup_type == "FAILED_AUCTION_REVERSAL" else "TREND_CONTINUATION_ENGINE" if "CONTINUATION" in decision.setup_type else "NONE",
-        "decision_setup_type": decision.setup_type, "decision_state": decision.state,
-        "decision_reason": decision.reason, "evidence": d.get("evidence", []),
+        "decision_setup_type": decision.setup_type, "decision_state": decision_state,
+        "decision_reason": decision_reason, "evidence": d.get("evidence", []),
         "rejection_reasons": d.get("rejection_reasons", []), "event_id": decision.event_id,
         "origin_timestamp": decision.origin_timestamp, "structural_stop": decision.structural_stop,
         "invalidation_level": decision.invalidation_level, "score": float(decision.score),
@@ -624,7 +721,9 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         "entry_zone_low": _intelligence.get("reference_low"),
         "entry_zone_high": _intelligence.get("reference_high"),
         "adx": float(_adx_value) if np.isfinite(_adx_value) else None,
-        "reversal": _decision_result(rev), "continuation": _decision_result(cont), "entry_status": decision.state,
+        "reversal": _decision_result(rev), "continuation": _decision_result(cont), "entry_status": decision_state,
+        "macd": macd, "macd_entry_gate": {"passed": bool(macd_gate_pass), "reason": macd_gate_reason,
+                                           "required_for_side": "BUY", "max_age_bars": MACD_CROSS_MAX_AGE_BARS},
         "icons": {
             "regime": "📈" if reg.direction == "BULLISH" else "📉" if reg.direction == "BEARISH" else "⚪",
             "structure": "🧭" if context["structure"].get("confirmed") else "⚪",
@@ -634,10 +733,10 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             "ob": "🧱" if ob_ok else "⚪", "fvg": "🟪" if fvg_ok else "⚪",
             "golden_zone": "🌟" if golden.get("state") == "GOLDEN_CONFLUENCE" else "🟨" if golden.get("score", 0) >= 35 else "⚪",
             "volume": "📊" if context["volume_confirmed"] else "⚪",
-            "setup": "🎯" if decision.state == DecisionState.ENTRY_READY.value else "👁",
+            "setup": "🎯" if decision_state == DecisionState.ENTRY_READY.value else "👁",
             "pullback": "🔄" if any(any(token in str(ev).lower() for token in ("retest", "pullback", "micro_pullback")) for ev in decision.evidence) else "⚪",
             "stop": "🛑" if decision.structural_stop else "⚪",
-            "status": "✅" if decision.state == DecisionState.ENTRY_READY.value else "🟡" if decision.state.startswith("WAITING") or decision.state == "NO_CHASE" else "⚪",
+            "status": "✅" if decision_state == DecisionState.ENTRY_READY.value else "🟡" if decision_state.startswith("WAITING") or decision_state == "NO_CHASE" else "⚪",
         },
     }
 
@@ -664,7 +763,8 @@ def analyze_symbol_both(symbol: str, frame: pd.DataFrame, now_ms: Optional[int] 
     selected["side_analyses"] = {
         row.get("side"): {"state": row.get("decision_state"), "setup": row.get("decision_setup_type"),
                           "score": row.get("score"), "reason": row.get("decision_reason"),
-                          "event_id": row.get("event_id"), "structural_stop": row.get("structural_stop")}
+                          "event_id": row.get("event_id"), "structural_stop": row.get("structural_stop"),
+                           "macd": row.get("macd"), "macd_entry_gate": row.get("macd_entry_gate")}
         for row in results
     }
     return selected

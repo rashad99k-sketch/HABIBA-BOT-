@@ -231,12 +231,27 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
     tp2 = price * (1 + 0.02) if side == "BUY" else price * (1 - 0.02)
     canonical = ggpbot.roro_canonical_symbol("DOGE/USDT")
     event_id = f"position-sizing-{side.lower()}"
+    # A deterministic, fully closed 15m frame with a fresh bullish MACD cross.
+    macd_closes = np.concatenate((
+        np.full(n - 20, float(base[0])),
+        np.linspace(float(base[0]) * 1.001, float(price), 20),
+    ))
+    macd_frame = pd.DataFrame({
+        "timestamp": ts,
+        "open": macd_closes * 0.999,
+        "high": macd_closes * 1.004,
+        "low": macd_closes * 0.996,
+        "close": macd_closes,
+        "volume": np.full(n, 1000.0),
+    })
     ggpbot._ENTRY_AUTHORITY_LOCAL.context = {
         "entry_authority": "UNIFIED_WATCHLIST",
         "entry_type": "RORO_INSTITUTIONAL",
         "event_id": event_id,
         "symbol": canonical,
         "side": side,
+        "closed_candle_frame": macd_frame,
+        "candle_timeframe": "15m",
         "setup_type": "TREND_CONTINUATION_RETEST",
         "authorization": {
             "authority": "UNIFIED_WATCHLIST",

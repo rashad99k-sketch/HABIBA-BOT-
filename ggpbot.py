@@ -5875,6 +5875,43 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         return False
     trade_id = uuid.uuid4().hex
     institutional_entry_ctx = _get_institutional_entry_context()
+    # Independent final BUY gate: recompute MACD from the exact validated closed
+    # frame that the Unified Watchlist authorized. No missing/stale frame bypass.
+    if side == "BUY":
+        authorized_frame = institutional_entry_ctx.get("closed_candle_frame")
+        if not isinstance(authorized_frame, pd.DataFrame):
+            log_execution(f"[MACD_ENTRY_GATE] BLOCKED {symbol} BUY: authorized closed-candle frame missing", "ERROR")
+            return False
+        try:
+            macd_closed = roro_validate_closed_frame(
+                authorized_frame, now_ms=int(time.time() * 1000),
+                timeframe_s=_roro_timeframe_seconds(
+                    institutional_entry_ctx.get("candle_timeframe") or INTERVAL
+                ),
+            )
+            macd_snapshot = _macd_confirmation_snapshot(macd_closed, side="BUY")
+            macd_pass, macd_reason = _macd_entry_gate("BUY", macd_snapshot)
+        except Exception as macd_exc:
+            macd_snapshot = {"available": False, "status": "UNAVAILABLE"}
+            macd_pass, macd_reason = False, f"MACD_VALIDATION_ERROR:{type(macd_exc).__name__}"
+        institutional_entry_ctx["macd"] = macd_snapshot
+        institutional_entry_ctx["macd_entry_gate"] = {
+            "passed": bool(macd_pass), "reason": macd_reason,
+            "required_for_side": "BUY", "max_age_bars": 24,
+        }
+        if not macd_pass:
+            log_execution(
+                f"[MACD_ENTRY_GATE] BLOCKED {symbol} BUY reason={macd_reason} "
+                f"cross={macd_snapshot.get('cross_direction')} age={macd_snapshot.get('cross_age_bars')} "
+                f"confirmation={macd_snapshot.get('confirmation')}",
+                "WARN",
+            )
+            return False
+        log_execution(
+            f"[MACD_ENTRY_GATE] PASS {symbol} BUY cross_ts={macd_snapshot.get('cross_timestamp')} "
+            f"age={macd_snapshot.get('cross_age_bars')} histogram={macd_snapshot.get('histogram')}",
+            "INFO",
+        )
     entry_spread_pct = safe_float(institutional_entry_ctx.get("spread_pct"), 0.0) or 0.0
     entry_liquidity_quality = str(institutional_entry_ctx.get("liquidity_quality") or "UNKNOWN")
     entry_orderbook_depth = safe_float(institutional_entry_ctx.get("orderbook_depth_usdt"), 0.0) or 0.0
@@ -8577,6 +8614,10 @@ function updateUI(d) {{
             let rejectStr = (w.rejection_reasons || (w.rejection_reason ? [w.rejection_reason] : [])).join(", ");
             let priceText = Number.isFinite(Number(w.price)) ? Number(w.price).toPrecision(8) : "UNKNOWN";
             let stopText = Number.isFinite(Number(w.structural_stop)) && Number(w.structural_stop) > 0 ? Number(w.structural_stop).toPrecision(8) : "UNKNOWN";
+            let macd = w.macd || {{}};
+            let macdGate = w.macd_entry_gate || {{}};
+            let macdText = (macd.cross_direction || "NO_CROSS") + " / age " + (macd.cross_age_bars ?? "-")
+              + " / " + (macd.confirmation || "UNAVAILABLE") + " / gate " + (macdGate.passed === true ? "PASS" : macdGate.passed === false ? "BLOCK" : "WAIT");
             let lastTs = w.last_updated || w.last_update || 0;
             let lastUpdate = lastTs ? new Date(lastTs * 1000).toLocaleTimeString() : "UNKNOWN";
             let quality = w.data_quality || "UNKNOWN";
@@ -8590,7 +8631,8 @@ function updateUI(d) {{
               <br><small>BUY hypothesis: ${{buyHyp.state || "NOT_ANALYZED"}} / ${{buyHyp.setup || "-"}} | SELL hypothesis: ${{sellHyp.state || "NOT_ANALYZED"}} / ${{sellHyp.setup || "-"}}</small>
               <br><small>Trend Engine: ${{instTrend.state || "UNKNOWN"}} / Health ${{instTrend.health ?? "?"}} | Trade State: ${{w.trade_state || "UNKNOWN"}}</small>
               <br><small>SL: ${{stopText}} | Data: ${{quality}} | Updated: ${{lastUpdate}}</small>
-              <br><small>EMA9/VWAP: ranking context only · not an entry gate | Evidence: ${{reasonsStr || "None"}} | Rejection: ${{rejectStr || "None"}}</small>
+              <br><small>MACD 9/26/12: ${{macdText}} | Histogram: ${{Number.isFinite(Number(macd.histogram)) ? Number(macd.histogram).toPrecision(6) : "UNKNOWN"}} | Cross time: ${{macd.cross_timestamp || "-"}}</small>
+              <br><small>BUY gate: fresh bullish MACD cross + institutional setup + structural stop | Evidence: ${{reasonsStr || "None"}} | Rejection: ${{rejectStr || "None"}}</small>
             </div>`;
         }}
         document.getElementById("watchlist-panel").innerHTML = wHtml || "No active candidates";
@@ -9913,6 +9955,7 @@ from ggp_institutional_bridge import (
     update_unified_watchlist, analyze_symbol as roro_analyze_symbol,
     analyze_symbol_both as roro_analyze_symbol_both,
     validate_closed_frame as roro_validate_closed_frame,
+    _macd_confirmation_snapshot, _macd_entry_gate,
     canonical_symbol as roro_canonical_symbol, exchange_symbol as roro_exchange_symbol,
     merge_candidates as roro_merge_candidates, AUTHORITY as RORO_ENTRY_AUTHORITY,
 )
@@ -10468,6 +10511,8 @@ def smart_opportunity_selection():
                 "entry_behavior_confidence": safe_float(item.get("entry_behavior_confidence", market_intelligence.get("confidence")), 0.0),
                 "entry_behavior_reasons": list(item.get("entry_behavior_reasons") or market_intelligence.get("reason_codes") or []),
                 "market_intelligence": dict(market_intelligence),
+                "macd": dict(item.get("macd") or {}),
+                "macd_entry_gate": dict(item.get("macd_entry_gate") or {}),
 
                 "pullback_type": next((x.split(":", 1)[0] for x in evidence
                                         if any(t in x.lower() for t in ("pullback:", "retest:", "micro_pullback:"))), None),
@@ -10484,6 +10529,8 @@ def smart_opportunity_selection():
                 "authorization": {"authority": "UNIFIED_WATCHLIST", "event_id": event_id,
                                   "symbol": canonical, "side": side},
             })
+            _INSTITUTIONAL_ENTRY_CONTEXT["closed_candle_frame"] = closed_df.copy()
+            _INSTITUTIONAL_ENTRY_CONTEXT["candle_timeframe"] = str(INTERVAL)
             _ENTRY_AUTHORITY_LOCAL.context = dict(_INSTITUTIONAL_ENTRY_CONTEXT)
             reason = "UNIFIED_INSTITUTIONAL_ENTRY | " + " | ".join(evidence)
             try:
