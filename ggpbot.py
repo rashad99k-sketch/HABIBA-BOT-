@@ -11119,6 +11119,46 @@ def smart_opportunity_selection():
                 "authorization": {"authority": "UNIFIED_WATCHLIST", "event_id": event_id,
                                   "symbol": canonical, "side": side},
             })
+            reserved_trade_id = uuid.uuid4().hex
+            _INSTITUTIONAL_ENTRY_CONTEXT.update({
+                "reserved_trade_id": reserved_trade_id,
+                "macd_execution_reserved": True,
+            })
+            try:
+                reserved = bool(
+                    INSTITUTIONAL_TRADE_JOURNAL is not None
+                    and INSTITUTIONAL_TRADE_JOURNAL.reserve_entry_event(
+                        event_id=macd_event_id, trade_id=reserved_trade_id,
+                        symbol=canonical, side=side,
+                        metadata={"institutional_event_id": event_id, "setup_type": setup},
+                    )
+                )
+            except Exception as reservation_exc:
+                reserved = False
+                log_execution(
+                    f"[MACD_EVENT_RESERVATION] {macd_event_id} persistence failed: "
+                    f"{type(reservation_exc).__name__}:{reservation_exc}",
+                    "ERROR",
+                )
+            if not reserved:
+                consumed = bool(
+                    INSTITUTIONAL_TRADE_JOURNAL is not None
+                    and INSTITUTIONAL_TRADE_JOURNAL.is_event_consumed(macd_event_id)
+                )
+                if consumed:
+                    _terminalize_macd_candidate(
+                        canonical, item, macd_event_id, "macd_event_already_consumed", "CONSUMED"
+                    )
+                else:
+                    # A different durable reservation may have won the race.
+                    # Do not consume this still-valid crossover; wait for reconciliation.
+                    item["decision_state"] = "WAITING_FOR_CONFIRMATION"
+                    item["rejection_reason"] = "another_entry_reservation_pending_or_journal_unavailable"
+                    MEMORY["macd_extreme_persistence_ok"] = bool(INSTITUTIONAL_TRADE_JOURNAL is not None)
+                    _INSTITUTIONAL_ENTRY_CONTEXT = None
+                    return False
+                _INSTITUTIONAL_ENTRY_CONTEXT = None
+                continue
             _ENTRY_AUTHORITY_LOCAL.context = dict(_INSTITUTIONAL_ENTRY_CONTEXT)
             reason = "UNIFIED_INSTITUTIONAL_ENTRY | " + " | ".join(evidence)
             try:
