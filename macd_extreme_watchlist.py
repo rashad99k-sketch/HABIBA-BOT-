@@ -62,7 +62,7 @@ class MacdExtremeWatchlist:
     def scan(self, symbol: str, frame: Any, now_ms: int) -> Optional[Dict[str, Any]]:
         candles = dataframe_to_candles(frame)
         event = detect_extreme_cross(symbol, candles, now_ms, self.config)
-        if event is None:
+        if event is None or not bool(event.extreme_confirmed):
             self.expire(now_ms)
             return None
         if event.event_id in self.consumed or event.event_id in self.events:
@@ -167,6 +167,16 @@ class MacdExtremeWatchlist:
                     or side not in {"BUY", "SELL"} or cross_ts is None):
                 continue
             if int(cross_ts) + self.config.timeframe_ms > int(now_ms):
+                continue
+            explicit_extreme = row.get("macd_extreme_confirmed")
+            percentile = _number(row.get("extreme_percentile", row.get("macd_extreme_percentile")))
+            inferred_extreme = (
+                percentile is not None and (
+                    (side == "BUY" and percentile <= self.config.extreme_tail)
+                    or (side == "SELL" and percentile >= 1.0 - self.config.extreme_tail)
+                )
+            )
+            if explicit_extreme is not True and not inferred_extreme:
                 continue
             if now_ms - (int(cross_ts) + self.config.timeframe_ms) > self.config.max_cross_age_bars * self.config.timeframe_ms:
                 continue
