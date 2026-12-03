@@ -922,10 +922,16 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
             DecisionState.REJECTED.value, DecisionState.INVALIDATED.value, DecisionState.EXPIRED.value,
         }
         if terminal or (unavailable_age > 1800) or (age > 1800 and value.get("decision_state") not in protected):
-            if terminal and value.get("macd_event_id"):
+            if value.get("macd_event_id") and (terminal or unavailable_age > 1800):
                 memory.setdefault("macd_extreme_terminal_events", {})[str(value.get("macd_event_id"))] = {
-                    "state": str(value.get("decision_state") or "REJECTED"),
-                    "reason": str(value.get("decision_reason") or "institutional_candidate_terminal"),
+                    "state": (
+                        str(value.get("decision_state") or "REJECTED")
+                        if terminal else DecisionState.EXPIRED.value
+                    ),
+                    "reason": (
+                        str(value.get("decision_reason") or "institutional_candidate_terminal")
+                        if terminal else "market_data_unavailable_timeout"
+                    ),
                     "symbol": str(value.get("symbol") or key),
                 }
             out.pop(key, None)
