@@ -10727,7 +10727,61 @@ def _entry_authorized_for(symbol, side, entry_type):
     except Exception:
         canonical = normalize_symbol(symbol)
     direction = str(side or "").upper()
+    macd_event_id = str(context.get("macd_extreme_event_id") or "")
+    macd_cross_ts = safe_float(context.get("macd_cross_timestamp"), 0.0)
+    active_macd_event = next(
+        (row for row in _MACD_EXTREME_WATCHLIST.candidates()
+         if str(row.get("macd_event_id") or "") == macd_event_id),
+        None,
+    )
+    try:
+        active_macd_symbol = roro_canonical_symbol(active_macd_event.get("symbol")) if active_macd_event else ""
+    except Exception:
+        active_macd_symbol = ""
+    timeframe_ms = int(_MACD_EXTREME_TIMEFRAME_MS)
+    now_ms = int(time.time() * 1000)
+    retest_ts = safe_float(context.get("macd_post_cross_retest_timestamp"), 0.0)
+    retest_proof_valid = bool(
+        context.get("macd_post_cross_rejection_confirmed") is True
+        and retest_ts > macd_cross_ts
+        and retest_ts + timeframe_ms <= now_ms
+    )
+    journal = globals().get("INSTITUTIONAL_TRADE_JOURNAL")
+    reserved_trade_id = str(context.get("reserved_trade_id") or "").strip()
+    try:
+        durable_reservation_valid = bool(
+            journal is not None
+            and callable(getattr(journal, "is_entry_event_reserved", None))
+            and journal.is_entry_event_reserved(
+                macd_event_id, reserved_trade_id, canonical, direction
+            )
+        )
+    except Exception as reservation_exc:
+        durable_reservation_valid = False
+        log_execution(
+            f"[ENTRY_AUTHORITY_REJECT] durable MACD reservation lookup failed: "
+            f"{type(reservation_exc).__name__}:{reservation_exc}",
+            "ERROR",
+        )
+    macd_event_valid = bool(
+        MEMORY.get("macd_extreme_persistence_ok") is True
+        and durable_reservation_valid
+        and active_macd_event
+        and active_macd_event.get("fresh_revalidation_required") is not True
+        and active_macd_symbol == canonical
+        and macd_cross_ts > 0
+        and int(active_macd_event.get("cross_timestamp") or 0) == int(macd_cross_ts)
+        and str(active_macd_event.get("side") or "").upper() == direction
+        and int(macd_cross_ts) + timeframe_ms <= now_ms
+        and now_ms - (int(macd_cross_ts) + timeframe_ms)
+            <= _MACD_EXTREME_WATCHLIST.config.max_cross_age_bars * timeframe_ms
+    )
     return bool(context.get("entry_authority") == "UNIFIED_WATCHLIST"
+        and context.get("macd_execution_reserved") is True
+        and bool(context.get("reserved_trade_id"))
+        and macd_event_valid
+        and retest_proof_valid
+        and str(context.get("macd_cross_side") or "").upper() == direction
         and context.get("setup_type") in allowed and context.get("event_id")
         and context.get("symbol") == canonical and context.get("side") == direction
         and str(entry_type or "").upper() == "RORO_INSTITUTIONAL"
