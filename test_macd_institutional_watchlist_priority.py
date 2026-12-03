@@ -110,3 +110,38 @@ def test_previously_terminal_macd_event_is_pruned_before_candidate_merge(monkeyp
     assert result == {}
     assert memory["macd_extreme_candidates"] == []
     assert memory["watchlist"] == {}
+
+
+
+def test_macd_institutional_ready_state_has_explicit_ready_icon_and_status(monkeypatch):
+    import ggp_institutional_bridge as bridge
+
+    def ready_analysis(symbol, side, frame):
+        return {
+            "symbol": symbol.split("/")[0], "exchange_symbol": symbol, "side": side,
+            "decision_state": "ENTRY_READY", "entry_status": "ENTRY_READY",
+            "decision_reason": "institutional_retest_confirmed",
+            "rejection_reasons": [], "event_id": "institutional-event-1",
+            "structural_stop": 98.0, "score": 90,
+            "golden_zone": {"score": 85}, "icons": {},
+        }
+
+    monkeypatch.setattr(bridge, "analyze_symbol", ready_analysis)
+    memory = {
+        "watchlist": {},
+        "macd_extreme_candidates": [{
+            "symbol": "BTC/USDT:USDT", "side": "BUY",
+            "macd_event_id": "macd-ready-1", "cross_timestamp": 1_700_000_000_000,
+            "macd_extreme_confirmed": False,
+        }],
+    }
+
+    result = bridge.update_unified_watchlist(
+        memory, lambda _symbol: object(), max_items=10, batch_size=1,
+    )
+    row = result["BTC"]
+    assert row["decision_state"] == "ENTRY_READY"
+    assert row["macd_execution_status"] == "READY"
+    assert row["icons"]["macd_execution"] == "🎯"
+    assert row["macd_label"] == "MACD BUY CROSS"
+    assert row["macd_extreme_confirmed"] is False
