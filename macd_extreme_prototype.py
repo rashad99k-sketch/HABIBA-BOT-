@@ -222,8 +222,16 @@ def detect_extreme_cross(
     if i < 1 or not all(isfinite(v) for v in (macd[i - 1], macd[i], signal[i - 1], signal[i],
                                                 normalized[i], hist[i])):
         return None
-    bullish = macd[i - 1] <= signal[i - 1] and macd[i] > signal[i] and macd[i] < 0
-    bearish = macd[i - 1] >= signal[i - 1] and macd[i] < signal[i] and macd[i] > 0
+    # Both MACD and signal must still be on the extreme side of zero at the cross.
+    # This prevents a late crossover after the signal line has already crossed zero.
+    bullish = (
+        macd[i - 1] <= signal[i - 1] and macd[i] > signal[i]
+        and macd[i] < 0 and signal[i] < 0
+    )
+    bearish = (
+        macd[i - 1] >= signal[i - 1] and macd[i] < signal[i]
+        and macd[i] > 0 and signal[i] > 0
+    )
     if not bullish and not bearish:
         return None
 
