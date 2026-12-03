@@ -278,7 +278,9 @@ def evaluate_institutional_location(
     closed = _validate_candles(candles, now_ms, timeframe_ms)
     if not closed or not isfinite(atr) or atr <= 0:
         return InstitutionalResult(SetupState.REJECTED, "invalid_or_unclosed_market_data", event.side)
-    if max_event_age_bars < 1 or now_ms - (event.cross_timestamp + timeframe_ms) > max_event_age_bars * timeframe_ms:
+    if not isinstance(max_event_age_bars, int) or max_event_age_bars < 1:
+        return InstitutionalResult(SetupState.REJECTED, "invalid_event_age_limit", event.side)
+    if now_ms - (event.cross_timestamp + timeframe_ms) > max_event_age_bars * timeframe_ms:
         return InstitutionalResult(SetupState.EXPIRED, "macd_cross_event_expired", event.side)
     if zone is None or not zone.valid:
         return InstitutionalResult(SetupState.WAITING_FOR_RETEST, "no_valid_institutional_zone", event.side)
@@ -434,6 +436,8 @@ def validate_rounded_risk_order(
         raise ValueError("rounded_order_inputs_invalid")
     if leverage != 20:
         raise ValueError("policy_requires_20x_leverage")
+    if not isfinite(float(stop_execution_buffer_pct)) or not (0 <= stop_execution_buffer_pct <= 0.5):
+        raise ValueError("invalid_stop_execution_buffer")
     if side == Side.BUY and stop_price >= entry_price:
         raise ValueError("buy_stop_must_be_below_entry")
     if side == Side.SELL and stop_price <= entry_price:
