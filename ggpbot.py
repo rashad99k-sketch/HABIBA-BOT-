@@ -6109,6 +6109,36 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             raise ValueError("entry price must be finite and positive")
         if not math.isfinite(structural_stop) or structural_stop <= 0:
             raise ValueError("structural stop must be finite and positive")
+        # Bind the exchange order's SL to the exact institutional stop that was
+        # validated against the post-cross retested zone. Re-check against the
+        # current entry price so price drift cannot leave the stop inside the zone.
+        authorized_stop = safe_float(institutional_entry_ctx.get("structural_stop"), 0.0)
+        stop_proof = institutional_entry_ctx.get("structural_stop_validation")
+        retested_zone = institutional_entry_ctx.get("macd_retested_zone")
+        if authorized_stop <= 0 or not math.isclose(
+            authorized_stop, structural_stop, rel_tol=1e-10,
+            abs_tol=max(reference_price * 1e-10, 1e-12),
+        ):
+            raise ValueError("STRUCTURAL_STOP_AUTHORITY_MISMATCH")
+        if (
+            not isinstance(stop_proof, dict)
+            or stop_proof.get("valid") is not True
+            or not math.isclose(
+                safe_float(stop_proof.get("stop_price"), 0.0),
+                structural_stop, rel_tol=1e-10,
+                abs_tol=max(reference_price * 1e-10, 1e-12),
+            )
+            or not isinstance(retested_zone, dict)
+        ):
+            raise ValueError("STRUCTURAL_STOP_PROOF_MISSING_OR_INVALID")
+        execution_stop_proof = validate_structural_stop(
+            side, structural_stop, reference_price, retested_zone, safe_float(atr_val, 0.0)
+        )
+        if execution_stop_proof.get("valid") is not True:
+            raise ValueError(
+                "STRUCTURAL_STOP_REVALIDATION_FAILED:"
+                + str(execution_stop_proof.get("reason") or "invalid")
+            )
         try:
             validate_trade_geometry(
                 side=side, entry_price=reference_price, stop_price=structural_stop,
@@ -11155,6 +11185,8 @@ def smart_opportunity_selection():
                 "macd_post_cross_retest_timestamp": int(item.get("macd_post_cross_retest_timestamp") or 0),
                 "evidence": evidence,
                 "structural_stop": float(sl),
+                "structural_stop_validation": dict(stop_validation),
+                "macd_retested_zone": dict(retest_result.get("selected_zone") or {}),
                 "trading_mode": str(item.get("trading_mode") or market_intelligence.get("mode") or "UNCLASSIFIED"),
                 "entry_behavior": str(item.get("entry_behavior") or market_intelligence.get("entry_behavior") or "WAIT_FOR_STRUCTURE"),
                 "entry_zone_low": safe_float(item.get("entry_zone_low", market_intelligence.get("reference_low")), 0.0),
