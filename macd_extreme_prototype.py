@@ -220,52 +220,56 @@ def detect_extreme_cross(
     hist = [macd[i] - signal[i] if isfinite(macd[i]) and isfinite(signal[i]) else float("nan")
             for i in range(len(closed))]
 
-    i = len(closed) - 1
-    if i < 1 or not all(isfinite(v) for v in (macd[i - 1], macd[i], signal[i - 1], signal[i],
-                                                normalized[i], hist[i])):
-        return None
-    # Both MACD and signal must still be on the extreme side of zero at the cross.
-    # This prevents a late crossover after the signal line has already crossed zero.
-    # A MACD event is the confirmed line/signal crossover itself. Zero-line
-    # location and historical extremity are context, not discovery vetoes.
-    bullish = macd[i - 1] <= signal[i - 1] and macd[i] > signal[i]
-    bearish = macd[i - 1] >= signal[i - 1] and macd[i] < signal[i]
-    if not bullish and not bearish:
-        return None
+    # Scan recent closed candles, not only the newest one. The scanner rotates
+    # symbols, so a valid cross must survive a delayed scan for a bounded window.
+    min_index = max(1, len(closed) - config.max_cross_age_bars - 1)
+    for i in range(len(closed) - 1, min_index - 1, -1):
+        if not all(isfinite(v) for v in (
+            macd[i - 1], macd[i], signal[i - 1], signal[i],
+            normalized[i], hist[i],
+        )):
+            continue
+        bullish = macd[i - 1] <= signal[i - 1] and macd[i] > signal[i]
+        bearish = macd[i - 1] >= signal[i - 1] and macd[i] < signal[i]
+        if not bullish and not bearish:
+            continue
+        cross_ts = closed[i].timestamp
+        if int(now_ms) - (cross_ts + config.timeframe_ms) > config.max_cross_age_bars * config.timeframe_ms:
+            continue
 
-    # Only observations strictly before the current cross are eligible.
-    sample_start = max(0, i - config.extreme_lookback)
-    history = [normalized[j] for j in range(sample_start, i) if isfinite(normalized[j])]
-    if len(history) < config.min_history:
-        return None
-    tail = config.extreme_tail
-    lower = _percentile(history, tail)
-    upper = _percentile(history, 1.0 - tail)
-    current = normalized[i]
-    extreme_confirmed = current <= lower if bullish else current >= upper
-    if config.require_extreme and not extreme_confirmed:
-        return None
+        # Only observations strictly before the cross are eligible.
+        sample_start = max(0, i - config.extreme_lookback)
+        history = [normalized[j] for j in range(sample_start, i) if isfinite(normalized[j])]
+        if len(history) < config.min_history:
+            continue
+        tail = config.extreme_tail
+        lower = _percentile(history, tail)
+        upper = _percentile(history, 1.0 - tail)
+        current = normalized[i]
+        extreme_confirmed = current <= lower if bullish else current >= upper
+        if config.require_extreme and not extreme_confirmed:
+            continue
 
-    side = Side.BUY if bullish else Side.SELL
-    cross_ts = closed[i].timestamp
-    digest = sha256(f"{symbol}|{side.value}|{cross_ts}".encode()).hexdigest()[:24]
-    rank = sum(1 for value in history if value <= current) / len(history)
-    return MacdEvent(
-        event_id=digest,
-        symbol=str(symbol),
-        side=side,
-        cross_timestamp=cross_ts,
-        macd_atr=current,
-        signal_atr=signal[i] / atr[i],
-        histogram_atr=hist[i] / atr[i],
-        extreme_threshold=lower if bullish else upper,
-        extreme_percentile=rank,
-        reasons=(
-            "closed_candle_cross", "macd_normalized_by_atr",
-            "historical_extreme_confirmed" if extreme_confirmed else "historical_extreme_not_confirmed",
-        ),
-        extreme_confirmed=bool(extreme_confirmed),
-    )
+        side = Side.BUY if bullish else Side.SELL
+        digest = sha256(f"{symbol}|{side.value}|{cross_ts}".encode()).hexdigest()[:24]
+        rank = sum(1 for value in history if value <= current) / len(history)
+        return MacdEvent(
+            event_id=digest,
+            symbol=str(symbol),
+            side=side,
+            cross_timestamp=cross_ts,
+            macd_atr=current,
+            signal_atr=signal[i] / atr[i],
+            histogram_atr=hist[i] / atr[i],
+            extreme_threshold=lower if bullish else upper,
+            extreme_percentile=rank,
+            reasons=(
+                "closed_candle_cross", "macd_normalized_by_atr",
+                "historical_extreme_confirmed" if extreme_confirmed else "historical_extreme_not_confirmed",
+            ),
+            extreme_confirmed=bool(extreme_confirmed),
+        )
+    return None
 
 
 def evaluate_institutional_location(
