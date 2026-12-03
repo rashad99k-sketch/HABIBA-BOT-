@@ -413,6 +413,88 @@ def test_unified_watchlist_is_bounded_and_rotates_candidates(monkeypatch):
 
 
 
+
+def test_macd_event_without_institutional_zone_is_terminally_evicted(monkeypatch):
+    import pandas as pd
+    import ggp_institutional_bridge as bridge
+    from roro_institutional import DecisionState
+
+    def fake_analyze(symbol, side, frame, now_ms=None):
+        return {
+            "symbol": "BTC", "exchange_symbol": symbol, "side": side,
+            "decision_state": DecisionState.WAITING_FOR_RETEST.value,
+            "entry_status": DecisionState.WAITING_FOR_RETEST.value,
+            "decision_setup_type": "TREND_CONTINUATION_RETEST",
+            "decision_reason": "waiting_for_fresh_institutional_location",
+            "rejection_reasons": ["no_fresh_nearby_order_block_or_fvg"],
+            "evidence": ["BULLISH_BOS", "displacement"],
+            "structural_stop": None, "score": 55.0,
+            "golden_zone": {"score": 0.0}, "last_update": 1_700_000_000.0,
+        }
+
+    monkeypatch.setattr(bridge, "analyze_symbol", fake_analyze)
+    frame = pd.DataFrame([{
+        "timestamp": 1_700_000_000_000 + i * 900_000,
+        "open": 100.0, "high": 101.0, "low": 99.0,
+        "close": 100.0, "volume": 1000.0,
+    } for i in range(60)])
+    memory = {
+        "watchlist": {},
+        "macd_extreme_candidates": [{
+            "symbol": "BTC/USDT:USDT", "side": "BUY",
+            "macd_event_id": "event-no-zone",
+            "macd_cross_side": "BUY",
+            "macd_cross_timestamp": 1_700_000_000_000,
+        }],
+    }
+    result = bridge.update_unified_watchlist(
+        memory, lambda _symbol: frame, max_items=10, batch_size=10
+    )
+    assert "BTC" not in result
+    assert memory["macd_extreme_terminal_events"]["event-no-zone"]["state"] == "REJECTED"
+    assert "waiting_for_fresh_institutional_location" in memory["macd_extreme_terminal_events"]["event-no-zone"]["reason"]
+
+
+def test_macd_event_with_valid_structure_waits_for_retest_without_eviction(monkeypatch):
+    import pandas as pd
+    import ggp_institutional_bridge as bridge
+    from roro_institutional import DecisionState
+
+    def fake_analyze(symbol, side, frame, now_ms=None):
+        return {
+            "symbol": "BTC", "exchange_symbol": symbol, "side": side,
+            "decision_state": DecisionState.WAITING_FOR_RETEST.value,
+            "entry_status": DecisionState.WAITING_FOR_RETEST.value,
+            "decision_setup_type": "TREND_CONTINUATION_RETEST",
+            "decision_reason": "waiting_for_post_mss_retest",
+            "rejection_reasons": ["post_mss_retest_pending"],
+            "evidence": ["BULLISH_BOS", "displacement", "ORDER_BLOCK"],
+            "structural_stop": None, "score": 65.0,
+            "golden_zone": {"score": 0.0}, "last_update": 1_700_000_000.0,
+        }
+
+    monkeypatch.setattr(bridge, "analyze_symbol", fake_analyze)
+    frame = pd.DataFrame([{
+        "timestamp": 1_700_000_000_000 + i * 900_000,
+        "open": 100.0, "high": 101.0, "low": 99.0,
+        "close": 100.0, "volume": 1000.0,
+    } for i in range(60)])
+    memory = {
+        "watchlist": {},
+        "macd_extreme_candidates": [{
+            "symbol": "BTC/USDT:USDT", "side": "BUY",
+            "macd_event_id": "event-wait-retest",
+            "macd_cross_side": "BUY",
+            "macd_cross_timestamp": 1_700_000_000_000,
+        }],
+    }
+    result = bridge.update_unified_watchlist(
+        memory, lambda _symbol: frame, max_items=10, batch_size=10
+    )
+    assert result["BTC"]["decision_state"] == DecisionState.WAITING_FOR_RETEST.value
+    assert "event-wait-retest" not in memory.get("macd_extreme_terminal_events", {})
+
+
 def test_macd_event_runs_only_its_directional_institutional_analysis(monkeypatch):
     import pandas as pd
     import ggp_institutional_bridge as bridge
