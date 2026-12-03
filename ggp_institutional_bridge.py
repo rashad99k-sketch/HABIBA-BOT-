@@ -690,12 +690,16 @@ def _macd_waiting_state_is_actionable(state: str, reason: str) -> bool:
     if state == DecisionState.WAITING_FOR_RETEST.value:
         return reason in {"waiting_for_post_mss_retest", "waiting_for_pullback_or_retest"}
     if state == DecisionState.WAITING_FOR_CONFIRMATION.value:
-        return reason in {
-            "waiting_for_retest_trigger_close",
-            "waiting_for_post_retest_trigger",
-            "market_data_unavailable",
-            "ohlcv_unavailable",
-        }
+        return (
+            reason in {
+                "waiting_for_retest_trigger_close",
+                "waiting_for_post_retest_trigger",
+                "market_data_unavailable",
+                "missing_or_invalid_market_data",
+                "ohlcv_unavailable",
+            }
+            or reason.startswith("data_fetch_error:")
+        )
     return True
 
 
