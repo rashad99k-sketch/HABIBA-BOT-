@@ -482,6 +482,7 @@ def test_final_execution_validator_preserves_original_cross_event_id(monkeypatch
     monkeypatch.setattr(bridge, "_dmi_components", lambda *a, **k: {
         "adx": 20.0, "di_plus": 25.0, "di_minus": 12.0, "adx_slope": 1.0,
     })
+    monkeypatch.setattr(bridge, "_macd_confirmation_snapshot", lambda *a, **k: _ready_macd_snapshot())
     cross_ts = int(frame.timestamp.iloc[55])
     expected_id = bridge.cross_event_id("ETH/USDT:USDT", "BULLISH", cross_ts)
     result = bridge.validate_cross_retest_event(
@@ -497,6 +498,18 @@ def test_final_execution_validator_preserves_original_cross_event_id(monkeypatch
     assert result["ema9_cross_timestamp"] == cross_ts
     assert result["cross_candle_timestamp"] == cross_ts
     assert result["retest_timestamp"] < result["confirmation_timestamp"]
+    assert result["macd_entry_gate"]["passed"] is True
+
+    # Final execution validation must independently block BUY if MACD evidence
+    # disappears or becomes unavailable after the watchlist authorization.
+    monkeypatch.setattr(bridge, "_macd_confirmation_snapshot", lambda *a, **k: {"available": False})
+    blocked = bridge.validate_cross_retest_event(
+        "ETH/USDT:USDT", "BUY", frame,
+        {"cross_event_id": expected_id, "setup_type": "EMA9_VWAP_CROSS_LOCATION"},
+        now_ms=int(frame.timestamp.iloc[-1]) + 900_000,
+    )
+    assert blocked["ready"] is False
+    assert blocked["reason"] == "MACD_UNAVAILABLE"
 
 
 def test_execution_boundary_does_not_replace_cross_event_id_with_trigger_identity():
