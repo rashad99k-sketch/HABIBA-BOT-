@@ -322,6 +322,8 @@ def merge_candidates(memory: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
         ("radar_watchlist", memory.get("radar_watchlist", []), None),
         ("radar_top5", memory.get("radar_top5", []), None),
         ("top_candidates", memory.get("top_candidates", []), None),
+        # MACD Extreme contributes a directional discovery event only; it cannot authorize by itself.
+        ("macd_extreme_candidates", memory.get("macd_extreme_candidates", []), None),
         ("candidates", memory.get("candidates", []), None),
         ("roro_watchlist", memory.get("roro_watchlist", {}), None),
         ("unified_watchlist_active", [
@@ -355,6 +357,13 @@ def merge_candidates(memory: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
                 side = str(item.get("side_hint") or implied_side or "").upper()
             if side in {"BUY", "SELL"}:
                 entry["sides"].add(side)
+                if source == "macd_extreme_candidates":
+                    # Preserve the event's direction and identity against generic scanner hints.
+                    entry["macd_cross_side"] = side
+                    entry["macd_event_id"] = str(item.get("macd_event_id") or item.get("event_id") or "")
+                    entry["macd_cross_timestamp"] = int(item.get("cross_timestamp") or 0)
+                    entry["macd_atr"] = item.get("macd_atr")
+                    entry["extreme_percentile"] = item.get("extreme_percentile")
             try:
                 entry["score"] = max(float(entry["score"]), float(item.get("score", 0) or 0))
             except (TypeError, ValueError):
@@ -364,6 +373,11 @@ def merge_candidates(memory: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
                 entry["exchange_symbol"] = exchange
             for k, v in item.items():
                 if k in {"symbol", "side", "rf_signal", "score"}:
+                    continue
+                if source == "macd_extreme_candidates" and k in {
+                    "macd_event_id", "event_id", "cross_timestamp", "macd_atr",
+                    "extreme_percentile", "side", "macd_cross_side",
+                }:
                     continue
                 if k not in entry or entry[k] in (None, "", "UNKNOWN"):
                     entry[k] = v
@@ -669,6 +683,26 @@ def analyze_symbol_both(symbol: str, frame: pd.DataFrame, now_ms: Optional[int] 
     }
     return selected
 
+def _macd_waiting_state_is_actionable(state: str, reason: str) -> bool:
+    """Keep only MACD events with validated structure awaiting a retest/trigger."""
+    state = str(state or "").upper()
+    reason = str(reason or "").lower()
+    if state == DecisionState.WAITING_FOR_RETEST.value:
+        return reason in {"waiting_for_post_mss_retest", "waiting_for_pullback_or_retest"}
+    if state == DecisionState.WAITING_FOR_CONFIRMATION.value:
+        return (
+            reason in {
+                "waiting_for_retest_trigger_close",
+                "waiting_for_post_retest_trigger",
+                "market_data_unavailable",
+                "missing_or_invalid_market_data",
+                "ohlcv_unavailable",
+            }
+            or reason.startswith("data_fetch_error:")
+        )
+    return True
+
+
 def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
                              max_items: int = 150, batch_size: int = 24, enrich=None) -> Dict[str, Dict[str, Any]]:
     """Rotate all discovery sources in bounded batches and analyze both BUY/SELL."""
@@ -695,11 +729,12 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
         liquidity_quality = max(0.0, min(1.0, rank_number(liq.get("confidence")) / 100.0))
         analysis_priority = max(0.0, min(100.0, rank_number(prior.get("analysis_priority_score")))) / 100.0
         discovery_score = max(0.0, min(100.0, rank_number(item.get("score")))) / 100.0
+        macd_event_priority = 5.0 if item.get("macd_event_id") else 0.0
         updated = rank_number(prior.get("last_update", prior.get("last_updated", 0)))
         freshness = max(0.0, 1.0 - max(0.0, time.time() - updated) / 1800.0) if updated else 0.0
         # Re-rank using actual structural confluence/proximity from the previous analysis,
         # while rotating all symbols to prevent low-ranked candidates starving forever.
-        priority = (state_bonus + 0.9 * golden_score + 0.55 * ob_near
+        priority = (macd_event_priority + state_bonus + 0.9 * golden_score + 0.55 * ob_near
                     + 0.35 * liquidity_quality + 0.45 * analysis_priority
                     + 0.30 * discovery_score + 0.20 * freshness)
         return (priority, state_bonus, golden_score, float(item.get("score", 0) or 0), key)
@@ -714,6 +749,7 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
     selected = [candidates[(cursor + i) % len(candidates)] for i in range(count)]
     memory["unified_watchlist_cursor"] = (cursor + count) % len(candidates)
     for key, candidate in selected:
+        macd_event_id = str(candidate.get("macd_event_id") or "")
         try:
             frame = fetch_frame(candidate["exchange_symbol"])
         except Exception as exc:
@@ -728,12 +764,15 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
                 **previous,
                 "symbol": key,
                 "exchange_symbol": candidate["exchange_symbol"],
-                "side": previous.get("side", "UNKNOWN"),
+                "side": str(candidate.get("macd_cross_side") or candidate.get("side") or previous.get("side", "UNKNOWN")).upper(),
                 "decision_state": DecisionState.WAITING_FOR_CONFIRMATION.value,
                 "entry_status": "WAITING_FOR_CONFIRMATION",
                 "event_id": None,
                 "structural_stop": None,
                 "decision_reason": fetch_error or "market_data_unavailable",
+                "macd_event_id": macd_event_id or previous.get("macd_event_id", ""),
+                "macd_cross_side": str(candidate.get("macd_cross_side") or candidate.get("side") or previous.get("macd_cross_side") or "").upper(),
+                "macd_cross_timestamp": int(candidate.get("macd_cross_timestamp") or previous.get("macd_cross_timestamp") or 0),
                 "rejection_reasons": [fetch_error or "market_data_unavailable"],
                 "data_quality": "DATA_UNAVAILABLE",
                 "data_unavailable_since": unavailable_since,
@@ -741,7 +780,15 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
                 "icons": {**(previous.get("icons") or {}), "status": "🟡"},
             }
         else:
-            results = [analyze_symbol(candidate["exchange_symbol"], side, frame) for side in ("BUY", "SELL")]
+            macd_side = str(candidate.get("macd_cross_side") or candidate.get("side") or "").upper()
+            # MACD events have an immutable direction. Avoid running the opposite
+            # institutional hypothesis for these rows; generic candidates still test both.
+            analysis_sides = (
+                (macd_side,) if macd_event_id and macd_side in {"BUY", "SELL"}
+                else (() if macd_event_id else ("BUY", "SELL"))
+            )
+            results = [analyze_symbol(candidate["exchange_symbol"], side, frame)
+                       for side in analysis_sides]
             for result in results:
                 if enrich is not None:
                     try:
@@ -753,8 +800,25 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
                 result["sources"] = list(candidate.get("sources", []))
                 result["discovery_score"] = candidate.get("score", 0)
                 result["side_hints"] = list(candidate.get("sides", []))
+            macd_all_results = results
+            if macd_event_id and results:
+                best = dict(results[0])
+            elif macd_event_id:
+                best = {
+                    "symbol": key, "exchange_symbol": candidate["exchange_symbol"],
+                    "side": macd_side, "decision_state": DecisionState.REJECTED.value,
+                    "entry_status": DecisionState.REJECTED.value,
+                    "decision_reason": "MACD_EVENT_DIRECTION_ANALYSIS_MISSING",
+                    "rejection_reasons": ["macd_event_direction_not_analyzed"],
+                    "event_id": None, "structural_stop": None,
+                    "icons": {"status": "⛔", "stop": "⚪"},
+                }
+            else:
+                best = {}
             ready = [row for row in results if row.get("decision_state") == DecisionState.ENTRY_READY.value]
-            if len(ready) > 1:
+            if macd_event_id and not results:
+                pass  # Keep the explicit terminal rejection prepared above.
+            elif len(ready) > 1:
                 best = dict(max(ready, key=lambda row: (float(row.get("score", 0) or 0), float((row.get("golden_zone") or {}).get("score", 0) or 0))))
                 best.update({"decision_state": DecisionState.REJECTED.value, "entry_status": DecisionState.REJECTED.value,
                              "decision_reason": "conflicting_opposing_setups_require_resolution",
@@ -762,7 +826,7 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
                              "conflicting_directions": [row.get("side") for row in ready],
                              "structural_stop": None, "event_id": None,
                              "icons": {**(best.get("icons") or {}), "status": "⛔", "setup": "⚠️", "stop": "⚪"}})
-            else:
+            elif not macd_event_id:
                 hints = set(candidate.get("sides", []))
                 best = dict(max(results, key=lambda row: (_decision_priority(row), row.get("side") in hints)))
                 best["side_hint_used_as_gate"] = False
@@ -772,7 +836,7 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
                                   "score": row.get("score"), "reason": row.get("decision_reason"),
                                   "event_id": row.get("event_id"), "structural_stop": row.get("structural_stop"),
                                   "trend_support": (row.get("institutional_trend") or {}).get("supporting_check")}
-                for row in results
+                for row in (macd_all_results if macd_event_id else results)
             }
         previous = out.get(key, {})
         if frame is not None:
@@ -783,15 +847,73 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
                 previous.get("data_unavailable_since", best.get("data_unavailable_since", time.time())) or time.time()
             )
             best["last_successful_analysis_at"] = previous.get("last_successful_analysis_at")
+        if macd_event_id:
+            _state = str(best.get("decision_state") or "").upper()
+            _reason = str(best.get("decision_reason") or best.get("rejection_reason") or "")
+            if _state == DecisionState.REJECTED.value and _reason == "insufficient_closed_data":
+                # A short OHLCV response is a transient data-quality failure, not
+                # evidence that the institutional thesis itself failed.
+                best.update({
+                    "decision_state": DecisionState.WAITING_FOR_CONFIRMATION.value,
+                    "entry_status": DecisionState.WAITING_FOR_CONFIRMATION.value,
+                    "decision_reason": "market_data_unavailable",
+                    "rejection_reasons": ["insufficient_closed_candles"],
+                    "data_quality": "INSUFFICIENT_CLOSED_CANDLES",
+                })
+                _state = DecisionState.WAITING_FOR_CONFIRMATION.value
+                _reason = "market_data_unavailable"
+            if _state in {
+                DecisionState.WAITING_FOR_RETEST.value,
+                DecisionState.WAITING_FOR_CONFIRMATION.value,
+            } and not _macd_waiting_state_is_actionable(_state, _reason):
+                best.update({
+                    "decision_state": DecisionState.REJECTED.value,
+                    "entry_status": DecisionState.REJECTED.value,
+                    "decision_reason": f"macd_institutional_confirmation_failed:{_reason}",
+                    "rejection_reasons": list(best.get("rejection_reasons") or []) + [
+                        f"macd_institutional_confirmation_failed:{_reason}"
+                    ],
+                    "structural_stop": None,
+                    "event_id": None,
+                    "icons": {**(best.get("icons") or {}), "status": "⛔", "stop": "⚪"},
+                })
+        if frame is not None:
+            best["data_unavailable_since"] = 0
         best["first_seen"] = previous.get("first_seen", time.time())
+        if candidate.get("macd_event_id"):
+            best.update({
+                "macd_event_id": str(candidate.get("macd_event_id")),
+                "macd_cross_timestamp": int(candidate.get("macd_cross_timestamp") or 0),
+                "macd_cross_side": str(candidate.get("macd_cross_side") or candidate.get("side") or "").upper(),
+                "macd_atr": candidate.get("macd_atr"),
+                "macd_extreme_percentile": candidate.get("extreme_percentile"),
+                "macd_status": "CROSS_DETECTED",
+                "macd_label": f"MACD {str(candidate.get('macd_cross_side') or candidate.get('side') or '').upper()} CROSS",
+                "macd_analysis_status": "INSTITUTIONAL_ANALYSIS",
+                "watchlist_stage": "MACD_CROSS_DETECTED_INSTITUTIONAL_ANALYSIS",
+            })
         best["discovery_sources"] = list(candidate.get("sources", []))
         best["discovery_score"] = float(candidate.get("score", 0) or 0)
         best["analysis_priority_score"] = round(_decision_priority(best)[0] * 10
             + float(best.get("score", 0) or 0) * 0.25
             + float((best.get("golden_zone") or {}).get("score", 0) or 0) * 0.15, 2)
         out[key] = {**previous, **best}
+    # Terminal MACD event IDs are evicted from active discovery; the persistent
+    # consumed ledger prevents the same crossover from re-entering the queue.
+    terminal_event_ids = {
+        str(event_id) for event_id in
+        (memory.get("macd_extreme_terminal_events") or {}).keys()
+    }
+    if terminal_event_ids:
+        rows = memory.get("macd_extreme_candidates", [])
+        if isinstance(rows, list):
+            memory["macd_extreme_candidates"] = [
+                row for row in rows
+                if str((row or {}).get("macd_event_id") or (row or {}).get("event_id") or "")
+                not in terminal_event_ids
+            ]
     now = time.time()
-    protected = {"ENTRY_READY", "WAITING_FOR_RETEST", "WAITING_FOR_CONFIRMATION", "NO_CHASE"}
+    protected = {"ENTRY_READY", "WAITING_FOR_RETEST", "WAITING_FOR_REJECTION", "WAITING_FOR_CONFIRMATION", "NO_CHASE"}
     for key, value in list(out.items()):
         unavailable_since = float(value.get("data_unavailable_since", 0) or 0)
         age = now - float(value.get("last_update", value.get("last_updated", now)) or now)
@@ -800,6 +922,24 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
             DecisionState.REJECTED.value, DecisionState.INVALIDATED.value, DecisionState.EXPIRED.value,
         }
         if terminal or (unavailable_age > 1800) or (age > 1800 and value.get("decision_state") not in protected):
+            if value.get("macd_event_id") and (
+                terminal or unavailable_age > 1800
+                or (age > 1800 and value.get("decision_state") not in protected)
+            ):
+                memory.setdefault("macd_extreme_terminal_events", {})[str(value.get("macd_event_id"))] = {
+                    "state": (
+                        str(value.get("decision_state") or "REJECTED")
+                        if terminal else DecisionState.EXPIRED.value
+                    ),
+                    "reason": (
+                        str(value.get("decision_reason") or "institutional_candidate_terminal")
+                        if terminal else (
+                            "market_data_unavailable_timeout" if unavailable_age > 1800
+                            else "institutional_analysis_stale_timeout"
+                        )
+                    ),
+                    "symbol": str(value.get("symbol") or key),
+                }
             out.pop(key, None)
     memory["unified_watchlist_last_update"] = now
     memory["unified_watchlist_last_batch_count"] = len(selected)

@@ -2,10 +2,10 @@
 
 Capital allocation policy (margin target, not loss-at-stop):
 
-    TRADE_ALLOCATION_PCT = 0.20   # medium trades: 20% of available balance
+    TRADE_ALLOCATION_PCT = 0.20   # medium trades: 20% of total wallet equity
     LEVERAGE             = 20     # fixed
 
-    target_margin   = available_balance * allocation_pct
+    target_margin   = total_wallet_equity * allocation_pct
     target_notional = target_margin * leverage
     raw_quantity    = target_notional / (entry_price * contract_size)
 
@@ -28,8 +28,10 @@ TRADE_ALLOCATION_PCT = 0.20
 STRONG_TRADE_ALLOCATION_PCT = 0.30
 # Fixed policy leverage.
 POLICY_LEVERAGE = 20
-# Owner-approved stop-risk ceiling; deployment variables cannot shadow it.
+# Hard wallet-equity risk ceiling per trade.
 POLICY_MAX_TRADE_RISK_PCT = 1.5
+POLICY_RISK_OF_ALLOCATED_MARGIN_PCT = 7.5
+POLICY_MIN_STOP_LIQUIDATION_BUFFER_RATIO = 0.20
 
 STRONG_CLASSIFICATIONS = {
     "SNIPER",
@@ -102,6 +104,8 @@ class PositionSize:
     contract_size: float
     estimated_loss_at_stop: float
     estimated_risk_pct: float
+    risk_budget_from_margin: float
+    risk_budget_from_equity: float
     # Which limit set the final size, and how much of the margin target was reached.
     binding_constraint: str = "ALLOCATION"
     margin_achieved_ratio: float = 1.0
@@ -117,14 +121,14 @@ def calculate_position_size(
     leverage: int = 20,
     contract_size: float = 1.0,
     max_trade_risk_pct: float = POLICY_MAX_TRADE_RISK_PCT,
+    risk_of_allocated_margin_pct: float = POLICY_RISK_OF_ALLOCATED_MARGIN_PCT,
     stop_execution_buffer_pct: float = 0.05,
 ) -> PositionSize:
     """Calculate a linear USDT-contract position from margin ceiling and SL risk.
 
-    `max_trade_risk_pct` is a percentage of the sizing balance supplied by the
-    caller (AVAILABLE/FREE balance for ordinary entries; WALLET TOTAL for the
-    explicitly separate Sniper V2 path). It is applied exactly once. Margin
-    allocation remains an independent ceiling, not the risk-budget basis.
+    `available_balance` is retained as a compatibility parameter name, but the
+    caller must supply total wallet equity. The approved risk budget is the
+    lesser of the allocated-margin ratio and the total-equity ceiling.
     `stop_execution_buffer_pct` is an extra adverse price-move percentage,
     expressed in percentage points (0.05 means 0.05%).
     """
@@ -149,6 +153,9 @@ def calculate_position_size(
     risk_pct = float(max_trade_risk_pct)
     if not isfinite(risk_pct) or not (0.1 <= risk_pct <= 5.0):
         raise ValueError("max_trade_risk_pct must be between 0.1 and 5.0 percent of sizing balance")
+    margin_risk_pct = float(risk_of_allocated_margin_pct)
+    if not isfinite(margin_risk_pct) or not (0.1 <= margin_risk_pct <= 20.0):
+        raise ValueError("risk_of_allocated_margin_pct must be between 0.1 and 20.0 percent")
     buffer_pct = float(stop_execution_buffer_pct)
     if not isfinite(buffer_pct) or not (0.0 <= buffer_pct <= 0.5):
         raise ValueError("stop_execution_buffer_pct must be between 0 and 0.5")
@@ -159,9 +166,10 @@ def calculate_position_size(
 
     stop_distance = abs(entry - stop)
     execution_buffer = entry * (buffer_pct / 100.0)
-    # Risk is budgeted once against the same authoritative balance used by
-    # this sizing route. Do NOT multiply the budget by allocation_pct again.
-    risk_budget = balance * (risk_pct / 100.0)
+    # Risk scales with allocated margin, but remains capped against total equity.
+    risk_budget_from_margin = target_margin * (margin_risk_pct / 100.0)
+    risk_budget_from_equity = balance * (risk_pct / 100.0)
+    risk_budget = min(risk_budget_from_margin, risk_budget_from_equity)
     effective_stop_distance = stop_distance + execution_buffer
     risk_limited_notional = risk_budget * entry / effective_stop_distance
     # Allocation is a ceiling. Risk budget is authoritative: size down to the
@@ -203,6 +211,8 @@ def calculate_position_size(
         contract_size=contracts,
         estimated_loss_at_stop=estimated_loss,
         estimated_risk_pct=estimated_risk_pct,
+        risk_budget_from_margin=risk_budget_from_margin,
+        risk_budget_from_equity=risk_budget_from_equity,
         binding_constraint=binding_constraint,
         margin_achieved_ratio=margin_achieved_ratio,
     )
@@ -282,6 +292,164 @@ def validate_execution_size(
         required_margin=required_margin, estimated_stop_loss=estimated_stop_loss,
         risk_budget_usdt=risk_cap, margin_cap_usdt=margin_cap,
     )
+
+
+@dataclass(frozen=True)
+class MaintenanceMarginTier:
+    min_notional: float
+    max_notional: float
+    maintenance_margin_rate: float
+    maintenance_amount: float
+
+
+@dataclass(frozen=True)
+class LiquidationSafetyCheck:
+    estimated_liquidation_price: float
+    stop_price: float
+    stop_to_liquidation_distance: float
+    available_entry_to_liquidation_gap: float
+    buffer_ratio: float
+
+
+def _first_numeric(item: dict[str, Any], names: tuple[str, ...], *, required: bool = False,
+                   default: float = 0.0) -> float:
+    for name in names:
+        if name in item:
+            try:
+                value = float(item[name])
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if isfinite(value):
+                return value
+    if required:
+        raise ValueError(f"maintenance tier missing numeric field: {names}")
+    return default
+
+
+
+def extract_margin_mode(payload: Any) -> str | None:
+    """Extract BingX's account marginType without guessing a default."""
+    if not isinstance(payload, dict):
+        return None
+    roots = [payload]
+    for key in ("data", "result", "info"):
+        value = payload.get(key)
+        if isinstance(value, dict):
+            roots.append(value)
+    for root in roots:
+        for key in ("marginType", "marginMode", "margin_type", "margin_mode"):
+            value = root.get(key)
+            if value is not None and str(value).strip():
+                mode = str(value).strip().upper()
+                return mode if mode in {"ISOLATED", "CROSSED", "SEPARATE_ISOLATED"} else None
+    return None
+
+
+def parse_maintenance_margin_tier(payload: Any, notional: float) -> MaintenanceMarginTier:
+    """Select the applicable tier from BingX's documented data.tiers response."""
+    target = _finite_positive(notional, "notional")
+    roots = [payload]
+    if isinstance(payload, dict):
+        for key in ("data", "result"):
+            if isinstance(payload.get(key), (dict, list)):
+                roots.append(payload[key])
+    tiers = None
+    for root in roots:
+        if isinstance(root, dict) and isinstance(root.get("tiers"), list):
+            tiers = root["tiers"]
+            break
+        if isinstance(root, list) and root and all(isinstance(x, dict) for x in root):
+            tiers = root
+            break
+    if not tiers:
+        raise ValueError("BINGX_MAINTENANCE_TIERS_UNAVAILABLE")
+    parsed = []
+    for row in tiers:
+        lower = _first_numeric(row, ("minPosition", "minNotional", "notionalFloor", "minNotionalValue"))
+        upper = _first_numeric(row, ("maxPosition", "maxNotional", "notionalCap", "maxNotionalValue", "maxPositionValue"), required=True)
+        rate = _first_numeric(row, ("maintMarginRate", "maintMarginRatio", "maintenanceMarginRate"), required=True)
+        amount = _first_numeric(row, ("maintAmount", "maintenanceAmount", "maintenanceMarginAmount", "cum"))
+        if lower < 0 or upper <= lower or not (0.0 <= rate < 1.0) or amount < 0:
+            raise ValueError("BINGX_MAINTENANCE_TIER_INVALID")
+        parsed.append(MaintenanceMarginTier(lower, upper, rate, amount))
+    parsed.sort(key=lambda x: x.min_notional)
+    selected = next((x for x in parsed if x.min_notional <= target <= x.max_notional), None)
+    if selected is None:
+        raise ValueError(f"BINGX_MAINTENANCE_TIER_NOT_FOUND:notional={target:.8f}")
+    return selected
+
+
+def estimate_isolated_liquidation_price(*, side: str, entry_price: float, quantity: float,
+                                        contract_size: float, leverage: float,
+                                        maintenance_margin_rate: float,
+                                        maintenance_amount: float = 0.0,
+                                        closing_fee_rate: float = 0.001,
+                                        opening_fee_rate: float = 0.001) -> float:
+    """Pre-trade isolated liquidation estimate; not a substitute for BingX post-fill data."""
+    direction = str(side or "").strip().upper()
+    if direction not in {"BUY", "SELL"}:
+        raise ValueError("side must be BUY or SELL")
+    entry = _finite_positive(entry_price, "entry_price")
+    qty = _finite_positive(quantity, "quantity")
+    contracts = _finite_positive(contract_size, "contract_size")
+    lev = _finite_positive(leverage, "leverage")
+    rate, amount, fee = float(maintenance_margin_rate), float(maintenance_amount), float(closing_fee_rate)
+    open_fee_rate = float(opening_fee_rate)
+    if not isfinite(open_fee_rate) or not (0.0 <= open_fee_rate < 0.1):
+        raise ValueError("opening_fee_rate must be in [0,0.1)")
+    if not isfinite(rate) or not (0.0 <= rate < 1.0):
+        raise ValueError("maintenance_margin_rate must be in [0,1)")
+    if not isfinite(amount) or amount < 0:
+        raise ValueError("maintenance_amount must be finite and >= 0")
+    if not isfinite(fee) or not (0.0 <= fee < 0.1):
+        raise ValueError("closing_fee_rate must be in [0,0.1)")
+    base_qty = qty * contracts
+    notional = base_qty * entry
+    initial_margin = notional / lev
+    opening_fee = notional * open_fee_rate
+    if direction == "BUY":
+        denominator = base_qty * (1.0 - rate - fee)
+        numerator = base_qty * entry - initial_margin + opening_fee - amount
+    else:
+        denominator = base_qty * (1.0 + rate + fee)
+        numerator = base_qty * entry + initial_margin - opening_fee + amount
+    if denominator <= 0 or numerator <= 0:
+        raise ValueError("ISOLATED_LIQUIDATION_ESTIMATE_INVALID")
+    price = numerator / denominator
+    if not isfinite(price) or price <= 0:
+        raise ValueError("ISOLATED_LIQUIDATION_ESTIMATE_INVALID")
+    return price
+
+
+def validate_liquidation_safety(*, side: str, entry_price: float, stop_price: float,
+                                liquidation_price: float,
+                                min_buffer_ratio: float = POLICY_MIN_STOP_LIQUIDATION_BUFFER_RATIO
+                                ) -> LiquidationSafetyCheck:
+    """Require the structural stop to trigger sufficiently before estimated liquidation."""
+    direction = str(side or "").strip().upper()
+    entry, stop, liquidation = (
+        _finite_positive(entry_price, "entry_price"),
+        _finite_positive(stop_price, "stop_price"),
+        _finite_positive(liquidation_price, "liquidation_price"),
+    )
+    required = float(min_buffer_ratio)
+    if not isfinite(required) or not (0.0 < required < 1.0):
+        raise ValueError("min_buffer_ratio must be between 0 and 1")
+    if direction == "BUY":
+        if not liquidation < stop < entry:
+            raise ValueError("LIQUIDATION_GUARD_STOP_NOT_ABOVE_LONG_LIQUIDATION")
+        gap, distance = entry - liquidation, stop - liquidation
+    elif direction == "SELL":
+        if not entry < stop < liquidation:
+            raise ValueError("LIQUIDATION_GUARD_STOP_NOT_BELOW_SHORT_LIQUIDATION")
+        gap, distance = liquidation - entry, liquidation - stop
+    else:
+        raise ValueError("side must be BUY or SELL")
+    ratio = distance / gap if gap > 0 else 0.0
+    if ratio < required:
+        raise ValueError(f"LIQUIDATION_GUARD_INSUFFICIENT_BUFFER:actual={ratio:.4f}:required={required:.4f}")
+    return LiquidationSafetyCheck(liquidation, stop, distance, gap, ratio)
+
 
 def is_strong_candidate(item: Any) -> bool:
     """Require independent structure, volume and causal-zone evidence for strong 30% allocation."""
