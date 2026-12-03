@@ -11033,9 +11033,19 @@ def smart_opportunity_selection():
             # A MACD event is not entry-ready until a pre-existing causal zone
             # has been retested after the cross and rejected directionally on a closed candle.
             macd_cross_ts = int(item.get("macd_cross_timestamp") or 0)
+            preferred_zone_kind = None
+            for _evidence_item in item.get("evidence") or []:
+                _evidence_text = str(_evidence_item)
+                for _marker in ("post_mss_retest:", "retest:"):
+                    if _marker in _evidence_text:
+                        preferred_zone_kind = _evidence_text.split(_marker, 1)[1].split()[0].upper()
+                        break
+                if preferred_zone_kind:
+                    break
             retest_result = validate_post_cross_retest(
                 closed_df, side, macd_cross_ts, actionable_locations,
                 min_wick_ratio=0.35, min_close_location=0.65,
+                preferred_zone_kind=preferred_zone_kind,
             )
             if not retest_result.get("ready"):
                 retest_state = str(retest_result.get("state") or "WAITING_FOR_CONFIRMATION")
