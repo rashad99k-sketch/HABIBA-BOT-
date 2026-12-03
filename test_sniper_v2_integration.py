@@ -406,6 +406,14 @@ def test_entry_capability_is_bound_to_thread_event_symbol_side_and_setup(monkeyp
     macd_event_id = "macd-institutional-event-1"
     cross_timestamp = int(ggpbot.time.time() * 1000) - 2 * int(ggpbot._MACD_EXTREME_TIMEFRAME_MS)
     monkeypatch.setitem(ggpbot.MEMORY, "macd_extreme_persistence_ok", True)
+    monkeypatch.setattr(
+        ggpbot.INSTITUTIONAL_TRADE_JOURNAL,
+        "is_entry_event_reserved",
+        lambda event, trade, asset, direction: (
+            event == macd_event_id and trade == "test-reserved-trade-1"
+            and asset == canonical and direction == "BUY"
+        ),
+    )
     monkeypatch.setitem(ggpbot._MACD_EXTREME_WATCHLIST.events, macd_event_id, {
         "event_id": macd_event_id, "macd_event_id": macd_event_id,
         "symbol": canonical, "side": "BUY", "cross_timestamp": cross_timestamp,
