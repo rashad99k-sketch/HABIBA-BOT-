@@ -10054,7 +10054,9 @@ def _sync_realized_performance_from_journal():
 
 if PAPER_MODE:
     try:
-        _restore_paper_wallet()
+        if not _restore_paper_wallet():
+            globals()["RECOVERY_BLOCK_ENTRIES"] = True
+            log_execution("[PAPER_WALLET] durable journal unavailable; new entries blocked", "ERROR")
     except Exception as _paper_wallet_restore_error:
         MEMORY["paper_wallet_persistence_ok"] = False
         globals()["RECOVERY_BLOCK_ENTRIES"] = True
