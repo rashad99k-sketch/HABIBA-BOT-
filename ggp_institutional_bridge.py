@@ -322,6 +322,9 @@ def merge_candidates(memory: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
         ("radar_watchlist", memory.get("radar_watchlist", []), None),
         ("radar_top5", memory.get("radar_top5", []), None),
         ("top_candidates", memory.get("top_candidates", []), None),
+        # MACD Extreme is a discovery source only. Its event direction is retained
+        # as a hard hypothesis constraint by the selection logic below.
+        ("macd_extreme_candidates", memory.get("macd_extreme_candidates", []), None),
         ("candidates", memory.get("candidates", []), None),
         ("roro_watchlist", memory.get("roro_watchlist", {}), None),
         ("unified_watchlist_active", [
@@ -753,6 +756,12 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
                 result["sources"] = list(candidate.get("sources", []))
                 result["discovery_score"] = candidate.get("score", 0)
                 result["side_hints"] = list(candidate.get("sides", []))
+            macd_event_id = str(candidate.get("macd_event_id") or "")
+            macd_side = str(candidate.get("side") or "").upper()
+            if macd_event_id:
+                # A MACD event is directional. Never let the opposite-side
+                # institutional hypothesis inherit its reservation.
+                results = [row for row in results if str(row.get("side") or "").upper() == macd_side]
             ready = [row for row in results if row.get("decision_state") == DecisionState.ENTRY_READY.value]
             if len(ready) > 1:
                 best = dict(max(ready, key=lambda row: (float(row.get("score", 0) or 0), float((row.get("golden_zone") or {}).get("score", 0) or 0))))
@@ -784,6 +793,15 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
             )
             best["last_successful_analysis_at"] = previous.get("last_successful_analysis_at")
         best["first_seen"] = previous.get("first_seen", time.time())
+        if candidate.get("macd_event_id"):
+            best.update({
+                "macd_event_id": str(candidate.get("macd_event_id")),
+                "macd_cross_timestamp": int(candidate.get("macd_cross_timestamp") or 0),
+                "macd_cross_side": str(candidate.get("side") or "").upper(),
+                "macd_atr": candidate.get("macd_atr"),
+                "macd_extreme_percentile": candidate.get("extreme_percentile"),
+                "watchlist_stage": "MACD_CROSS_DETECTED_INSTITUTIONAL_ANALYSIS",
+            })
         best["discovery_sources"] = list(candidate.get("sources", []))
         best["discovery_score"] = float(candidate.get("score", 0) or 0)
         best["analysis_priority_score"] = round(_decision_priority(best)[0] * 10
