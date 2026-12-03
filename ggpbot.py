@@ -10226,7 +10226,7 @@ _MACD_EXTREME_WATCHLIST = MacdExtremeWatchlist(
     config=MacdConfig(
         fast=12, slow=26, signal=9, extreme_lookback=240,
         extreme_tail=0.15, timeframe_ms=_MACD_EXTREME_TIMEFRAME_MS,
-        max_cross_age_bars=4, min_history=80, require_extreme=False,
+        max_cross_age_bars=4, min_history=80, require_extreme=True,
     ),
     max_items=INSTITUTIONAL_WATCHLIST_MAX_SYMBOLS,
 )
