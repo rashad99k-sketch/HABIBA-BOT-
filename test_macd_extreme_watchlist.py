@@ -1,3 +1,5 @@
+import pytest
+
 from macd_extreme_watchlist import MacdExtremeWatchlist, validate_post_cross_retest
 
 
@@ -183,3 +185,30 @@ def test_repository_order_submission_callsites_are_confined_to_reviewed_executio
     assert not unexpected, f"unreviewed direct order submission call sites: {unexpected}"
     assert sum(1 for path, _, _ in matches if path == "ggpbot.py") == 1
     assert sum(1 for path, _, _ in matches if path == "bingx_execution.py") == 3
+
+
+
+def test_runtime_state_strict_read_rejects_corrupt_json(tmp_path):
+    from roro_trade_journal import TradeJournal
+
+    journal = TradeJournal(str(tmp_path / "journal.sqlite"))
+    with journal._db() as db:
+        db.execute(
+            "INSERT INTO runtime_state(state_key,state_json,updated_ts) VALUES(?,?,?)",
+            ("macd_extreme_watchlist_v1", "{corrupt-json", 1.0),
+        )
+    with pytest.raises(ValueError, match="runtime_state_corrupt"):
+        journal.get_runtime_state("macd_extreme_watchlist_v1", {}, strict=True)
+    assert journal.get_runtime_state("macd_extreme_watchlist_v1", {}) == {}
+
+
+def test_macd_restore_schema_corruption_disables_entry_persistence(monkeypatch):
+    import ggpbot
+
+    class CorruptJournal:
+        def get_runtime_state(self, state_key, default=None, *, strict=False):
+            return {"schema_version": 99, "events": [], "consumed": {}}
+
+    monkeypatch.setattr(ggpbot, "INSTITUTIONAL_TRADE_JOURNAL", CorruptJournal())
+    assert ggpbot._restore_macd_extreme_watchlist() == 0
+    assert ggpbot.MEMORY["macd_extreme_persistence_ok"] is False
