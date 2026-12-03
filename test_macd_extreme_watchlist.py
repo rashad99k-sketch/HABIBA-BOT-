@@ -602,3 +602,21 @@ def test_entry_authority_accepts_first_cross_proof_but_keeps_durable_event_and_d
     assert 'context.get("entry_authority") == "UNIFIED_WATCHLIST"' in gate
     assert 'context.get("macd_cross_side")' in gate
     assert "durable_reservation_valid" in gate
+
+
+def test_scanner_emits_directional_macd_cross_and_analysis_icons(monkeypatch):
+    from macd_extreme_prototype import MacdEvent, Side
+    import macd_extreme_watchlist as module
+
+    event = MacdEvent(
+        event_id="macd-buy-first-cross", symbol="BTC/USDT:USDT",
+        side=Side.BUY, cross_timestamp=900_000,
+        macd_atr=-2.0, signal_atr=-1.8, histogram_atr=0.2,
+        extreme_threshold=-1.0, extreme_percentile=0.05,
+    )
+    monkeypatch.setattr(module, "detect_extreme_cross", lambda *args, **kwargs: event)
+    row = MacdExtremeWatchlist().scan("BTC/USDT:USDT", None, 1_800_000)
+    assert row["macd_event_id"] == event.event_id
+    assert row["side"] == "BUY"
+    assert row["icons"]["macd_cross"] == "🟢"
+    assert row["icons"]["macd_lifecycle"] == "🔍"
