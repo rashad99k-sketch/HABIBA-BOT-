@@ -1215,6 +1215,8 @@ def get_bingx_maintenance_tier(symbol, market, notional):
 
 
 def get_bingx_taker_fee_rate(symbol, market):
+    if PAPER_MODE:
+        return BINGX_TAKER_FEE_RATE, "PAPER_CONSERVATIVE_CONFIG_FALLBACK"
     fetch_fee = getattr(ex, "fetch_trading_fee", None)
     if callable(fetch_fee):
         try:
@@ -5639,6 +5641,19 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
             if (side == "BUY" and stop_value >= price) or (side == "SELL" and stop_value <= price):
                 log_execution(f"[LIVE_SAFETY] Structural SL is on the wrong side: side={side} entry={price} SL={stop_value}", "ERROR")
                 return None
+            # Recompute liquidation distance at the live submission price and exact
+            # rounded quantity immediately before sending the market order.
+            live_liquidation_guard = build_liquidation_guard(
+                sym, side, price, stop_value, amount, contract_size, LEVERAGE, market,
+            )
+            log_execution(
+                f"[LIVE_LIQUIDATION_RECHECK] {sym} {side} qty={amount:.10f} "
+                f"estimated_liq={live_liquidation_guard['estimated_liquidation_price']:.10f} "
+                f"stop_buffer={live_liquidation_guard['buffer_ratio']*100:.1f}% "
+                f"required={live_liquidation_guard['required_buffer_ratio']*100:.1f}% "
+                f"tier={live_liquidation_guard['maintenance_source']} => PASS",
+                "INFO",
+            )
             service = TradeExecutionService(
                 ex, journal=globals().get("INSTITUTIONAL_TRADE_JOURNAL"),
                 logger=lambda message: log_execution(f"[EXECUTION] {message}", "INFO"),
@@ -5667,6 +5682,11 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
                           "clientOrderId": result.client_order_id,
                           "positionMode": result.position_mode, "positionSide": result.position_side,
                           "native_sl_order_id": native_sl_id, "native_sl_verified": bool(native_sl_id),
+                          "exchange_liquidation_price": safe_float(
+                              (result.raw_position or {}).get("liquidationPrice")
+                              or ((result.raw_position or {}).get("info") or {}).get("liquidationPrice"),
+                              0.0,
+                          ),
                           "protection_unverified": not bool(native_sl_id)})
             if not native_sl_id:
                 # Exposure is real and must be represented in the caller's durable
@@ -6487,6 +6507,10 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         "max_trade_risk_pct": MAX_TRADE_RISK_PCT,
         "risk_budget_basis": "WALLET_TOTAL_EQUITY",
         "risk_budget_usdt": sizing.max_risk_usdt,
+        "risk_budget_from_margin_usdt": sizing.risk_budget_from_margin,
+        "risk_budget_from_equity_usdt": sizing.risk_budget_from_equity,
+        "risk_of_allocated_margin_pct": RISK_OF_ALLOCATED_MARGIN_PCT,
+        "liquidation_guard": liquidation_guard,
         "max_margin_allocation_usdt": sizing.target_margin,
         "stop_execution_buffer_pct": STOP_EXECUTION_BUFFER_PCT,
         "sizing_balance_usdt": balance,
