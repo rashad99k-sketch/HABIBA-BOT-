@@ -11992,7 +11992,7 @@ def _exchange_reconcile(self, symbol, local_state, *, force=False):
                 RECOVERY_BLOCK_ENTRIES = True
             return "UNKNOWN"
 
-        if STATE.get("pending_close_order_id"):
+        if STATE.get("pending_close_order_id") or STATE.get("pending_close_client_order_id"):
             _resolve_pending_close_from_snapshot(symbol, snap)
         _apply_open_snapshot(symbol, snap)
         self._last_snapshot = snap
@@ -12030,7 +12030,7 @@ def sync_position_state(symbol=None):
     if snap is None:
         MEMORY["position_status"] = "UNKNOWN"
         return None, None, None, None
-    if STATE.get("pending_close_order_id"):
+    if STATE.get("pending_close_order_id") or STATE.get("pending_close_client_order_id"):
         _resolve_pending_close_from_snapshot(symbol, snap)
     _apply_open_snapshot(symbol, snap)
     if STATE.get("recovery_hold") or not STATE.get("trade_id"):
