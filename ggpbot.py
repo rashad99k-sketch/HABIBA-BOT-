@@ -10882,6 +10882,26 @@ def smart_opportunity_selection():
         return (location_distance <= 1.5, -location_distance, location_quality, score)
 
     ready.sort(key=_location_first_rank, reverse=True)
+
+    def _terminalize_macd_candidate(canonical, item, event_id, reason, state="REJECTED"):
+        item["decision_state"] = state
+        item["entry_status"] = "FAILED_INSTITUTIONAL"
+        item["decision_reason"] = str(reason)
+        item["rejection_reason"] = str(reason)
+        if event_id:
+            _MACD_EXTREME_WATCHLIST.update_state(event_id, state, str(reason))
+            MEMORY["macd_extreme_candidates"] = _MACD_EXTREME_WATCHLIST.candidates()
+            try:
+                _persist_macd_extreme_watchlist()
+            except Exception as persist_exc:
+                globals()["RECOVERY_BLOCK_ENTRIES"] = True
+                MEMORY["macd_extreme_persistence_ok"] = False
+                log_execution(
+                    f"[MACD_WATCHLIST] terminal event persistence failed: {type(persist_exc).__name__}:{persist_exc}",
+                    "ERROR",
+                )
+        MEMORY.setdefault("watchlist", {}).pop(canonical, None)
+
     # Bound entry revalidation work per loop; the rotating Watchlist analyzes the rest.
     for canonical, item in ready[:8]:
         try:
@@ -10981,13 +11001,68 @@ def smart_opportunity_selection():
             ]
             actionable_locations = [check for check in location_checks if check.get("valid")]
             if not actionable_locations:
-                item["decision_state"] = "NO_CHASE"
-                item["rejection_reason"] = "ENTRY_WINDOW_MISSED_EXECUTION_PRICE_OUTSIDE_INSTITUTIONAL_ZONE"
+                no_chase_only = bool(location_checks) and all(
+                    str(check.get("reason") or "") == "zone_outside_no_chase_distance"
+                    for check in location_checks
+                )
+                if no_chase_only:
+                    item["decision_state"] = "NO_CHASE"
+                    item["rejection_reason"] = "ENTRY_WINDOW_MISSED_EXECUTION_PRICE_OUTSIDE_INSTITUTIONAL_ZONE"
+                    item["watchlist_stage"] = "WAITING_FOR_PRICE_TO_RETURN_TO_ZONE"
+                else:
+                    _terminalize_macd_candidate(
+                        canonical, item, macd_event_id,
+                        "NO_ACTIONABLE_CAUSAL_INSTITUTIONAL_ZONE",
+                    )
                 log_execution(
-                    f"[LOCATION_FIRST] {exchange_sym} {side} blocked: no actionable zone within 1.5 ATR at execution price",
+                    f"[LOCATION_FIRST] {exchange_sym} {side} blocked: "
+                    f"{'price outside zone; waiting' if no_chase_only else 'no valid institutional zone; candidate evicted'}",
                     "WARN",
                 )
                 continue
+
+            # A MACD event is not entry-ready until a pre-existing causal zone
+            # has been retested after the cross and rejected directionally on a closed candle.
+            macd_cross_ts = int(item.get("macd_cross_timestamp") or 0)
+            retest_result = validate_post_cross_retest(
+                closed_df, side, macd_cross_ts, actionable_locations,
+                min_wick_ratio=0.35, min_close_location=0.65,
+            )
+            if not retest_result.get("ready"):
+                retest_state = str(retest_result.get("state") or "WAITING_FOR_CONFIRMATION")
+                retest_reason = str(retest_result.get("reason") or "post_cross_retest_not_confirmed")
+                if retest_state in {"REJECTED", "INVALIDATED", "EXPIRED"} or retest_reason in {
+                    "no_causal_pre_cross_zone", "invalid_cross_context",
+                    "closed_frame_schema_invalid", "post_cross_retest_validation_error",
+                }:
+                    _terminalize_macd_candidate(canonical, item, macd_event_id, retest_reason, retest_state if retest_state in {"REJECTED", "INVALIDATED", "EXPIRED"} else "REJECTED")
+                else:
+                    item["decision_state"] = retest_state
+                    item["watchlist_stage"] = retest_state
+                    item["rejection_reason"] = retest_reason
+                continue
+            item["macd_post_cross_retest_timestamp"] = int(retest_result["timestamp"])
+            item["macd_post_cross_rejection_confirmed"] = True
+            item["macd_post_cross_rejection_wick_ratio"] = float(retest_result["wick_ratio"])
+            active_event = _MACD_EXTREME_WATCHLIST.events.get(macd_event_id)
+            if not isinstance(active_event, dict):
+                _terminalize_macd_candidate(
+                    canonical, item, macd_event_id, "macd_event_missing_during_revalidation"
+                )
+                continue
+            active_event["fresh_revalidation_required"] = False
+            active_event["last_update"] = time.time()
+            try:
+                if not _persist_macd_extreme_watchlist():
+                    raise RuntimeError("macd_watchlist_persistence_not_confirmed")
+            except Exception as persist_exc:
+                MEMORY["macd_extreme_persistence_ok"] = False
+                item["decision_state"] = "WAITING_FOR_CONFIRMATION"
+                item["rejection_reason"] = f"macd_revalidation_persist_failed:{type(persist_exc).__name__}"
+                continue
+            item["macd_status"] = "POST_CROSS_REJECTION_CONFIRMED"
+            item["macd_analysis_status"] = "INSTITUTIONAL_ENTRY_REVALIDATION"
+            item["watchlist_stage"] = "MACD_POST_CROSS_REJECTION_CONFIRMED"
 
             setup = str(item.get("decision_setup_type") or item.get("setup_type", "")).upper()
             if not ("REVERSAL" in setup or "CONTINUATION" in setup):
@@ -11013,6 +11088,11 @@ def smart_opportunity_selection():
             _INSTITUTIONAL_ENTRY_CONTEXT = {
                 "setup_type": setup,
                 "event_id": item.get("event_id"),
+                "macd_extreme_event_id": macd_event_id,
+                "macd_cross_side": side,
+                "macd_cross_timestamp": int(item.get("macd_cross_timestamp") or 0),
+                "macd_post_cross_rejection_confirmed": bool(item.get("macd_post_cross_rejection_confirmed") is True),
+                "macd_post_cross_retest_timestamp": int(item.get("macd_post_cross_retest_timestamp") or 0),
                 "evidence": evidence,
                 "structural_stop": float(sl),
                 "trading_mode": str(item.get("trading_mode") or market_intelligence.get("mode") or "UNCLASSIFIED"),
