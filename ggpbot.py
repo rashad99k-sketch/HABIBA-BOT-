@@ -10501,8 +10501,26 @@ def _entry_authorized_for(symbol, side, entry_type):
         and retest_ts > macd_cross_ts
         and retest_ts + timeframe_ms <= now_ms
     )
+    journal = globals().get("INSTITUTIONAL_TRADE_JOURNAL")
+    reserved_trade_id = str(context.get("reserved_trade_id") or "").strip()
+    try:
+        durable_reservation_valid = bool(
+            journal is not None
+            and callable(getattr(journal, "is_entry_event_reserved", None))
+            and journal.is_entry_event_reserved(
+                macd_event_id, reserved_trade_id, canonical, direction
+            )
+        )
+    except Exception as reservation_exc:
+        durable_reservation_valid = False
+        log_execution(
+            f"[ENTRY_AUTHORITY_REJECT] durable MACD reservation lookup failed: "
+            f"{type(reservation_exc).__name__}:{reservation_exc}",
+            "ERROR",
+        )
     macd_event_valid = bool(
         MEMORY.get("macd_extreme_persistence_ok") is True
+        and durable_reservation_valid
         and active_macd_event
         and active_macd_event.get("fresh_revalidation_required") is not True
         and active_macd_symbol == canonical
