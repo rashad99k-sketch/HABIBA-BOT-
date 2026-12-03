@@ -11151,6 +11151,7 @@ def smart_opportunity_selection():
                 )
             except Exception as reservation_exc:
                 reserved = False
+                MEMORY["macd_extreme_persistence_ok"] = False
                 log_execution(
                     f"[MACD_EVENT_RESERVATION] {macd_event_id} persistence failed: "
                     f"{type(reservation_exc).__name__}:{reservation_exc}",
