@@ -326,6 +326,25 @@ class TradeJournal:
             db.execute("COMMIT")
             return cur.rowcount == 1
 
+    def get_realized_pnl_summary(self) -> Dict[str, Any]:
+        """Aggregate finalized trade PnL from durable journal rows."""
+        with self._db() as db:
+            row = db.execute(
+                """SELECT COUNT(*),
+                          SUM(CASE WHEN realized_pnl IS NOT NULL THEN realized_pnl ELSE 0 END),
+                          SUM(CASE WHEN realized_pnl > 0 THEN 1 ELSE 0 END),
+                          SUM(CASE WHEN realized_pnl < 0 THEN 1 ELSE 0 END),
+                          SUM(CASE WHEN realized_pnl IS NOT NULL THEN 1 ELSE 0 END)
+                   FROM trades WHERE finalized=1"""
+            ).fetchone()
+        return {
+            "finalized_trades": int(row[0] or 0),
+            "total_realized_pnl": float(row[1] or 0.0),
+            "wins": int(row[2] or 0),
+            "losses": int(row[3] or 0),
+            "trades_with_realized_pnl": int(row[4] or 0),
+        }
+
     def get(self, trade_id: str) -> Optional[Dict[str, Any]]:
         with self._db() as db:
             row = db.execute("SELECT * FROM trades WHERE trade_id=?", (trade_id,)).fetchone()
