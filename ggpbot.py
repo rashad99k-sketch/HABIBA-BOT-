@@ -11224,6 +11224,37 @@ def smart_opportunity_selection():
                 MEMORY.setdefault("watchlist", {}).pop(canonical, None)
         except Exception as exc:
             _INSTITUTIONAL_ENTRY_CONTEXT = None
+            unresolved = bool(
+                STATE.get("open") or STATE.get("execution_unresolved") or STATE.get("recovery_hold")
+                or MEMORY.get("position_status") == "UNKNOWN"
+            )
+            _reserved_trade_id = str(locals().get("reserved_trade_id") or "")
+            if not unresolved and _reserved_trade_id and INSTITUTIONAL_TRADE_JOURNAL:
+                try:
+                    resolved = INSTITUTIONAL_TRADE_JOURNAL.resolve_entry_event_reservation(
+                        macd_event_id, _reserved_trade_id,
+                        outcome="EXCEPTION_NO_EXPOSURE", consume=True,
+                    )
+                    if not resolved and not INSTITUTIONAL_TRADE_JOURNAL.is_event_consumed(macd_event_id):
+                        raise RuntimeError("reservation_not_resolved")
+                    _MACD_EXTREME_WATCHLIST.update_state(
+                        macd_event_id, "CONSUMED", "entry_exception_without_exposure"
+                    )
+                    MEMORY["macd_extreme_candidates"] = _MACD_EXTREME_WATCHLIST.candidates()
+                    _persist_macd_extreme_watchlist()
+                except Exception as resolve_exc:
+                    globals()["RECOVERY_BLOCK_ENTRIES"] = True
+                    log_execution(
+                        f"[MACD_EVENT_RESERVATION] exception resolution failed: "
+                        f"{type(resolve_exc).__name__}:{resolve_exc}",
+                        "ERROR",
+                    )
+            elif unresolved:
+                globals()["RECOVERY_BLOCK_ENTRIES"] = True
+                log_execution(
+                    f"[MACD_EVENT_RESERVATION] {macd_event_id} retained for exchange reconciliation",
+                    "ERROR",
+                )
             log_execution(f"[INSTITUTIONAL_ENTRY] candidate {canonical} failed: {type(exc).__name__}: {exc}", "ERROR")
     return False
 
