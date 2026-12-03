@@ -1,6 +1,6 @@
-"""Position sizing regression: 20% of real available balance at 20x.
+"""Position sizing regression: 20% of total wallet equity at 20x.
 
-Proves the capital-allocation policy end to end from the available balance to the
+Proves the capital-allocation policy end to end from total wallet equity to the
 final exchange quantity, including the mandatory DOGE/USDT example, BUY/SELL
 symmetry, the independent stop-risk gate, and the fail-closed balance rules.
 No network or live keys are used.
