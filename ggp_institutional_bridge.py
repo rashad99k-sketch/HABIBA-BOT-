@@ -644,7 +644,7 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
     d["evidence"].append(
         f"MACD_9_26_12={macd.get('confirmation', 'UNAVAILABLE')};"
         f"CROSS={macd.get('cross_direction') or 'NONE'};AGE={macd.get('cross_age_bars')};"
-        f"ENTRY_GATE={'PASS' if macd_gate_pass else 'BLOCK'}:{macd_gate_reason}"
+        f"MACD_ENTRY_GATE={'PASS' if macd_gate_pass else 'BLOCK'}:{macd_gate_reason}"
     )
     if decision.state == DecisionState.ENTRY_READY.value and not macd_gate_pass:
         decision_state = DecisionState.WAITING_FOR_CONFIRMATION.value
