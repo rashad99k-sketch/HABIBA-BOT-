@@ -8837,7 +8837,7 @@ function updateUI(d) {{
             let sideIcon = w.side === "BUY" ? "🟢" : (w.side === "SELL" ? "🔴" : "⚪");
             let state = w.decision_state || w.state || "UNKNOWN";
             let stateColor = state === "ENTRY_READY" || state === "ENTRY_OPEN" || state === "CONFIRMED" ? "#2ecc71" :
-                (String(state).startsWith("WAITING") || state === "NO_CHASE" ? "#f1c40f" :
+                (String(state).startsWith("WAITING") || state === "NO_CHASE" || state === "ENTRY_UNRESOLVED" ? "#f1c40f" :
                 (state === "INVALIDATED" || state === "REJECTED" ? "#e74c3c" : "#95a5a6"));
             let ic = w.icons || {{}};
             let iconRow = [ic.macd_cross || "⚪", ic.macd_lifecycle || "⚪", ic.macd_execution || "⚪", ic.regime || "⚪", ic.structure || "⚪", ic.liquidity || "⚪", ic.sweep || "⚪", ic.failed_auction || "⚪", ic.ob || "⚪", ic.fvg || "⚪", ic.volume || "⚪", ic.smart_money || "⚪", ic.momentum || "⚪", ic.trend || "⚪", ic.setup || "⚪", ic.pullback || "⚪", ic.stop || "⚪"].join(" ");
@@ -10316,7 +10316,11 @@ def _refresh_macd_extreme_discovery(now_ms=None):
                     and STATE.get("open")
                     and roro_canonical_symbol(STATE.get("current_symbol")) == roro_canonical_symbol(watch_row.get("symbol") or watch_key)
                 )
-                if str(watch_row.get("macd_event_id")) not in active_event_ids and not entry_is_open:
+                entry_needs_recovery = bool(
+                    watch_row.get("macd_execution_status") == "ENTRY_UNRESOLVED"
+                    and (STATE.get("execution_unresolved") or STATE.get("recovery_hold") or MEMORY.get("position_status") == "UNKNOWN")
+                )
+                if str(watch_row.get("macd_event_id")) not in active_event_ids and not entry_is_open and not entry_needs_recovery:
                     active_watchlist.pop(watch_key, None)
     MEMORY["macd_extreme_candidates"] = _MACD_EXTREME_WATCHLIST.candidates()
     try:
@@ -10789,7 +10793,11 @@ def cleanup_watchlist(ttl=900):
             and STATE.get("open")
             and roro_canonical_symbol(STATE.get("current_symbol")) == roro_canonical_symbol(value.get("symbol") or key)
         )
-        if age>ttl and value.get("decision_state") not in ("ENTRY_READY","WAITING_FOR_RETEST","WAITING_FOR_CONFIRMATION") and not entry_is_open:
+        entry_needs_recovery = bool(
+            value.get("macd_execution_status") == "ENTRY_UNRESOLVED"
+            and (STATE.get("execution_unresolved") or STATE.get("recovery_hold") or MEMORY.get("position_status") == "UNKNOWN")
+        )
+        if age>ttl and value.get("decision_state") not in ("ENTRY_READY","WAITING_FOR_RETEST","WAITING_FOR_CONFIRMATION") and not entry_is_open and not entry_needs_recovery:
             wl.pop(key,None)
     if INSTITUTIONAL_RESOURCE_MANAGER:
         INSTITUTIONAL_RESOURCE_MANAGER.cleanup(preserve_keys=())
