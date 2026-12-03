@@ -10359,7 +10359,7 @@ def _entry_authorized_for(symbol, side, entry_type):
         and int(active_macd_event.get("cross_timestamp") or 0) == int(macd_cross_ts)
         and str(active_macd_event.get("side") or "").upper() == direction
         and int(time.time() * 1000) - (int(macd_cross_ts) + timeframe_ms)
-            <= 4 * timeframe_ms
+            <= _MACD_EXTREME_WATCHLIST.config.max_cross_age_bars * timeframe_ms
     )
     return bool(context.get("entry_authority") == "UNIFIED_WATCHLIST"
         and macd_event_valid
