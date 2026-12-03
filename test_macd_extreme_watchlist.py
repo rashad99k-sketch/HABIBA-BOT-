@@ -321,6 +321,7 @@ def test_macd_event_side_cannot_be_overwritten_by_other_discovery_sources():
     merged = merge_candidates(memory)
     assert merged["BTC"]["macd_cross_side"] == "BUY"
     assert merged["BTC"]["macd_event_id"] == "event-buy"
+    assert merged["BTC"]["macd_cross_timestamp"] == 1_700_000_000_000
     assert "BUY" in merged["BTC"]["sides"]
     assert "SELL" in merged["BTC"]["sides"]
     assert merged["BTC"]["side"] == "SELL"  # scanner direction remains a ranking hint
