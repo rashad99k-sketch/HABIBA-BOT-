@@ -10049,6 +10049,10 @@ function updateUI(d) {{
             let rejectStr = (w.rejection_reasons || (w.rejection_reason ? [w.rejection_reason] : [])).join(", ");
             let priceText = Number.isFinite(Number(w.price)) ? Number(w.price).toPrecision(8) : "UNKNOWN";
             let stopText = Number.isFinite(Number(w.structural_stop)) && Number(w.structural_stop) > 0 ? Number(w.structural_stop).toPrecision(8) : "UNKNOWN";
+            let macd = w.macd || (w.indicator_snapshot || {}).macd || {};
+            let macdGate = w.macd_entry_gate || {};
+            let macdText = (macd.cross_direction || "NO_CROSS") + " / age " + (macd.cross_age_bars ?? "-")
+              + " / " + (macd.confirmation || "UNAVAILABLE") + " / gate " + (macdGate.passed === true ? "PASS" : macdGate.passed === false ? "BLOCK" : "WAIT");
             let lastTs = w.last_updated || w.last_update || 0;
             let lastUpdate = lastTs ? new Date(lastTs * 1000).toLocaleTimeString() : "UNKNOWN";
             let quality = w.data_quality || "UNKNOWN";
@@ -10064,7 +10068,8 @@ function updateUI(d) {{
               <br><small>SL: ${{stopText}} | Data: ${{quality}} | Updated: ${{lastUpdate}}</small>
               <br><small>Cross: ${{w.cross_direction || "NONE"}} | Event age: ${{w.cross_age_bars ?? "-"}} / ${{w.cross_max_age_bars ?? 24}} candles | Lifecycle: ${{w.event_lifecycle_state || "DISCOVERED"}}</small>
               <br><small>Retest: ${{w.retest_status || "WAITING"}} / ${{w.retest_type || "NOT_SEEN"}} | Retest quality: ${{w.retest_quality_score ?? 0}} | Candidate quality: ${{w.candidate_quality_score ?? 0}} | Trigger candle: ${{w.confirmation_timestamp || "-"}}</small>
-              <br><small>Entry rule: closed EMA9/Session VWAP cross → post-cross retest/pullback → later directional closed-candle confirmation → ADX ≥ 18 | Evidence: ${{reasonsStr || "None"}} | Rejection: ${{rejectStr || "None"}}</small>
+              <br><small>MACD 9/26/12: ${{macdText}} | Histogram: ${{Number.isFinite(Number(macd.histogram)) ? Number(macd.histogram).toPrecision(6) : "UNKNOWN"}} | Cross time: ${{macd.cross_timestamp || "-"}}</small>
+              <br><small>Entry rule: closed EMA9/Session VWAP cross → institutional location → post-cross retest → later closed-candle trigger → fresh bullish MACD cross for BUY → ADX ≥ 18 | Evidence: ${{reasonsStr || "None"}} | Rejection: ${{rejectStr || "None"}}</small>
             </div>`;
         }}
         document.getElementById("watchlist-panel").innerHTML = wHtml || "No active candidates";
