@@ -506,3 +506,130 @@ def test_execution_boundary_does_not_replace_cross_event_id_with_trigger_identit
     assert 'if raw_signal_id and not gate_result.get("cross_event_id")' in source
     assert '_validate_persisted_cross_retest_event(' in source
     assert 'retest_ts <= cross_ts or confirmation_ts <= retest_ts' in source
+
+
+def _ready_macd_snapshot(direction="BULLISH", age=1, confirmation="ALIGNED"):
+    return {
+        "available": True, "status": direction, "confirmation": confirmation,
+        "fast_period": 9, "slow_period": 26, "signal_period": 12,
+        "macd_line": 0.25 if direction == "BULLISH" else -0.25,
+        "signal_line": 0.20 if direction == "BULLISH" else -0.20,
+        "histogram": 0.05 if direction == "BULLISH" else -0.05,
+        "histogram_change": 0.01, "histogram_momentum": "RISING",
+        "zero_line": "ABOVE" if direction == "BULLISH" else "BELOW",
+        "cross_direction": direction, "cross_timestamp": 1_700_000_000_000,
+        "cross_age_bars": age, "cross_fresh": age <= 24, "cross_max_age_bars": 24,
+        "source": "CLOSED_CANDLE_FRAME",
+    }
+
+
+def _install_ready_analyzer_stubs(monkeypatch, macd_snapshot):
+    import ggp_institutional_bridge as bridge
+    _install_analyzer_stubs(monkeypatch, 22.0)
+    monkeypatch.setattr(bridge, "_macd_confirmation_snapshot", lambda *a, **k: dict(macd_snapshot))
+    monkeypatch.setattr(bridge, "evaluate_cross_retest", lambda *a, **k: {
+        "status": "CONFIRMED", "decision_state": "ENTRY_READY",
+        "reason": "post_cross_retest_and_later_closed_trigger",
+        "retest_type": "EMA9_RETEST", "retest_timestamp": 1_700_000_000_000 + 900_000,
+        "confirmation_timestamp": 1_700_000_000_000 + 1_800_000,
+        "retest_level": 100.0, "retest_quality_score": 90.0,
+        "structural_extreme": 99.0, "confirmation_body_ratio": 1.8,
+    })
+
+
+def test_macd_snapshot_records_closed_candle_bullish_and_bearish_crosses():
+    import numpy as np
+    from ggp_institutional_bridge import _macd_confirmation_snapshot
+
+    flat_then_rise = _frame([100.0] * 60 + list(np.linspace(100.2, 112.0, 20)))
+    flat_then_fall = _frame([100.0] * 60 + list(np.linspace(99.8, 88.0, 20)))
+    bullish = _macd_confirmation_snapshot(flat_then_rise, side="BUY")
+    bearish = _macd_confirmation_snapshot(flat_then_fall, side="SELL")
+    assert bullish["cross_direction"] == "BULLISH"
+    assert bullish["cross_age_bars"] is not None and bullish["cross_age_bars"] <= 24
+    assert bullish["cross_timestamp"] == int(flat_then_rise.timestamp.iloc[-1 - bullish["cross_age_bars"]])
+    assert bullish["confirmation"] == "ALIGNED"
+    assert bearish["cross_direction"] == "BEARISH"
+    assert bearish["confirmation"] == "ALIGNED"
+
+
+def test_macd_entry_gate_requires_fresh_bullish_cross_for_buy_only():
+    from ggp_institutional_bridge import _macd_entry_gate
+
+    assert _macd_entry_gate("BUY", _ready_macd_snapshot()) == (True, "MACD_BULLISH_CROSS_CONFIRMED")
+    assert _macd_entry_gate("BUY", _ready_macd_snapshot("BEARISH")) == (False, "MACD_BULLISH_CROSS_NOT_FRESH")
+    assert _macd_entry_gate("BUY", _ready_macd_snapshot("BULLISH", age=25)) == (False, "MACD_BULLISH_CROSS_NOT_FRESH")
+    assert _macd_entry_gate("BUY", {"available": False}) == (False, "MACD_UNAVAILABLE")
+    assert _macd_entry_gate("SELL", {"available": False}) == (True, "NOT_REQUIRED_FOR_SELL")
+
+
+def test_institutional_buy_entry_waits_for_macd_cross_and_keeps_structural_stop(monkeypatch):
+    from ggp_institutional_bridge import analyze_symbol
+
+    _install_ready_analyzer_stubs(monkeypatch, _ready_macd_snapshot())
+    frame = _frame([100.0] * 80)
+    now_ms = int(frame.timestamp.iloc[-1]) + 900_000
+    result = analyze_symbol("ETH/USDT:USDT", "BUY", frame, now_ms=now_ms)
+    assert result["decision_state"] == "ENTRY_READY"
+    assert result["macd_entry_gate"]["passed"] is True
+    assert result["structural_stop"] < result["retest_structural_extreme"] < result["price"]
+    assert result["structural_stop"] < result["price"]
+    assert "MACD_ENTRY_GATE=PASS" in " ".join(result["evidence"])
+
+
+def test_institutional_buy_entry_is_blocked_without_fresh_bullish_macd_cross(monkeypatch):
+    from ggp_institutional_bridge import analyze_symbol
+
+    _install_ready_analyzer_stubs(monkeypatch, _ready_macd_snapshot("BEARISH"))
+    frame = _frame([100.0] * 80)
+    now_ms = int(frame.timestamp.iloc[-1]) + 900_000
+    result = analyze_symbol("ETH/USDT:USDT", "BUY", frame, now_ms=now_ms)
+    assert result["decision_state"] == "WAITING_FOR_CONFIRMATION"
+    assert result["decision_reason"] == "MACD_BULLISH_CROSS_NOT_FRESH"
+    assert result["macd_entry_gate"]["passed"] is False
+    assert result["structural_stop"] is not None
+
+
+def test_macd_confirmation_and_structural_stop_are_retained_in_unified_watchlist(monkeypatch):
+    import ggp_institutional_bridge as bridge
+
+    event_id = "EMA9VWAP:BTC:BULLISH:1700000000000"
+    snapshot = _ready_macd_snapshot()
+    memory = {
+        "ema9_vwap_proximity_scanner": [{"symbol": "BTC/USDT:USDT", "side": "BUY", "score": 80}],
+        "watchlist": {},
+    }
+    calls = {"cycle": 0}
+
+    def analyze(symbol, side, frame):
+        if side == "BUY" and calls["cycle"] == 0:
+            return {
+                "symbol": "BTC", "exchange_symbol": symbol, "side": "BUY",
+                "decision_state": "ENTRY_READY", "entry_status": "ENTRY_READY",
+                "cross_status": "CONFIRMED", "cross_direction": "BULLISH",
+                "cross_candle_timestamp": 1_700_000_000_000, "event_id": event_id,
+                "event_lifecycle_state": "ENTRY_READY", "structural_stop": 97.25,
+                "price": 100.0, "macd": snapshot,
+                "macd_entry_gate": {"passed": True, "reason": "MACD_BULLISH_CROSS_CONFIRMED"},
+                "candidate_quality_score": 90, "score": 80, "last_update": 1_700_000_000.0,
+            }
+        return {
+            "symbol": "BTC", "exchange_symbol": symbol, "side": side,
+            "decision_state": "WAITING_FOR_CONFIRMATION", "entry_status": "WAITING_FOR_CONFIRMATION",
+            "cross_status": "NONE", "cross_direction": None, "event_id": None,
+            "structural_stop": None, "macd": {"available": True, "confirmation": "NEUTRAL"},
+            "macd_entry_gate": {"passed": False, "reason": "MACD_BULLISH_CROSS_NOT_FRESH"},
+            "candidate_quality_score": 20, "score": 20, "last_update": 1_700_000_000.0,
+        }
+
+    monkeypatch.setattr(bridge, "analyze_symbol", analyze)
+    fetch = lambda symbol: _frame([100.0] * 80)
+    bridge.update_unified_watchlist(memory, fetch, max_items=1, batch_size=1)
+    assert event_id in memory["cross_event_watchlist"]
+    assert memory["cross_event_watchlist"][event_id]["macd"]["cross_direction"] == "BULLISH"
+    assert memory["watchlist"]["BTC"]["structural_stop"] == 97.25
+
+    calls["cycle"] = 1
+    bridge.update_unified_watchlist(memory, fetch, max_items=1, batch_size=1)
+    assert memory["watchlist"]["BTC"]["macd"]["cross_direction"] == "BULLISH"
+    assert memory["watchlist"]["BTC"]["structural_stop"] == 97.25
