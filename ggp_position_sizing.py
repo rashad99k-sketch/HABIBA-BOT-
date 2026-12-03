@@ -326,6 +326,25 @@ def _first_numeric(item: dict[str, Any], names: tuple[str, ...], *, required: bo
     return default
 
 
+
+def extract_margin_mode(payload: Any) -> str | None:
+    """Extract BingX's account marginType without guessing a default."""
+    if not isinstance(payload, dict):
+        return None
+    roots = [payload]
+    for key in ("data", "result", "info"):
+        value = payload.get(key)
+        if isinstance(value, dict):
+            roots.append(value)
+    for root in roots:
+        for key in ("marginType", "marginMode", "margin_type", "margin_mode"):
+            value = root.get(key)
+            if value is not None and str(value).strip():
+                mode = str(value).strip().upper()
+                return mode if mode in {"ISOLATED", "CROSSED", "SEPARATE_ISOLATED"} else None
+    return None
+
+
 def parse_maintenance_margin_tier(payload: Any, notional: float) -> MaintenanceMarginTier:
     """Select the applicable tier from BingX's documented data.tiers response."""
     target = _finite_positive(notional, "notional")
