@@ -775,8 +775,12 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
             macd_all_results = results
             macd_event_id = str(candidate.get("macd_event_id") or "")
             macd_side = str(candidate.get("macd_cross_side") or candidate.get("side") or "").upper()
-            directional = [row for row in results if str(row.get("side") or "").upper() == macd_side]
-            if macd_event_id and not directional:
+            directional = [row for row in macd_all_results if str(row.get("side") or "").upper() == macd_side]
+            if macd_event_id and directional:
+                results = directional
+                best = dict(directional[0])
+            elif macd_event_id:
+                results = []
                 best = {
                     "symbol": key, "exchange_symbol": candidate["exchange_symbol"],
                     "side": macd_side, "decision_state": DecisionState.REJECTED.value,
@@ -786,10 +790,6 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
                     "event_id": None, "structural_stop": None,
                     "icons": {"status": "⛔", "stop": "⚪"},
                 }
-                results = []
-            elif macd_event_id:
-                results = directional
-                best = dict(directional[0])
             else:
                 best = {}
             ready = [row for row in results if row.get("decision_state") == DecisionState.ENTRY_READY.value]
