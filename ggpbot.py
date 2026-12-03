@@ -10260,14 +10260,13 @@ def refresh_unified_institutional_watchlist(force=False):
             batch_size=INSTITUTIONAL_WATCHLIST_BATCH_SIZE,
             enrich=_enrich_with_existing_gpp_engines
         )
-        for _event in list(_MACD_EXTREME_WATCHLIST.candidates()):
-            _row = MEMORY.get("watchlist", {}).get(_event.get("symbol"), {})
-            _state = str((_row or {}).get("decision_state") or "").upper()
-            if _state in {"REJECTED", "INVALIDATED", "EXPIRED"}:
-                _MACD_EXTREME_WATCHLIST.update_state(
-                    _event.get("macd_event_id"), _state,
-                    str((_row or {}).get("decision_reason") or _state),
-                )
+        _terminal_events = MEMORY.pop("macd_extreme_terminal_events", {})
+        for _event_id, _terminal in list(_terminal_events.items()):
+            _MACD_EXTREME_WATCHLIST.update_state(
+                _event_id,
+                str((_terminal or {}).get("state") or "REJECTED"),
+                str((_terminal or {}).get("reason") or "institutional_candidate_terminal"),
+            )
         MEMORY["macd_extreme_candidates"] = _MACD_EXTREME_WATCHLIST.candidates()
         try:
             _persist_macd_extreme_watchlist()
