@@ -592,9 +592,21 @@ def validate_cross_retest_event(
             or int(retest["confirmation_timestamp"]) <= int(retest["retest_timestamp"])):
         result["reason"] = str(retest.get("reason") or "post_cross_retest_and_confirmation_not_valid")
         return result
+    macd_snapshot = snapshot.get("macd") if isinstance(snapshot.get("macd"), dict) else {}
+    macd_gate_pass, macd_gate_reason = _macd_entry_gate(direction, macd_snapshot)
+    result.update({
+        "macd": macd_snapshot,
+        "macd_entry_gate": {
+            "passed": bool(macd_gate_pass), "reason": macd_gate_reason,
+            "required_for_side": "BUY", "max_age_bars": CROSS_EVENT_MAX_AGE_BARS,
+        },
+    })
+    if not macd_gate_pass:
+        result["reason"] = macd_gate_reason
+        return result
     result.update({
         "ready": True,
-        "reason": "persisted_cross_identity_retest_and_later_closed_trigger_verified",
+        "reason": "persisted_cross_retest_macd_and_later_closed_trigger_verified",
         "signal_candle_id": f"{expected_direction}:{int(actual_ts)}",
     })
     return result
