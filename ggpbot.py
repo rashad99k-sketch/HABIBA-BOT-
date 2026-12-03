@@ -10368,10 +10368,15 @@ def _entry_authorized_for(symbol, side, entry_type):
          if str(row.get("macd_event_id") or "") == macd_event_id),
         None,
     )
+    try:
+        active_macd_symbol = roro_canonical_symbol(active_macd_event.get("symbol")) if active_macd_event else ""
+    except Exception:
+        active_macd_symbol = ""
     timeframe_ms = int(_MACD_EXTREME_TIMEFRAME_MS)
     macd_event_valid = bool(
         MEMORY.get("macd_extreme_persistence_ok") is True
         and active_macd_event
+        and active_macd_symbol == canonical
         and macd_cross_ts > 0
         and int(active_macd_event.get("cross_timestamp") or 0) == int(macd_cross_ts)
         and str(active_macd_event.get("side") or "").upper() == direction
