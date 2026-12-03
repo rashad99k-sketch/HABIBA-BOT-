@@ -595,7 +595,7 @@ def test_entry_authority_accepts_first_cross_proof_but_keeps_durable_event_and_d
 
     source = (Path(__file__).resolve().parent / "ggpbot.py").read_text(encoding="utf-8")
     gate_start = source.index("def _entry_authorized_for(")
-    gate_end = source.index("\\ndef smart_opportunity_selection(", gate_start)
+    gate_end = source.index("def smart_opportunity_selection(", gate_start)
     gate = source[gate_start:gate_end]
     assert "cross_candle_entry_proof_valid" in gate
     assert "post_cross_retest_proof_valid or cross_candle_entry_proof_valid" in gate
