@@ -67,4 +67,4 @@ def test_institutionally_rejected_macd_cross_is_removed_from_active_watchlist(mo
     assert "ETH" not in result
     assert "macd-event-rejected" in memory["macd_extreme_terminal_events"]
     assert memory["macd_extreme_terminal_events"]["macd-event-rejected"]["state"] == "REJECTED"
-    assert memory["macd_extreme_candidates"][0]["macd_event_id"] == "macd-event-rejected"
+    assert memory["macd_extreme_candidates"] == []
