@@ -187,3 +187,11 @@ def test_effective_watchlist_cleanup_uses_copy_snapshot():
     )
     source = ast.get_source_segment(SOURCE, fn)
     assert "wl.copy().items()" in source
+
+
+def test_dashboard_renders_macd_extreme_event_identity_and_lifecycle_icons():
+    assert 'ic.macd_cross || "⚪"' in SOURCE
+    assert 'ic.macd_lifecycle || "⚪"' in SOURCE
+    assert "w.macd_event_id" in SOURCE
+    assert "w.macd_analysis_status" in SOURCE
+    assert "w.watchlist_stage" in SOURCE
