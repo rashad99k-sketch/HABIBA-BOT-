@@ -6723,8 +6723,10 @@ _SCANNER_FRAME_CACHE_LOCK = threading.RLock()
 _SCANNER_FRAME_CACHE_TTL = _env_float_range("SCANNER_FRAME_CACHE_TTL", 90.0, 15.0, 180.0)
 
 def _get_scanner_frame(symbol, limit=150):
-    """One short-lived frame snapshot per symbol shared by both discovery scanners."""
-    key = str(symbol)
+    """One short-lived frame snapshot per symbol and requested candle depth."""
+    # The 150-candle institutional cache entry cannot satisfy the 280+ candles
+    # needed to compute the historical MACD-extreme distribution.
+    key = (str(symbol), int(limit))
     now = time.monotonic()
     with _SCANNER_FRAME_CACHE_LOCK:
         item = _SCANNER_FRAME_CACHE.get(key)
@@ -10163,6 +10165,8 @@ from ggp_institutional_bridge import (
 )
 from ggp_discovery_scanner import professional_lightweight_scan as _professional_lightweight_scan
 from roro_confluence import ema9_vwap_proximity as _roro_ema9_vwap_proximity, timeframe_seconds as _roro_timeframe_seconds
+from macd_extreme_prototype import MacdConfig
+from macd_extreme_watchlist import MacdExtremeWatchlist, validate_post_cross_retest
 try:
     from roro_resource_manager import ResourceManager
     from roro_trade_journal import TradeJournal
@@ -10172,6 +10176,132 @@ except Exception as _integration_init_error:
     INSTITUTIONAL_RESOURCE_MANAGER = None
     INSTITUTIONAL_TRADE_JOURNAL = None
     log_execution(f"[INTEGRATION] optional persistence unavailable: {_integration_init_error}", "WARN")
+
+
+# MACD Extreme discovery is bounded and feeds the existing unified Watchlist only.
+_MACD_EXTREME_TIMEFRAME_MS = max(1, int(_roro_timeframe_seconds(INTERVAL) * 1000))
+_MACD_EXTREME_WATCHLIST = MacdExtremeWatchlist(
+    config=MacdConfig(
+        fast=12, slow=26, signal=9, extreme_lookback=240,
+        extreme_tail=0.15, timeframe_ms=_MACD_EXTREME_TIMEFRAME_MS,
+        max_cross_age_bars=4, min_history=80,
+    ),
+    max_items=INSTITUTIONAL_WATCHLIST_MAX_SYMBOLS,
+)
+_MACD_EXTREME_STATE_KEY = "macd_extreme_watchlist_v1"
+_MACD_EXTREME_SCAN_BATCH_SIZE = 6
+
+
+def _restore_macd_extreme_watchlist():
+    journal = globals().get("INSTITUTIONAL_TRADE_JOURNAL")
+    if journal is None:
+        MEMORY["macd_extreme_persistence_ok"] = False
+        return 0
+    try:
+        empty_snapshot = {"schema_version": 1, "events": [], "consumed": {}}
+        snapshot = journal.get_runtime_state(
+            _MACD_EXTREME_STATE_KEY, empty_snapshot, strict=True
+        )
+        if (
+            not isinstance(snapshot, dict)
+            or snapshot.get("schema_version") != 1
+            or not isinstance(snapshot.get("events"), list)
+            or not isinstance(snapshot.get("consumed"), dict)
+        ):
+            raise ValueError("macd_watchlist_snapshot_schema_invalid")
+        for row in snapshot["events"]:
+            if not isinstance(row, dict):
+                raise ValueError("macd_watchlist_event_record_invalid")
+            cross_ts = safe_float(row.get("cross_timestamp"), 0.0)
+            if (
+                not row.get("event_id") or not row.get("symbol")
+                or str(row.get("side") or "").upper() not in {"BUY", "SELL"}
+                or cross_ts <= 0
+            ):
+                raise ValueError("macd_watchlist_event_identity_invalid")
+        for event_id, consumed_ts in snapshot["consumed"].items():
+            if not str(event_id) or safe_float(consumed_ts, -1.0) < 0:
+                raise ValueError("macd_watchlist_consumed_ledger_invalid")
+        restored = _MACD_EXTREME_WATCHLIST.restore(snapshot, int(time.time() * 1000))
+        MEMORY["macd_extreme_candidates"] = _MACD_EXTREME_WATCHLIST.candidates()
+        MEMORY["macd_extreme_persistence_ok"] = True
+        if restored:
+            log_execution(f"[MACD_WATCHLIST] restored={restored}; fresh institutional re-analysis required", "INFO")
+        return restored
+    except Exception as exc:
+        MEMORY["macd_extreme_persistence_ok"] = False
+        log_execution(f"[MACD_WATCHLIST] restore failed closed: {type(exc).__name__}:{exc}", "ERROR")
+        return 0
+
+
+_restore_macd_extreme_watchlist()
+
+
+def _persist_macd_extreme_watchlist():
+    journal = globals().get("INSTITUTIONAL_TRADE_JOURNAL")
+    if journal is None:
+        MEMORY["macd_extreme_persistence_ok"] = False
+        return False
+    try:
+        journal.set_runtime_state(_MACD_EXTREME_STATE_KEY, _MACD_EXTREME_WATCHLIST.snapshot())
+        MEMORY["macd_extreme_persistence_ok"] = True
+        return True
+    except Exception:
+        MEMORY["macd_extreme_persistence_ok"] = False
+        raise
+
+
+def _refresh_macd_extreme_discovery(now_ms=None):
+    """Scan a small rotating slice of existing discovery candidates for fresh MACD extremes."""
+    timestamp = int(time.time() * 1000 if now_ms is None else now_ms)
+    if globals().get("INSTITUTIONAL_TRADE_JOURNAL") is None:
+        MEMORY["macd_extreme_persistence_ok"] = False
+        MEMORY["macd_extreme_candidates"] = []
+        log_execution("[MACD_WATCHLIST] persistence unavailable; MACD candidates cannot authorize entries", "ERROR")
+        return []
+    _MACD_EXTREME_WATCHLIST.expire(timestamp)
+    try:
+        universe = roro_merge_candidates(MEMORY)
+    except Exception as exc:
+        log_execution(f"[MACD_WATCHLIST] universe build failed: {type(exc).__name__}:{exc}", "WARN")
+        return []
+    ordered = sorted(universe.items(), key=lambda pair: pair[0])
+    if not ordered:
+        MEMORY["macd_extreme_candidates"] = _MACD_EXTREME_WATCHLIST.candidates()
+        return MEMORY["macd_extreme_candidates"]
+    cursor = int(MEMORY.get("_macd_extreme_scan_cursor", 0)) % len(ordered)
+    selected = [ordered[(cursor + i) % len(ordered)]
+                for i in range(min(_MACD_EXTREME_SCAN_BATCH_SIZE, len(ordered)))]
+    MEMORY["_macd_extreme_scan_cursor"] = (cursor + len(selected)) % len(ordered)
+    active_events_by_symbol = {
+        str(row.get("symbol") or "") for row in _MACD_EXTREME_WATCHLIST.candidates()
+    }
+    for _canonical, candidate in selected:
+        symbol = str(candidate.get("exchange_symbol") or candidate.get("symbol") or "")
+        if not symbol or symbol in active_events_by_symbol:
+            continue
+        # Avoid redundant scans while a symbol has an active event.
+        # Consumed/rejected events remain in the bounded persistent ledger.
+        try:
+            frame = _get_scanner_frame(symbol, 320)
+            event = _MACD_EXTREME_WATCHLIST.scan(symbol, frame, timestamp)
+            if event:
+                log_execution(
+                    f"[MACD_WATCHLIST] {event['symbol']} {event['side']} "
+                    f"cross={event['macd_event_id']} state=INSTITUTIONAL_ANALYSIS",
+                    "INFO",
+                )
+        except Exception as exc:
+            log_execution(
+                f"[MACD_WATCHLIST] scan failed {symbol}: {type(exc).__name__}:{exc}",
+                "WARN", debounce_key=f"macd_scan:{symbol}", debounce_sec=60,
+            )
+    MEMORY["macd_extreme_candidates"] = _MACD_EXTREME_WATCHLIST.candidates()
+    try:
+        _persist_macd_extreme_watchlist()
+    except Exception as exc:
+        log_execution(f"[MACD_WATCHLIST] persistence failed: {type(exc).__name__}:{exc}", "ERROR")
+    return MEMORY["macd_extreme_candidates"]
 
 
 PAPER_WALLET_STATE_KEY = "paper_compounding_wallet_v1"
