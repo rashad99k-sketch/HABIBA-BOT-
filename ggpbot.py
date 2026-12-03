@@ -8867,7 +8867,7 @@ function updateUI(d) {{
               <div><b>${{sideIcon}} ${{w.symbol || sym}}</b> | ${{w.decision_setup_type || w.setup_type || w.trade_type || "UNCLASSIFIED"}} | Score: ${{w.score ?? w.discovery_score ?? "-"}} | <span style="color:${{stateColor}}">${{state}}</span></div>
               <div style="font-size:17px;letter-spacing:2px;margin:4px 0;">${{iconRow}}</div>
               <small>Price: ${{priceText}} | Regime: ${{w.market_regime || "UNKNOWN"}} | Structure: ${{structure.pattern || structure.direction || "UNKNOWN"}} | Liquidity: ${{liq.event || "UNKNOWN"}} / ${{liq.direction || "UNKNOWN"}}</small>
-              ${{w.macd_event_id ? `<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:7px 0;padding:7px 9px;border:1px solid #34445a;border-radius:6px;background:#0b1420;"><b style="color:${{w.macd_cross_side === "BUY" ? "#2ecc71" : "#ff5b61"}};font-size:13px;">${{ic.macd_cross || (w.macd_cross_side === "BUY" ? "🟢" : "🔴")}} ${{w.macd_label || `MACD ${{w.macd_cross_side || w.side}} CROSS`}}</b><span style="color:#cbd5e1;">${{ic.macd_lifecycle || "🔍"}} ANALYSIS: ${{macdLifecycle}}</span><span style="color:#cbd5e1;">${{ic.macd_execution || "🔍"}} EXECUTION: ${{w.macd_execution_status || "ANALYZING"}}</span><small style="color:#94a3b8;">Event: ${{macdEventShort}} · ${{w.watchlist_stage || "MACD_CROSS_DETECTED_QUEUED"}} · ${{w.macd_extreme_confirmed ? "EXTREME" : "STANDARD"}} · Percentile: ${{w.macd_extreme_percentile ?? "?"}}</small></div>` : ""}}
+              ${{w.macd_event_id ? `<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:7px 0;padding:7px 9px;border:1px solid #34445a;border-radius:6px;background:#0b1420;"><b style="color:${{w.macd_cross_side === "BUY" ? "#2ecc71" : "#ff5b61"}};font-size:13px;">${{ic.macd_cross || (w.macd_cross_side === "BUY" ? "🟢" : "🔴")}} ${{w.macd_label || ("MACD " + (w.macd_cross_side || w.side) + " CROSS")}}</b><span style="color:#cbd5e1;">${{ic.macd_lifecycle || "🔍"}} ANALYSIS: ${{macdLifecycle}}</span><span style="color:#cbd5e1;">${{ic.macd_execution || "🔍"}} EXECUTION: ${{w.macd_execution_status || "ANALYZING"}}</span><small style="color:#94a3b8;">Event: ${{macdEventShort}} · ${{w.watchlist_stage || "MACD_CROSS_DETECTED_QUEUED"}} · ${{w.macd_extreme_confirmed ? "EXTREME" : "STANDARD"}} · Percentile: ${{w.macd_extreme_percentile ?? "?"}}</small></div>` : ""}}
               <br><small>OB: ${{ob.low ?? "?"}}–${{ob.high ?? "?"}} (${{w.order_block_state || "UNKNOWN"}}) | FVG: ${{fvg.lower ?? "?"}}–${{fvg.upper ?? "?"}} (${{fvg.status || "UNKNOWN"}})</small>
               <br><small>Volume ratio: ${{w.volume_ratio ?? "UNKNOWN"}} | Smart Money: ${{sm.institutional_bias_detailed || "UNKNOWN"}} | Momentum: ${{mom.flow_bias || "UNKNOWN"}} / ${{mom.continuation_strength ?? "?"}} | ADX: ${{adxdi.adx ?? "?"}} (${{adxdi.adx_state || "UNKNOWN"}}) | DI: ${{adxdi.di_dominant || "UNKNOWN"}}</small>
               <br><small>Golden Zone: ${{golden.state || "UNKNOWN"}} | Confluence: ${{golden.score ?? "?"}}/100 | OB/FVG overlap: ${{golden.ob_fvg_overlap ? "YES" : "NO"}} | FVG fill: ${{fvg.fill_pct ?? "?"}}%</small>
@@ -10380,6 +10380,7 @@ def _refresh_macd_extreme_discovery(now_ms=None):
     except Exception as exc:
         persistence_ok = False
         log_execution(f"[MACD_WATCHLIST] persistence failed: {type(exc).__name__}:{exc}", "ERROR")
+    active_macd_count = len(MEMORY.get("macd_extreme_candidates", []))
     MEMORY["macd_extreme_scan_meta"] = {
         "state": "OK" if persistence_ok else "PERSISTENCE_ERROR",
         "universe_count": len(ordered), "selected_count": len(selected),
@@ -10390,7 +10391,7 @@ def _refresh_macd_extreme_discovery(now_ms=None):
     }
     log_execution(
         f"[MACD_WATCHLIST_SCAN] universe={len(ordered)} scanned={len(selected)} "
-        f"detected={events_detected} active={len(MEMORY[\"macd_extreme_candidates\"])} "
+        f"detected={events_detected} active={active_macd_count} "
         f"missing_frames={frames_unavailable}", "INFO",
     )
     return MEMORY["macd_extreme_candidates"]
