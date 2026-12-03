@@ -218,11 +218,18 @@ class TradeJournal:
             ).fetchone()
             if not row:
                 already_consumed = db.execute(
-                    "SELECT 1 FROM consumed_events WHERE event_id=?", (event,)
+                    "SELECT trade_id FROM consumed_events WHERE event_id=?", (event,)
                 ).fetchone()
                 db.execute("ROLLBACK")
-                return already_consumed is not None
-            resolved_trade = trade or str(row[0] or "") or f"RECOVERY:{event[:24]}"
+                return bool(
+                    already_consumed
+                    and (not trade or str(already_consumed[0] or "") == trade)
+                )
+            reserved_trade = str(row[0] or "")
+            if trade and reserved_trade and trade != reserved_trade:
+                db.execute("ROLLBACK")
+                return False
+            resolved_trade = reserved_trade or trade or f"RECOVERY:{event[:24]}"
             if consume:
                 db.execute(
                     "INSERT OR IGNORE INTO consumed_events(event_id,trade_id,created_ts) VALUES(?,?,?)",
