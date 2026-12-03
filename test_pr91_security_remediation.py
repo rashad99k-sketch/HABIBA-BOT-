@@ -78,6 +78,13 @@ def test_macd_entry_reservation_survives_journal_reopen_and_is_one_time(tmp_path
         symbol="BTC/USDT:USDT",
         side="BUY",
     )
+    # A different event cannot reserve a second simultaneous entry slot.
+    assert not first.reserve_entry_event(
+        event_id="macd-event-2",
+        trade_id="trade-2",
+        symbol="ETH/USDT:USDT",
+        side="SELL",
+    )
 
     # Re-opening the SQLite journal simulates a process restart.
     restarted = TradeJournal(path)

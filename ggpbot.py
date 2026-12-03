@@ -5974,7 +5974,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             strong_tier_authorized = False
         else:
             strong_tier_authorized = bool(
-                institutional_entry_ctx.get("capital_allocation_tier") == "STRONG_30_PERCENT"
+                institutional_entry_ctx.get("capital_allocation_tier") == "STRONG_20_PERCENT"
                 and institutional_entry_ctx.get("sizing_eligible_strong") is True
             )
         sizing_classification = effective_sizing_classification(
@@ -10770,7 +10770,9 @@ def smart_opportunity_selection():
             try:
                 is_strong = is_strong_candidate(item)
                 sizing_class = "SNIPER" if is_strong else "TREND"
-                item["capital_allocation_tier"] = "STANDARD_20_PERCENT"
+                item["capital_allocation_tier"] = (
+                    "STRONG_20_PERCENT" if is_strong else "STANDARD_20_PERCENT"
+                )
                 _INSTITUTIONAL_ENTRY_CONTEXT["capital_allocation_tier"] = item["capital_allocation_tier"]
                 _INSTITUTIONAL_ENTRY_CONTEXT["sizing_eligible_strong"] = bool(is_strong)
                 ok = execute_entry(side, exchange_sym, price, float(sl), float(tp1), float(tp2),

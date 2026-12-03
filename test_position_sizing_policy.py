@@ -99,6 +99,8 @@ def test_all_classifications_obey_the_20_percent_margin_ceiling():
     assert STRONG_TRADE_ALLOCATION_PCT == pytest.approx(0.20)
     # A bare SNIPER label without authorization is still downgraded for auditability.
     assert effective_sizing_classification("SNIPER", strong_tier_authorized=False) == "TREND"
+    assert effective_sizing_classification("SNIPER", strong_tier_authorized=True) == "SNIPER"
+    assert allocation_for_classification("SNIPER")[0] == pytest.approx(0.20)
 
 
 # 10) Reduction below the allocation target is explicit, not silent

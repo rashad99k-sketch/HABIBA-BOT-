@@ -284,7 +284,11 @@ def validate_execution_size(
     )
 
 def is_strong_candidate(item: Any) -> bool:
-    """Require independent structure, volume and causal-zone evidence for strong 30% allocation."""
+    """Require independent structure, volume and causal-zone evidence for STRONG classification.
+    
+    STRONG changes the setup label only; the sizing engine still enforces the same
+    20% margin ceiling and independent 1.5% stop-risk budget for every class.
+    """
     if not isinstance(item, dict):
         return False
     try:

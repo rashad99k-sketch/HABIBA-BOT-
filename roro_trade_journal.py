@@ -329,7 +329,9 @@ class TradeJournal:
         with self._db() as db:
             db.execute("BEGIN IMMEDIATE")
             consumed = db.execute("SELECT 1 FROM consumed_events WHERE event_id=?", (event,)).fetchone()
-            pending = db.execute("SELECT 1 FROM pending_entry_events WHERE event_id=?", (event,)).fetchone()
+            pending = db.execute("SELECT event_id FROM pending_entry_events LIMIT 1").fetchone()
+            # This bot is single-position: reserve at most one entry event globally.
+            # BEGIN IMMEDIATE makes this check-and-insert atomic across processes.
             if consumed or pending:
                 db.execute("ROLLBACK")
                 return False
