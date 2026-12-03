@@ -10635,12 +10635,25 @@ def refresh_unified_institutional_watchlist(force=False):
         return MEMORY.setdefault("watchlist", {})
     try:
         MEMORY["_proximity_batch_updates"] = 0
+        _refresh_macd_extreme_discovery()
         result = update_unified_watchlist(
             MEMORY, _integration_fetch_frame,
             max_items=INSTITUTIONAL_WATCHLIST_MAX_SYMBOLS,
             batch_size=INSTITUTIONAL_WATCHLIST_BATCH_SIZE,
             enrich=_enrich_with_existing_gpp_engines
         )
+        _terminal_events = MEMORY.pop("macd_extreme_terminal_events", {})
+        for _event_id, _terminal in list(_terminal_events.items()):
+            _MACD_EXTREME_WATCHLIST.update_state(
+                _event_id,
+                str((_terminal or {}).get("state") or "REJECTED"),
+                str((_terminal or {}).get("reason") or "institutional_candidate_terminal"),
+            )
+        MEMORY["macd_extreme_candidates"] = _MACD_EXTREME_WATCHLIST.candidates()
+        try:
+            _persist_macd_extreme_watchlist()
+        except Exception as _persist_exc:
+            log_execution(f"[MACD_WATCHLIST] lifecycle persist failed: {type(_persist_exc).__name__}:{_persist_exc}", "ERROR")
         proximity_meta = MEMORY.setdefault("ema9_vwap_proximity_scanner_meta", {})
         proximity_meta.update({
             "observed_this_batch": int(MEMORY.get("_proximity_batch_updates", 0)),
