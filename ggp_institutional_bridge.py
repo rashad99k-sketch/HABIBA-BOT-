@@ -775,8 +775,8 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
             if macd_event_id:
                 # A MACD event is directional. Analyze both hypotheses for diagnostics,
                 # but select and authorize only the event's own direction.
-                results = [row for row in results if str(row.get("side") or "").upper() == macd_side]
-                if not results:
+                directional = [row for row in results if str(row.get("side") or "").upper() == macd_side]
+                if not directional:
                     best = {
                         "symbol": key, "exchange_symbol": candidate["exchange_symbol"],
                         "side": macd_side, "decision_state": DecisionState.REJECTED.value,
@@ -786,11 +786,13 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
                         "event_id": None, "structural_stop": None,
                         "icons": {"status": "⛔", "stop": "⚪"},
                     }
+                    results = []
                 else:
-                    best = dict(results[0])
+                    results = directional
+                    best = dict(directional[0])
             ready = [row for row in results if row.get("decision_state") == DecisionState.ENTRY_READY.value]
             if macd_event_id and not results:
-                pass  # A directional analysis failure remains a terminal rejection below.
+                pass  # Keep the explicit terminal rejection prepared above.
             elif len(ready) > 1:
                 best = dict(max(ready, key=lambda row: (float(row.get("score", 0) or 0), float((row.get("golden_zone") or {}).get("score", 0) or 0))))
                 best.update({"decision_state": DecisionState.REJECTED.value, "entry_status": DecisionState.REJECTED.value,
