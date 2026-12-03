@@ -699,3 +699,39 @@ def test_every_macd_cross_is_visible_and_institutionally_analyzed_immediately(mo
     assert buy["decision_state"] == "WAITING_FOR_RETEST"
     assert sell["decision_state"] == "WAITING_FOR_RETEST"
     assert buy["event_id"] is None and sell["event_id"] is None
+
+
+
+def test_scanner_labels_non_extreme_cross_as_a_valid_macd_event(monkeypatch):
+    from macd_extreme_prototype import MacdEvent, Side
+    import macd_extreme_watchlist as module
+
+    event = MacdEvent(
+        event_id="macd-buy-standard-cross", symbol="ETH/USDT:USDT",
+        side=Side.BUY, cross_timestamp=900_000,
+        macd_atr=0.25, signal_atr=0.20, histogram_atr=0.05,
+        extreme_threshold=-1.0, extreme_percentile=0.52,
+        extreme_confirmed=False,
+    )
+    monkeypatch.setattr(module, "detect_extreme_cross", lambda *args, **kwargs: event)
+
+    row = MacdExtremeWatchlist().scan("ETH/USDT:USDT", None, 1_800_000)
+    assert row is not None
+    assert row["macd_event_id"] == event.event_id
+    assert row["macd_extreme_confirmed"] is False
+    assert row["macd_label"] == "MACD BUY CROSS"
+    assert row["icons"]["macd_cross"] == "🟢"
+    assert row["icons"]["macd_lifecycle"] == "🔍"
+
+
+def test_dashboard_and_scanner_expose_macd_scan_ready_and_verified_entry_states():
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parent / "ggpbot.py").read_text(encoding="utf-8")
+    assert "_MACD_EXTREME_SCAN_BATCH_SIZE = min(SCANNER_UNIVERSE_MAX, INSTITUTIONAL_WATCHLIST_MAX_SYMBOLS)" in source
+    assert "require_extreme=False" in source
+    assert '"macd_extreme_scan_meta": MEMORY.get("macd_extreme_scan_meta", {})' in source
+    assert '"macd_execution_status": "ENTRY_VERIFIED" if entry_is_verified else "ENTRY_UNRESOLVED"' in source
+    assert '"decision_state": "ENTRY_OPEN" if entry_is_verified else "ENTRY_UNRESOLVED"' in source
+    assert "MACD CROSS MONITOR" in source
+    assert "EXECUTION:" in source
