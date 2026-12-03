@@ -69,6 +69,11 @@ from ggp_position_sizing import (
     extract_leverage_value,
     is_strong_candidate,
     POLICY_MAX_TRADE_RISK_PCT,
+    POLICY_RISK_OF_ALLOCATED_MARGIN_PCT,
+    POLICY_MIN_STOP_LIQUIDATION_BUFFER_RATIO,
+    parse_maintenance_margin_tier,
+    estimate_isolated_liquidation_price,
+    validate_liquidation_safety,
     validate_trade_geometry,
     validate_execution_size,
 )
@@ -755,10 +760,8 @@ if not math.isfinite(_requested_leverage) or not math.isclose(
     print(f"[CONFIG] Requested LEVERAGE={_requested_leverage!r} rejected; GGP policy is fixed at 20x")
 LEVERAGE = 20  # Fixed policy: all LIVE entries require verified 20x on BingX.
 
-# Fixed policy: stop-risk budget is 1.5% of the authoritative sizing balance.
-# Older Render/.env values (for example 0.9%, 10% or 10.0) must not silently
-# shrink or expand position size across deployments. Keep the variable for
-# backwards-compatible configuration visibility, but do not let it override policy.
+# Risk target scales with allocated margin, with an independent wallet-equity ceiling.
+# Deployment variables cannot silently override the reviewed risk policy.
 try:
     _requested_risk_pct = float(os.getenv("MAX_TRADE_RISK_PCT", str(POLICY_MAX_TRADE_RISK_PCT)))
 except (TypeError, ValueError, OverflowError):
@@ -769,9 +772,35 @@ if not math.isfinite(_requested_risk_pct) or not math.isclose(
 ):
     print(
         f"[RISK_CONFIG_OVERRIDE_REJECTED] requested={_requested_risk_pct!r}% "
-        f"policy_fixed={POLICY_MAX_TRADE_RISK_PCT:.2f}% of sizing balance; "
+        f"policy_fixed={POLICY_MAX_TRADE_RISK_PCT:.2f}% of wallet equity; "
         "deployment override ignored"
     )
+try:
+    _requested_margin_risk_pct = float(os.getenv(
+        "RISK_OF_ALLOCATED_MARGIN_PCT", str(POLICY_RISK_OF_ALLOCATED_MARGIN_PCT)
+    ))
+except (TypeError, ValueError, OverflowError):
+    _requested_margin_risk_pct = float("nan")
+RISK_OF_ALLOCATED_MARGIN_PCT = POLICY_RISK_OF_ALLOCATED_MARGIN_PCT
+if not math.isfinite(_requested_margin_risk_pct) or not math.isclose(
+    _requested_margin_risk_pct, POLICY_RISK_OF_ALLOCATED_MARGIN_PCT, rel_tol=0.0, abs_tol=1e-9
+):
+    print(f"[RISK_CONFIG_OVERRIDE_REJECTED] requested_margin_risk={_requested_margin_risk_pct!r}% "
+          f"policy_fixed={POLICY_RISK_OF_ALLOCATED_MARGIN_PCT:.2f}% of allocated margin")
+try:
+    BINGX_TAKER_FEE_RATE = float(os.getenv("BINGX_TAKER_FEE_RATE", "0.001"))
+except (TypeError, ValueError, OverflowError):
+    BINGX_TAKER_FEE_RATE = 0.001
+if not math.isfinite(BINGX_TAKER_FEE_RATE) or not (0.0 <= BINGX_TAKER_FEE_RATE <= 0.01):
+    BINGX_TAKER_FEE_RATE = 0.001
+try:
+    LIQUIDATION_STOP_BUFFER_RATIO = float(os.getenv(
+        "LIQUIDATION_STOP_BUFFER_RATIO", str(POLICY_MIN_STOP_LIQUIDATION_BUFFER_RATIO)
+    ))
+except (TypeError, ValueError, OverflowError):
+    LIQUIDATION_STOP_BUFFER_RATIO = POLICY_MIN_STOP_LIQUIDATION_BUFFER_RATIO
+if not math.isfinite(LIQUIDATION_STOP_BUFFER_RATIO) or not (0.05 <= LIQUIDATION_STOP_BUFFER_RATIO <= 0.80):
+    LIQUIDATION_STOP_BUFFER_RATIO = POLICY_MIN_STOP_LIQUIDATION_BUFFER_RATIO
 try:
     STOP_EXECUTION_BUFFER_PCT = float(os.getenv("STOP_EXECUTION_BUFFER_PCT", "0.05"))
 except (TypeError, ValueError):
@@ -1138,6 +1167,84 @@ def get_compounding_balance_snapshot(max_age_sec=5.0):
     cache_set("compounding_balance_snapshot", payload)
     return total, free, "BINGX_FUTURES_WALLET_EQUITY", time.time()
 
+
+
+_MAINTENANCE_TIER_CACHE_TTL_SEC = 3600.0
+
+
+def get_bingx_maintenance_tier(symbol, market, notional):
+    market_id = str((market or {}).get("id") or normalize_symbol(symbol).replace("/", "-")).strip()
+    if not market_id:
+        raise ValueError("BINGX_MAINTENANCE_SYMBOL_MISSING")
+    cache_key = f"maint_margin_tier:{market_id}:{int(float(notional) // 1000)}"
+    cached = cache_get(cache_key, _MAINTENANCE_TIER_CACHE_TTL_SEC)
+    if isinstance(cached, dict):
+        return cached
+    endpoint = getattr(ex, "publicGetSwapV1MaintMarginRatio", None)
+    if callable(endpoint):
+        payload = safe_api_call(lambda: endpoint({"symbol": market_id}))
+    else:
+        request = getattr(ex, "request", None)
+        if not callable(request):
+            raise ValueError("BINGX_MAINTENANCE_TIER_ENDPOINT_UNAVAILABLE")
+        payload = safe_api_call(lambda: request(
+            "swap/v1/maintMarginRatio", "swap", "GET", {"symbol": market_id}
+        ))
+    if not isinstance(payload, dict) or safe_float(payload.get("code"), -1) != 0:
+        raise ValueError("BINGX_MAINTENANCE_TIER_FETCH_FAILED")
+    tier = parse_maintenance_margin_tier(payload, notional)
+    result = {
+        "min_notional": tier.min_notional, "max_notional": tier.max_notional,
+        "maintenance_margin_rate": tier.maintenance_margin_rate,
+        "maintenance_amount": tier.maintenance_amount,
+        "source": "BINGX_PUBLIC_MAINT_MARGIN_RATIO", "fetched_at": time.time(),
+    }
+    cache_set(cache_key, result)
+    return result
+
+
+def get_bingx_taker_fee_rate(symbol, market):
+    fetch_fee = getattr(ex, "fetch_trading_fee", None)
+    if callable(fetch_fee):
+        try:
+            result = safe_api_call(lambda: fetch_fee(symbol))
+            rate = safe_float((result or {}).get("taker"), -1.0)
+            if 0.0 <= rate <= 0.01:
+                return rate, "ACCOUNT_FEE"
+        except Exception as exc:
+            log_execution(f"[LIQUIDATION_GUARD] account fee lookup unavailable: {exc}", "WARN")
+    market_rate = safe_float((market or {}).get("taker"), -1.0)
+    if 0.0 <= market_rate <= 0.01:
+        return market_rate, "MARKET_TAKER_FEE"
+    return BINGX_TAKER_FEE_RATE, "CONSERVATIVE_CONFIG_FALLBACK"
+
+
+def build_liquidation_guard(symbol, side, entry_price, stop_price, quantity,
+                            contract_size, leverage, market):
+    notional = float(quantity) * float(contract_size) * float(entry_price)
+    tier = get_bingx_maintenance_tier(symbol, market, notional)
+    fee_rate, fee_source = get_bingx_taker_fee_rate(symbol, market)
+    liq_price = estimate_isolated_liquidation_price(
+        side=side, entry_price=entry_price, quantity=quantity,
+        contract_size=contract_size, leverage=leverage,
+        maintenance_margin_rate=tier["maintenance_margin_rate"],
+        maintenance_amount=tier["maintenance_amount"], closing_fee_rate=fee_rate,
+    )
+    check = validate_liquidation_safety(
+        side=side, entry_price=entry_price, stop_price=stop_price,
+        liquidation_price=liq_price, min_buffer_ratio=LIQUIDATION_STOP_BUFFER_RATIO,
+    )
+    return {
+        "estimated_liquidation_price": check.estimated_liquidation_price,
+        "stop_to_liquidation_distance": check.stop_to_liquidation_distance,
+        "entry_to_liquidation_gap": check.available_entry_to_liquidation_gap,
+        "buffer_ratio": check.buffer_ratio, "required_buffer_ratio": LIQUIDATION_STOP_BUFFER_RATIO,
+        "maintenance_margin_rate": tier["maintenance_margin_rate"],
+        "maintenance_amount": tier["maintenance_amount"],
+        "maintenance_tier_min": tier["min_notional"], "maintenance_tier_max": tier["max_notional"],
+        "maintenance_source": tier["source"], "closing_fee_rate": fee_rate,
+        "closing_fee_source": fee_source, "mode_assumption": "ISOLATED",
+    }
 
 def get_available_balance_snapshot(max_age_sec=15.0):
     """Return (balance, source, timestamp) for the real BingX available balance.
@@ -6012,6 +6119,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             leverage=LEVERAGE,
             contract_size=contract_size,
             max_trade_risk_pct=MAX_TRADE_RISK_PCT,
+            risk_of_allocated_margin_pct=RISK_OF_ALLOCATED_MARGIN_PCT,
             stop_execution_buffer_pct=STOP_EXECUTION_BUFFER_PCT,
         )
         qty = sizing.quantity
@@ -6042,6 +6150,9 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         target_margin_cap = balance * sizing.allocation_pct
         if margin > target_margin_cap * 1.000001:
             raise ValueError("rounded quantity exceeds configured margin allocation cap")
+        liquidation_guard = build_liquidation_guard(
+            sym, side, reference_price, structural_stop, qty, contract_size, LEVERAGE, market,
+        )
         min_qty = ((market.get("limits") or {}).get("amount") or {}).get("min") if market else None
         min_cost = ((market.get("limits") or {}).get("cost") or {}).get("min") if market else None
         if min_qty is not None and qty < float(min_qty):
@@ -6077,6 +6188,13 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             f"  Sizing Difference: margin_target_minus_actual={sizing.target_margin - expected_margin:+.4f} USDT "
             f"(achieved={sizing.margin_achieved_ratio*100:.1f}%)\n"
             f"  Binding Constraint: {sizing.binding_constraint}\n"
+            f"  Risk Budget: margin_target={sizing.risk_budget_from_margin:.4f} USDT "
+            f"equity_cap={sizing.risk_budget_from_equity:.4f} USDT approved={sizing.max_risk_usdt:.4f} USDT\\n"
+            f"  Estimated Liquidation: {liquidation_guard['estimated_liquidation_price']:.10f} "
+            f"MMR={liquidation_guard['maintenance_margin_rate']:.6f} fee={liquidation_guard['closing_fee_rate']:.6f}\\n"
+            f"  SL/Liquidation Buffer: {liquidation_guard['buffer_ratio']*100:.1f}% "
+            f"(required={liquidation_guard['required_buffer_ratio']*100:.1f}%)\\n"
+            f"  Tier Source: {liquidation_guard['maintenance_source']}\\n"
             f"  Minimum Notional: {min_notional:.4f}\n"
             f"  Contract Size: {contract_size:g}\n"
             f"  Risk Check: estimated_stop_loss={estimated_stop_loss:.4f} USDT "
@@ -6263,8 +6381,12 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "position_notional": notional, "position_leverage": LEVERAGE,
              "estimated_stop_loss_usdt": estimated_stop_loss,
             "max_trade_risk_pct": MAX_TRADE_RISK_PCT,
-            "risk_budget_basis": "WALLET_TOTAL" if institutional_entry_ctx.get("sniper_v2") is True else "AVAILABLE_FREE",
+            "risk_budget_basis": "WALLET_TOTAL_EQUITY",
             "risk_budget_usdt": sizing.max_risk_usdt,
+            "risk_budget_from_margin_usdt": sizing.risk_budget_from_margin,
+            "risk_budget_from_equity_usdt": sizing.risk_budget_from_equity,
+            "risk_of_allocated_margin_pct": RISK_OF_ALLOCATED_MARGIN_PCT,
+            "liquidation_guard": liquidation_guard,
             "trade_type": trade_type, "entry_type": entry_type, "be_done": False,
             "zone_event": "INSIDE_ZONE" if safe_float(institutional_entry_ctx.get("entry_zone_low"), 0.0) > 0 else "INSUFFICIENT_DATA",
             "zone_event_last_candle_ts": 0.0,
@@ -6351,7 +6473,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         "trade_type": trade_type, "entry_type": entry_type,
         "margin_allocation_pct": margin_percent, "position_leverage": LEVERAGE,
         "max_trade_risk_pct": MAX_TRADE_RISK_PCT,
-        "risk_budget_basis": "WALLET_TOTAL" if institutional_entry_ctx.get("sniper_v2") is True else "AVAILABLE_FREE",
+        "risk_budget_basis": "WALLET_TOTAL_EQUITY",
         "risk_budget_usdt": sizing.max_risk_usdt,
         "max_margin_allocation_usdt": sizing.target_margin,
         "stop_execution_buffer_pct": STOP_EXECUTION_BUFFER_PCT,
@@ -6388,8 +6510,12 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "position_notional": notional, "position_leverage": LEVERAGE,
              "estimated_stop_loss_usdt": estimated_stop_loss,
             "max_trade_risk_pct": MAX_TRADE_RISK_PCT,
-            "risk_budget_basis": "WALLET_TOTAL" if institutional_entry_ctx.get("sniper_v2") is True else "AVAILABLE_FREE",
+            "risk_budget_basis": "WALLET_TOTAL_EQUITY",
             "risk_budget_usdt": sizing.max_risk_usdt,
+            "risk_budget_from_margin_usdt": sizing.risk_budget_from_margin,
+            "risk_budget_from_equity_usdt": sizing.risk_budget_from_equity,
+            "risk_of_allocated_margin_pct": RISK_OF_ALLOCATED_MARGIN_PCT,
+            "liquidation_guard": liquidation_guard,
             "trade_type": trade_type, "entry_type": entry_type, "be_done": False,
             "zone_event": "INSIDE_ZONE" if safe_float(institutional_entry_ctx.get("entry_zone_low"), 0.0) > 0 else "INSUFFICIENT_DATA",
             "zone_event_last_candle_ts": 0.0,
