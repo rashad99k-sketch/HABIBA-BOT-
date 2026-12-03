@@ -188,7 +188,7 @@ def test_doge_example_33_35_sell_allocation_binding():
 # Integration: the REAL execute_entry sizing path emits [POSITION_SIZING_AUDIT]
 # proving the 20% allocation reached the order, and BUY/SELL use the same size.
 # --------------------------------------------------------------------------- #
-def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.1):
+def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.1, execution_stop_offset=0.0):
     """Drive ggpbot.execute_entry in PAPER mode and return captured logs + STATE."""
     import numpy as np
     import pandas as pd
@@ -289,8 +289,10 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.1):
         },
     }
     try:
-        ok = ggpbot.execute_entry(side, "DOGE/USDT", price, stop, tp1, tp2, 80,
-                                  "test", atr_value, "TREND", "RORO_INSTITUTIONAL", "TREND")
+        ok = ggpbot.execute_entry(
+            side, "DOGE/USDT", price, stop + execution_stop_offset, tp1, tp2, 80,
+            "test", atr_value, "TREND", "RORO_INSTITUTIONAL", "TREND",
+        )
     finally:
         ggpbot._ENTRY_AUTHORITY_LOCAL.context = None
     return ok, logs, ggpbot.STATE
@@ -437,3 +439,12 @@ def test_margin_mode_parser_does_not_assume_isolated():
     assert extract_margin_mode({"code": 0, "data": {"marginType": "ISOLATED"}}) == "ISOLATED"
     assert extract_margin_mode({"code": 0, "data": {"marginType": "CROSSED"}}) == "CROSSED"
     assert extract_margin_mode({"code": 0, "data": {}}) is None
+
+
+
+def test_execute_entry_rejects_stop_that_differs_from_institutional_zone_proof(monkeypatch):
+    ok, logs, _ = _run_execute_entry(
+        monkeypatch, side="BUY", balance=100.0, execution_stop_offset=0.00001
+    )
+    assert ok is False
+    assert any("STRUCTURAL_STOP_AUTHORITY_MISMATCH" in message for message in logs)
