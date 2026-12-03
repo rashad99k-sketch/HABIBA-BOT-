@@ -231,6 +231,14 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
     tp2 = price * (1 + 0.02) if side == "BUY" else price * (1 - 0.02)
     canonical = ggpbot.roro_canonical_symbol("DOGE/USDT")
     event_id = f"position-sizing-{side.lower()}"
+    macd_event_id = f"macd-position-sizing-{side.lower()}"
+    cross_timestamp = int(time.time() * 1000) - 2 * int(ggpbot._MACD_EXTREME_TIMEFRAME_MS)
+    monkeypatch.setitem(ggpbot.MEMORY, "macd_extreme_persistence_ok", True)
+    monkeypatch.setitem(ggpbot._MACD_EXTREME_WATCHLIST.events, macd_event_id, {
+        "event_id": macd_event_id, "macd_event_id": macd_event_id,
+        "symbol": canonical, "side": side, "cross_timestamp": cross_timestamp,
+        "decision_state": "ENTRY_READY",
+    })
     ggpbot._ENTRY_AUTHORITY_LOCAL.context = {
         "entry_authority": "UNIFIED_WATCHLIST",
         "entry_type": "RORO_INSTITUTIONAL",
@@ -238,6 +246,9 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
         "symbol": canonical,
         "side": side,
         "setup_type": "TREND_CONTINUATION_RETEST",
+        "macd_extreme_event_id": macd_event_id,
+        "macd_cross_timestamp": cross_timestamp,
+        "macd_cross_side": side,
         "authorization": {
             "authority": "UNIFIED_WATCHLIST",
             "event_id": event_id,
