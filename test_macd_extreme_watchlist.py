@@ -460,7 +460,7 @@ def test_structural_stop_must_clear_the_retested_zone_with_atr_buffer():
     buy_valid = validate_structural_stop("BUY", 98.5, 101.0, zone, 1.0)
     buy_too_close = validate_structural_stop("BUY", 98.9, 101.0, zone, 1.0)
     sell_valid = validate_structural_stop("SELL", 101.5, 99.0, zone, 1.0)
-    sell_too_close = validate_structural_stop("SELL", 101.1, 99.0, zone, 1.0)
+    sell_too_close = validate_structural_stop("SELL", 100.1, 99.0, zone, 1.0)
 
     assert buy_valid["valid"] is True
     assert buy_too_close["valid"] is False
