@@ -10567,6 +10567,9 @@ def smart_opportunity_selection():
             item["macd_post_cross_retest_timestamp"] = int(retest_result["timestamp"])
             item["macd_post_cross_rejection_confirmed"] = True
             item["macd_post_cross_rejection_wick_ratio"] = float(retest_result["wick_ratio"])
+            item["macd_status"] = "POST_CROSS_REJECTION_CONFIRMED"
+            item["macd_analysis_status"] = "INSTITUTIONAL_ENTRY_REVALIDATION"
+            item["watchlist_stage"] = "MACD_POST_CROSS_REJECTION_CONFIRMED"
 
             setup = str(item.get("decision_setup_type") or item.get("setup_type", "")).upper()
             if not ("REVERSAL" in setup or "CONTINUATION" in setup):
