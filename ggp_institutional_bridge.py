@@ -1044,7 +1044,7 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
             + float((best.get("golden_zone") or {}).get("score", 0) or 0) * 0.15, 2)
         out[key] = {**previous, **best}
     now = time.time()
-    protected = {"ENTRY_READY", "WAITING_FOR_RETEST", "WAITING_FOR_REJECTION", "WAITING_FOR_CONFIRMATION", "NO_CHASE"}
+    protected = {"ENTRY_READY", "ENTRY_OPEN", "ENTRY_UNRESOLVED", "WAITING_FOR_RETEST", "WAITING_FOR_REJECTION", "WAITING_FOR_CONFIRMATION", "NO_CHASE"}
     for key, value in list(out.items()):
         unavailable_since = float(value.get("data_unavailable_since", 0) or 0)
         age = now - float(value.get("last_update", value.get("last_updated", now)) or now)
