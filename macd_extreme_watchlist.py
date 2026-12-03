@@ -67,6 +67,15 @@ class MacdExtremeWatchlist:
             return None
         if event.event_id in self.consumed or event.event_id in self.events:
             return self.events.get(event.event_id)
+        # One active MACD lifecycle per symbol: a newer cross cannot overwrite
+        # or compete with a still-reserved institutional analysis.
+        reserved = next(
+            (row for row in self.events.values()
+             if str(row.get("symbol") or "") == str(event.symbol)),
+            None,
+        )
+        if reserved is not None:
+            return dict(reserved)
         row = {
             "event_id": event.event_id,
             "macd_event_id": event.event_id,
