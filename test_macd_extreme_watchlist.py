@@ -324,7 +324,9 @@ def test_macd_event_side_cannot_be_overwritten_by_other_discovery_sources():
     assert merged["BTC"]["macd_cross_timestamp"] == 1_700_000_000_000
     assert "BUY" in merged["BTC"]["sides"]
     assert "SELL" in merged["BTC"]["sides"]
-    assert merged["BTC"]["side"] == "SELL"  # scanner direction remains a ranking hint
+    # Generic scanner direction is retained only in the sides/ranking evidence;
+    # the event's BUY direction is the immutable authorization hypothesis.
+    assert "side" not in merged["BTC"]
 
 
 def test_watchlist_removes_institutionally_rejected_event_and_records_terminal_reason(monkeypatch):
