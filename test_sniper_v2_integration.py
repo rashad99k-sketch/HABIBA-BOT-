@@ -405,7 +405,7 @@ def test_entry_capability_is_bound_to_thread_event_symbol_side_and_setup(monkeyp
     monkeypatch.setitem(ggpbot._MACD_EXTREME_WATCHLIST.events, macd_event_id, {
         "event_id": macd_event_id, "macd_event_id": macd_event_id,
         "symbol": canonical, "side": "BUY", "cross_timestamp": cross_timestamp,
-        "decision_state": "ENTRY_READY",
+        "decision_state": "ENTRY_READY", "fresh_revalidation_required": False,
     })
     context = {
         "entry_authority": "UNIFIED_WATCHLIST",
@@ -417,6 +417,8 @@ def test_entry_capability_is_bound_to_thread_event_symbol_side_and_setup(monkeyp
         "macd_extreme_event_id": macd_event_id,
         "macd_cross_timestamp": cross_timestamp,
         "macd_cross_side": "BUY",
+        "macd_post_cross_rejection_confirmed": True,
+        "macd_post_cross_retest_timestamp": cross_timestamp + int(ggpbot._MACD_EXTREME_TIMEFRAME_MS),
         "authorization": {
             "authority": "UNIFIED_WATCHLIST",
             "event_id": event_id,
@@ -427,6 +429,13 @@ def test_entry_capability_is_bound_to_thread_event_symbol_side_and_setup(monkeyp
     ggpbot._ENTRY_AUTHORITY_LOCAL.context = context
     try:
         assert ggpbot._entry_authorized_for(symbol, "BUY", "RORO_INSTITUTIONAL")
+        event = ggpbot._MACD_EXTREME_WATCHLIST.events[macd_event_id]
+        event["fresh_revalidation_required"] = True
+        assert not ggpbot._entry_authorized_for(symbol, "BUY", "RORO_INSTITUTIONAL")
+        event["fresh_revalidation_required"] = False
+        context["macd_post_cross_rejection_confirmed"] = False
+        assert not ggpbot._entry_authorized_for(symbol, "BUY", "RORO_INSTITUTIONAL")
+        context["macd_post_cross_rejection_confirmed"] = True
         assert not ggpbot._entry_authorized_for(symbol, "SELL", "RORO_INSTITUTIONAL")
         assert not ggpbot._entry_authorized_for("ETH/USDT:USDT", "BUY", "RORO_INSTITUTIONAL")
         assert not ggpbot._entry_authorized_for(symbol, "BUY", "MANUAL")
