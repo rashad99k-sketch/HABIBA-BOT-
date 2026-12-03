@@ -2,10 +2,10 @@
 
 Capital allocation policy (margin target, not loss-at-stop):
 
-    TRADE_ALLOCATION_PCT = 0.20   # medium trades: 20% of available balance
+    TRADE_ALLOCATION_PCT = 0.20   # medium trades: 20% of total wallet equity
     LEVERAGE             = 20     # fixed
 
-    target_margin   = available_balance * allocation_pct
+    target_margin   = total_wallet_equity * allocation_pct
     target_notional = target_margin * leverage
     raw_quantity    = target_notional / (entry_price * contract_size)
 
@@ -126,10 +126,9 @@ def calculate_position_size(
 ) -> PositionSize:
     """Calculate a linear USDT-contract position from margin ceiling and SL risk.
 
-    `max_trade_risk_pct` is a percentage of the sizing balance supplied by the
-    caller (AVAILABLE/FREE balance for ordinary entries; WALLET TOTAL for the
-    explicitly separate Sniper V2 path). It is applied exactly once. Margin
-    allocation remains an independent ceiling, not the risk-budget basis.
+    `available_balance` is retained as a compatibility parameter name, but the
+    caller must supply total wallet equity. The approved risk budget is the
+    lesser of the allocated-margin ratio and the total-equity ceiling.
     `stop_execution_buffer_pct` is an extra adverse price-move percentage,
     expressed in percentage points (0.05 means 0.05%).
     """
