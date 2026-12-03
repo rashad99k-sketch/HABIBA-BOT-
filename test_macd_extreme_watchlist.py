@@ -508,7 +508,7 @@ def test_macd_event_runs_only_its_directional_institutional_analysis(monkeypatch
             "symbol": "BTC", "exchange_symbol": symbol, "side": side,
             "decision_state": DecisionState.WAITING_FOR_CONFIRMATION.value,
             "entry_status": DecisionState.WAITING_FOR_CONFIRMATION.value,
-            "decision_setup_type": "NONE", "decision_reason": "awaiting_retest",
+            "decision_setup_type": "NONE", "decision_reason": "waiting_for_post_retest_trigger",
             "structural_stop": None, "score": 1.0,
             "golden_zone": {"score": 0.0}, "last_update": 1_700_000_000.0,
         }
