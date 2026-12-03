@@ -47,7 +47,7 @@ def test_active_macd_cross_is_analyzed_before_generic_rotation(monkeypatch):
     assert row["icons"]["macd_lifecycle"] == "🔄"
     assert row["macd_analysis_status"] == "WAITING_FOR_RETEST"
     assert "ETH" in result
-    assert result["ETH"]["macd_event_id"] in (None, "")
+    assert not result["ETH"].get("macd_event_id")
 
 
 def test_institutionally_rejected_macd_cross_is_removed_from_active_watchlist(monkeypatch):
