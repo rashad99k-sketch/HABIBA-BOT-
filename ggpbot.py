@@ -10807,6 +10807,9 @@ def smart_opportunity_selection():
     if MEMORY.get("_unified_watchlist_refresh_ok") is False:
         log_execution("[ENTRY_GUARD] unified Watchlist refresh failed; stale candidates cannot authorize entries", "WARN")
         return False
+    if MEMORY.get("macd_extreme_persistence_ok") is not True:
+        log_execution("[ENTRY_GUARD] MACD event persistence is not confirmed; no entry may proceed", "ERROR")
+        return False
     if STATE.get("open") or TRADE_STATE.get("in_position"):
         return False
     if globals().get("RECOVERY_BLOCK_ENTRIES", False) or MEMORY.get("position_status") == "UNKNOWN":
@@ -10906,6 +10909,8 @@ def smart_opportunity_selection():
 
     # Bound entry revalidation work per loop; the rotating Watchlist analyzes the rest.
     for canonical, item in ready[:8]:
+        if globals().get("RECOVERY_BLOCK_ENTRIES", False):
+            return False
         macd_event_id = str(item.get("macd_event_id") or "")
         reserved_trade_id = ""
         try:
