@@ -1131,3 +1131,75 @@ def test_restart_hedge_short_position_restores(tmp_path, monkeypatch):
     assert ggpbot.startup_trade_recovery() is True
     assert ggpbot.STATE["side"] == "SELL"
     assert ggpbot.STATE["native_sl_status"] == "VERIFIED"
+
+
+
+# --------------------------------------------------------------------------- #
+# Runtime close reconciliation must use the persisted client ID when the
+# exchange never returned an order ID (e.g. lost create_order response).
+# --------------------------------------------------------------------------- #
+def _seed_runtime_client_only_pending_close():
+    _fresh_state()
+    ggpbot.STATE.update({
+        "open": True, "side": "SELL", "current_symbol": "BNB/USDT:USDT",
+        "trade_id": "BNB-CLIENT-ID-RECOVERY",
+        "execution_unresolved": True, "close_reconciliation_required": True,
+        "pending_close_order_id": None,
+        "pending_close_client_order_id": "GGP-C-BNB-CLIENTONLY-1",
+        "pending_close_reason": "TP1",
+        "pending_close_before_qty": 2.0,
+        "pending_close_requested_qty": 1.0,
+        "remaining_qty": 2.0,
+    })
+
+
+def _stub_runtime_close_resolution(monkeypatch, calls):
+    def resolve(symbol, snap):
+        calls.append((symbol, snap.qty))
+        ggpbot.STATE.update({
+            "execution_unresolved": False,
+            "close_reconciliation_required": False,
+            "pending_close_order_id": None,
+            "pending_close_client_order_id": None,
+        })
+        return True
+    monkeypatch.setattr(ggpbot, "_resolve_pending_close_from_snapshot", resolve)
+
+
+def test_periodic_exchange_reconcile_resolves_pending_close_by_client_id(monkeypatch):
+    _seed_runtime_client_only_pending_close()
+    calls = []
+    _stub_runtime_close_resolution(monkeypatch, calls)
+    snap = SimpleNamespace(
+        qty=1.0, entry_price=100.0, side="SELL", mark_price=99.0,
+        unrealized_pnl=1.0, margin=5.0, roe_pct=20.0, liquidation_price=150.0,
+    )
+    sync = ggpbot._exchange_sync
+    monkeypatch.setattr(sync, "fetch_live_snapshot", lambda symbol: snap)
+    monkeypatch.setattr(sync, "last_fetch_status", "OPEN", raising=False)
+    monkeypatch.setattr(sync, "_last_reconcile", 0.0, raising=False)
+    monkeypatch.setattr(ggpbot, "_apply_open_snapshot", lambda symbol, snapshot: None)
+
+    assert sync.reconcile("BNB/USDT:USDT", ggpbot.STATE, force=True) == "OPEN"
+    assert calls == [("BNB/USDT:USDT", 1.0)]
+    assert ggpbot.STATE["execution_unresolved"] is False
+
+
+def test_sync_position_state_resolves_pending_close_by_client_id(monkeypatch):
+    _seed_runtime_client_only_pending_close()
+    calls = []
+    _stub_runtime_close_resolution(monkeypatch, calls)
+    snap = SimpleNamespace(
+        qty=1.0, entry_price=100.0, side="SELL", mark_price=99.0,
+        unrealized_pnl=1.0, margin=5.0, roe_pct=20.0, liquidation_price=150.0,
+    )
+    sync = ggpbot._exchange_sync
+    monkeypatch.setattr(sync, "fetch_live_snapshot", lambda symbol: snap)
+    monkeypatch.setattr(sync, "last_fetch_status", "OPEN", raising=False)
+    monkeypatch.setattr(ggpbot, "_apply_open_snapshot", lambda symbol, snapshot: None)
+    monkeypatch.setattr(ggpbot, "_persist_trade_journal_snapshot", lambda **kwargs: None)
+
+    result = ggpbot.sync_position_state("BNB/USDT:USDT")
+    assert result == (99.0, 1.0, 5.0, 20.0)
+    assert calls == [("BNB/USDT:USDT", 1.0)]
+    assert ggpbot.STATE["execution_unresolved"] is False
