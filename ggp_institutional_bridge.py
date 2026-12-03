@@ -757,6 +757,7 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
         icons.update({
             "macd_cross": "🟢" if side == "BUY" else "🔴",
             "macd_lifecycle": icons.get("macd_lifecycle", "🔍") if same_event else "🔍",
+            "macd_execution": icons.get("macd_execution", "🔍") if same_event else "🔍",
             "status": "🟡" if not same_event else icons.get("status", "🟡"),
         })
         queued_state = (
@@ -776,7 +777,9 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
             "macd_event_id": event_id,
             "macd_cross_timestamp": int(candidate.get("macd_cross_timestamp") or 0),
             "macd_extreme_percentile": candidate.get("extreme_percentile"),
-            "macd_label": f"MACD {side} CROSS",
+            "macd_extreme_confirmed": bool(candidate.get("macd_extreme_confirmed", False)),
+            "macd_label": f"MACD {side}" + (" EXTREME" if candidate.get("macd_extreme_confirmed") else "") + " CROSS",
+            "macd_execution_status": "ANALYZING",
             "macd_status": "CROSS_DETECTED",
             "macd_analysis_status": queued_analysis,
             "macd_lifecycle_state": "INSTITUTIONAL_ANALYSIS",
@@ -1019,6 +1022,7 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
             _icons = dict(best.get("icons") or {})
             _icons["macd_cross"] = "🟢" if _macd_side == "BUY" else "🔴"
             _icons["macd_lifecycle"] = _macd_icon_by_state.get(_macd_state, "⚪")
+            _icons["macd_execution"] = "🎯" if _macd_state == "ENTRY_READY" else "🔍" if _macd_state.startswith("WAITING") else "⛔" if _macd_state in {"REJECTED", "INVALIDATED"} else "⚪"
             best["icons"] = _icons
             best.update({
                 "macd_event_id": str(candidate.get("macd_event_id")),
@@ -1026,8 +1030,10 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
                 "macd_cross_side": _macd_side,
                 "macd_atr": candidate.get("macd_atr"),
                 "macd_extreme_percentile": candidate.get("extreme_percentile"),
+                "macd_extreme_confirmed": bool(candidate.get("macd_extreme_confirmed", False)),
+                "macd_execution_status": "READY" if _macd_state == "ENTRY_READY" else "ANALYZING" if _macd_state.startswith("WAITING") else _macd_state,
                 "macd_status": "ENTRY_READY" if _macd_state == "ENTRY_READY" else "CROSS_DETECTED",
-                "macd_label": f"MACD { _macd_side } EXTREME CROSS",
+                "macd_label": f"MACD { _macd_side }" + (" EXTREME" if candidate.get("macd_extreme_confirmed") else "") + " CROSS",
                 "macd_analysis_status": _macd_state,
                 "watchlist_stage": _macd_stage_by_state.get(_macd_state, "MACD_INSTITUTIONAL_ANALYSIS"),
             })
