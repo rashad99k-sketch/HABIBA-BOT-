@@ -51,10 +51,10 @@ def validate_location_zone(
             return {**result, "reason": "zone_outside_no_chase_distance", "distance_atr": distance}
         if kind == "ORDER_BLOCK":
             validation = zone.get("validation")
-            if zone.get("valid") is not True:
-                return {**result, "reason": "order_block_not_active_or_invalidated"}
             if not isinstance(validation, Mapping):
                 return {**result, "reason": "order_block_lifecycle_unverified"}
+            if zone.get("valid") is not True:
+                return {**result, "reason": "order_block_not_active_or_invalidated"}
             lifecycle_status = str(validation.get("status") or zone.get("status") or "").upper()
             if lifecycle_status not in {"FRESH", "PARTIALLY_MITIGATED"}:
                 return {**result, "reason": "order_block_not_actionable"}
