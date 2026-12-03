@@ -1,4 +1,4 @@
-from macd_extreme_watchlist import MacdExtremeWatchlist
+from macd_extreme_watchlist import MacdExtremeWatchlist, validate_post_cross_retest
 
 
 def test_macd_watchlist_event_is_reserved_once():
@@ -66,3 +66,61 @@ def test_open_position_has_only_one_production_call_site():
     assert source.count("def open_position(") == 1
     assert source.count("open_position(side, qty, symbol") == 1
     assert "order = open_position(side, qty, symbol" in source
+
+
+def test_post_cross_retest_requires_preexisting_zone_and_closed_directional_rejection():
+    import pandas as pd
+
+    frame = pd.DataFrame([
+        {"timestamp": 900_000, "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0, "volume": 10.0},
+        {"timestamp": 1_800_000, "open": 99.7, "high": 100.2, "low": 98.8, "close": 100.0, "volume": 12.0},
+    ])
+    result = validate_post_cross_retest(
+        frame, "BUY", 900_000,
+        [{"low": 99.0, "high": 100.0, "available_timestamp": 800_000}],
+    )
+    assert result["ready"] is True
+    assert result["state"] == "REJECTION_CONFIRMED"
+    assert result["timestamp"] == 1_800_000
+
+
+def test_post_cross_retest_rejects_zone_formed_after_macd_cross():
+    import pandas as pd
+
+    frame = pd.DataFrame([
+        {"timestamp": 1_800_000, "open": 99.7, "high": 100.2, "low": 98.8, "close": 100.0, "volume": 12.0},
+    ])
+    result = validate_post_cross_retest(
+        frame, "BUY", 900_000,
+        [{"low": 99.0, "high": 100.0, "available_timestamp": 1_000_000}],
+    )
+    assert result["ready"] is False
+    assert result["reason"] == "no_causal_pre_cross_zone"
+
+
+def test_post_cross_retest_waits_when_price_does_not_revisit_zone():
+    import pandas as pd
+
+    frame = pd.DataFrame([
+        {"timestamp": 1_800_000, "open": 102.0, "high": 103.0, "low": 101.0, "close": 102.5, "volume": 12.0},
+    ])
+    result = validate_post_cross_retest(
+        frame, "BUY", 900_000,
+        [{"low": 99.0, "high": 100.0, "available_timestamp": 800_000}],
+    )
+    assert result["ready"] is False
+    assert result["state"] == "WAITING_FOR_RETEST"
+
+
+def test_post_cross_retest_waits_for_rejection_after_touch():
+    import pandas as pd
+
+    frame = pd.DataFrame([
+        {"timestamp": 1_800_000, "open": 100.0, "high": 101.0, "low": 99.0, "close": 99.5, "volume": 12.0},
+    ])
+    result = validate_post_cross_retest(
+        frame, "BUY", 900_000,
+        [{"low": 99.0, "high": 100.0, "available_timestamp": 800_000}],
+    )
+    assert result["ready"] is False
+    assert result["state"] == "WAITING_FOR_REJECTION"
