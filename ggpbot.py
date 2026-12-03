@@ -10963,8 +10963,10 @@ def smart_opportunity_selection():
             macd_event_id = str(item.get("macd_event_id") or "")
             macd_side = str(item.get("macd_cross_side") or "").upper()
             if not macd_event_id or macd_side not in {"BUY", "SELL"} or macd_side != side:
-                item["decision_state"] = "REJECTED"
-                item["rejection_reason"] = "MACD_EXTREME_EVENT_REQUIRED_OR_SIDE_MISMATCH"
+                _terminalize_macd_candidate(
+                    canonical, item, macd_event_id,
+                    "MACD_EXTREME_EVENT_REQUIRED_OR_SIDE_MISMATCH",
+                )
                 continue
             fresh = roro_analyze_symbol(
                 exchange_sym, macd_side, closed_df,
