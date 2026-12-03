@@ -11060,7 +11060,7 @@ def smart_opportunity_selection():
             preferred_zone_kind = None
             for _evidence_item in item.get("evidence") or []:
                 _evidence_text = str(_evidence_item)
-                for _marker in ("post_mss_retest:", "retest:"):
+                for _marker in ("post_mss_retest:", "retest:", "PULLBACK:"):
                     if _marker in _evidence_text:
                         preferred_zone_kind = _evidence_text.split(_marker, 1)[1].split()[0].upper()
                         break
