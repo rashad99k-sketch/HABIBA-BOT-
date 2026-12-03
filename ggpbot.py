@@ -12584,6 +12584,36 @@ def _reconcile_pending_macd_entry_events(recovery_state, active_trade_id=None):
         return False
 
 
+def _journal_has_unresolved_entry_order(row):
+    """Fail closed on durable entry/order outcomes that have not reached a terminal state."""
+    status = str((row or {}).get("status") or "").upper()
+    recovery = str((row or {}).get("recovery_status") or "").upper()
+    state = (row or {}).get("state") if isinstance((row or {}).get("state"), dict) else {}
+    unresolved_states = {
+        "ENTRY_PENDING", "EXECUTION_UNCERTAIN", "ENTRY_PRICE_UNKNOWN",
+        "PARTIAL_FILL", "PROTECTION_HOLD",
+    }
+    if status in unresolved_states or recovery in unresolved_states:
+        return True
+    if state.get("execution_unresolved") or state.get("recovery_hold"):
+        return True
+    if str(state.get("entry_execution_state") or "").upper() in unresolved_states:
+        return True
+    terminal_order_states = {
+        "FILLED", "CANCELED", "CANCELLED", "REJECTED", "EXPIRED", "CLOSED",
+    }
+    pending_orders = (row or {}).get("pending_orders_data") or []
+    if not isinstance(pending_orders, list):
+        return True
+    for order in pending_orders:
+        if not isinstance(order, dict):
+            return True
+        order_status = str(order.get("status") or order.get("state") or "UNKNOWN").upper()
+        if order_status not in terminal_order_states:
+            return True
+    return False
+
+
 def startup_trade_recovery():
     """Reconcile persisted journal with BingX before any fresh entry is permitted."""
     global RECOVERY_BLOCK_ENTRIES
@@ -12697,6 +12727,17 @@ def startup_trade_recovery():
     rows = list(INSTITUTIONAL_TRADE_JOURNAL.open_trades()) if INSTITUTIONAL_TRADE_JOURNAL else []
     positions = positions or []
     if status == "FLAT":
+        unresolved_rows = [row for row in rows if _journal_has_unresolved_entry_order(row)]
+        if unresolved_rows:
+            MEMORY["position_status"] = "UNKNOWN"
+            MEMORY["recovery_status"] = "ENTRY_ORDER_OUTCOME_UNRESOLVED"
+            RECOVERY_BLOCK_ENTRIES = True
+            log_execution(
+                f"[RECOVERY] Exchange reports flat but {len(unresolved_rows)} journal row(s) "
+                "still contain an unresolved entry/order outcome; MACD reservations retained",
+                "ERROR",
+            )
+            return False
         for row in rows:
             try:
                 saved = row.get("state") if isinstance(row.get("state"), dict) else {}
