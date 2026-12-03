@@ -317,8 +317,8 @@ def test_macd_event_side_cannot_be_overwritten_by_other_discovery_sources():
     assert merged["BTC"]["macd_event_id"] == "event-buy"
     assert "BUY" in merged["BTC"]["sides"]
     assert "SELL" in merged["BTC"]["sides"]
-    assert merged["BTC"]["side"] == "SELL"  # non-event source item is retained as a hint only
-    # A same-symbol SELL hint cannot rewrite the actual MACD event direction.
+    assert merged["BTC"]["side"] == "SELL"  # the non-event feed remains a ranking hint
+    # A same-symbol SELL hint cannot rewrite the MACD event's BUY direction.
     assert merged["BTC"]["macd_cross_side"] == "BUY"
     assert merged["BTC"]["macd_event_id"] == "event-buy"
 
