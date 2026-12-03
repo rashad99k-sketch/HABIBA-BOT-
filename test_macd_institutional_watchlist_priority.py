@@ -33,14 +33,21 @@ def test_active_macd_cross_is_analyzed_before_generic_rotation(monkeypatch):
         memory, lambda _symbol: object(), max_items=10, batch_size=1,
     )
 
-    assert analyzed == [("BTC/USDT:USDT", "BUY")]
+    # MACD work is first and directional; the generic candidate still gets
+    # its normal two-sided institutional analysis in the same refresh.
+    assert analyzed == [
+        ("BTC/USDT:USDT", "BUY"),
+        ("ETH/USDT:USDT", "BUY"),
+        ("ETH/USDT:USDT", "SELL"),
+    ]
     row = result["BTC"]
     assert row["macd_event_id"] == "macd-event-1"
     assert row["macd_label"] == "MACD BUY EXTREME CROSS"
     assert row["icons"]["macd_cross"] == "🟢"
     assert row["icons"]["macd_lifecycle"] == "🔄"
     assert row["macd_analysis_status"] == "WAITING_FOR_RETEST"
-    assert "ETH" not in result
+    assert "ETH" in result
+    assert result["ETH"]["macd_event_id"] in (None, "")
 
 
 def test_institutionally_rejected_macd_cross_is_removed_from_active_watchlist(monkeypatch):
