@@ -12524,7 +12524,7 @@ def _attempt_runtime_trade_recovery(symbol, position=None, *, force=False):
         return _recovery_hold(f"runtime_recovery_exception:{type(exc).__name__}:{exc}", symbol=symbol)
 
 
-def _reconcile_pending_macd_entry_events(recovery_state):
+def _reconcile_pending_macd_entry_events(recovery_state, active_trade_id=None):
     """Clear durable event reservations only after a final outcome or verified recovery."""
     journal = globals().get("INSTITUTIONAL_TRADE_JOURNAL")
     if journal is None:
@@ -12549,6 +12549,11 @@ def _reconcile_pending_macd_entry_events(recovery_state):
         for row in pending:
             event_id = str(row.get("event_id") or "")
             trade_id = str(row.get("trade_id") or "")
+            if str(recovery_state or "").upper() in {"PAPER_TRADE_RESTORED", "EXCHANGE_RECONCILED_OPEN"}:
+                if not active_trade_id or trade_id != str(active_trade_id):
+                    raise RuntimeError(
+                        f"pending_macd_trade_does_not_match_recovered_exposure:{event_id}"
+                    )
             if not event_id or not journal.resolve_entry_event_reservation(
                 event_id, trade_id, outcome=str(recovery_state), consume=True
             ):
@@ -12669,7 +12674,7 @@ def startup_trade_recovery():
         MEMORY["current_position"] = {"symbol": symbol, "side": side, "qty": remaining_qty, "entry": entry}
         MEMORY["recovery_status"] = "PAPER_TRADE_RESTORED_FROM_JOURNAL"
         update_position_dashboard(symbol, side, entry, remaining_qty)
-        if not _reconcile_pending_macd_entry_events("PAPER_TRADE_RESTORED"):
+        if not _reconcile_pending_macd_entry_events("PAPER_TRADE_RESTORED", trade_id):
             RECOVERY_BLOCK_ENTRIES = True
             MEMORY["recovery_status"] = "PENDING_MACD_EVENT_RECONCILIATION"
             return False
@@ -12741,7 +12746,9 @@ def startup_trade_recovery():
         if not critical:
             log_execution("[RECOVERY] Position restored but TP/SL state incomplete; new entries blocked and manual review required", "ERROR")
         else:
-            if not _reconcile_pending_macd_entry_events("EXCHANGE_RECONCILED_OPEN"):
+            if not _reconcile_pending_macd_entry_events(
+                "EXCHANGE_RECONCILED_OPEN", STATE.get("trade_id")
+            ):
                 RECOVERY_BLOCK_ENTRIES = True
                 MEMORY["recovery_status"] = "PENDING_MACD_EVENT_RECONCILIATION"
                 return False
