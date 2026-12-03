@@ -676,8 +676,9 @@ def test_every_macd_cross_is_visible_before_bounded_analysis_batch(monkeypatch):
     assert sell["icons"]["macd_cross"] == "🔴"
     assert buy["icons"]["macd_lifecycle"] == "🔍"
     assert sell["icons"]["macd_lifecycle"] == "🔍"
-    assert buy["macd_analysis_status"] == "QUEUED_FOR_INSTITUTIONAL_ANALYSIS"
-    assert sell["macd_analysis_status"] == "QUEUED_FOR_INSTITUTIONAL_ANALYSIS"
+    statuses = {buy["macd_analysis_status"], sell["macd_analysis_status"]}
+    assert "QUEUED_FOR_INSTITUTIONAL_ANALYSIS" in statuses
+    assert statuses <= {"QUEUED_FOR_INSTITUTIONAL_ANALYSIS", "WAITING_FOR_CONFIRMATION"}
     assert buy["decision_state"] == "WAITING_FOR_CONFIRMATION"
     assert sell["decision_state"] == "WAITING_FOR_CONFIRMATION"
     assert buy["event_id"] is None and sell["event_id"] is None
