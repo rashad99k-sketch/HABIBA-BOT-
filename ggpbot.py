@@ -10529,6 +10529,8 @@ def smart_opportunity_selection():
                 "authorization": {"authority": "UNIFIED_WATCHLIST", "event_id": event_id,
                                   "symbol": canonical, "side": side},
             })
+            _INSTITUTIONAL_ENTRY_CONTEXT["closed_candle_frame"] = closed_df.copy()
+            _INSTITUTIONAL_ENTRY_CONTEXT["candle_timeframe"] = str(INTERVAL)
             _ENTRY_AUTHORITY_LOCAL.context = dict(_INSTITUTIONAL_ENTRY_CONTEXT)
             reason = "UNIFIED_INSTITUTIONAL_ENTRY | " + " | ".join(evidence)
             try:
