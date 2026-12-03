@@ -2713,7 +2713,13 @@ def _verified_market_reduce_impl(symbol, qty=None, *, ratio=None, target_remaini
         if fill_price <= 0:
             return _close_failure("PAPER close price unavailable", unresolved=False)
         entry = safe_float(STATE.get("entry"))
-        pnl = ((fill_price-entry) if side == "BUY" else (entry-fill_price)) * requested
+        contract_size = safe_float(
+            paper_pos.get("contract_size"), safe_float(STATE.get("contract_size"), 1.0)
+        )
+        if not math.isfinite(contract_size) or contract_size <= 0:
+            return _close_failure("PAPER contract size is invalid", unresolved=False)
+        pnl = ((fill_price-entry) if side == "BUY" else (entry-fill_price)) * requested * contract_size
+        paper["balance"] = safe_float(paper.get("balance"), 0.0) + pnl
         after = max(0.0, before-requested)
         paper_pos["remaining_qty"] = after
         STATE.update({"remaining_qty": after, "exchange_qty": after,
@@ -2727,6 +2733,13 @@ def _verified_market_reduce_impl(symbol, qty=None, *, ratio=None, target_remaini
                       "execution_unresolved": False, "close_reconciliation_required": False,
                       "close_verified": after <= max(before*0.002, 1e-10)})
         TRADE_STATE["qty"] = after
+        if not _persist_paper_wallet():
+            globals()["RECOVERY_BLOCK_ENTRIES"] = True
+            MEMORY["paper_wallet_persistence_ok"] = False
+            log_execution(
+                "[PAPER_WALLET] realized PnL updated in memory but not durable; new entries blocked",
+                "ERROR",
+            )
         if after <= max(before*0.002, 1e-10):
             STATE["remaining_qty"] = 0.0
             paper["position"] = None
@@ -5287,7 +5300,59 @@ STATE = {
     "entry_behavior": "WAIT_FOR_STRUCTURE",
     "market_intelligence": {},
 }
-paper = {"balance": 10000.0, "position": None}
+try:
+    PAPER_INITIAL_BALANCE_USDT = float(os.getenv("PAPER_INITIAL_BALANCE_USDT", "10000"))
+except (TypeError, ValueError, OverflowError):
+    PAPER_INITIAL_BALANCE_USDT = 10000.0
+if not math.isfinite(PAPER_INITIAL_BALANCE_USDT) or PAPER_INITIAL_BALANCE_USDT <= 0:
+    PAPER_INITIAL_BALANCE_USDT = 10000.0
+paper = {"balance": float(PAPER_INITIAL_BALANCE_USDT), "position": None}
+PAPER_WALLET_STATE_KEY = "paper_wallet_v1"
+
+
+def _persist_paper_wallet():
+    """Persist simulated equity so restarts cannot reset the Paper risk base."""
+    journal = globals().get("INSTITUTIONAL_TRADE_JOURNAL")
+    if journal is None:
+        MEMORY["paper_wallet_persistence_ok"] = False
+        return False
+    try:
+        journal.set_runtime_state(PAPER_WALLET_STATE_KEY, {
+            "balance": safe_float(paper.get("balance"), 0.0),
+            "updated_at": time.time(),
+            "mode": "PAPER",
+        })
+        MEMORY["paper_wallet_persistence_ok"] = True
+        return True
+    except Exception as exc:
+        MEMORY["paper_wallet_persistence_ok"] = False
+        log_execution(
+            f"[PAPER_WALLET] persistence failed: {type(exc).__name__}:{exc}",
+            "ERROR",
+        )
+        return False
+
+
+def _restore_paper_wallet():
+    """Restore the durable Paper wallet or seed it once from configuration."""
+    journal = globals().get("INSTITUTIONAL_TRADE_JOURNAL")
+    if journal is None:
+        MEMORY["paper_wallet_persistence_ok"] = False
+        return False
+    saved = journal.get_runtime_state(PAPER_WALLET_STATE_KEY, default=None, strict=True)
+    if saved is None:
+        paper["balance"] = float(PAPER_INITIAL_BALANCE_USDT)
+        if not _persist_paper_wallet():
+            return False
+        return True
+    if not isinstance(saved, dict):
+        raise ValueError("paper_wallet_state_not_object")
+    balance = safe_float(saved.get("balance"), float("nan"))
+    if not math.isfinite(balance) or balance < 0:
+        raise ValueError("paper_wallet_balance_invalid")
+    paper["balance"] = float(balance)
+    MEMORY["paper_wallet_persistence_ok"] = True
+    return True
 _ACTIVE_TRADE = False
 _TRADE_LOCK = threading.RLock()
 _CLOSE_ORDER_LOCK = threading.Lock()
@@ -6233,7 +6298,10 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
     STATE["market_regime"] = regime_class
 
     if PAPER_MODE:
-        paper["position"] = {"side": side, "entry": price, "qty": qty, "remaining_qty": qty}
+        paper["position"] = {
+            "side": side, "entry": price, "qty": qty, "remaining_qty": qty,
+            "contract_size": contract_size,
+        }
         STATE.update({
             "open": True, "side": side, "entry": price, "qty": qty, "initial_qty": qty,
             "exchange_qty": qty, "remaining_qty": qty,
@@ -6242,6 +6310,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
              "trade_score": score, "partial_closed": False, "tp1_price": tp1, "tp2_price": tp2,
             "margin_allocation_pct": margin_percent, "margin_allocated": margin,
             "position_notional": notional, "position_leverage": LEVERAGE,
+            "contract_size": contract_size,
              "estimated_stop_loss_usdt": estimated_stop_loss,
             "max_trade_risk_pct": MAX_TRADE_RISK_PCT,
             "risk_budget_basis": "WALLET_TOTAL" if institutional_entry_ctx.get("sniper_v2") is True else "AVAILABLE_FREE",
@@ -6369,6 +6438,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
              "trade_score": score, "partial_closed": False, "tp1_price": tp1, "tp2_price": tp2,
             "margin_allocation_pct": margin_percent, "margin_allocated": margin,
             "position_notional": notional, "position_leverage": LEVERAGE,
+            "contract_size": contract_size,
              "estimated_stop_loss_usdt": estimated_stop_loss,
             "max_trade_risk_pct": MAX_TRADE_RISK_PCT,
             "risk_budget_basis": "WALLET_TOTAL" if institutional_entry_ctx.get("sniper_v2") is True else "AVAILABLE_FREE",
@@ -12131,6 +12201,20 @@ def startup_trade_recovery():
     """Reconcile persisted journal with BingX before any fresh entry is permitted."""
     global RECOVERY_BLOCK_ENTRIES
     if PAPER_MODE:
+        try:
+            if not _restore_paper_wallet():
+                RECOVERY_BLOCK_ENTRIES = True
+                MEMORY["recovery_status"] = "PAPER_WALLET_PERSISTENCE_UNAVAILABLE"
+                log_execution("[RECOVERY] Paper wallet could not be restored durably; entries blocked", "ERROR")
+                return False
+        except Exception as exc:
+            RECOVERY_BLOCK_ENTRIES = True
+            MEMORY["recovery_status"] = "PAPER_WALLET_RECOVERY_FAILED"
+            log_execution(
+                f"[RECOVERY] Paper wallet recovery failed closed: {type(exc).__name__}:{exc}",
+                "ERROR",
+            )
+            return False
         rows = list(INSTITUTIONAL_TRADE_JOURNAL.open_trades()) if INSTITUTIONAL_TRADE_JOURNAL else []
         if not rows:
             paper["position"] = None
@@ -12201,8 +12285,11 @@ def startup_trade_recovery():
                       "tp1_price": tp1, "tp2_price": tp2, "exchange_state": "OPEN",
                       "recovery_hold": False, "execution_unresolved": False,
                       "close_reconciliation_required": False, "close_verified": False})
-        paper["position"] = {"side": side, "entry": entry, "qty": initial_qty,
-                             "remaining_qty": remaining_qty, "recovered": True, "trade_id": trade_id}
+        paper["position"] = {
+            "side": side, "entry": entry, "qty": initial_qty,
+            "remaining_qty": remaining_qty, "recovered": True, "trade_id": trade_id,
+            "contract_size": safe_float(STATE.get("contract_size"), 1.0),
+        }
         TRADE_STATE.update({"in_position": True, "symbol": symbol, "side": side,
                             "entry": entry, "qty": remaining_qty,
                             "tp1_hit": bool(STATE.get("tp1_hit")),

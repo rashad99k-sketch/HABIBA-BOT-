@@ -184,3 +184,50 @@ def test_safe_api_call_blocks_order_writes_in_paper_mode(monkeypatch):
     with pytest.raises(RuntimeError, match="PAPER_MODE_ORDER_WRITE_BLOCKED"):
         ggpbot.safe_api_call(create_order)
     assert calls == []
+
+
+
+def test_paper_realized_pnl_updates_contract_aware_wallet_and_persists(tmp_path, monkeypatch):
+    import ggpbot
+    from roro_trade_journal import TradeJournal
+
+    journal = TradeJournal(str(tmp_path / "paper-wallet.sqlite"))
+    monkeypatch.setattr(ggpbot, "INSTITUTIONAL_TRADE_JOURNAL", journal)
+    monkeypatch.setattr(ggpbot, "PAPER_MODE", True)
+    monkeypatch.setitem(ggpbot.paper, "balance", 1000.0)
+    monkeypatch.setitem(ggpbot.paper, "position", {"remaining_qty": 2.0, "contract_size": 10.0})
+    monkeypatch.setitem(ggpbot.STATE, "open", True)
+    monkeypatch.setitem(ggpbot.STATE, "side", "BUY")
+    monkeypatch.setitem(ggpbot.STATE, "entry", 100.0)
+    monkeypatch.setitem(ggpbot.STATE, "remaining_qty", 2.0)
+    monkeypatch.setitem(ggpbot.STATE, "last_close_realized_pnl", 0.0)
+    monkeypatch.setitem(ggpbot.TRADE_STATE, "qty", 2.0)
+    monkeypatch.setattr(ggpbot, "get_ticker_safe", lambda symbol: 101.0)
+    monkeypatch.setattr(ggpbot, "_persist_trade_journal_snapshot", lambda force=False: True)
+
+    assert ggpbot._verified_market_reduce_impl(
+        "BTC/USDT", qty=1.0, close_reason="TP1",
+    ) is True
+    assert ggpbot.paper["balance"] == pytest.approx(1010.0)
+    assert ggpbot.paper["position"]["remaining_qty"] == pytest.approx(1.0)
+    saved = journal.get_runtime_state("paper_wallet_v1", default=None, strict=True)
+    assert saved["balance"] == pytest.approx(1010.0)
+
+    # A restart must restore the persisted equity, not reset to the template seed.
+    ggpbot.paper["balance"] = 20.0
+    assert ggpbot._restore_paper_wallet() is True
+    assert ggpbot.paper["balance"] == pytest.approx(1010.0)
+
+
+def test_paper_wallet_seeds_once_from_config_when_no_persisted_balance_exists(monkeypatch, tmp_path):
+    import ggpbot
+    from roro_trade_journal import TradeJournal
+
+    journal = TradeJournal(str(tmp_path / "paper-wallet-seed.sqlite"))
+    monkeypatch.setattr(ggpbot, "INSTITUTIONAL_TRADE_JOURNAL", journal)
+    monkeypatch.setattr(ggpbot, "PAPER_INITIAL_BALANCE_USDT", 20.0)
+    monkeypatch.setitem(ggpbot.paper, "balance", 999.0)
+
+    assert ggpbot._restore_paper_wallet() is True
+    assert ggpbot.paper["balance"] == pytest.approx(20.0)
+    assert journal.get_runtime_state("paper_wallet_v1")["balance"] == pytest.approx(20.0)
