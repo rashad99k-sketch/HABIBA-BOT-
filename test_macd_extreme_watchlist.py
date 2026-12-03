@@ -364,12 +364,13 @@ def test_watchlist_removes_institutionally_rejected_event_and_records_terminal_r
     assert memory["macd_extreme_terminal_events"]["event-terminal"]["reason"] == "institutional_zone_invalidated"
 
 
-def test_unified_watchlist_is_bounded_and_rotates_candidates():
+def test_unified_watchlist_is_bounded_and_rotates_candidates(monkeypatch):
     import pandas as pd
     import ggp_institutional_bridge as bridge
     from roro_institutional import DecisionState
 
     calls = []
+
     def fake_analyze(symbol, side, frame, now_ms=None):
         return {
             "symbol": symbol.split("/")[0], "exchange_symbol": symbol, "side": side,
@@ -379,24 +380,21 @@ def test_unified_watchlist_is_bounded_and_rotates_candidates():
             "structural_stop": None, "score": 1.0,
             "golden_zone": {"score": 0.0}, "last_update": 1_700_000_000.0,
         }
-    monkeypatch = __import__("pytest").MonkeyPatch()
-    try:
-        monkeypatch.setattr(bridge, "analyze_symbol", fake_analyze)
-        frame = pd.DataFrame([{
-            "timestamp": 1_700_000_000_000 + i * 900_000,
-            "open": 100.0, "high": 101.0, "low": 99.0,
-            "close": 100.0, "volume": 1000.0,
-        } for i in range(60)])
-        memory = {
-            "watchlist": {},
-            "candidates": [{"symbol": f"COIN{i}/USDT:USDT", "side": "BUY"} for i in range(8)],
-        }
-        fetch = lambda symbol: (calls.append(symbol) or frame)
-        bridge.update_unified_watchlist(memory, fetch, max_items=8, batch_size=3)
-        assert len(calls) == 3
-        assert memory["unified_watchlist_last_batch_count"] == 3
-        bridge.update_unified_watchlist(memory, fetch, max_items=8, batch_size=3)
-        assert len(calls) == 6
-        assert len(set(calls)) == 6
-    finally:
-        monkeypatch.undo()
+
+    monkeypatch.setattr(bridge, "analyze_symbol", fake_analyze)
+    frame = pd.DataFrame([{
+        "timestamp": 1_700_000_000_000 + i * 900_000,
+        "open": 100.0, "high": 101.0, "low": 99.0,
+        "close": 100.0, "volume": 1000.0,
+    } for i in range(60)])
+    memory = {
+        "watchlist": {},
+        "candidates": [{"symbol": f"COIN{i}/USDT:USDT", "side": "BUY"} for i in range(8)],
+    }
+    fetch = lambda symbol: (calls.append(symbol) or frame)
+    bridge.update_unified_watchlist(memory, fetch, max_items=8, batch_size=3)
+    assert len(calls) == 3
+    assert memory["unified_watchlist_last_batch_count"] == 3
+    bridge.update_unified_watchlist(memory, fetch, max_items=8, batch_size=3)
+    assert len(calls) == 6
+    assert len(set(calls)) == 6
