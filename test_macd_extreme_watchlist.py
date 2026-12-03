@@ -42,7 +42,7 @@ def test_production_entry_authority_requires_macd_event_and_unified_watchlist():
 
     source = (Path(__file__).resolve().parent / "ggpbot.py").read_text(encoding="utf-8")
     gate_start = source.index("def _entry_authorized_for(")
-    gate_end = source.index("\\ndef smart_opportunity_selection(", gate_start)
+    gate_end = source.index("\ndef smart_opportunity_selection(", gate_start)
     gate = source[gate_start:gate_end]
     assert 'context.get("entry_authority") == "UNIFIED_WATCHLIST"' in gate
     assert 'context.get("macd_extreme_event_id")' in gate
