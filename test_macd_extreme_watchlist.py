@@ -354,7 +354,8 @@ def test_watchlist_removes_institutionally_rejected_event_and_records_terminal_r
             "symbol": "BTC/USDT:USDT", "side": "BUY",
             "macd_event_id": "event-terminal",
             "macd_cross_side": "BUY",
-            "macd_cross_timestamp": 1_700_000_000_000,
+            "cross_timestamp": 1_700_000_000_000,
+            "score": 10,
         }],
     }
     result = bridge.update_unified_watchlist(
