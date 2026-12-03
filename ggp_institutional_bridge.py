@@ -804,10 +804,30 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
         return out
     limit = min(max(1, int(max_items)), len(ordered))
     candidates = ordered[:limit]
-    cursor = int(memory.get("unified_watchlist_cursor", 0)) % len(candidates)
-    count = min(max(1, int(batch_size)), len(candidates))
-    selected = [candidates[(cursor + i) % len(candidates)] for i in range(count)]
-    memory["unified_watchlist_cursor"] = (cursor + count) % len(candidates)
+
+    # MACD crosses are event-driven institutional work, not ordinary rotating
+    # discovery candidates. Every active cross in the bounded universe must be
+    # analyzed in this refresh; generic candidates retain their bounded rotation.
+    macd_candidates = [
+        pair for pair in ordered
+        if pair[1].get("macd_event_id")
+        and str(pair[1].get("macd_cross_side") or "").upper() in {"BUY", "SELL"}
+    ][:limit]
+    macd_keys = {key for key, _ in macd_candidates}
+    generic_candidates = [(key, item) for key, item in candidates if key not in macd_keys]
+    if generic_candidates:
+        cursor = int(memory.get("unified_watchlist_cursor", 0)) % len(generic_candidates)
+        count = min(max(1, int(batch_size)), len(generic_candidates))
+        generic_selected = [
+            generic_candidates[(cursor + i) % len(generic_candidates)]
+            for i in range(count)
+        ]
+        memory["unified_watchlist_cursor"] = (cursor + count) % len(generic_candidates)
+    else:
+        generic_selected = []
+        memory["unified_watchlist_cursor"] = 0
+    selected = macd_candidates + generic_selected
+    memory["unified_watchlist_macd_priority_count"] = len(macd_candidates)
     for key, candidate in selected:
         macd_event_id = str(candidate.get("macd_event_id") or "")
         try:
