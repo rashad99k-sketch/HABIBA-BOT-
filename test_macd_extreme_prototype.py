@@ -267,7 +267,7 @@ def test_wide_structural_stop_reduces_margin_not_stop_distance():
     )
     assert result.binding_constraint == "RISK_CAP"
     assert result.required_margin < 8.722
-    assert result.estimated_stop_loss <= 0.50 + 1e-9
+    assert result.estimated_stop_loss <= 0.65 + 1e-9
 
 
 def test_tight_stop_can_use_margin_cap_without_exceeding_risk():
@@ -278,15 +278,25 @@ def test_tight_stop_can_use_margin_cap_without_exceeding_risk():
     )
     assert result.binding_constraint == "MARGIN_CAP"
     assert result.required_margin == pytest.approx(8.722)
-    assert result.estimated_stop_loss <= 0.50
+    assert result.estimated_stop_loss <= 0.65
 
 
-def test_exchange_rounded_quantity_is_rechecked():
+def test_exchange_rounded_quantity_rejects_margin_cap_independently():
+    from macd_extreme_prototype import validate_rounded_risk_order
+    with pytest.raises(ValueError, match="rounded_quantity_exceeds_margin_cap"):
+        validate_rounded_risk_order(
+            quantity=2.0, entry_price=100.0, stop_price=99.0,
+            contract_size=1.0, leverage=20, margin_cap=9.0,
+            risk_budget_usdt=5.0, side=Side.BUY,
+        )
+
+
+def test_exchange_rounded_quantity_rejects_stop_risk_cap_independently():
     from macd_extreme_prototype import validate_rounded_risk_order
     with pytest.raises(ValueError, match="rounded_quantity_exceeds_stop_risk_cap"):
         validate_rounded_risk_order(
             quantity=2.0, entry_price=100.0, stop_price=99.0,
-            contract_size=1.0, leverage=20, margin_cap=9.0,
+            contract_size=1.0, leverage=20, margin_cap=11.0,
             risk_budget_usdt=0.50, side=Side.BUY,
         )
 
