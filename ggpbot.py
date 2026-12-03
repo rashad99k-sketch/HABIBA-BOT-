@@ -10904,6 +10904,8 @@ def smart_opportunity_selection():
 
     # Bound entry revalidation work per loop; the rotating Watchlist analyzes the rest.
     for canonical, item in ready[:8]:
+        macd_event_id = str(item.get("macd_event_id") or "")
+        reserved_trade_id = ""
         try:
             side = str(item.get("side", "")).upper()
             if side not in ("BUY", "SELL"):
