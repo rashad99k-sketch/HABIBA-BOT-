@@ -104,8 +104,9 @@ class TradeJournal:
             "complete": int(busy) == 0 and int(checkpointed_frames) >= int(log_frames),
         }
 
-    def get_runtime_state(self, state_key: str, default: Any = None) -> Any:
-        """Read an independent runtime safety record without touching trade rows."""
+    def get_runtime_state(self, state_key: str, default: Any = None, *,
+                          strict: bool = False) -> Any:
+        """Read runtime state; strict callers can distinguish corruption from absence."""
         with self._db() as db:
             row = db.execute("SELECT state_json FROM runtime_state WHERE state_key=?",
                              (str(state_key),)).fetchone()
@@ -113,7 +114,9 @@ class TradeJournal:
                 return default
             try:
                 return json.loads(row[0])
-            except (TypeError, ValueError):
+            except (TypeError, ValueError) as exc:
+                if strict:
+                    raise ValueError(f"runtime_state_corrupt:{state_key}") from exc
                 return default
 
     def set_runtime_state(self, state_key: str, value: Any) -> None:
