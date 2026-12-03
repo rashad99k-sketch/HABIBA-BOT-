@@ -1182,10 +1182,16 @@ def get_bingx_maintenance_tier(symbol, market, notional):
             "maintenance_margin_rate": 0.005, "maintenance_amount": 0.0,
             "source": "PAPER_CONSERVATIVE_ASSUMPTION", "fetched_at": time.time(),
         }
-    cache_key = f"maint_margin_tier:{market_id}:{int(float(notional) // 1000)}"
+    cache_key = f"maint_margin_tiers:{market_id}"
     cached = cache_get(cache_key, _MAINTENANCE_TIER_CACHE_TTL_SEC)
     if isinstance(cached, dict):
-        return cached
+        tier = parse_maintenance_margin_tier(cached, notional)
+        return {
+            "min_notional": tier.min_notional, "max_notional": tier.max_notional,
+            "maintenance_margin_rate": tier.maintenance_margin_rate,
+            "maintenance_amount": tier.maintenance_amount,
+            "source": "BINGX_PUBLIC_MAINT_MARGIN_RATIO", "fetched_at": time.time(),
+        }
     endpoint = getattr(ex, "publicGetSwapV1MaintMarginRatio", None)
     if callable(endpoint):
         payload = safe_api_call(lambda: endpoint({"symbol": market_id}))
@@ -1199,14 +1205,13 @@ def get_bingx_maintenance_tier(symbol, market, notional):
     if not isinstance(payload, dict) or safe_float(payload.get("code"), -1) != 0:
         raise ValueError("BINGX_MAINTENANCE_TIER_FETCH_FAILED")
     tier = parse_maintenance_margin_tier(payload, notional)
-    result = {
+    cache_set(cache_key, payload)
+    return {
         "min_notional": tier.min_notional, "max_notional": tier.max_notional,
         "maintenance_margin_rate": tier.maintenance_margin_rate,
         "maintenance_amount": tier.maintenance_amount,
         "source": "BINGX_PUBLIC_MAINT_MARGIN_RATIO", "fetched_at": time.time(),
     }
-    cache_set(cache_key, result)
-    return result
 
 
 def get_bingx_taker_fee_rate(symbol, market):
@@ -1235,6 +1240,7 @@ def build_liquidation_guard(symbol, side, entry_price, stop_price, quantity,
         contract_size=contract_size, leverage=leverage,
         maintenance_margin_rate=tier["maintenance_margin_rate"],
         maintenance_amount=tier["maintenance_amount"], closing_fee_rate=fee_rate,
+        opening_fee_rate=fee_rate,
     )
     check = validate_liquidation_safety(
         side=side, entry_price=entry_price, stop_price=stop_price,
