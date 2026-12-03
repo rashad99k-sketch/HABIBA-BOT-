@@ -13,6 +13,8 @@ def _context(**overrides):
             "low": 99.0, "high": 100.5, "timestamp": 1_699_999_000_000,
             "impulse_timestamp": 1_699_999_100_000, "strength": 8.0,
             "distance_atr": 0.0, "zone_definition": "BULLISH_LOW_TO_OPEN",
+            "valid": True, "status": "FRESH",
+            "validation": {"valid": True, "status": "FRESH", "fill_pct": 0.0},
         },
     }
     value.update(overrides)
