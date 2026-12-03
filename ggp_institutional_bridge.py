@@ -758,7 +758,17 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
                 "icons": {**(previous.get("icons") or {}), "status": "🟡"},
             }
         else:
-            results = [analyze_symbol(candidate["exchange_symbol"], side, frame) for side in ("BUY", "SELL")]
+            macd_event_id = str(candidate.get("macd_event_id") or "")
+            macd_side = str(candidate.get("macd_cross_side") or candidate.get("side") or "").upper()
+            # A MACD event already has an immutable direction. Analyze only that
+            # institutional hypothesis; generic discovery candidates still evaluate
+            # both directions. This halves institutional analysis work for MACD rows.
+            analysis_sides = (
+                (macd_side,) if macd_event_id and macd_side in {"BUY", "SELL"}
+                else (() if macd_event_id else ("BUY", "SELL"))
+            )
+            results = [analyze_symbol(candidate["exchange_symbol"], side, frame)
+                       for side in analysis_sides]
             for result in results:
                 if enrich is not None:
                     try:
@@ -770,17 +780,10 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
                 result["sources"] = list(candidate.get("sources", []))
                 result["discovery_score"] = candidate.get("score", 0)
                 result["side_hints"] = list(candidate.get("sides", []))
-            macd_event_id = str(candidate.get("macd_event_id") or "")
-            macd_side = str(candidate.get("macd_cross_side") or candidate.get("side") or "").upper()
             macd_all_results = results
-            macd_event_id = str(candidate.get("macd_event_id") or "")
-            macd_side = str(candidate.get("macd_cross_side") or candidate.get("side") or "").upper()
-            directional = [row for row in macd_all_results if str(row.get("side") or "").upper() == macd_side]
-            if macd_event_id and directional:
-                results = directional
-                best = dict(directional[0])
+            if macd_event_id and results:
+                best = dict(results[0])
             elif macd_event_id:
-                results = []
                 best = {
                     "symbol": key, "exchange_symbol": candidate["exchange_symbol"],
                     "side": macd_side, "decision_state": DecisionState.REJECTED.value,
