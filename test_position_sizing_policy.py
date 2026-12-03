@@ -231,6 +231,26 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
     tp2 = price * (1 + 0.02) if side == "BUY" else price * (1 - 0.02)
     canonical = ggpbot.roro_canonical_symbol("DOGE/USDT")
     event_id = f"position-sizing-{side.lower()}"
+    macd_event_id = f"macd-position-sizing-{side.lower()}"
+    cross_timestamp = int(time.time() * 1000) - 2 * int(ggpbot._MACD_EXTREME_TIMEFRAME_MS)
+    monkeypatch.setitem(ggpbot.MEMORY, "macd_extreme_persistence_ok", True)
+    monkeypatch.setitem(ggpbot._MACD_EXTREME_WATCHLIST.events, macd_event_id, {
+        "event_id": macd_event_id, "macd_event_id": macd_event_id,
+        "symbol": canonical, "side": side, "cross_timestamp": cross_timestamp,
+        "decision_state": "ENTRY_READY", "fresh_revalidation_required": False,
+    })
+    import tempfile
+    from roro_trade_journal import TradeJournal
+    fd, journal_path = tempfile.mkstemp(prefix="habiba-sizing-journal-", suffix=".sqlite3")
+    os.close(fd)
+    journal = TradeJournal(journal_path)
+    monkeypatch.setattr(ggpbot, "INSTITUTIONAL_TRADE_JOURNAL", journal)
+    reserved_trade_id = f"paper-test-{side.lower()}"
+    assert journal.reserve_entry_event(
+        event_id=macd_event_id, trade_id=reserved_trade_id,
+        symbol=canonical, side=side,
+        metadata={"source": "test_position_sizing_policy"},
+    )
     ggpbot._ENTRY_AUTHORITY_LOCAL.context = {
         "entry_authority": "UNIFIED_WATCHLIST",
         "entry_type": "RORO_INSTITUTIONAL",
@@ -238,6 +258,13 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
         "symbol": canonical,
         "side": side,
         "setup_type": "TREND_CONTINUATION_RETEST",
+        "macd_extreme_event_id": macd_event_id,
+        "macd_cross_timestamp": cross_timestamp,
+        "macd_cross_side": side,
+        "macd_post_cross_rejection_confirmed": True,
+        "macd_post_cross_retest_timestamp": cross_timestamp + int(ggpbot._MACD_EXTREME_TIMEFRAME_MS),
+        "macd_execution_reserved": True,
+        "reserved_trade_id": reserved_trade_id,
         "authorization": {
             "authority": "UNIFIED_WATCHLIST",
             "event_id": event_id,
