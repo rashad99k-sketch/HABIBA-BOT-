@@ -419,3 +419,42 @@ def test_standard_macd_cross_above_zero_is_discovered_without_extreme_filter(mon
         "TEST/USDT:USDT", candles, candles[-1].timestamp + TF,
         MacdConfig(require_extreme=True),
     ) is None
+
+
+
+def test_macd_cross_is_backfilled_when_scanner_reaches_symbol_after_next_candle(monkeypatch):
+    import macd_extreme_prototype as module
+
+    candles = [
+        Candle(i * TF, 100.0, 101.0, 99.0, 100.0, 1000.0)
+        for i in range(300)
+    ]
+
+    def delayed_cross_ema(values, period):
+        if period == 12:
+            result = [2.2] * len(values)
+            result[-2] = 2.4
+            result[-1] = 2.35
+            return result
+        if period == 26:
+            return [2.0] * len(values)
+        if period == 9:
+            result = [0.25] * len(values)
+            result[-2] = 0.3
+            result[-1] = 0.3
+            return result
+        raise AssertionError(f"unexpected EMA period: {period}")
+
+    monkeypatch.setattr(module, "_ema", delayed_cross_ema)
+    monkeypatch.setattr(
+        module, "_percentile",
+        lambda values, percentile: -1_000_000.0 if percentile < 0.5 else 1_000_000.0,
+    )
+
+    event = detect_extreme_cross(
+        "TEST/USDT:USDT", candles, candles[-1].timestamp + TF,
+        MacdConfig(require_extreme=False, max_cross_age_bars=4),
+    )
+    assert event is not None
+    assert event.side == Side.BUY
+    assert event.cross_timestamp == candles[-2].timestamp
