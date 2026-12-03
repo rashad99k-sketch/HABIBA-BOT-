@@ -802,6 +802,9 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
                 "macd_cross_side": str(candidate.get("macd_cross_side") or candidate.get("side") or "").upper(),
                 "macd_atr": candidate.get("macd_atr"),
                 "macd_extreme_percentile": candidate.get("extreme_percentile"),
+                "macd_status": "CROSS_DETECTED",
+                "macd_label": f"MACD {str(candidate.get('macd_cross_side') or candidate.get('side') or '').upper()} CROSS",
+                "macd_analysis_status": "INSTITUTIONAL_ANALYSIS",
                 "watchlist_stage": "MACD_CROSS_DETECTED_INSTITUTIONAL_ANALYSIS",
             })
         best["discovery_sources"] = list(candidate.get("sources", []))
