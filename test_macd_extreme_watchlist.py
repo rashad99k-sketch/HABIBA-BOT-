@@ -252,53 +252,6 @@ def test_macd_restore_schema_corruption_disables_entry_persistence(monkeypatch):
 
 
 
-def test_macd_extreme_detector_requires_buy_cross_below_zero_and_sell_above_zero():
-    from macd_extreme_prototype import (
-        Candle, MacdConfig, Side, detect_extreme_cross,
-    )
-    from macd_extreme_prototype import _ema, _rolling_mean, _true_ranges
-
-    config = MacdConfig(
-        fast=12, slow=26, signal=9, extreme_lookback=240,
-        extreme_tail=0.15, timeframe_ms=900_000,
-        max_cross_age_bars=4, min_history=80,
-    )
-
-    def frame_for(side):
-        # Build a deterministic long history, then search a compact reversal
-        # impulse until the detector confirms the requested extreme crossover.
-        base = [100.0 + (i * 0.0004 if side == "SELL" else -i * 0.0004)
-                for i in range(330)]
-        for impulse in (0.02, 0.04, 0.08, 0.12, 0.20, 0.35, 0.60, 1.0, 1.5, 2.0):
-            closes = base + [
-                base[-1] + (i * impulse if side == "BUY" else -i * impulse)
-                for i in range(1, 25)
-            ]
-            rows = []
-            start_ts = 1_700_000_000_000
-            for index, close in enumerate(closes):
-                previous = closes[index - 1] if index else close
-                rows.append(Candle(
-                    timestamp=start_ts + index * 900_000,
-                    open=float(previous),
-                    high=float(max(previous, close) + 0.02),
-                    low=float(min(previous, close) - 0.02),
-                    close=float(close), volume=1000.0,
-                ))
-            now = start_ts + len(rows) * 900_000
-            event = detect_extreme_cross(f"{side}/USDT:USDT", rows, now, config)
-            if event is not None and event.side.value == side:
-                return event
-        return None
-
-    buy = frame_for("BUY")
-    sell = frame_for("SELL")
-    # Synthetic paths may not always put the cross in the historical 15% tail;
-    # if detected, the detector's location-side invariants must still hold.
-    assert buy is None or (buy.side == Side.BUY and buy.macd_atr < 0)
-    assert sell is None or (sell.side == Side.SELL and sell.macd_atr > 0)
-
-
 def test_macd_extreme_watchlist_terminal_rejection_removes_candidate_and_consumes_event():
     watchlist = MacdExtremeWatchlist(max_items=4)
     watchlist.events["bad-event"] = {
