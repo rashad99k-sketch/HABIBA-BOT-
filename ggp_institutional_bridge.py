@@ -96,11 +96,15 @@ def _frame(df: Any) -> pd.DataFrame:
 
 
 def _macd_confirmation_snapshot(closed: pd.DataFrame, side: Optional[str] = None) -> Dict[str, Any]:
-    """Closed-candle MACD(9,26,12) diagnostics; never an entry authorization gate."""
-    unavailable = {"available": False, "status": "UNAVAILABLE", "confirmation": "UNAVAILABLE",
-                   "fast_period": 9, "slow_period": 26, "signal_period": 12,
-                   "macd_line": None, "signal_line": None, "histogram": None,
-                   "histogram_change": None, "zero_line": "UNKNOWN"}
+    """Closed-candle MACD(9,26,12) crossover state; never reads an open candle."""
+    unavailable = {
+        "available": False, "status": "UNAVAILABLE", "confirmation": "UNAVAILABLE",
+        "fast_period": 9, "slow_period": 26, "signal_period": 12,
+        "macd_line": None, "signal_line": None, "histogram": None,
+        "histogram_change": None, "zero_line": "UNKNOWN",
+        "cross_direction": None, "cross_timestamp": None, "cross_age_bars": None,
+        "cross_fresh": False, "cross_max_age_bars": CROSS_EVENT_MAX_AGE_BARS,
+    }
     if not isinstance(closed, pd.DataFrame) or "close" not in closed or len(closed) < 39:
         return unavailable
     try:
@@ -125,6 +129,28 @@ def _macd_confirmation_snapshot(closed: pd.DataFrame, side: Optional[str] = None
         else:
             confirmation = "UNSPECIFIED_SIDE"
         hist_change = hist - previous_hist
+
+        # MACD line/signal-line crossover equals a histogram sign transition.
+        cross_index = None
+        cross_direction = None
+        first_index = max(1, len(hist_series) - CROSS_EVENT_MAX_AGE_BARS - 1)
+        for index in range(first_index, len(hist_series)):
+            prior_hist = float(hist_series.iloc[index - 1])
+            current_hist = float(hist_series.iloc[index])
+            if not (np.isfinite(prior_hist) and np.isfinite(current_hist)):
+                continue
+            if prior_hist <= 0.0 and current_hist > 0.0:
+                cross_index, cross_direction = index, "BULLISH"
+            elif prior_hist >= 0.0 and current_hist < 0.0:
+                cross_index, cross_direction = index, "BEARISH"
+        cross_age = len(hist_series) - 1 - cross_index if cross_index is not None else None
+        cross_timestamp = None
+        if cross_index is not None and "timestamp" in closed.columns:
+            try:
+                cross_timestamp = int(closed["timestamp"].iloc[cross_index])
+            except (TypeError, ValueError, OverflowError):
+                cross_timestamp = None
+        cross_fresh = cross_age is not None and 0 <= cross_age <= CROSS_EVENT_MAX_AGE_BARS
         return {
             "available": True, "status": momentum, "confirmation": confirmation,
             "fast_period": 9, "slow_period": 26, "signal_period": 12,
@@ -132,11 +158,28 @@ def _macd_confirmation_snapshot(closed: pd.DataFrame, side: Optional[str] = None
             "histogram_change": hist_change,
             "histogram_momentum": "RISING" if hist_change > 0 else "FALLING" if hist_change < 0 else "FLAT",
             "zero_line": "ABOVE" if line > 0 else "BELOW" if line < 0 else "AT",
+            "cross_direction": cross_direction, "cross_timestamp": cross_timestamp,
+            "cross_age_bars": cross_age, "cross_fresh": bool(cross_fresh),
+            "cross_max_age_bars": CROSS_EVENT_MAX_AGE_BARS,
             "source": "CLOSED_CANDLE_FRAME",
-            "role": "ADDITIONAL_CONFIRMATION_ONLY_NOT_AN_ENTRY_GATE",
+            "role": "BUY_ENTRY_CONFIRMATION_WITH_INSTITUTIONAL_AUTHORITY",
         }
     except (TypeError, ValueError, OverflowError, ZeroDivisionError):
         return unavailable
+
+
+def _macd_entry_gate(side: str, snapshot: Dict[str, Any]) -> Tuple[bool, str]:
+    """BUY requires a fresh bullish MACD cross plus continued bullish alignment."""
+    if str(side or "").upper() != "BUY":
+        return True, "NOT_REQUIRED_FOR_SELL"
+    if not isinstance(snapshot, dict) or not snapshot.get("available"):
+        return False, "MACD_UNAVAILABLE"
+    if snapshot.get("cross_direction") != "BULLISH" or not snapshot.get("cross_fresh"):
+        return False, "MACD_BULLISH_CROSS_NOT_FRESH"
+    if snapshot.get("confirmation") != "ALIGNED":
+        return False, "MACD_BULLISH_CROSS_NO_LONGER_ALIGNED"
+    return True, "MACD_BULLISH_CROSS_CONFIRMED"
+
 
 
 def _indicator_snapshot(closed: pd.DataFrame, *, now_ms: Optional[int] = None, side: Optional[str] = None) -> Dict[str, Any]:
@@ -1212,6 +1255,7 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
     reg, liq = context["regime"], context["liquidity"]
     indicators = context.get("indicator_snapshot") or {}
     indicators["macd"] = _macd_confirmation_snapshot(closed, side=side)
+    macd_gate_pass, macd_gate_reason = _macd_entry_gate(side, indicators["macd"])
     dmi = _dmi_components(closed)
     adx_value = dmi.get("adx")
     # The indicator snapshot and the authorization snapshot use the same validated frame.
@@ -1275,8 +1319,10 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         state, reason = "WAITING_FOR_CONFIRMATION", str(retest.get("reason") or "retest_data_unavailable")
     elif retest_stop is None:
         state, reason = "WAITING_FOR_RETEST", f"retest_stop_not_acceptable_wait_for_better_pullback:{retest_stop_reason}"
+    elif not macd_gate_pass:
+        state, reason = "WAITING_FOR_CONFIRMATION", macd_gate_reason
     else:
-        state, reason = "ENTRY_READY", "confirmed_cross_plus_post_cross_retest_and_later_trigger"
+        state, reason = "ENTRY_READY", "institutional_cross_retest_plus_fresh_bullish_macd_cross"
 
     location_score = {"EXCELLENT": 100.0, "GOOD": 82.0, "MODERATE": 66.0}.get(str(location.get("status") or "").upper(), 0.0)
     adx_score = min(100.0, max(0.0, 60.0 + ((float(adx_value) - 18.0) * 2.5))) if adx_value is not None else 0.0
@@ -1306,7 +1352,10 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         f"CROSS_DIRECTION={cross_direction or 'NONE'}",
         f"CROSS_AGE_BARS={indicators.get('cross_age_bars')};MAX={CROSS_EVENT_MAX_AGE_BARS}",
         f"BASE_ADX={adx_value if adx_value is not None else 'UNKNOWN'};REQUIRED>=18",
-        f"MACD_9_26_12={indicators.get('macd', {}).get('confirmation', 'UNAVAILABLE')};ADDITIONAL_CONFIRMATION_ONLY",
+        f"MACD_9_26_12={indicators.get('macd', {}).get('confirmation', 'UNAVAILABLE')}",
+        f"MACD_CROSS={indicators.get('macd', {}).get('cross_direction') or 'NONE'}:"
+        f"AGE={indicators.get('macd', {}).get('cross_age_bars')};MAX={CROSS_EVENT_MAX_AGE_BARS}",
+        f"MACD_ENTRY_GATE={'PASS' if macd_gate_pass else 'BLOCK'}:{macd_gate_reason}",
         f"LOCATION_DECISION={location.get('status')}",
         *list(location.get("evidence") or []),
         f"RETEST_STATUS={retest.get('status')}:{retest.get('reason')}",
@@ -1385,6 +1434,8 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         "trend_direction": reg.direction, "zone_type": "DEMAND" if side == "BUY" else "SUPPLY",
         "zone_quality": golden.get("score"), "indicator_snapshot": indicators,
         "macd": indicators.get("macd"),
+        "macd_entry_gate": {"passed": bool(macd_gate_pass), "reason": macd_gate_reason,
+                            "required_for_side": "BUY", "max_age_bars": CROSS_EVENT_MAX_AGE_BARS},
         "data_freshness": indicators.get("quality", "DATA_UNAVAILABLE"),
         "signal_direction": side, "market_intelligence": _intelligence,
         "trading_mode": trade_mode, "trade_mode": trade_mode, "profit_mode": "RANGE_SCALP" if trade_mode == "SCALP" else "TREND_RIDE",
@@ -1440,7 +1491,8 @@ def analyze_symbol_both(symbol: str, frame: pd.DataFrame, now_ms: Optional[int] 
     selected["side_analyses"] = {
         row.get("side"): {"state": row.get("decision_state"), "setup": row.get("decision_setup_type"),
                           "score": row.get("score"), "reason": row.get("decision_reason"),
-                          "event_id": row.get("event_id"), "structural_stop": row.get("structural_stop")}
+                          "event_id": row.get("event_id"), "structural_stop": row.get("structural_stop"),
+                           "macd": row.get("macd"), "macd_entry_gate": row.get("macd_entry_gate")}
         for row in results
     }
     return selected
@@ -1651,6 +1703,7 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
                 "retest_level", "retest_zone_low", "retest_zone_high",
                 "retest_distance_atr", "retest_quality_score", "candidate_quality_score",
                 "confirmation_timestamp", "confirmation_body_ratio", "structural_stop",
+                "macd", "macd_entry_gate",
                 "decision_state", "decision_reason", "entry_status",
             )
             for field in retained_fields:
