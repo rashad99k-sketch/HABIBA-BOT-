@@ -258,7 +258,7 @@ def test_execute_entry_audit_proves_20pct_reached_the_order(monkeypatch):
     audit = [m for m in logs if "POSITION_SIZING_AUDIT" in m]
     assert audit, "the position sizing audit block must be emitted"
     block = audit[-1]
-    assert "Sizing Balance Basis: AVAILABLE_FREE" in block
+    assert "Sizing Balance Basis: WALLET_TOTAL_EQUITY" in block
     assert "Sizing Balance: 100.0000 USDT" in block
     assert "Allocation Percentage: 20%" in block
     assert "Target Margin: 20.0000 USDT" in block
@@ -285,3 +285,49 @@ def test_execute_entry_risk_gate_logged_not_silent(monkeypatch):
     assert any("SIZING_RISK_GATE" in m for m in logs), "a risk-gate reduction must be logged"
     audit = [m for m in logs if "POSITION_SIZING_AUDIT" in m]
     assert audit and "Binding Constraint: RISK_GATE" in audit[-1]
+
+
+
+def test_compounding_snapshot_uses_total_equity_and_separate_free_margin(monkeypatch):
+    import ggpbot
+
+    class Exchange:
+        def fetch_balance(self):
+            return {"total": {"USDT": 120.0}, "free": {"USDT": 36.0}}
+
+    monkeypatch.setattr(ggpbot, "PAPER_MODE", False)
+    monkeypatch.setattr(ggpbot, "ex", Exchange())
+    ggpbot.invalidate_balance_caches()
+    total, free, source, timestamp = ggpbot.get_compounding_balance_snapshot(max_age_sec=0)
+    assert total == pytest.approx(120.0)
+    assert free == pytest.approx(36.0)
+    assert source == "BINGX_FUTURES_WALLET_EQUITY"
+    assert timestamp > 0
+
+
+def test_paper_realized_profit_compounds_once_and_survives_reload(monkeypatch):
+    import ggpbot
+
+    class Journal:
+        def __init__(self):
+            self.state = {
+                "balance": 20.0,
+                "applied_close_ids": [],
+            }
+
+        def get_runtime_state(self, key, default=None):
+            return dict(self.state) if key == ggpbot.PAPER_WALLET_STATE_KEY else default
+
+        def set_runtime_state(self, key, value):
+            assert key == ggpbot.PAPER_WALLET_STATE_KEY
+            self.state = dict(value)
+
+    journal = Journal()
+    monkeypatch.setattr(ggpbot, "INSTITUTIONAL_TRADE_JOURNAL", journal)
+    ggpbot.paper["balance"] = 20.0
+    assert ggpbot._apply_paper_realized_pnl("PAPER-ORDER-1", 0.50)
+    assert ggpbot.paper["balance"] == pytest.approx(20.50)
+    assert ggpbot._apply_paper_realized_pnl("PAPER-ORDER-1", 0.50)
+    assert ggpbot.paper["balance"] == pytest.approx(20.50)
+    assert ggpbot._restore_paper_wallet()
+    assert ggpbot.paper["balance"] == pytest.approx(20.50)
