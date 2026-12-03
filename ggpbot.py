@@ -1104,6 +1104,41 @@ def get_free_balance_safe():
     return bal
 
 
+def invalidate_balance_caches():
+    """Invalidate balance snapshots after a verified close."""
+    with CACHE_LOCK:
+        for key in ("balance", "free_balance", "compounding_balance_snapshot"):
+            CACHE.pop(key, None)
+
+
+def get_compounding_balance_snapshot(max_age_sec=5.0):
+    """Return (total wallet equity, free margin, source, timestamp)."""
+    now = time.time()
+    if PAPER_MODE:
+        balance = safe_float(paper.get("balance"), 0.0)
+        if not math.isfinite(balance) or balance <= 0:
+            raise ValueError("PAPER_COMPOUNDING_EQUITY_INVALID")
+        return balance, balance, "PAPER_WALLET_EQUITY", now
+    cached = cache_get("compounding_balance_snapshot", max_age_sec)
+    if isinstance(cached, dict):
+        total = safe_float(cached.get("total"), 0.0)
+        free = safe_float(cached.get("free"), 0.0)
+        if total > 0 and free >= 0:
+            item = CACHE.get("compounding_balance_snapshot")
+            ts = float(item.get("ts", now)) if isinstance(item, dict) else now
+            return total, free, "BINGX_FUTURES_WALLET_EQUITY", ts
+    snapshot = safe_api_call(ex.fetch_balance)
+    if not isinstance(snapshot, dict):
+        raise ValueError("BINGX_COMPOUNDING_BALANCE_UNAVAILABLE")
+    total = safe_float((snapshot.get("total") or {}).get("USDT"), 0.0)
+    free = safe_float((snapshot.get("free") or {}).get("USDT"), 0.0)
+    if not math.isfinite(total) or total <= 0 or not math.isfinite(free) or free < 0:
+        raise ValueError("BINGX_COMPOUNDING_BALANCE_INVALID")
+    payload = {"total": total, "free": free}
+    cache_set("compounding_balance_snapshot", payload)
+    return total, free, "BINGX_FUTURES_WALLET_EQUITY", time.time()
+
+
 def get_available_balance_snapshot(max_age_sec=15.0):
     """Return (balance, source, timestamp) for the real BingX available balance.
 
@@ -2710,9 +2745,15 @@ def _verified_market_reduce_impl(symbol, qty=None, *, ratio=None, target_remaini
         entry = safe_float(STATE.get("entry"))
         pnl = ((fill_price-entry) if side == "BUY" else (entry-fill_price)) * requested
         after = max(0.0, before-requested)
+        close_order_id = f"PAPER-{uuid.uuid4().hex[:12]}"
+        if not _apply_paper_realized_pnl(close_order_id, pnl):
+            globals()["RECOVERY_BLOCK_ENTRIES"] = True
+            MEMORY["paper_wallet_persistence_ok"] = False
+            log_execution("[PAPER_WALLET] realized PnL persistence failed; new entries blocked", "ERROR")
+        invalidate_balance_caches()
         paper_pos["remaining_qty"] = after
         STATE.update({"remaining_qty": after, "exchange_qty": after,
-                      "last_close_order_id": f"PAPER-{uuid.uuid4().hex[:12]}",
+                      "last_close_order_id": close_order_id,
                       "last_close_reason": str(close_reason), "last_close_fill_price": fill_price,
                       "last_close_filled_qty": requested,
                       "last_close_order_realized_pnl": pnl, "last_close_order_pnl_source": "PAPER_MARK_ESTIMATE",
@@ -2942,6 +2983,7 @@ def _verified_market_reduce_impl(symbol, qty=None, *, ratio=None, target_remaini
                       "pending_close_target_remaining_qty": None, "pending_close_started_at": 0.0,
                       "last_close_pnl_complete": bool(STATE.get("last_close_pnl_complete", True) and pnl_source == "BINGX_ORDER_REALIZED_PNL")})
         TRADE_STATE["qty"] = max(0.0, after)
+    invalidate_balance_caches()
     if close_reason == "TP1":
         STATE["tp1_filled_qty"] = safe_float(STATE.get("tp1_filled_qty"), 0.0)+filled
         STATE["tp1_execution_price"] = average or STATE.get("tp1_execution_price")
@@ -5282,7 +5324,13 @@ STATE = {
     "entry_behavior": "WAIT_FOR_STRUCTURE",
     "market_intelligence": {},
 }
-paper = {"balance": 10000.0, "position": None}
+try:
+    PAPER_INITIAL_BALANCE_USDT = float(os.getenv("PAPER_INITIAL_BALANCE_USDT", "10000"))
+except (TypeError, ValueError, OverflowError):
+    PAPER_INITIAL_BALANCE_USDT = 10000.0
+if not math.isfinite(PAPER_INITIAL_BALANCE_USDT) or PAPER_INITIAL_BALANCE_USDT <= 0:
+    PAPER_INITIAL_BALANCE_USDT = 10000.0
+paper = {"balance": float(PAPER_INITIAL_BALANCE_USDT), "position": None}
 _ACTIVE_TRADE = False
 _TRADE_LOCK = threading.RLock()
 _CLOSE_ORDER_LOCK = threading.Lock()
@@ -5926,10 +5974,12 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 "INFO",
             )
         else:
-            free_bal, balance_source, balance_ts = get_available_balance_snapshot()
-            balance = max(0.0, free_bal * BALANCE_SAFETY_FACTOR)
+            wallet_balance, free_balance, balance_source, balance_ts = get_compounding_balance_snapshot()
+            balance = max(0.0, wallet_balance * BALANCE_SAFETY_FACTOR)
             if balance <= 0:
-                raise ValueError("available USDT balance is zero or unreadable")
+                raise ValueError("total USDT wallet equity is zero or unreadable")
+            if free_balance <= 0:
+                raise ValueError("BINGX_FREE_MARGIN_UNAVAILABLE")
         sym = normalize_symbol(symbol)
         try:
             market = ex.market(sym)
@@ -5977,15 +6027,13 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
 
         actual_notional = qty * contract_size * reference_price
         margin = actual_notional / LEVERAGE
-        if institutional_entry_ctx.get("sniper_v2") is True:
-            required_free_margin = margin * 1.01
-            if free_balance + 1e-9 < required_free_margin:
-                raise ValueError(
-                    f"SNIPER_FREE_MARGIN_INSUFFICIENT_AFTER_RISK_GATE: "
-                    f"wallet_total={wallet_balance:.4f} target_margin={target_margin:.4f} "
-                    f"actual_margin={margin:.4f} required_with_buffer={required_free_margin:.4f} "
-                    f"free={free_balance:.4f}"
-                )
+        required_free_margin = margin * 1.01
+        if free_balance + 1e-9 < required_free_margin:
+            raise ValueError(
+                f"FREE_MARGIN_INSUFFICIENT_AFTER_RISK_GATE: "
+                f"wallet_total={balance:.4f} actual_margin={margin:.4f} "
+                f"required_with_buffer={required_free_margin:.4f} free={free_balance:.4f}"
+            )
         effective_stop_distance = abs(reference_price - structural_stop) + reference_price * (STOP_EXECUTION_BUFFER_PCT / 100.0)
         estimated_stop_loss = qty * contract_size * effective_stop_distance
         max_stop_loss = sizing.max_risk_usdt
@@ -7688,6 +7736,7 @@ def finalize_trade_with_reality(symbol, close_reason=None):
             journal_finalized = INSTITUTIONAL_TRADE_JOURNAL.finalize_once(
                 str(trade_id), reason, close_price, pnl_usdt,
                 confidence="EXCHANGE_FILL_VERIFIED" if pnl_known else "EXCHANGE_FLAT_PNL_UNAVAILABLE")
+            _sync_realized_performance_from_journal()
         except Exception as exc:
             log_execution(f"[JOURNAL] finalization failed for {trade_id}: {exc}", "ERROR")
             journal_finalized = False
@@ -9927,6 +9976,93 @@ except Exception as _integration_init_error:
     INSTITUTIONAL_RESOURCE_MANAGER = None
     INSTITUTIONAL_TRADE_JOURNAL = None
     log_execution(f"[INTEGRATION] optional persistence unavailable: {_integration_init_error}", "WARN")
+
+
+PAPER_WALLET_STATE_KEY = "paper_compounding_wallet_v1"
+
+
+def _restore_paper_wallet():
+    """Restore the durable simulated equity ledger; seed it only once."""
+    journal = globals().get("INSTITUTIONAL_TRADE_JOURNAL")
+    if journal is None:
+        MEMORY["paper_wallet_persistence_ok"] = False
+        return False
+    saved = journal.get_runtime_state(PAPER_WALLET_STATE_KEY, default=None)
+    if saved is None:
+        saved = {"balance": float(PAPER_INITIAL_BALANCE_USDT), "applied_close_ids": []}
+        journal.set_runtime_state(PAPER_WALLET_STATE_KEY, saved)
+    if not isinstance(saved, dict):
+        raise ValueError("PAPER_WALLET_STATE_INVALID")
+    balance = safe_float(saved.get("balance"), float("nan"))
+    if not math.isfinite(balance) or balance <= 0:
+        raise ValueError("PAPER_WALLET_BALANCE_INVALID")
+    paper["balance"] = float(balance)
+    MEMORY["paper_wallet_persistence_ok"] = True
+    return True
+
+
+def _apply_paper_realized_pnl(order_id, realized_pnl):
+    """Persist each simulated close fill once before updating in-memory equity."""
+    journal = globals().get("INSTITUTIONAL_TRADE_JOURNAL")
+    if journal is None:
+        return False
+    order_key = str(order_id or "").strip()
+    pnl = safe_float(realized_pnl, float("nan"))
+    if not order_key or not math.isfinite(pnl):
+        return False
+    try:
+        saved = journal.get_runtime_state(PAPER_WALLET_STATE_KEY, default=None)
+        if not isinstance(saved, dict):
+            return False
+        applied = [str(x) for x in saved.get("applied_close_ids", []) if x]
+        balance = safe_float(saved.get("balance"), float("nan"))
+        if not math.isfinite(balance) or balance <= 0:
+            return False
+        if order_key in applied:
+            paper["balance"] = balance
+            return True
+        next_balance = balance + pnl
+        if not math.isfinite(next_balance) or next_balance <= 0:
+            return False
+        applied.append(order_key)
+        journal.set_runtime_state(PAPER_WALLET_STATE_KEY, {
+            "balance": next_balance, "applied_close_ids": applied[-500:],
+            "updated_at": time.time(), "last_realized_pnl": pnl,
+            "last_close_order_id": order_key, "mode": "PAPER_GROSS_ESTIMATE",
+        })
+        paper["balance"] = next_balance
+        MEMORY["paper_wallet_persistence_ok"] = True
+        return True
+    except Exception as exc:
+        MEMORY["paper_wallet_persistence_ok"] = False
+        log_execution(f"[PAPER_WALLET] durable compounding update failed: {type(exc).__name__}:{exc}", "ERROR")
+        return False
+
+
+def _sync_realized_performance_from_journal():
+    journal = globals().get("INSTITUTIONAL_TRADE_JOURNAL")
+    if journal is None:
+        return False
+    try:
+        summary = journal.get_realized_pnl_summary()
+        PERF["total_pnl_usdt"] = safe_float(summary.get("total_realized_pnl"), 0.0)
+        PERF["trades"] = int(summary.get("finalized_trades", 0))
+        PERF["wins"] = int(summary.get("wins", 0))
+        PERF["losses"] = int(summary.get("losses", 0))
+        return True
+    except Exception as exc:
+        log_execution(f"[COMPOUNDING] realized performance restore failed: {exc}", "ERROR")
+        return False
+
+
+if PAPER_MODE:
+    try:
+        _restore_paper_wallet()
+    except Exception as _paper_wallet_restore_error:
+        MEMORY["paper_wallet_persistence_ok"] = False
+        globals()["RECOVERY_BLOCK_ENTRIES"] = True
+        log_execution(f"[PAPER_WALLET] restore failed; new entries blocked: {_paper_wallet_restore_error}", "ERROR")
+_sync_realized_performance_from_journal()
 
 # Daily drawdown pause: separate from trade lifecycle and persisted independently.
 LOSS_COOLDOWN_SECONDS = _env_int_range("LOSS_COOLDOWN_SECONDS", 600, 60, 3600)
