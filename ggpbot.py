@@ -10375,6 +10375,7 @@ def _entry_authorized_for(symbol, side, entry_type):
         and macd_cross_ts > 0
         and int(active_macd_event.get("cross_timestamp") or 0) == int(macd_cross_ts)
         and str(active_macd_event.get("side") or "").upper() == direction
+        and int(macd_cross_ts) + timeframe_ms <= int(time.time() * 1000)
         and int(time.time() * 1000) - (int(macd_cross_ts) + timeframe_ms)
             <= _MACD_EXTREME_WATCHLIST.config.max_cross_age_bars * timeframe_ms
     )
