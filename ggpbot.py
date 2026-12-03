@@ -11396,7 +11396,14 @@ def smart_opportunity_selection():
             if STATE.get("execution_unresolved") or STATE.get("recovery_hold") or MEMORY.get("position_status") == "UNKNOWN":
                 item["decision_state"] = "WAITING_FOR_CONFIRMATION"
                 item["entry_status"] = "RECOVERY_HOLD"
+                item["macd_execution_status"] = "ENTRY_UNRESOLVED"
+                item["watchlist_stage"] = "MACD_ENTRY_UNRESOLVED"
+                item_icons = dict(item.get("icons") or {})
+                item_icons["macd_execution"] = "⚠️"
+                item["icons"] = item_icons
                 item["rejection_reason"] = "execution_state_requires_exchange_reconciliation"
+                item["last_update"] = time.time()
+                MEMORY.setdefault("watchlist", {})[canonical] = item
                 MEMORY["position_status"] = "UNKNOWN"
                 globals()["RECOVERY_BLOCK_ENTRIES"] = True
             else:
@@ -11445,6 +11452,13 @@ def smart_opportunity_selection():
                         "ERROR",
                     )
             elif unresolved:
+                item["macd_execution_status"] = "ENTRY_UNRESOLVED"
+                item["watchlist_stage"] = "MACD_ENTRY_UNRESOLVED"
+                item_icons = dict(item.get("icons") or {})
+                item_icons["macd_execution"] = "⚠️"
+                item["icons"] = item_icons
+                item["last_update"] = time.time()
+                MEMORY.setdefault("watchlist", {})[canonical] = item
                 globals()["RECOVERY_BLOCK_ENTRIES"] = True
                 log_execution(
                     f"[MACD_EVENT_RESERVATION] {macd_event_id} retained for exchange reconciliation",
