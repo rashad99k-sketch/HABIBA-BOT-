@@ -773,11 +773,25 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
             macd_event_id = str(candidate.get("macd_event_id") or "")
             macd_side = str(candidate.get("macd_cross_side") or candidate.get("side") or "").upper()
             if macd_event_id:
-                # A MACD event is directional. Never let the opposite-side
-                # institutional hypothesis inherit its reservation.
+                # A MACD event is directional. Analyze both hypotheses for diagnostics,
+                # but select and authorize only the event's own direction.
                 results = [row for row in results if str(row.get("side") or "").upper() == macd_side]
+                if not results:
+                    best = {
+                        "symbol": key, "exchange_symbol": candidate["exchange_symbol"],
+                        "side": macd_side, "decision_state": DecisionState.REJECTED.value,
+                        "entry_status": DecisionState.REJECTED.value,
+                        "decision_reason": "MACD_EVENT_DIRECTION_ANALYSIS_MISSING",
+                        "rejection_reasons": ["macd_event_direction_not_analyzed"],
+                        "event_id": None, "structural_stop": None,
+                        "icons": {"status": "⛔", "stop": "⚪"},
+                    }
+                else:
+                    best = dict(results[0])
             ready = [row for row in results if row.get("decision_state") == DecisionState.ENTRY_READY.value]
-            if len(ready) > 1:
+            if macd_event_id and not results:
+                pass  # A directional analysis failure remains a terminal rejection below.
+            elif len(ready) > 1:
                 best = dict(max(ready, key=lambda row: (float(row.get("score", 0) or 0), float((row.get("golden_zone") or {}).get("score", 0) or 0))))
                 best.update({"decision_state": DecisionState.REJECTED.value, "entry_status": DecisionState.REJECTED.value,
                              "decision_reason": "conflicting_opposing_setups_require_resolution",
@@ -789,7 +803,10 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
                 hints = set(candidate.get("sides", []))
                 best = dict(max(results, key=lambda row: (_decision_priority(row), row.get("side") in hints)))
                 best["side_hint_used_as_gate"] = False
-                best["side_selection_reason"] = "both_directions_analyzed; discovery_side_is_soft_hint"
+                best["side_selection_reason"] = (
+                    "macd_event_direction_is_hard_gate" if macd_event_id
+                    else "both_directions_analyzed; discovery_side_is_soft_hint"
+                )
             best["side_analyses"] = {
                 row.get("side"): {"state": row.get("decision_state"), "setup": row.get("decision_setup_type"),
                                   "score": row.get("score"), "reason": row.get("decision_reason"),
