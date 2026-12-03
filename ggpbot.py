@@ -10810,10 +10810,26 @@ def smart_opportunity_selection():
     if globals().get("RECOVERY_BLOCK_ENTRIES", False) or MEMORY.get("position_status") == "UNKNOWN":
         log_execution("[ENTRY_GUARD] Exchange recovery is unresolved; new entries blocked", "WARN")
         return False
+    journal = globals().get("INSTITUTIONAL_TRADE_JOURNAL")
+    try:
+        pending_reservations = journal.pending_entry_events() if journal is not None else []
+    except Exception as exc:
+        log_execution(f"[ENTRY_GUARD] MACD reservation ledger unreadable; entries blocked: {exc}", "ERROR")
+        return False
+    MEMORY["macd_pending_entry_events"] = pending_reservations
+    if pending_reservations:
+        log_execution(
+            f"[ENTRY_GUARD] {len(pending_reservations)} MACD entry reservation(s) await execution reconciliation",
+            "WARN",
+        )
+        return False
 
     watchlist = MEMORY.get("watchlist", {})
     ready = [(sym, item) for sym, item in watchlist.items()
-             if isinstance(item, dict) and item.get("decision_state") == "ENTRY_READY"]
+             if isinstance(item, dict)
+             and item.get("decision_state") == "ENTRY_READY"
+             and bool(item.get("macd_event_id"))
+             and str(item.get("macd_cross_side") or "").upper() == str(item.get("side") or "").upper()]
     def _location_first_rank(pair):
         _, candidate = pair
         side_value = str(candidate.get("side") or "").upper()
@@ -10885,12 +10901,18 @@ def smart_opportunity_selection():
                 item["decision_state"] = "WAITING_FOR_CONFIRMATION"
                 item["rejection_reason"] = "insufficient_fresh_closed_ohlcv"
                 continue
-            # Re-evaluate BUY and SELL independently immediately before authorization.
-            # RF/V2 direction is only a tie-break hint and can never suppress the other side.
-            fresh = roro_analyze_symbol_both(
-                exchange_sym, closed_df,
+            # The MACD event's side is immutable. Revalidate only that hypothesis
+            # against the latest closed candles; do not spend a second analysis pass
+            # on the opposite side or allow scanner hints to flip the event.
+            macd_event_id = str(item.get("macd_event_id") or "")
+            macd_side = str(item.get("macd_cross_side") or "").upper()
+            if not macd_event_id or macd_side not in {"BUY", "SELL"} or macd_side != side:
+                item["decision_state"] = "REJECTED"
+                item["rejection_reason"] = "MACD_EXTREME_EVENT_REQUIRED_OR_SIDE_MISMATCH"
+                continue
+            fresh = roro_analyze_symbol(
+                exchange_sym, macd_side, closed_df,
                 now_ms=int(time.time() * 1000),
-                side_hints=item.get("side_hints") or [side],
             )
             fresh.update(_enrich_with_existing_gpp_engines(closed_df, fresh.get("side"), fresh))
             item.update(fresh)
