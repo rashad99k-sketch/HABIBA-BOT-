@@ -5424,7 +5424,11 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
             if bal is None:
                 return None
             usdt = safe_float((bal.get("free") or {}).get("USDT"), 0.0)
-        ticker = safe_api_call(ex.fetch_ticker, sym)
+        if PAPER_MODE:
+            paper_ticker = get_ticker_safe(sym)
+            ticker = paper_ticker if isinstance(paper_ticker, dict) else {"last": safe_float(paper_ticker, 0.0)}
+        else:
+            ticker = safe_api_call(ex.fetch_ticker, sym)
         if not isinstance(ticker, dict):
             return None
         price = safe_float(ticker.get("last"), 0.0)
@@ -10804,6 +10808,11 @@ def smart_opportunity_selection():
                 item["rejection_reason"] = "execution_state_requires_exchange_reconciliation"
                 MEMORY["position_status"] = "UNKNOWN"
                 globals()["RECOVERY_BLOCK_ENTRIES"] = True
+                log_execution(
+                    f"[ENTRY_GUARD] {macd_event_id} remains reserved; no other candidate may execute",
+                    "ERROR",
+                )
+                return False
             else:
                 RORO_ENTRY_AUTHORITY.consume(event_id)
                 if INSTITUTIONAL_TRADE_JOURNAL and trade_id:
@@ -10823,6 +10832,8 @@ def smart_opportunity_selection():
                 item["event_id"] = None
                 item["rejection_reason"] = "institutional_execution_attempt_failed"
                 MEMORY.setdefault("watchlist", {}).pop(canonical, None)
+                if globals().get("RECOVERY_BLOCK_ENTRIES", False):
+                    return False
         except Exception as exc:
             _INSTITUTIONAL_ENTRY_CONTEXT = None
             unresolved = bool(

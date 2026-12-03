@@ -49,7 +49,7 @@ def test_location_authority_rejects_fully_mitigated_or_unverified_order_blocks()
         fully_mitigated, "BUY", 100.5, 1.0, 1_000_000, 900_000,
     )
     assert rejected["valid"] is False
-    assert rejected["reason"] == "order_block_not_active_or_invalidated"
+    assert rejected["reason"] == "order_block_not_actionable"
 
     unverified = _valid_ob()
     unverified.pop("validation")
