@@ -10799,11 +10799,18 @@ def _entry_authorized_for(symbol, side, entry_type):
     timeframe_ms = int(_MACD_EXTREME_TIMEFRAME_MS)
     now_ms = int(time.time() * 1000)
     retest_ts = safe_float(context.get("macd_post_cross_retest_timestamp"), 0.0)
-    retest_proof_valid = bool(
+    post_cross_retest_proof_valid = bool(
         context.get("macd_post_cross_rejection_confirmed") is True
         and retest_ts > macd_cross_ts
         and retest_ts + timeframe_ms <= now_ms
     )
+    cross_candle_entry_proof_valid = bool(
+        context.get("macd_cross_candle_entry_confirmed") is True
+        and context.get("macd_post_cross_rejection_confirmed") is True
+        and retest_ts == macd_cross_ts
+        and retest_ts + timeframe_ms <= now_ms
+    )
+    retest_proof_valid = post_cross_retest_proof_valid or cross_candle_entry_proof_valid
     journal = globals().get("INSTITUTIONAL_TRADE_JOURNAL")
     reserved_trade_id = str(context.get("reserved_trade_id") or "").strip()
     try:
@@ -11089,8 +11096,9 @@ def smart_opportunity_selection():
                 )
                 continue
 
-            # A MACD event is not entry-ready until a pre-existing causal zone
-            # has been retested after the cross and rejected directionally on a closed candle.
+            # First-cross execution is allowed only when the MACD cross candle itself
+            # is closed, touches a pre-existing causal institutional zone, and rejects
+            # directionally. Otherwise the event remains in the Watchlist for a later retest.
             macd_cross_ts = int(item.get("macd_cross_timestamp") or 0)
             preferred_zone_kind = None
             for _evidence_item in item.get("evidence") or []:
@@ -11105,6 +11113,7 @@ def smart_opportunity_selection():
                 closed_df, side, macd_cross_ts, actionable_locations,
                 min_wick_ratio=0.35, min_close_location=0.65,
                 preferred_zone_kind=preferred_zone_kind,
+                allow_cross_candle_entry=True,
             )
             if not retest_result.get("ready"):
                 retest_state = str(retest_result.get("state") or "WAITING_FOR_CONFIRMATION")
@@ -11121,6 +11130,11 @@ def smart_opportunity_selection():
                 continue
             item["macd_post_cross_retest_timestamp"] = int(retest_result["timestamp"])
             item["macd_post_cross_rejection_confirmed"] = True
+            item["macd_cross_candle_entry_confirmed"] = (
+                retest_result.get("trigger_type") == "CROSS_CANDLE"
+                and int(retest_result["timestamp"]) == macd_cross_ts
+            )
+            item["macd_entry_trigger_type"] = str(retest_result.get("trigger_type") or "POST_CROSS_RETEST")
             item["macd_post_cross_rejection_wick_ratio"] = float(retest_result["wick_ratio"])
             active_event = _MACD_EXTREME_WATCHLIST.events.get(macd_event_id)
             if not isinstance(active_event, dict):
@@ -11138,9 +11152,17 @@ def smart_opportunity_selection():
                 item["decision_state"] = "WAITING_FOR_CONFIRMATION"
                 item["rejection_reason"] = f"macd_revalidation_persist_failed:{type(persist_exc).__name__}"
                 continue
-            item["macd_status"] = "POST_CROSS_REJECTION_CONFIRMED"
+            item["macd_status"] = (
+                "FIRST_CROSS_ENTRY_CONFIRMED"
+                if item["macd_cross_candle_entry_confirmed"]
+                else "POST_CROSS_REJECTION_CONFIRMED"
+            )
             item["macd_analysis_status"] = "INSTITUTIONAL_ENTRY_REVALIDATION"
-            item["watchlist_stage"] = "MACD_POST_CROSS_REJECTION_CONFIRMED"
+            item["watchlist_stage"] = (
+                "MACD_FIRST_CROSS_INSTITUTIONAL_READY"
+                if item["macd_cross_candle_entry_confirmed"]
+                else "MACD_POST_CROSS_REJECTION_CONFIRMED"
+            )
 
             setup = str(item.get("decision_setup_type") or item.get("setup_type", "")).upper()
             if not ("REVERSAL" in setup or "CONTINUATION" in setup):
@@ -11183,6 +11205,8 @@ def smart_opportunity_selection():
                 "macd_cross_timestamp": int(item.get("macd_cross_timestamp") or 0),
                 "macd_post_cross_rejection_confirmed": bool(item.get("macd_post_cross_rejection_confirmed") is True),
                 "macd_post_cross_retest_timestamp": int(item.get("macd_post_cross_retest_timestamp") or 0),
+                "macd_cross_candle_entry_confirmed": bool(item.get("macd_cross_candle_entry_confirmed") is True),
+                "macd_entry_trigger_type": str(item.get("macd_entry_trigger_type") or "POST_CROSS_RETEST"),
                 "evidence": evidence,
                 "structural_stop": float(sl),
                 "structural_stop_validation": dict(stop_validation),
