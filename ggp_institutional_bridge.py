@@ -877,6 +877,8 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
                     "event_id": None,
                     "icons": {**(best.get("icons") or {}), "status": "⛔", "stop": "⚪"},
                 })
+        if frame is not None:
+            best["data_unavailable_since"] = 0
         best["first_seen"] = previous.get("first_seen", time.time())
         if candidate.get("macd_event_id"):
             best.update({
