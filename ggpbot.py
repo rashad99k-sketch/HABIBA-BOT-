@@ -10079,10 +10079,33 @@ def _restore_macd_extreme_watchlist():
         MEMORY["macd_extreme_persistence_ok"] = False
         return 0
     try:
-        snapshot = journal.get_runtime_state(_MACD_EXTREME_STATE_KEY, {})
-        MEMORY["macd_extreme_persistence_ok"] = True
+        empty_snapshot = {"schema_version": 1, "events": [], "consumed": {}}
+        snapshot = journal.get_runtime_state(
+            _MACD_EXTREME_STATE_KEY, empty_snapshot, strict=True
+        )
+        if (
+            not isinstance(snapshot, dict)
+            or snapshot.get("schema_version") != 1
+            or not isinstance(snapshot.get("events"), list)
+            or not isinstance(snapshot.get("consumed"), dict)
+        ):
+            raise ValueError("macd_watchlist_snapshot_schema_invalid")
+        for row in snapshot["events"]:
+            if not isinstance(row, dict):
+                raise ValueError("macd_watchlist_event_record_invalid")
+            cross_ts = safe_float(row.get("cross_timestamp"), 0.0)
+            if (
+                not row.get("event_id") or not row.get("symbol")
+                or str(row.get("side") or "").upper() not in {"BUY", "SELL"}
+                or cross_ts <= 0
+            ):
+                raise ValueError("macd_watchlist_event_identity_invalid")
+        for event_id, consumed_ts in snapshot["consumed"].items():
+            if not str(event_id) or safe_float(consumed_ts, -1.0) < 0:
+                raise ValueError("macd_watchlist_consumed_ledger_invalid")
         restored = _MACD_EXTREME_WATCHLIST.restore(snapshot, int(time.time() * 1000))
         MEMORY["macd_extreme_candidates"] = _MACD_EXTREME_WATCHLIST.candidates()
+        MEMORY["macd_extreme_persistence_ok"] = True
         if restored:
             log_execution(f"[MACD_WATCHLIST] restored={restored}; fresh institutional re-analysis required", "INFO")
         return restored
@@ -10373,19 +10396,28 @@ def _entry_authorized_for(symbol, side, entry_type):
     except Exception:
         active_macd_symbol = ""
     timeframe_ms = int(_MACD_EXTREME_TIMEFRAME_MS)
+    now_ms = int(time.time() * 1000)
+    retest_ts = safe_float(context.get("macd_post_cross_retest_timestamp"), 0.0)
+    retest_proof_valid = bool(
+        context.get("macd_post_cross_rejection_confirmed") is True
+        and retest_ts > macd_cross_ts
+        and retest_ts + timeframe_ms <= now_ms
+    )
     macd_event_valid = bool(
         MEMORY.get("macd_extreme_persistence_ok") is True
         and active_macd_event
+        and active_macd_event.get("fresh_revalidation_required") is not True
         and active_macd_symbol == canonical
         and macd_cross_ts > 0
         and int(active_macd_event.get("cross_timestamp") or 0) == int(macd_cross_ts)
         and str(active_macd_event.get("side") or "").upper() == direction
-        and int(macd_cross_ts) + timeframe_ms <= int(time.time() * 1000)
-        and int(time.time() * 1000) - (int(macd_cross_ts) + timeframe_ms)
+        and int(macd_cross_ts) + timeframe_ms <= now_ms
+        and now_ms - (int(macd_cross_ts) + timeframe_ms)
             <= _MACD_EXTREME_WATCHLIST.config.max_cross_age_bars * timeframe_ms
     )
     return bool(context.get("entry_authority") == "UNIFIED_WATCHLIST"
         and macd_event_valid
+        and retest_proof_valid
         and str(context.get("macd_cross_side") or "").upper() == direction
         and context.get("setup_type") in allowed and context.get("event_id")
         and context.get("symbol") == canonical and context.get("side") == direction
@@ -10593,6 +10625,21 @@ def smart_opportunity_selection():
             item["macd_post_cross_retest_timestamp"] = int(retest_result["timestamp"])
             item["macd_post_cross_rejection_confirmed"] = True
             item["macd_post_cross_rejection_wick_ratio"] = float(retest_result["wick_ratio"])
+            # A restored event remains non-authorizing until this fresh closed-candle
+            # institutional retest has passed and the cleared flag is persisted.
+            active_event = _MACD_EXTREME_WATCHLIST.events.get(macd_event_id)
+            if not isinstance(active_event, dict):
+                item["decision_state"] = "WAITING_FOR_CONFIRMATION"
+                item["rejection_reason"] = "macd_event_missing_during_revalidation"
+                continue
+            active_event["fresh_revalidation_required"] = False
+            active_event["last_update"] = time.time()
+            try:
+                _persist_macd_extreme_watchlist()
+            except Exception as persist_exc:
+                item["decision_state"] = "WAITING_FOR_CONFIRMATION"
+                item["rejection_reason"] = f"macd_revalidation_persist_failed:{type(persist_exc).__name__}"
+                continue
             item["macd_status"] = "POST_CROSS_REJECTION_CONFIRMED"
             item["macd_analysis_status"] = "INSTITUTIONAL_ENTRY_REVALIDATION"
             item["watchlist_stage"] = "MACD_POST_CROSS_REJECTION_CONFIRMED"
@@ -10624,6 +10671,8 @@ def smart_opportunity_selection():
                 "macd_extreme_event_id": macd_event_id,
                 "macd_cross_side": side,
                 "macd_cross_timestamp": int(item.get("macd_cross_timestamp") or 0),
+                "macd_post_cross_rejection_confirmed": bool(item.get("macd_post_cross_rejection_confirmed") is True),
+                "macd_post_cross_retest_timestamp": int(item.get("macd_post_cross_retest_timestamp") or 0),
                 "evidence": evidence,
                 "structural_stop": float(sl),
                 "trading_mode": str(item.get("trading_mode") or market_intelligence.get("mode") or "UNCLASSIFIED"),
