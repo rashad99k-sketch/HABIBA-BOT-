@@ -843,6 +843,20 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
             + float(best.get("score", 0) or 0) * 0.25
             + float((best.get("golden_zone") or {}).get("score", 0) or 0) * 0.15, 2)
         out[key] = {**previous, **best}
+    # Rejected/invalidated/expired MACD events are removed from the active discovery
+    # feed immediately. The terminal ledger retains the event ID and failure reason.
+    terminal_event_ids = {
+        str(event_id) for event_id in
+        (memory.get("macd_extreme_terminal_events") or {}).keys()
+    }
+    if terminal_event_ids:
+        rows = memory.get("macd_extreme_candidates", [])
+        if isinstance(rows, list):
+            memory["macd_extreme_candidates"] = [
+                row for row in rows
+                if str((row or {}).get("macd_event_id") or (row or {}).get("event_id") or "")
+                not in terminal_event_ids
+            ]
     now = time.time()
     protected = {"ENTRY_READY", "WAITING_FOR_RETEST", "WAITING_FOR_REJECTION", "WAITING_FOR_CONFIRMATION", "NO_CHASE"}
     for key, value in list(out.items()):
