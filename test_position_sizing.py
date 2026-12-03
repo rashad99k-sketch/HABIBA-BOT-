@@ -22,8 +22,8 @@ def test_strong_setup_obeys_20_percent_margin_ceiling():
         stop_execution_buffer_pct=0.05,
     )
     assert result.allocation_pct == pytest.approx(0.20)
-    assert result.target_margin == pytest.approx(300)
-    assert result.margin_required == pytest.approx(300)
+    assert result.target_margin == pytest.approx(200)
+    assert result.margin_required == pytest.approx(200)
     assert result.estimated_loss_at_stop <= result.max_risk_usdt
 
 
@@ -50,7 +50,7 @@ def test_wide_stop_automatically_reduces_margin_to_respect_risk_cap():
         max_trade_risk_pct=1.5, stop_execution_buffer_pct=0.05,
     )
     assert result.allocation_pct == pytest.approx(0.20)
-    assert result.target_margin == pytest.approx(300)
+    assert result.target_margin == pytest.approx(200)
     assert result.margin_required < result.target_margin
     assert result.estimated_risk_pct <= 1.5
 
@@ -174,7 +174,7 @@ def test_all_classifications_obey_20_percent_margin_math_at_20x():
     assert medium.final_notional == pytest.approx(40.0)
     assert medium.margin_required == pytest.approx(2.0)
     assert strong.target_margin == pytest.approx(2.0)
-    assert strong.final_notional == pytest.approx(60.0)
+    assert strong.final_notional == pytest.approx(40.0)
     assert strong.margin_required == pytest.approx(2.0)
 
 
