@@ -1176,6 +1176,12 @@ def get_bingx_maintenance_tier(symbol, market, notional):
     market_id = str((market or {}).get("id") or normalize_symbol(symbol).replace("/", "-")).strip()
     if not market_id:
         raise ValueError("BINGX_MAINTENANCE_SYMBOL_MISSING")
+    if PAPER_MODE:
+        return {
+            "min_notional": 0.0, "max_notional": 1.0e15,
+            "maintenance_margin_rate": 0.005, "maintenance_amount": 0.0,
+            "source": "PAPER_CONSERVATIVE_ASSUMPTION", "fetched_at": time.time(),
+        }
     cache_key = f"maint_margin_tier:{market_id}:{int(float(notional) // 1000)}"
     cached = cache_get(cache_key, _MAINTENANCE_TIER_CACHE_TTL_SEC)
     if isinstance(cached, dict):
