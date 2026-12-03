@@ -620,3 +620,20 @@ def test_scanner_emits_directional_macd_cross_and_analysis_icons(monkeypatch):
     assert row["side"] == "BUY"
     assert row["icons"]["macd_cross"] == "🟢"
     assert row["icons"]["macd_lifecycle"] == "🔍"
+
+
+def test_first_cross_candidate_falls_back_to_later_closed_retest_when_cross_candle_is_not_ready():
+    import pandas as pd
+
+    frame = pd.DataFrame([
+        {"timestamp": 900_000, "open": 102.0, "high": 103.0, "low": 101.2, "close": 102.8},
+        {"timestamp": 1_800_000, "open": 99.5, "high": 100.5, "low": 98.0, "close": 100.3},
+    ])
+    result = validate_post_cross_retest(
+        frame, "BUY", 900_000,
+        [{"low": 99.0, "high": 100.0, "available_timestamp": 800_000}],
+        allow_cross_candle_entry=True,
+    )
+    assert result["ready"] is True
+    assert result["trigger_type"] == "POST_CROSS_RETEST"
+    assert result["timestamp"] == 1_800_000
