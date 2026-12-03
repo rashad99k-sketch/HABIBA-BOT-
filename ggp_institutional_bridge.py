@@ -772,10 +772,13 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
                 result["side_hints"] = list(candidate.get("sides", []))
             macd_event_id = str(candidate.get("macd_event_id") or "")
             macd_side = str(candidate.get("macd_cross_side") or candidate.get("side") or "").upper()
+            macd_all_results = results
+            macd_event_id = str(candidate.get("macd_event_id") or "")
+            macd_side = str(candidate.get("macd_cross_side") or candidate.get("side") or "").upper()
             if macd_event_id:
-                # A MACD event is directional. Analyze both hypotheses for diagnostics,
-                # but select and authorize only the event's own direction.
-                directional = [row for row in results if str(row.get("side") or "").upper() == macd_side]
+                # Evaluate only the event direction for selection/authorization,
+                # while retaining both hypotheses below for operator diagnostics.
+                directional = [row for row in macd_all_results if str(row.get("side") or "").upper() == macd_side]
                 if not directional:
                     best = {
                         "symbol": key, "exchange_symbol": candidate["exchange_symbol"],
@@ -814,7 +817,7 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
                                   "score": row.get("score"), "reason": row.get("decision_reason"),
                                   "event_id": row.get("event_id"), "structural_stop": row.get("structural_stop"),
                                   "trend_support": (row.get("institutional_trend") or {}).get("supporting_check")}
-                for row in results
+                for row in (macd_all_results if macd_event_id else results)
             }
         previous = out.get(key, {})
         if frame is not None:
