@@ -10163,8 +10163,14 @@ def _integration_fetch_frame(symbol):
 
 # MACD Extreme discovery is bounded and feeds the existing unified Watchlist only.
 _MACD_EXTREME_TIMEFRAME_MS = max(1, int(_roro_timeframe_seconds(INTERVAL) * 1000))
+# MACD Extreme is a distinct location event detector: MACD(12,26,9), BUY cross below zero,
+# SELL cross above zero, and a 15th-percentile historical ATR-normalized extreme.
 _MACD_EXTREME_WATCHLIST = MacdExtremeWatchlist(
-    config=MacdConfig(timeframe_ms=_MACD_EXTREME_TIMEFRAME_MS),
+    config=MacdConfig(
+        fast=12, slow=26, signal=9, extreme_lookback=240,
+        extreme_tail=0.15, timeframe_ms=_MACD_EXTREME_TIMEFRAME_MS,
+        max_cross_age_bars=4, min_history=80,
+    ),
     max_items=INSTITUTIONAL_WATCHLIST_MAX_SYMBOLS,
 )
 _MACD_EXTREME_STATE_KEY = "macd_extreme_watchlist_v1"
@@ -10255,6 +10261,10 @@ def _refresh_macd_extreme_discovery(now_ms=None):
     for _canonical, candidate in selected:
         symbol = str(candidate.get("exchange_symbol") or candidate.get("symbol") or "")
         if not symbol:
+            continue
+        # Avoid redundant scans while this symbol already has an active event.
+        # Consumed/rejected events remain in the durable consumed ledger.
+        if any(str(row.get("symbol") or "") == symbol for row in _MACD_EXTREME_WATCHLIST.candidates()):
             continue
         try:
             frame = _get_scanner_frame(symbol, 320)
