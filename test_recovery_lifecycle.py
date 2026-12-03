@@ -1171,8 +1171,9 @@ def test_periodic_exchange_reconcile_resolves_pending_close_by_client_id(monkeyp
     calls = []
     _stub_runtime_close_resolution(monkeypatch, calls)
     snap = SimpleNamespace(
-        qty=1.0, entry_price=100.0, side="SELL", mark_price=99.0,
-        unrealized_pnl=1.0, margin=5.0, roe_pct=20.0, liquidation_price=150.0,
+        symbol="BNB/USDT:USDT", qty=1.0, entry_price=100.0,
+        side="SELL", mark_price=99.0, unrealized_pnl=1.0,
+        margin=5.0, roe_pct=20.0, liquidation_price=150.0,
     )
     sync = ggpbot._exchange_sync
     monkeypatch.setattr(sync, "fetch_live_snapshot", lambda symbol: snap)
@@ -1190,8 +1191,9 @@ def test_sync_position_state_resolves_pending_close_by_client_id(monkeypatch):
     calls = []
     _stub_runtime_close_resolution(monkeypatch, calls)
     snap = SimpleNamespace(
-        qty=1.0, entry_price=100.0, side="SELL", mark_price=99.0,
-        unrealized_pnl=1.0, margin=5.0, roe_pct=20.0, liquidation_price=150.0,
+        symbol="BNB/USDT:USDT", qty=1.0, entry_price=100.0,
+        side="SELL", mark_price=99.0, unrealized_pnl=1.0,
+        margin=5.0, roe_pct=20.0, liquidation_price=150.0,
     )
     sync = ggpbot._exchange_sync
     monkeypatch.setattr(sync, "fetch_live_snapshot", lambda symbol: snap)
