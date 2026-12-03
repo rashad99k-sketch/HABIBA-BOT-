@@ -700,11 +700,12 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
         liquidity_quality = max(0.0, min(1.0, rank_number(liq.get("confidence")) / 100.0))
         analysis_priority = max(0.0, min(100.0, rank_number(prior.get("analysis_priority_score")))) / 100.0
         discovery_score = max(0.0, min(100.0, rank_number(item.get("score")))) / 100.0
+        macd_event_priority = 5.0 if item.get("macd_event_id") else 0.0
         updated = rank_number(prior.get("last_update", prior.get("last_updated", 0)))
         freshness = max(0.0, 1.0 - max(0.0, time.time() - updated) / 1800.0) if updated else 0.0
         # Re-rank using actual structural confluence/proximity from the previous analysis,
         # while rotating all symbols to prevent low-ranked candidates starving forever.
-        priority = (state_bonus + 0.9 * golden_score + 0.55 * ob_near
+        priority = (macd_event_priority + state_bonus + 0.9 * golden_score + 0.55 * ob_near
                     + 0.35 * liquidity_quality + 0.45 * analysis_priority
                     + 0.30 * discovery_score + 0.20 * freshness)
         return (priority, state_bonus, golden_score, float(item.get("score", 0) or 0), key)
