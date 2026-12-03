@@ -245,16 +245,17 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
     # do not weaken the gate to make a unit fixture pass.
     import tempfile
     from roro_trade_journal import TradeJournal
-    with tempfile.TemporaryDirectory(prefix="habiba-sizing-journal-") as journal_dir:
-        journal = TradeJournal(str(Path(journal_dir) / "trade.sqlite3"))
-        monkeypatch.setattr(ggpbot, "INSTITUTIONAL_TRADE_JOURNAL", journal)
-        reserved_trade_id = f"paper-test-{side.lower()}"
-        assert journal.reserve_entry_event(
-            event_id=macd_event_id, trade_id=reserved_trade_id,
-            symbol=canonical, side=side,
-            metadata={"source": "test_position_sizing_policy"},
-        )
-        ggpbot._ENTRY_AUTHORITY_LOCAL.context = {
+    fd, journal_path = tempfile.mkstemp(prefix="habiba-sizing-journal-", suffix=".sqlite3")
+    os.close(fd)
+    journal = TradeJournal(journal_path)
+    monkeypatch.setattr(ggpbot, "INSTITUTIONAL_TRADE_JOURNAL", journal)
+    reserved_trade_id = f"paper-test-{side.lower()}"
+    assert journal.reserve_entry_event(
+        event_id=macd_event_id, trade_id=reserved_trade_id,
+        symbol=canonical, side=side,
+        metadata={"source": "test_position_sizing_policy"},
+    )
+    ggpbot._ENTRY_AUTHORITY_LOCAL.context = {
         "entry_authority": "UNIFIED_WATCHLIST",
         "entry_type": "RORO_INSTITUTIONAL",
         "event_id": event_id,
@@ -275,11 +276,11 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
             "side": side,
         },
     }
-        try:
-            ok = ggpbot.execute_entry(side, "DOGE/USDT", price, stop, tp1, tp2, 80,
-                                      "test", 0.001, "TREND", "RORO_INSTITUTIONAL", "TREND")
-        finally:
-            ggpbot._ENTRY_AUTHORITY_LOCAL.context = None
+    try:
+        ok = ggpbot.execute_entry(side, "DOGE/USDT", price, stop, tp1, tp2, 80,
+                                  "test", 0.001, "TREND", "RORO_INSTITUTIONAL", "TREND")
+    finally:
+        ggpbot._ENTRY_AUTHORITY_LOCAL.context = None
     # STATE is process-global and mutable. Snapshot it so a later scenario
     # cannot overwrite the result captured by an earlier scenario.
     return ok, logs, dict(ggpbot.STATE)
