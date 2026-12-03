@@ -214,7 +214,10 @@ def validate_post_cross_retest(
             high = float(zone.get("high"))
             formed = int(zone.get("available_timestamp") or 0)
             if 0 < low < high and 0 < formed <= int(cross_timestamp):
-                causal.append({"low": low, "high": high, "available_timestamp": formed})
+                causal.append({
+                    "low": low, "high": high, "available_timestamp": formed,
+                    "kind": str(zone.get("kind") or "UNKNOWN"),
+                })
         except (AttributeError, TypeError, ValueError, OverflowError):
             continue
     if not causal:
@@ -251,6 +254,42 @@ def validate_post_cross_retest(
             "wick_ratio": float(wick_ratio),
             "close_location": float(close_location),
             "zone_count": len(touched),
+            "selected_zone": dict(touched[0]),
         }
     except (TypeError, ValueError, KeyError, OverflowError):
         return {"ready": False, "state": "REJECTED", "reason": "post_cross_retest_validation_error"}
+
+
+
+def validate_structural_stop(
+    side: str, stop_price: float, entry_price: float,
+    zone: Mapping[str, Any], atr: float,
+) -> Dict[str, Any]:
+    """Require the structural stop beyond the retested zone with an ATR safety buffer."""
+    direction = str(side or "").upper()
+    try:
+        stop = float(stop_price)
+        entry = float(entry_price)
+        volatility = float(atr)
+        low = float(zone.get("low"))
+        high = float(zone.get("high"))
+        values = (stop, entry, volatility, low, high)
+        if direction not in {"BUY", "SELL"} or not all(
+            value == value and abs(value) != float("inf") for value in values
+        ):
+            return {"valid": False, "reason": "invalid_structural_stop_inputs"}
+        if not (stop > 0 and entry > 0 and volatility > 0 and 0 < low < high):
+            return {"valid": False, "reason": "invalid_structural_stop_geometry"}
+        buffer = max(0.25 * volatility, entry * 0.0005)
+        if direction == "BUY":
+            valid = stop < entry and stop <= low - buffer
+        else:
+            valid = stop > entry and stop >= high + buffer
+        return {
+            "valid": bool(valid),
+            "reason": "structural_stop_beyond_retested_zone" if valid else "structural_stop_not_beyond_retested_zone",
+            "zone_low": low, "zone_high": high, "buffer": buffer,
+            "stop_price": stop, "entry_price": entry,
+        }
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return {"valid": False, "reason": "malformed_structural_stop_inputs"}
