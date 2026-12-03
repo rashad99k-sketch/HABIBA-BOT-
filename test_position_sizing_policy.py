@@ -236,6 +236,16 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
     macd_event_id = f"macd-position-sizing-{side.lower()}"
     cross_timestamp = int(time.time() * 1000) - 2 * int(ggpbot._MACD_EXTREME_TIMEFRAME_MS)
     monkeypatch.setitem(ggpbot.MEMORY, "macd_extreme_persistence_ok", True)
+    # This helper isolates the entry-capability contract; the journal's real
+    # SQLite reservation lifecycle is covered by dedicated journal tests.
+    monkeypatch.setattr(
+        ggpbot.INSTITUTIONAL_TRADE_JOURNAL,
+        "is_entry_event_reserved",
+        lambda event, trade, symbol, direction: (
+            event == macd_event_id and trade == f"paper-test-{side.lower()}"
+            and symbol == canonical and direction == side
+        ),
+    )
     monkeypatch.setitem(ggpbot._MACD_EXTREME_WATCHLIST.events, macd_event_id, {
         "event_id": macd_event_id, "macd_event_id": macd_event_id,
         "symbol": canonical, "side": side, "cross_timestamp": cross_timestamp,
