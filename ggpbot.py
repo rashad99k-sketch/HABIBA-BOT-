@@ -10312,7 +10312,7 @@ def _refresh_macd_extreme_discovery(now_ms=None):
         for watch_key, watch_row in list(active_watchlist.items()):
             if isinstance(watch_row, dict) and watch_row.get("macd_event_id"):
                 entry_is_open = bool(
-                    watch_row.get("macd_execution_status") == "ENTRY_VERIFIED"
+                    watch_row.get("macd_execution_status") in {"ENTRY_VERIFIED", "ENTRY_SIMULATED"}
                     and STATE.get("open")
                     and roro_canonical_symbol(STATE.get("current_symbol")) == roro_canonical_symbol(watch_row.get("symbol") or watch_key)
                 )
@@ -10789,7 +10789,7 @@ def cleanup_watchlist(ttl=900):
     for key, value in wl.copy().items():
         age=now-float(value.get("last_update", value.get("last_updated", now)) or now)
         entry_is_open = bool(
-            value.get("macd_execution_status") == "ENTRY_VERIFIED"
+            value.get("macd_execution_status") in {"ENTRY_VERIFIED", "ENTRY_SIMULATED"}
             and STATE.get("open")
             and roro_canonical_symbol(STATE.get("current_symbol")) == roro_canonical_symbol(value.get("symbol") or key)
         )
@@ -11362,14 +11362,21 @@ def smart_opportunity_selection():
                     and roro_canonical_symbol(STATE.get("current_symbol")) == canonical
                     and STATE.get("trade_id")
                 )
+                entry_execution_status = (
+                    ("ENTRY_SIMULATED" if PAPER_MODE else "ENTRY_VERIFIED")
+                    if entry_is_verified else "ENTRY_UNRESOLVED"
+                )
                 entry_icons = dict(item.get("icons") or {})
-                entry_icons.update({"macd_lifecycle": "✅", "macd_execution": "🚀" if entry_is_verified else "⚠️"})
+                entry_icons.update({
+                    "macd_lifecycle": "✅",
+                    "macd_execution": ("🧪" if PAPER_MODE else "🚀") if entry_is_verified else "⚠️",
+                })
                 item.update({
                     "decision_state": "ENTRY_OPEN" if entry_is_verified else "ENTRY_UNRESOLVED",
                     "entry_status": "EXECUTED_VIA_GGP_EXECUTE_ENTRY" if entry_is_verified else "EXECUTION_UNRESOLVED",
-                    "macd_execution_status": "ENTRY_VERIFIED" if entry_is_verified else "ENTRY_UNRESOLVED",
-                    "macd_analysis_status": "ENTRY_VERIFIED" if entry_is_verified else "ENTRY_UNRESOLVED",
-                    "watchlist_stage": "MACD_ENTRY_OPEN" if entry_is_verified else "MACD_ENTRY_UNRESOLVED",
+                    "macd_execution_status": entry_execution_status,
+                    "macd_analysis_status": entry_execution_status,
+                    "watchlist_stage": ("MACD_ENTRY_SIMULATED" if PAPER_MODE else "MACD_ENTRY_OPEN") if entry_is_verified else "MACD_ENTRY_UNRESOLVED",
                     "entry_timestamp": time.time(), "icons": entry_icons,
                     "last_update": time.time(),
                 })
