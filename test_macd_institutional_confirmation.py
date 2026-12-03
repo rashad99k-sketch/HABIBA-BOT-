@@ -215,3 +215,22 @@ def test_execute_entry_rechecks_macd_before_any_buy_order(monkeypatch):
     assert result is False
     assert context["macd_entry_gate"]["passed"] is False
     assert context["macd_entry_gate"]["reason"] == "MACD_BULLISH_CROSS_NOT_FRESH"
+
+
+
+def test_macd_final_entry_recheck_uses_authorized_frame_and_rejects_stale_cross(monkeypatch):
+    import ggpbot
+
+    frame = _frame([100.0] * 80)
+    context = {"closed_candle_frame": frame, "candle_timeframe": "15m"}
+    monkeypatch.setattr(ggpbot, "_entry_authorized_for", lambda *args, **kwargs: True)
+    monkeypatch.setattr(ggpbot, "_get_institutional_entry_context", lambda: context)
+    monkeypatch.setattr(ggpbot, "daily_loss_cooldown_active", lambda: False)
+    monkeypatch.setattr(ggpbot, "roro_validate_closed_frame", lambda frame, **kwargs: frame)
+    monkeypatch.setattr(ggpbot, "_roro_timeframe_seconds", lambda _tf: 900)
+    result = ggpbot.execute_entry(
+        "BUY", "BTC/USDT:USDT", 100.0, 98.0, 102.0, 104.0,
+        80.0, "test", 1.0, "TREND", "RORO_INSTITUTIONAL", "TREND",
+    )
+    assert result is False
+    assert context["macd_entry_gate"]["passed"] is False
