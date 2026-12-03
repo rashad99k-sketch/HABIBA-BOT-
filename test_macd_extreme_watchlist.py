@@ -152,3 +152,34 @@ def test_restore_never_reactivates_an_already_consumed_event():
     }
     assert watchlist.restore(snapshot, now_ms=1_900_000) == 0
     assert watchlist.candidates() == []
+
+
+
+def test_repository_order_submission_callsites_are_confined_to_reviewed_execution_modules():
+    """Repository-wide static guard for direct CCXT order submission APIs."""
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent
+    direct_order_api = re.compile(
+        r"\\.(?:create_order|create_market_order|create_limit_order|swapV1PrivatePostTradeOrder)\\s*\\("
+    )
+    excluded = {".git", ".venv", "venv", "__pycache__", "site-packages"}
+    matches = []
+    for path in root.rglob("*.py"):
+        if any(part in excluded for part in path.parts):
+            continue
+        if path.name.startswith("test_"):
+            continue
+        source = path.read_text(encoding="utf-8", errors="replace")
+        for line_number, line in enumerate(source.splitlines(), 1):
+            if direct_order_api.search(line):
+                matches.append((path.relative_to(root).as_posix(), line_number, line.strip()))
+
+    # ggpbot owns verified reduce-only close submission; TradeExecutionService
+    # owns market entry and native STOP_MARKET placement/replacement.
+    assert matches, "order API audit found no call sites; scan may be misconfigured"
+    unexpected = [item for item in matches if item[0] not in {"ggpbot.py", "bingx_execution.py"}]
+    assert not unexpected, f"unreviewed direct order submission call sites: {unexpected}"
+    assert sum(1 for path, _, _ in matches if path == "ggpbot.py") == 1
+    assert sum(1 for path, _, _ in matches if path == "bingx_execution.py") == 3
