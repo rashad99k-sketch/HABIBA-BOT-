@@ -331,3 +331,58 @@ def test_paper_realized_profit_compounds_once_and_survives_reload(monkeypatch):
     assert ggpbot.paper["balance"] == pytest.approx(20.50)
     assert ggpbot._restore_paper_wallet()
     assert ggpbot.paper["balance"] == pytest.approx(20.50)
+
+
+
+def test_margin_based_risk_budget_scales_with_target_margin_and_equity_cap():
+    medium = _size(42.56, 6.258, 6.20, risk_pct=1.75)
+    strong = calculate_position_size(
+        classification="SNIPER", available_balance=42.56, entry_price=6.258,
+        stop_price=6.20, side="BUY", leverage=20, contract_size=1.0,
+        max_trade_risk_pct=1.75, risk_of_allocated_margin_pct=7.5,
+    )
+    assert medium.target_margin == pytest.approx(8.512)
+    assert medium.max_risk_usdt == pytest.approx(min(8.512 * .075, 42.56 * .0175))
+    assert strong.target_margin == pytest.approx(12.768)
+    assert strong.max_risk_usdt == pytest.approx(min(12.768 * .075, 42.56 * .0175))
+    assert medium.estimated_risk_pct <= 1.75 + 1e-9
+    assert strong.estimated_risk_pct <= 1.75 + 1e-9
+
+
+def test_bingx_maintenance_tier_parser_selects_notional_band():
+    from ggp_position_sizing import parse_maintenance_margin_tier
+    tier = parse_maintenance_margin_tier({
+        "code": 0, "data": {"tiers": [
+            {"minPosition": "0", "maxPosition": "1000", "maintMarginRate": "0.004", "maintAmount": "0"},
+            {"minPosition": "1000", "maxPosition": "10000", "maintMarginRate": "0.01", "maintAmount": "6"},
+        ]}
+    }, 2500)
+    assert tier.maintenance_margin_rate == pytest.approx(.01)
+    assert tier.maintenance_amount == pytest.approx(6)
+
+
+def test_isolated_liquidation_estimate_and_long_short_safety():
+    from ggp_position_sizing import estimate_isolated_liquidation_price, validate_liquidation_safety
+    long_liq = estimate_isolated_liquidation_price(
+        side="BUY", entry_price=100, quantity=1, contract_size=1, leverage=20,
+        maintenance_margin_rate=.005, maintenance_amount=0, closing_fee_rate=.001,
+    )
+    short_liq = estimate_isolated_liquidation_price(
+        side="SELL", entry_price=100, quantity=1, contract_size=1, leverage=20,
+        maintenance_margin_rate=.005, maintenance_amount=0, closing_fee_rate=.001,
+    )
+    assert long_liq < 100 < short_liq
+    assert validate_liquidation_safety(
+        side="BUY", entry_price=100, stop_price=98, liquidation_price=95
+    ).buffer_ratio == pytest.approx(.6)
+    assert validate_liquidation_safety(
+        side="SELL", entry_price=100, stop_price=102, liquidation_price=105
+    ).buffer_ratio == pytest.approx(.6)
+
+
+def test_liquidation_guard_rejects_stop_too_close_to_liquidation():
+    from ggp_position_sizing import validate_liquidation_safety
+    with pytest.raises(ValueError, match="INSUFFICIENT_BUFFER"):
+        validate_liquidation_safety(
+            side="BUY", entry_price=100, stop_price=95.5, liquidation_price=95
+        )
