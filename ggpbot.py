@@ -11010,7 +11010,7 @@ def smart_opportunity_selection():
             ]
             actionable_locations = [check for check in location_checks if check.get("valid")]
             if not actionable_locations:
-                no_chase_only = bool(location_checks) and all(
+                no_chase_only = any(
                     str(check.get("reason") or "") == "zone_outside_no_chase_distance"
                     for check in location_checks
                 )
