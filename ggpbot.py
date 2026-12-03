@@ -10074,15 +10074,18 @@ _MACD_EXTREME_SCAN_BATCH_SIZE = 6
 def _restore_macd_extreme_watchlist():
     journal = globals().get("INSTITUTIONAL_TRADE_JOURNAL")
     if journal is None:
+        MEMORY["macd_extreme_persistence_ok"] = False
         return 0
     try:
         snapshot = journal.get_runtime_state(_MACD_EXTREME_STATE_KEY, {})
+        MEMORY["macd_extreme_persistence_ok"] = True
         restored = _MACD_EXTREME_WATCHLIST.restore(snapshot, int(time.time() * 1000))
         MEMORY["macd_extreme_candidates"] = _MACD_EXTREME_WATCHLIST.candidates()
         if restored:
             log_execution(f"[MACD_WATCHLIST] restored={restored}; fresh institutional re-analysis required", "INFO")
         return restored
     except Exception as exc:
+        MEMORY["macd_extreme_persistence_ok"] = False
         log_execution(f"[MACD_WATCHLIST] restore failed closed: {type(exc).__name__}:{exc}", "ERROR")
         return 0
 
@@ -10093,14 +10096,25 @@ _restore_macd_extreme_watchlist()
 def _persist_macd_extreme_watchlist():
     journal = globals().get("INSTITUTIONAL_TRADE_JOURNAL")
     if journal is None:
+        MEMORY["macd_extreme_persistence_ok"] = False
         return False
-    journal.set_runtime_state(_MACD_EXTREME_STATE_KEY, _MACD_EXTREME_WATCHLIST.snapshot())
-    return True
+    try:
+        journal.set_runtime_state(_MACD_EXTREME_STATE_KEY, _MACD_EXTREME_WATCHLIST.snapshot())
+        MEMORY["macd_extreme_persistence_ok"] = True
+        return True
+    except Exception:
+        MEMORY["macd_extreme_persistence_ok"] = False
+        raise
 
 
 def _refresh_macd_extreme_discovery(now_ms=None):
     """Scan a small rotating slice of existing discovery candidates for fresh MACD extremes."""
     timestamp = int(time.time() * 1000 if now_ms is None else now_ms)
+    if globals().get("INSTITUTIONAL_TRADE_JOURNAL") is None:
+        MEMORY["macd_extreme_persistence_ok"] = False
+        MEMORY["macd_extreme_candidates"] = []
+        log_execution("[MACD_WATCHLIST] persistence unavailable; MACD candidates cannot authorize entries", "ERROR")
+        return []
     _MACD_EXTREME_WATCHLIST.expire(timestamp)
     try:
         universe = roro_merge_candidates(MEMORY)
@@ -10354,7 +10368,8 @@ def _entry_authorized_for(symbol, side, entry_type):
     )
     timeframe_ms = int(_MACD_EXTREME_TIMEFRAME_MS)
     macd_event_valid = bool(
-        active_macd_event
+        MEMORY.get("macd_extreme_persistence_ok") is True
+        and active_macd_event
         and macd_cross_ts > 0
         and int(active_macd_event.get("cross_timestamp") or 0) == int(macd_cross_ts)
         and str(active_macd_event.get("side") or "").upper() == direction
