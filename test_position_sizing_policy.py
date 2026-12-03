@@ -386,3 +386,11 @@ def test_liquidation_guard_rejects_stop_too_close_to_liquidation():
         validate_liquidation_safety(
             side="BUY", entry_price=100, stop_price=95.5, liquidation_price=95
         )
+
+
+
+def test_margin_mode_parser_does_not_assume_isolated():
+    from ggp_position_sizing import extract_margin_mode
+    assert extract_margin_mode({"code": 0, "data": {"marginType": "ISOLATED"}}) == "ISOLATED"
+    assert extract_margin_mode({"code": 0, "data": {"marginType": "CROSSED"}}) == "CROSSED"
+    assert extract_margin_mode({"code": 0, "data": {}}) is None
