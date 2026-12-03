@@ -399,6 +399,14 @@ def test_entry_capability_is_bound_to_thread_event_symbol_side_and_setup(monkeyp
     symbol = "BTC/USDT:USDT"
     canonical = ggpbot.roro_canonical_symbol(symbol)
     event_id = "institutional-event-1"
+    macd_event_id = "macd-institutional-event-1"
+    cross_timestamp = int(ggpbot.time.time() * 1000) - 2 * int(ggpbot._MACD_EXTREME_TIMEFRAME_MS)
+    monkeypatch.setitem(ggpbot.MEMORY, "macd_extreme_persistence_ok", True)
+    monkeypatch.setitem(ggpbot._MACD_EXTREME_WATCHLIST.events, macd_event_id, {
+        "event_id": macd_event_id, "macd_event_id": macd_event_id,
+        "symbol": canonical, "side": "BUY", "cross_timestamp": cross_timestamp,
+        "decision_state": "ENTRY_READY",
+    })
     context = {
         "entry_authority": "UNIFIED_WATCHLIST",
         "entry_type": "RORO_INSTITUTIONAL",
@@ -406,6 +414,9 @@ def test_entry_capability_is_bound_to_thread_event_symbol_side_and_setup(monkeyp
         "symbol": canonical,
         "side": "BUY",
         "setup_type": "TREND_CONTINUATION_RETEST",
+        "macd_extreme_event_id": macd_event_id,
+        "macd_cross_timestamp": cross_timestamp,
+        "macd_cross_side": "BUY",
         "authorization": {
             "authority": "UNIFIED_WATCHLIST",
             "event_id": event_id,
