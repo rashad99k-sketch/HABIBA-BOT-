@@ -10264,6 +10264,18 @@ def _refresh_macd_extreme_discovery(now_ms=None):
         log_execution("[MACD_WATCHLIST] persistence unavailable; MACD candidates cannot authorize entries", "ERROR")
         return []
     _MACD_EXTREME_WATCHLIST.expire(timestamp)
+    active_event_ids = {
+        str(row.get("macd_event_id") or row.get("event_id") or "")
+        for row in _MACD_EXTREME_WATCHLIST.candidates()
+    }
+    # Expired/consumed MACD rows must not be reintroduced through the
+    # unified_watchlist_active discovery source on the next merge cycle.
+    active_watchlist = MEMORY.get("watchlist", {})
+    if isinstance(active_watchlist, dict):
+        for watch_key, watch_row in list(active_watchlist.items()):
+            if isinstance(watch_row, dict) and watch_row.get("macd_event_id"):
+                if str(watch_row.get("macd_event_id")) not in active_event_ids:
+                    active_watchlist.pop(watch_key, None)
     try:
         universe = roro_merge_candidates(MEMORY)
     except Exception as exc:
@@ -11224,6 +11236,7 @@ def smart_opportunity_selection():
                         globals()["RECOVERY_BLOCK_ENTRIES"] = True
                 _MACD_EXTREME_WATCHLIST.update_state(macd_event_id, "CONSUMED", "entry_executed")
                 MEMORY["macd_extreme_candidates"] = _MACD_EXTREME_WATCHLIST.candidates()
+                MEMORY.setdefault("watchlist", {}).pop(canonical, None)
                 _persist_macd_extreme_watchlist()
                 RORO_ENTRY_AUTHORITY.consume(event_id)
                 log_execution(f"[INSTITUTIONAL_ENTRY] {setup} {side} {exchange_sym} event={event_id}", "SUCCESS")
