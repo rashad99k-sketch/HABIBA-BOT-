@@ -10288,7 +10288,9 @@ def _refresh_macd_extreme_discovery(now_ms=None):
         return MEMORY["macd_extreme_candidates"]
     cursor = int(MEMORY.get("_macd_extreme_scan_cursor", 0)) % len(ordered)
     active_events_by_symbol = {
-        str(row.get("symbol") or "") for row in _MACD_EXTREME_WATCHLIST.candidates()
+        roro_canonical_symbol(row.get("symbol"))
+        for row in _MACD_EXTREME_WATCHLIST.candidates()
+        if row.get("symbol")
     }
     selected = []
     visited = 0
@@ -10298,7 +10300,8 @@ def _refresh_macd_extreme_discovery(now_ms=None):
         candidate_symbol = str(
             pair[1].get("exchange_symbol") or pair[1].get("symbol") or ""
         )
-        if candidate_symbol and candidate_symbol not in active_events_by_symbol:
+        candidate_key = roro_canonical_symbol(candidate_symbol) if candidate_symbol else ""
+        if candidate_symbol and candidate_key not in active_events_by_symbol:
             selected.append(pair)
     MEMORY["_macd_extreme_scan_cursor"] = (cursor + max(1, visited)) % len(ordered)
     for _canonical, candidate in selected:
