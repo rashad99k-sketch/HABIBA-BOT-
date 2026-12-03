@@ -359,7 +359,13 @@ def merge_candidates(memory: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
             if side in {"BUY", "SELL"}:
                 entry["sides"].add(side)
                 if source == "macd_extreme_candidates":
+                    # MACD event direction is immutable, even when generic scanner
+                    # sources for the same symbol report the opposite direction.
                     entry["macd_cross_side"] = side
+                    entry["macd_event_id"] = str(item.get("macd_event_id") or item.get("event_id") or "")
+                    entry["macd_cross_timestamp"] = int(item.get("cross_timestamp") or 0)
+                    entry["macd_atr"] = item.get("macd_atr")
+                    entry["extreme_percentile"] = item.get("extreme_percentile")
             try:
                 entry["score"] = max(float(entry["score"]), float(item.get("score", 0) or 0))
             except (TypeError, ValueError):
@@ -369,6 +375,11 @@ def merge_candidates(memory: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
                 entry["exchange_symbol"] = exchange
             for k, v in item.items():
                 if k in {"symbol", "side", "rf_signal", "score"}:
+                    continue
+                if source == "macd_extreme_candidates" and k in {
+                    "macd_event_id", "event_id", "cross_timestamp", "macd_atr",
+                    "extreme_percentile", "side", "macd_cross_side",
+                }:
                     continue
                 if k not in entry or entry[k] in (None, "", "UNKNOWN"):
                     entry[k] = v
