@@ -186,11 +186,12 @@ def detect_extreme_cross(
     now_ms: int,
     config: MacdConfig = MacdConfig(),
 ) -> Optional[MacdEvent]:
-    """Detect a closed-candle MACD cross at a historical normalized extreme.
+    """Detect the most recent eligible closed-candle MACD line/signal crossover.
 
-    The extreme threshold is calculated from prior observations only, excluding
-    the current candle to avoid look-ahead/self-inclusion. MACD is normalized by
-    ATR to make the empirical tail comparison less price-scale dependent.
+    The historical ATR-normalized percentile is retained as event context. Set
+    ``require_extreme`` to keep the legacy strict extreme-only filter; production
+    discovery can record every crossover and let institutional analysis qualify it.
+    The threshold uses prior observations only, excluding the cross candle.
     """
     config.validate()
     closed = _validate_candles(candles, now_ms, config.timeframe_ms)
