@@ -6097,8 +6097,8 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
     if side not in {"BUY", "SELL"}:
         log_execution(f"[ENTRY_DIRECTION_REJECT] invalid side={side!r}; expected BUY or SELL", "ERROR")
         return False
-    trade_id = uuid.uuid4().hex
     institutional_entry_ctx = _get_institutional_entry_context()
+    trade_id = str(institutional_entry_ctx.get("reserved_trade_id") or uuid.uuid4().hex)
     entry_spread_pct = safe_float(institutional_entry_ctx.get("spread_pct"), 0.0) or 0.0
     entry_liquidity_quality = str(institutional_entry_ctx.get("liquidity_quality") or "UNKNOWN")
     entry_orderbook_depth = safe_float(institutional_entry_ctx.get("orderbook_depth_usdt"), 0.0) or 0.0
@@ -6540,6 +6540,8 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         "tp1_price": tp1, "tp2_price": tp2, "synthetic_tp1": tp1,
         "initial_qty": qty, "qty": qty, "remaining_qty": qty,
         "trade_type": trade_type, "entry_type": entry_type,
+        "macd_extreme_event_id": str(institutional_entry_ctx.get("macd_extreme_event_id") or ""),
+        "institutional_event_id": str(institutional_entry_ctx.get("event_id") or ""),
         "margin_allocation_pct": margin_percent, "position_leverage": LEVERAGE,
         "max_trade_risk_pct": MAX_TRADE_RISK_PCT,
         "risk_budget_basis": "WALLET_TOTAL_EQUITY",
