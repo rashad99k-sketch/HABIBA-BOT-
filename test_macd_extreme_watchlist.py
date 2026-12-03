@@ -637,3 +637,48 @@ def test_first_cross_candidate_falls_back_to_later_closed_retest_when_cross_cand
     assert result["ready"] is True
     assert result["trigger_type"] == "POST_CROSS_RETEST"
     assert result["timestamp"] == 1_800_000
+
+
+
+def test_every_macd_cross_is_visible_before_bounded_analysis_batch(monkeypatch):
+    import ggp_institutional_bridge as bridge
+
+    memory = {
+        "watchlist": {},
+        "macd_extreme_candidates": [
+            {
+                "symbol": "BTC/USDT:USDT", "side": "BUY",
+                "macd_event_id": "macd-buy-1", "cross_timestamp": 1_700_000_000_000,
+                "extreme_percentile": 0.04,
+            },
+            {
+                "symbol": "ETH/USDT:USDT", "side": "SELL",
+                "macd_event_id": "macd-sell-1", "cross_timestamp": 1_700_000_900_000,
+                "extreme_percentile": 0.96,
+            },
+        ],
+    }
+
+    # Only one symbol is analyzed in this refresh; both crosses must already
+    # be present in the dashboard's single Watchlist before batch selection.
+    bridge.update_unified_watchlist(
+        memory, lambda _symbol: None, max_items=20, batch_size=1,
+    )
+
+    assert set(memory["watchlist"]) == {"BTC", "ETH"}
+    buy = memory["watchlist"]["BTC"]
+    sell = memory["watchlist"]["ETH"]
+    assert buy["macd_event_id"] == "macd-buy-1"
+    assert sell["macd_event_id"] == "macd-sell-1"
+    assert buy["macd_label"] in {"MACD BUY CROSS", "MACD BUY EXTREME CROSS"}
+    assert sell["macd_label"] in {"MACD SELL CROSS", "MACD SELL EXTREME CROSS"}
+    assert buy["icons"]["macd_cross"] == "🟢"
+    assert sell["icons"]["macd_cross"] == "🔴"
+    assert buy["icons"]["macd_lifecycle"] == "🔍"
+    assert sell["icons"]["macd_lifecycle"] == "🔍"
+    statuses = {buy["macd_analysis_status"], sell["macd_analysis_status"]}
+    assert "QUEUED_FOR_INSTITUTIONAL_ANALYSIS" in statuses
+    assert statuses <= {"QUEUED_FOR_INSTITUTIONAL_ANALYSIS", "WAITING_FOR_CONFIRMATION"}
+    assert buy["decision_state"] == "WAITING_FOR_CONFIRMATION"
+    assert sell["decision_state"] == "WAITING_FOR_CONFIRMATION"
+    assert buy["event_id"] is None and sell["event_id"] is None

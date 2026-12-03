@@ -708,6 +708,66 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
     """Rotate all discovery sources in bounded batches and analyze both BUY/SELL."""
     out = memory.setdefault("watchlist", {})
     items = merge_candidates(memory)
+
+    # Surface every active MACD event in the existing Watchlist immediately,
+    # before the bounded analysis batch runs. The dashboard reads only
+    # memory["watchlist"], so waiting for batch selection hid fresh crosses.
+    now = time.time()
+    for key, candidate in items.items():
+        event_id = str(candidate.get("macd_event_id") or "")
+        side = str(candidate.get("macd_cross_side") or "").upper()
+        if not event_id or side not in {"BUY", "SELL"}:
+            continue
+        previous = out.get(key, {}) if isinstance(out.get(key), dict) else {}
+        same_event = str(previous.get("macd_event_id") or "") == event_id
+        icons = dict(previous.get("icons") or {})
+        icons.update({
+            "macd_cross": "🟢" if side == "BUY" else "🔴",
+            "macd_lifecycle": icons.get("macd_lifecycle", "🔍") if same_event else "🔍",
+            "status": "🟡" if not same_event else icons.get("status", "🟡"),
+        })
+        queued_state = (
+            str(previous.get("decision_state") or "WAITING_FOR_CONFIRMATION").upper()
+            if same_event else DecisionState.WAITING_FOR_CONFIRMATION.value
+        )
+        queued_analysis = (
+            str(previous.get("macd_analysis_status") or "QUEUED_FOR_INSTITUTIONAL_ANALYSIS")
+            if same_event else "QUEUED_FOR_INSTITUTIONAL_ANALYSIS"
+        )
+        out[key] = {
+            **previous,
+            "symbol": key,
+            "exchange_symbol": candidate.get("exchange_symbol") or previous.get("exchange_symbol"),
+            "side": side,
+            "macd_cross_side": side,
+            "macd_event_id": event_id,
+            "macd_cross_timestamp": int(candidate.get("macd_cross_timestamp") or 0),
+            "macd_extreme_percentile": candidate.get("extreme_percentile"),
+            "macd_label": f"MACD {side} CROSS",
+            "macd_status": "CROSS_DETECTED",
+            "macd_analysis_status": queued_analysis,
+            "macd_lifecycle_state": "INSTITUTIONAL_ANALYSIS",
+            "watchlist_stage": (
+                str(previous.get("watchlist_stage") or "MACD_CROSS_DETECTED_QUEUED")
+                if same_event else "MACD_CROSS_DETECTED_QUEUED"
+            ),
+            "decision_state": queued_state,
+            "entry_status": (
+                str(previous.get("entry_status") or "WAITING_FOR_CONFIRMATION")
+                if same_event else "WAITING_FOR_CONFIRMATION"
+            ),
+            # A discovery-only event never inherits a generic candidate's entry proof.
+            "event_id": previous.get("event_id") if same_event else None,
+            "structural_stop": previous.get("structural_stop") if same_event else None,
+            "decision_reason": (
+                str(previous.get("decision_reason") or "MACD_CROSS_DETECTED_QUEUED_FOR_INSTITUTIONAL_ANALYSIS")
+                if same_event else "MACD_CROSS_DETECTED_QUEUED_FOR_INSTITUTIONAL_ANALYSIS"
+            ),
+            "icons": icons,
+            "first_seen": previous.get("first_seen", now),
+            "last_update": now,
+            "source": "macd_extreme_scanner",
+        }
     def candidate_rank(pair):
         key, item = pair
         prior = out.get(key, {}) if isinstance(out.get(key), dict) else {}
