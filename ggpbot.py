@@ -10410,7 +10410,10 @@ def smart_opportunity_selection():
 
     watchlist = MEMORY.get("watchlist", {})
     ready = [(sym, item) for sym, item in watchlist.items()
-             if isinstance(item, dict) and item.get("decision_state") == "ENTRY_READY"]
+             if isinstance(item, dict)
+             and item.get("decision_state") == "ENTRY_READY"
+             and bool(item.get("macd_event_id"))
+             and str(item.get("macd_cross_side") or "").upper() == str(item.get("side") or "").upper()]
     def _location_first_rank(pair):
         _, candidate = pair
         side_value = str(candidate.get("side") or "").upper()
