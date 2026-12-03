@@ -238,7 +238,7 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
     monkeypatch.setitem(ggpbot._MACD_EXTREME_WATCHLIST.events, macd_event_id, {
         "event_id": macd_event_id, "macd_event_id": macd_event_id,
         "symbol": canonical, "side": side, "cross_timestamp": cross_timestamp,
-        "decision_state": "ENTRY_READY",
+        "decision_state": "ENTRY_READY", "fresh_revalidation_required": False,
     })
     ggpbot._ENTRY_AUTHORITY_LOCAL.context = {
         "entry_authority": "UNIFIED_WATCHLIST",
@@ -250,6 +250,8 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
         "macd_extreme_event_id": macd_event_id,
         "macd_cross_timestamp": cross_timestamp,
         "macd_cross_side": side,
+        "macd_post_cross_rejection_confirmed": True,
+        "macd_post_cross_retest_timestamp": cross_timestamp + int(ggpbot._MACD_EXTREME_TIMEFRAME_MS),
         "authorization": {
             "authority": "UNIFIED_WATCHLIST",
             "event_id": event_id,
