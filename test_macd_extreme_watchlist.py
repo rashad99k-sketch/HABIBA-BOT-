@@ -730,6 +730,8 @@ def test_dashboard_and_scanner_expose_macd_scan_ready_and_verified_entry_states(
     source = (Path(__file__).resolve().parent / "ggpbot.py").read_text(encoding="utf-8")
     assert "_MACD_EXTREME_SCAN_BATCH_SIZE = min(SCANNER_UNIVERSE_MAX, INSTITUTIONAL_WATCHLIST_MAX_SYMBOLS)" in source
     assert "require_extreme=False" in source
+    assert '_MACD_EXTREME_FRAME_CACHE_TTL = _env_float_range("MACD_EXTREME_FRAME_CACHE_TTL", 30.0, 10.0, 60.0)' in source
+    assert "cache_ttl = _MACD_EXTREME_FRAME_CACHE_TTL if int(limit) >= 320 else _SCANNER_FRAME_CACHE_TTL" in source
     assert '"macd_extreme_scan_meta": MEMORY.get("macd_extreme_scan_meta", {})' in source
     assert '"macd_execution_status": entry_execution_status' in source
     assert '"ENTRY_SIMULATED" if PAPER_MODE else "ENTRY_VERIFIED"' in source
