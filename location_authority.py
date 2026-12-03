@@ -50,6 +50,14 @@ def validate_location_zone(
         if not math.isfinite(distance) or distance > max_distance:
             return {**result, "reason": "zone_outside_no_chase_distance", "distance_atr": distance}
         if kind == "ORDER_BLOCK":
+            validation = zone.get("validation")
+            if zone.get("valid") is not True:
+                return {**result, "reason": "order_block_not_active_or_invalidated"}
+            if not isinstance(validation, Mapping) or validation.get("valid") is not True:
+                return {**result, "reason": "order_block_lifecycle_unverified"}
+            lifecycle_status = str(validation.get("status") or zone.get("status") or "").upper()
+            if lifecycle_status not in {"FRESH", "PARTIALLY_MITIGATED"}:
+                return {**result, "reason": "order_block_not_actionable"}
             definition = str(zone.get("zone_definition") or "").upper()
             expected_definition = "BULLISH_LOW_TO_OPEN" if direction == "BUY" else "BEARISH_OPEN_TO_HIGH"
             ob_direction = str(zone.get("direction") or "").upper()

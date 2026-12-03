@@ -590,6 +590,11 @@ def safe_api_call(func, *args, **kwargs):
     # Order creation is non-idempotent. Never automatically retry a timed-out
     # create_order call: BingX may have accepted the first request already.
     is_order_write = getattr(func, "__name__", "") in {"create_order", "create_market_order", "create_limit_order"}
+    if is_order_write and globals().get("PAPER_MODE") is True:
+        message = "[PAPER_SAFETY] Exchange order write blocked: PAPER_MODE is enabled"
+        if "log_execution" in globals():
+            log_execution(message, "ERROR")
+        raise RuntimeError("PAPER_MODE_ORDER_WRITE_BLOCKED")
     if is_order_write:
         rate_limit(func)
         try:
@@ -5412,10 +5417,13 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
         if amount <= 0:
             raise ValueError("Order amount rounded to zero")
 
-        bal = safe_api_call(ex.fetch_balance)
-        if bal is None:
-            return None
-        usdt = safe_float((bal.get("free") or {}).get("USDT"), 0.0)
+        if PAPER_MODE:
+            usdt = safe_float(paper.get("balance"), 0.0)
+        else:
+            bal = safe_api_call(ex.fetch_balance)
+            if bal is None:
+                return None
+            usdt = safe_float((bal.get("free") or {}).get("USDT"), 0.0)
         ticker = safe_api_call(ex.fetch_ticker, sym)
         if not isinstance(ticker, dict):
             return None
@@ -5464,7 +5472,21 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
             log_execution(f"Spread {spread:.2f}% > {max_spread}%", "WARN")
             return None
 
-        if not PAPER_MODE:
+        if PAPER_MODE:
+            # PAPER is a local simulation only. Never call CCXT create_order here:
+            # the exchange client is a real BingX client even when LIVE is disabled.
+            paper_order_id = f"PAPER-{str(trade_id or uuid.uuid4().hex)[:24]}"
+            order = {
+                "id": paper_order_id, "status": "closed", "filled": float(amount),
+                "remaining": 0.0, "average": float(price), "price": float(price),
+                "clientOrderId": paper_order_id, "paper": True,
+            }
+            log_execution(
+                f"[PAPER_EXECUTION] simulated fill {side} {amount:.10f} {sym} @ {price:.10f}; "
+                "no exchange order API called",
+                "SUCCESS",
+            )
+        else:
             if stop_loss is None or not math.isfinite(float(stop_loss)) or float(stop_loss) <= 0:
                 log_execution("[LIVE_SAFETY] Refusing LIVE entry without a valid structural stop", "ERROR")
                 return None
@@ -5510,8 +5532,6 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
                               "position_side": result.position_side,
                               "trade_id": str(trade_id or STATE.get("trade_id") or result.trade_id)})
                 log_execution("[LIVE_SAFETY] Native STOP_MARKET could not be verified; filled exposure retained in RECOVERY_HOLD", "ERROR")
-        else:
-            order = safe_api_call(ex.create_order, sym, "market", side.lower(), amount, params={})
         if order:
             log_execution(
                 f"Order submitted: {side} {amount} {sym} @ reference={price:.8f} "
@@ -5873,8 +5893,8 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
     if side not in {"BUY", "SELL"}:
         log_execution(f"[ENTRY_DIRECTION_REJECT] invalid side={side!r}; expected BUY or SELL", "ERROR")
         return False
-    trade_id = uuid.uuid4().hex
     institutional_entry_ctx = _get_institutional_entry_context()
+    trade_id = str(institutional_entry_ctx.get("reserved_trade_id") or uuid.uuid4().hex)
     entry_spread_pct = safe_float(institutional_entry_ctx.get("spread_pct"), 0.0) or 0.0
     entry_liquidity_quality = str(institutional_entry_ctx.get("liquidity_quality") or "UNKNOWN")
     entry_orderbook_depth = safe_float(institutional_entry_ctx.get("orderbook_depth_usdt"), 0.0) or 0.0
@@ -6304,6 +6324,8 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         "tp1_price": tp1, "tp2_price": tp2, "synthetic_tp1": tp1,
         "initial_qty": qty, "qty": qty, "remaining_qty": qty,
         "trade_type": trade_type, "entry_type": entry_type,
+        "macd_extreme_event_id": str(institutional_entry_ctx.get("macd_extreme_event_id") or ""),
+        "institutional_event_id": str(institutional_entry_ctx.get("event_id") or ""),
         "margin_allocation_pct": margin_percent, "position_leverage": LEVERAGE,
         "max_trade_risk_pct": MAX_TRADE_RISK_PCT,
         "risk_budget_basis": "WALLET_TOTAL" if institutional_entry_ctx.get("sniper_v2") is True else "AVAILABLE_FREE",
@@ -10416,6 +10438,8 @@ def _entry_authorized_for(symbol, side, entry_type):
             <= _MACD_EXTREME_WATCHLIST.config.max_cross_age_bars * timeframe_ms
     )
     return bool(context.get("entry_authority") == "UNIFIED_WATCHLIST"
+        and context.get("macd_execution_reserved") is True
+        and bool(context.get("reserved_trade_id"))
         and macd_event_valid
         and retest_proof_valid
         and str(context.get("macd_cross_side") or "").upper() == direction
@@ -10444,6 +10468,19 @@ def smart_opportunity_selection():
         return False
     if globals().get("RECOVERY_BLOCK_ENTRIES", False) or MEMORY.get("position_status") == "UNKNOWN":
         log_execution("[ENTRY_GUARD] Exchange recovery is unresolved; new entries blocked", "WARN")
+        return False
+    journal = globals().get("INSTITUTIONAL_TRADE_JOURNAL")
+    try:
+        pending_reservations = journal.pending_entry_events() if journal is not None else []
+    except Exception as exc:
+        log_execution(f"[ENTRY_GUARD] MACD reservation ledger unreadable; entries blocked: {exc}", "ERROR")
+        return False
+    MEMORY["macd_pending_entry_events"] = pending_reservations
+    if pending_reservations:
+        log_execution(
+            f"[ENTRY_GUARD] {len(pending_reservations)} MACD entry reservation(s) await execution reconciliation",
+            "WARN",
+        )
         return False
 
     watchlist = MEMORY.get("watchlist", {})
@@ -10699,12 +10736,35 @@ def smart_opportunity_selection():
                 "authorization": {"authority": "UNIFIED_WATCHLIST", "event_id": event_id,
                                   "symbol": canonical, "side": side},
             })
+            reserved_trade_id = uuid.uuid4().hex
+            _INSTITUTIONAL_ENTRY_CONTEXT.update({
+                "reserved_trade_id": reserved_trade_id,
+                "macd_execution_reserved": True,
+            })
+            try:
+                reserved = INSTITUTIONAL_TRADE_JOURNAL.reserve_entry_event(
+                    event_id=macd_event_id, trade_id=reserved_trade_id,
+                    symbol=canonical, side=side,
+                    metadata={"institutional_event_id": event_id, "setup_type": setup},
+                )
+            except Exception as reservation_exc:
+                reserved = False
+                log_execution(
+                    f"[MACD_EVENT_RESERVATION] {macd_event_id} persistence failed: "
+                    f"{type(reservation_exc).__name__}:{reservation_exc}",
+                    "ERROR",
+                )
+            if not reserved:
+                item["decision_state"] = "REJECTED"
+                item["rejection_reason"] = "macd_event_reservation_failed_or_already_consumed"
+                _INSTITUTIONAL_ENTRY_CONTEXT = None
+                continue
             _ENTRY_AUTHORITY_LOCAL.context = dict(_INSTITUTIONAL_ENTRY_CONTEXT)
             reason = "UNIFIED_INSTITUTIONAL_ENTRY | " + " | ".join(evidence)
             try:
                 is_strong = is_strong_candidate(item)
                 sizing_class = "SNIPER" if is_strong else "TREND"
-                item["capital_allocation_tier"] = "STRONG_30_PERCENT" if is_strong else "STANDARD_20_PERCENT"
+                item["capital_allocation_tier"] = "STANDARD_20_PERCENT"
                 _INSTITUTIONAL_ENTRY_CONTEXT["capital_allocation_tier"] = item["capital_allocation_tier"]
                 _INSTITUTIONAL_ENTRY_CONTEXT["sizing_eligible_strong"] = bool(is_strong)
                 ok = execute_entry(side, exchange_sym, price, float(sl), float(tp1), float(tp2),
@@ -10721,6 +10781,15 @@ def smart_opportunity_selection():
                 trade_id = str(STATE.get("trade_id") or "")
                 if INSTITUTIONAL_TRADE_JOURNAL and trade_id:
                     INSTITUTIONAL_TRADE_JOURNAL.consume_event(event_id, trade_id)
+                    if not INSTITUTIONAL_TRADE_JOURNAL.resolve_entry_event_reservation(
+                        macd_event_id, trade_id, outcome="EXECUTED", consume=True
+                    ):
+                        log_execution(
+                            f"[MACD_EVENT_RESERVATION] could not resolve executed event={macd_event_id}; "
+                            "startup reconciliation remains required",
+                            "ERROR",
+                        )
+                        globals()["RECOVERY_BLOCK_ENTRIES"] = True
                 _MACD_EXTREME_WATCHLIST.update_state(macd_event_id, "CONSUMED", "entry_executed")
                 MEMORY["macd_extreme_candidates"] = _MACD_EXTREME_WATCHLIST.candidates()
                 _persist_macd_extreme_watchlist()
@@ -10737,6 +10806,15 @@ def smart_opportunity_selection():
                 globals()["RECOVERY_BLOCK_ENTRIES"] = True
             else:
                 RORO_ENTRY_AUTHORITY.consume(event_id)
+                if INSTITUTIONAL_TRADE_JOURNAL and trade_id:
+                    if not INSTITUTIONAL_TRADE_JOURNAL.resolve_entry_event_reservation(
+                        macd_event_id, trade_id, outcome="FAILED_FINAL", consume=True
+                    ):
+                        log_execution(
+                            f"[MACD_EVENT_RESERVATION] could not resolve failed event={macd_event_id}",
+                            "ERROR",
+                        )
+                        globals()["RECOVERY_BLOCK_ENTRIES"] = True
                 _MACD_EXTREME_WATCHLIST.update_state(macd_event_id, "CONSUMED", "entry_attempt_failed")
                 MEMORY["macd_extreme_candidates"] = _MACD_EXTREME_WATCHLIST.candidates()
                 _persist_macd_extreme_watchlist()
@@ -10747,6 +10825,32 @@ def smart_opportunity_selection():
                 MEMORY.setdefault("watchlist", {}).pop(canonical, None)
         except Exception as exc:
             _INSTITUTIONAL_ENTRY_CONTEXT = None
+            unresolved = bool(
+                STATE.get("open") or STATE.get("execution_unresolved") or STATE.get("recovery_hold")
+                or MEMORY.get("position_status") == "UNKNOWN"
+            )
+            if not unresolved and INSTITUTIONAL_TRADE_JOURNAL:
+                try:
+                    INSTITUTIONAL_TRADE_JOURNAL.resolve_entry_event_reservation(
+                        macd_event_id, reserved_trade_id, outcome="EXCEPTION_NO_EXPOSURE", consume=True
+                    )
+                    _MACD_EXTREME_WATCHLIST.update_state(
+                        macd_event_id, "CONSUMED", "entry_exception_without_exposure"
+                    )
+                    _persist_macd_extreme_watchlist()
+                except Exception as resolve_exc:
+                    globals()["RECOVERY_BLOCK_ENTRIES"] = True
+                    log_execution(
+                        f"[MACD_EVENT_RESERVATION] exception resolution failed: "
+                        f"{type(resolve_exc).__name__}:{resolve_exc}",
+                        "ERROR",
+                    )
+            else:
+                globals()["RECOVERY_BLOCK_ENTRIES"] = True
+                log_execution(
+                    f"[MACD_EVENT_RESERVATION] {macd_event_id} retained for exchange reconciliation",
+                    "ERROR",
+                )
             log_execution(f"[INSTITUTIONAL_ENTRY] candidate {canonical} failed: {type(exc).__name__}: {exc}", "ERROR")
     return False
 
@@ -11959,6 +12063,55 @@ def _attempt_runtime_trade_recovery(symbol, position=None, *, force=False):
         return _recovery_hold(f"runtime_recovery_exception:{type(exc).__name__}:{exc}", symbol=symbol)
 
 
+def _reconcile_pending_macd_entry_events(recovery_state):
+    """Clear durable event reservations only after a final outcome or verified recovery."""
+    journal = globals().get("INSTITUTIONAL_TRADE_JOURNAL")
+    if journal is None:
+        MEMORY["macd_pending_entry_events"] = []
+        return False
+    safe_states = {
+        "PAPER_RECONCILED_FLAT", "PAPER_TRADE_RESTORED",
+        "EXCHANGE_RECONCILED_FLAT", "EXCHANGE_RECONCILED_OPEN",
+    }
+    try:
+        pending = journal.pending_entry_events()
+        MEMORY["macd_pending_entry_events"] = pending
+        if not pending:
+            return True
+        if str(recovery_state or "").upper() not in safe_states:
+            log_execution(
+                f"[MACD_RECOVERY] {len(pending)} pending event reservation(s) retained; "
+                f"recovery_state={recovery_state}",
+                "ERROR",
+            )
+            return False
+        for row in pending:
+            event_id = str(row.get("event_id") or "")
+            trade_id = str(row.get("trade_id") or "")
+            if not event_id or not journal.resolve_entry_event_reservation(
+                event_id, trade_id, outcome=str(recovery_state), consume=True
+            ):
+                raise RuntimeError(f"could_not_resolve_pending_macd_event:{event_id}")
+            _MACD_EXTREME_WATCHLIST.update_state(
+                event_id, "CONSUMED", f"startup_reconciled:{recovery_state}"
+            )
+        if not _persist_macd_extreme_watchlist():
+            raise RuntimeError("macd_watchlist_persistence_failed_after_recovery")
+        MEMORY["macd_pending_entry_events"] = []
+        log_execution(
+            f"[MACD_RECOVERY] resolved={len(pending)} reservation(s) after {recovery_state}",
+            "SUCCESS",
+        )
+        return True
+    except Exception as exc:
+        log_execution(
+            f"[MACD_RECOVERY] pending event reconciliation failed closed: "
+            f"{type(exc).__name__}:{exc}",
+            "ERROR",
+        )
+        return False
+
+
 def startup_trade_recovery():
     """Reconcile persisted journal with BingX before any fresh entry is permitted."""
     global RECOVERY_BLOCK_ENTRIES
@@ -11968,6 +12121,11 @@ def startup_trade_recovery():
             paper["position"] = None
             MEMORY["position_status"] = "FLAT"
             MEMORY["recovery_status"] = "PAPER_RECONCILED_FLAT"
+            if not _reconcile_pending_macd_entry_events("PAPER_RECONCILED_FLAT"):
+                MEMORY["position_status"] = "UNKNOWN"
+                MEMORY["recovery_status"] = "PENDING_MACD_EVENT_RECONCILIATION"
+                RECOVERY_BLOCK_ENTRIES = True
+                return False
             RECOVERY_BLOCK_ENTRIES = False
             return True
         if len(rows) != 1:
@@ -12044,6 +12202,10 @@ def startup_trade_recovery():
         MEMORY["current_position"] = {"symbol": symbol, "side": side, "qty": remaining_qty, "entry": entry}
         MEMORY["recovery_status"] = "PAPER_TRADE_RESTORED_FROM_JOURNAL"
         update_position_dashboard(symbol, side, entry, remaining_qty)
+        if not _reconcile_pending_macd_entry_events("PAPER_TRADE_RESTORED"):
+            RECOVERY_BLOCK_ENTRIES = True
+            MEMORY["recovery_status"] = "PENDING_MACD_EVENT_RECONCILIATION"
+            return False
         RECOVERY_BLOCK_ENTRIES = False
         log_execution(f"[PAPER_RECOVERY] Restored trade={trade_id} {symbol} {side} remaining={remaining_qty:.10f} TP1={STATE.get('tp1_hit')} TP2={STATE.get('tp2_hit')} trail={STATE.get('trail_activated')}", "SUCCESS")
         return True
@@ -12087,6 +12249,11 @@ def startup_trade_recovery():
                 log_execution(f"[RECOVERY] close diagnosis/finalization pending: {exc}", "WARN")
         MEMORY["position_status"] = "FLAT"
         MEMORY["recovery_status"] = "RECONCILED_FLAT"
+        if not _reconcile_pending_macd_entry_events("EXCHANGE_RECONCILED_FLAT"):
+            MEMORY["position_status"] = "UNKNOWN"
+            MEMORY["recovery_status"] = "PENDING_MACD_EVENT_RECONCILIATION"
+            RECOVERY_BLOCK_ENTRIES = True
+            return False
         RECOVERY_BLOCK_ENTRIES = False
         return True
     if len(positions) != 1:
@@ -12107,6 +12274,10 @@ def startup_trade_recovery():
         if not critical:
             log_execution("[RECOVERY] Position restored but TP/SL state incomplete; new entries blocked and manual review required", "ERROR")
         else:
+            if not _reconcile_pending_macd_entry_events("EXCHANGE_RECONCILED_OPEN"):
+                RECOVERY_BLOCK_ENTRIES = True
+                MEMORY["recovery_status"] = "PENDING_MACD_EVENT_RECONCILIATION"
+                return False
             log_execution(f"[RECOVERY] Restored {symbol_key} {STATE.get('side')} and management stages from SQLite", "SUCCESS")
         return critical
     # Exchange exposure exists but no unique durable trade state. Track exposure and stop all entries.

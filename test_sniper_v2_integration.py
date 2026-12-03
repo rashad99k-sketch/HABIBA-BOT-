@@ -419,6 +419,8 @@ def test_entry_capability_is_bound_to_thread_event_symbol_side_and_setup(monkeyp
         "macd_cross_side": "BUY",
         "macd_post_cross_rejection_confirmed": True,
         "macd_post_cross_retest_timestamp": cross_timestamp + int(ggpbot._MACD_EXTREME_TIMEFRAME_MS),
+        "macd_execution_reserved": True,
+        "reserved_trade_id": "test-reserved-trade-1",
         "authorization": {
             "authority": "UNIFIED_WATCHLIST",
             "event_id": event_id,

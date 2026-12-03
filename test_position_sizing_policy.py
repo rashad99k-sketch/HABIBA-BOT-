@@ -91,15 +91,14 @@ def test_no_double_leverage():
     assert r.quantity * 0.06 == pytest.approx(r.final_notional)
 
 
-# 9) No competing allocation percentage
-def test_only_20_and_30_allocation_exist():
-    assert allocation_for_classification("TREND")[0] == pytest.approx(0.20)
-    assert allocation_for_classification("LOW")[0] == pytest.approx(0.20)
-    assert allocation_for_classification("SNIPER")[0] == pytest.approx(0.30)
-    # A bare SNIPER label without authorization is downgraded to 20%.
+# 9) Every classification shares one approved 20% margin ceiling.
+def test_all_classifications_obey_the_20_percent_margin_ceiling():
+    for classification in ("TREND", "LOW", "SNIPER", "INSTITUTIONAL_SNIPER", "STRONG", "HIGH_CONFIDENCE"):
+        assert allocation_for_classification(classification)[0] == pytest.approx(0.20)
+    assert TRADE_ALLOCATION_PCT == pytest.approx(0.20)
+    assert STRONG_TRADE_ALLOCATION_PCT == pytest.approx(0.20)
+    # A bare SNIPER label without authorization is still downgraded for auditability.
     assert effective_sizing_classification("SNIPER", strong_tier_authorized=False) == "TREND"
-    assert allocation_for_classification(
-        effective_sizing_classification("SNIPER", strong_tier_authorized=False))[0] == pytest.approx(0.20)
 
 
 # 10) Reduction below the allocation target is explicit, not silent
@@ -252,6 +251,8 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
         "macd_cross_side": side,
         "macd_post_cross_rejection_confirmed": True,
         "macd_post_cross_retest_timestamp": cross_timestamp + int(ggpbot._MACD_EXTREME_TIMEFRAME_MS),
+        "macd_execution_reserved": True,
+        "reserved_trade_id": f"paper-test-{side.lower()}",
         "authorization": {
             "authority": "UNIFIED_WATCHLIST",
             "event_id": event_id,

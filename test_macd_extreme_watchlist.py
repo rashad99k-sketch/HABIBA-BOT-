@@ -158,33 +158,63 @@ def test_restore_never_reactivates_an_already_consumed_event():
 
 
 def test_repository_order_submission_callsites_are_confined_to_reviewed_execution_modules():
-    """Repository-wide static guard for direct CCXT order submission APIs."""
-    import re
+    """AST audit for unified CCXT order methods, generated BingX POST methods and raw order requests."""
+    import ast
     from pathlib import Path
 
     root = Path(__file__).resolve().parent
-    direct_order_api = re.compile(
-        r"\.(?:create_order|create_market_order|create_limit_order|swapV1PrivatePostTradeOrder)\s*\("
-    )
     excluded = {".git", ".venv", "venv", "__pycache__", "site-packages"}
-    matches = []
+    write_methods = {
+        "create_order", "create_market_order", "create_limit_order",
+        "create_stop_market_order", "create_stop_limit_order",
+        "swapv1privateposttradeorder", "swapv2privateposttradeorder",
+        "swapv1privateposttradecancelreplace", "swapv2privateposttradecancelreplace",
+    }
+    allowed = {"ggpbot.py", "bingx_execution.py"}
+    findings = []
+
     for path in root.rglob("*.py"):
-        if any(part in excluded for part in path.parts):
-            continue
-        if path.name.startswith("test_"):
+        if any(part in excluded for part in path.parts) or path.name.startswith("test_"):
             continue
         source = path.read_text(encoding="utf-8", errors="replace")
-        for line_number, line in enumerate(source.splitlines(), 1):
-            if direct_order_api.search(line):
-                matches.append((path.relative_to(root).as_posix(), line_number, line.strip()))
+        try:
+            tree = ast.parse(source, filename=str(path))
+        except SyntaxError as exc:
+            raise AssertionError(f"cannot audit unparsable Python file {path}: {exc}") from exc
+        relative = path.relative_to(root).as_posix()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and node.attr.lower() in write_methods:
+                findings.append((relative, node.lineno, node.attr))
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            if isinstance(func, ast.Name) and func.id == "getattr" and len(node.args) >= 2:
+                target = node.args[1]
+                if isinstance(target, ast.Constant) and isinstance(target.value, str):
+                    if target.value.lower() in write_methods:
+                        findings.append((relative, node.lineno, target.value))
+            if isinstance(func, ast.Attribute) and func.attr.lower() in {"request", "fetch2"}:
+                constants = [
+                    item.value.lower() for item in ast.walk(node)
+                    if isinstance(item, ast.Constant) and isinstance(item.value, str)
+                ]
+                if any("order" in value and ("trade" in value or "swap" in value) for value in constants) and any(
+                    value in {"post", "put"} for value in constants
+                ):
+                    findings.append((relative, node.lineno, f"{func.attr}:raw-order-write"))
+            if isinstance(func, ast.Attribute) and func.attr.lower() in {"post", "put"}:
+                constants = [
+                    item.value.lower() for item in ast.walk(node)
+                    if isinstance(item, ast.Constant) and isinstance(item.value, str)
+                ]
+                if any("order" in value and ("trade" in value or "swap" in value) for value in constants):
+                    findings.append((relative, node.lineno, f"{func.attr}:http-order-write"))
 
-    # ggpbot owns verified reduce-only close submission; TradeExecutionService
-    # owns market entry and native STOP_MARKET placement/replacement.
-    assert matches, "order API audit found no call sites; scan may be misconfigured"
-    unexpected = [item for item in matches if item[0] not in {"ggpbot.py", "bingx_execution.py"}]
-    assert not unexpected, f"unreviewed direct order submission call sites: {unexpected}"
-    assert sum(1 for path, _, _ in matches if path == "ggpbot.py") == 1
-    assert sum(1 for path, _, _ in matches if path == "bingx_execution.py") == 3
+    assert findings, "order API audit found no call sites; scan may be misconfigured"
+    unexpected = [item for item in findings if item[0] not in allowed]
+    assert not unexpected, f"unreviewed order-submission ports found: {unexpected}"
+    assert any(path == "ggpbot.py" and method.lower() == "create_order" for path, _, method in findings)
+    assert sum(1 for path, _, method in findings if path == "bingx_execution.py" and method.lower() == "create_order") == 3
 
 
 
