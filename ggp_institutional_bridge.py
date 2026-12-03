@@ -850,6 +850,18 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
         if macd_event_id:
             _state = str(best.get("decision_state") or "").upper()
             _reason = str(best.get("decision_reason") or best.get("rejection_reason") or "")
+            if _state == DecisionState.REJECTED.value and _reason == "insufficient_closed_data":
+                # A short OHLCV response is a transient data-quality failure, not
+                # evidence that the institutional thesis itself failed.
+                best.update({
+                    "decision_state": DecisionState.WAITING_FOR_CONFIRMATION.value,
+                    "entry_status": DecisionState.WAITING_FOR_CONFIRMATION.value,
+                    "decision_reason": "market_data_unavailable",
+                    "rejection_reasons": ["insufficient_closed_candles"],
+                    "data_quality": "INSUFFICIENT_CLOSED_CANDLES",
+                })
+                _state = DecisionState.WAITING_FOR_CONFIRMATION.value
+                _reason = "market_data_unavailable"
             if _state in {
                 DecisionState.WAITING_FOR_RETEST.value,
                 DecisionState.WAITING_FOR_CONFIRMATION.value,
