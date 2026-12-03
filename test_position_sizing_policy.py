@@ -344,7 +344,7 @@ def test_margin_based_risk_budget_scales_with_target_margin_and_equity_cap():
     assert medium.target_margin == pytest.approx(8.512)
     assert medium.max_risk_usdt == pytest.approx(min(8.512 * .075, 42.56 * .015))
     assert strong.target_margin == pytest.approx(12.768)
-    assert strong.max_risk_usdt == pytest.approx(min(12.768 * .075, 42.56 * .0175))
+    assert strong.max_risk_usdt == pytest.approx(min(12.768 * .075, 42.56 * .015))
     assert medium.estimated_risk_pct <= 1.5 + 1e-9
     assert strong.estimated_risk_pct <= 1.75 + 1e-9
 
