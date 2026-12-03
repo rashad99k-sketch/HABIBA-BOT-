@@ -366,6 +366,24 @@ class TradeJournal:
             })
         return result
 
+    def is_entry_event_reserved(
+        self, event_id: str, trade_id: str, symbol: str, side: str,
+    ) -> bool:
+        """Verify the exact durable entry permit before reaching the order gateway."""
+        event = str(event_id or "").strip()
+        trade = str(trade_id or "").strip()
+        asset = str(symbol or "").strip()
+        direction = str(side or "").strip().upper()
+        if not event or not trade or not asset or direction not in {"BUY", "SELL"}:
+            return False
+        with self._db() as db:
+            row = db.execute(
+                """SELECT 1 FROM pending_entry_events
+                   WHERE event_id=? AND trade_id=? AND symbol=? AND side=? AND status='RESERVED'""",
+                (event, trade, asset, direction),
+            ).fetchone()
+        return row is not None
+
     def resolve_entry_event_reservation(self, event_id: str, trade_id: str,
                                         *, outcome: str, consume: bool = True) -> bool:
         """Resolve a reservation only after a final outcome or verified recovery state."""
