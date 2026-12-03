@@ -640,9 +640,24 @@ def test_first_cross_candidate_falls_back_to_later_closed_retest_when_cross_cand
 
 
 
-def test_every_macd_cross_is_visible_before_bounded_analysis_batch(monkeypatch):
+def test_every_macd_cross_is_visible_and_institutionally_analyzed_immediately(monkeypatch):
     import ggp_institutional_bridge as bridge
 
+    analyzed = []
+
+    def fake_analyze(symbol, side, frame):
+        analyzed.append((symbol, side))
+        return {
+            "symbol": symbol.split("/")[0], "exchange_symbol": symbol, "side": side,
+            "decision_state": "WAITING_FOR_RETEST",
+            "entry_status": "WAITING_FOR_RETEST",
+            "decision_reason": "waiting_for_post_mss_retest",
+            "rejection_reasons": ["post_mss_retest_pending"],
+            "event_id": None, "structural_stop": None, "score": 50,
+            "golden_zone": {"score": 50}, "icons": {},
+        }
+
+    monkeypatch.setattr(bridge, "analyze_symbol", fake_analyze)
     memory = {
         "watchlist": {},
         "macd_extreme_candidates": [
@@ -659,26 +674,28 @@ def test_every_macd_cross_is_visible_before_bounded_analysis_batch(monkeypatch):
         ],
     }
 
-    # Only one symbol is analyzed in this refresh; both crosses must already
-    # be present in the dashboard's single Watchlist before batch selection.
+    # Every active MACD event is analyzed on its own direction even when the
+    # ordinary rotating batch is smaller than the MACD event set.
     bridge.update_unified_watchlist(
-        memory, lambda _symbol: None, max_items=20, batch_size=1,
+        memory, lambda _symbol: object(), max_items=20, batch_size=1,
     )
 
+    assert analyzed == [("BTC/USDT:USDT", "BUY"), ("ETH/USDT:USDT", "SELL")]
+    assert memory["unified_watchlist_macd_priority_count"] == 2
+    assert memory["unified_watchlist_last_batch_count"] == 2
     assert set(memory["watchlist"]) == {"BTC", "ETH"}
     buy = memory["watchlist"]["BTC"]
     sell = memory["watchlist"]["ETH"]
     assert buy["macd_event_id"] == "macd-buy-1"
     assert sell["macd_event_id"] == "macd-sell-1"
-    assert buy["macd_label"] in {"MACD BUY CROSS", "MACD BUY EXTREME CROSS"}
-    assert sell["macd_label"] in {"MACD SELL CROSS", "MACD SELL EXTREME CROSS"}
+    assert buy["macd_label"] == "MACD BUY EXTREME CROSS"
+    assert sell["macd_label"] == "MACD SELL EXTREME CROSS"
     assert buy["icons"]["macd_cross"] == "🟢"
     assert sell["icons"]["macd_cross"] == "🔴"
-    assert buy["icons"]["macd_lifecycle"] == "🔍"
-    assert sell["icons"]["macd_lifecycle"] == "🔍"
-    statuses = {buy["macd_analysis_status"], sell["macd_analysis_status"]}
-    assert "QUEUED_FOR_INSTITUTIONAL_ANALYSIS" in statuses
-    assert statuses <= {"QUEUED_FOR_INSTITUTIONAL_ANALYSIS", "WAITING_FOR_CONFIRMATION"}
-    assert buy["decision_state"] == "WAITING_FOR_CONFIRMATION"
-    assert sell["decision_state"] == "WAITING_FOR_CONFIRMATION"
+    assert buy["icons"]["macd_lifecycle"] == "🔄"
+    assert sell["icons"]["macd_lifecycle"] == "🔄"
+    assert buy["macd_analysis_status"] == "WAITING_FOR_RETEST"
+    assert sell["macd_analysis_status"] == "WAITING_FOR_RETEST"
+    assert buy["decision_state"] == "WAITING_FOR_RETEST"
+    assert sell["decision_state"] == "WAITING_FOR_RETEST"
     assert buy["event_id"] is None and sell["event_id"] is None

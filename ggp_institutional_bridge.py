@@ -703,10 +703,43 @@ def _macd_waiting_state_is_actionable(state: str, reason: str) -> bool:
     return True
 
 
+def _prune_terminal_macd_candidates(memory: Dict[str, Any]) -> int:
+    """Remove discovery rows whose MACD event has reached a terminal lifecycle state."""
+    terminal_ids = {
+        str(event_id) for event_id in
+        (memory.get("macd_extreme_terminal_events") or {}).keys()
+    }
+    rows = memory.get("macd_extreme_candidates", [])
+    if not terminal_ids or not isinstance(rows, list):
+        return 0
+    kept = []
+    removed = 0
+    for row in rows:
+        if isinstance(row, dict):
+            event_id = str(row.get("macd_event_id") or row.get("event_id") or "")
+            if event_id and event_id in terminal_ids:
+                removed += 1
+                continue
+        kept.append(row)
+    memory["macd_extreme_candidates"] = kept
+    watchlist = memory.get("watchlist")
+    if isinstance(watchlist, dict):
+        for key, row in list(watchlist.items()):
+            if not isinstance(row, dict):
+                continue
+            event_id = str(row.get("macd_event_id") or row.get("event_id") or "")
+            if event_id and event_id in terminal_ids:
+                watchlist.pop(key, None)
+                removed += 1
+    return removed
+
+
 def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
                              max_items: int = 150, batch_size: int = 24, enrich=None) -> Dict[str, Dict[str, Any]]:
     """Rotate all discovery sources in bounded batches and analyze both BUY/SELL."""
     out = memory.setdefault("watchlist", {})
+    # Do not let a previously consumed/rejected MACD event re-enter discovery.
+    _prune_terminal_macd_candidates(memory)
     items = merge_candidates(memory)
 
     # Surface every active MACD event in the existing Watchlist immediately,
@@ -804,10 +837,30 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
         return out
     limit = min(max(1, int(max_items)), len(ordered))
     candidates = ordered[:limit]
-    cursor = int(memory.get("unified_watchlist_cursor", 0)) % len(candidates)
-    count = min(max(1, int(batch_size)), len(candidates))
-    selected = [candidates[(cursor + i) % len(candidates)] for i in range(count)]
-    memory["unified_watchlist_cursor"] = (cursor + count) % len(candidates)
+
+    # MACD crosses are event-driven institutional work, not ordinary rotating
+    # discovery candidates. Every active cross in the bounded universe must be
+    # analyzed in this refresh; generic candidates retain their bounded rotation.
+    macd_candidates = [
+        pair for pair in ordered
+        if pair[1].get("macd_event_id")
+        and str(pair[1].get("macd_cross_side") or "").upper() in {"BUY", "SELL"}
+    ][:limit]
+    macd_keys = {key for key, _ in macd_candidates}
+    generic_candidates = [(key, item) for key, item in candidates if key not in macd_keys]
+    if generic_candidates:
+        cursor = int(memory.get("unified_watchlist_cursor", 0)) % len(generic_candidates)
+        count = min(max(1, int(batch_size)), len(generic_candidates))
+        generic_selected = [
+            generic_candidates[(cursor + i) % len(generic_candidates)]
+            for i in range(count)
+        ]
+        memory["unified_watchlist_cursor"] = (cursor + count) % len(generic_candidates)
+    else:
+        generic_selected = []
+        memory["unified_watchlist_cursor"] = 0
+    selected = macd_candidates + generic_selected
+    memory["unified_watchlist_macd_priority_count"] = len(macd_candidates)
     for key, candidate in selected:
         macd_event_id = str(candidate.get("macd_event_id") or "")
         try:
@@ -984,20 +1037,6 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
             + float(best.get("score", 0) or 0) * 0.25
             + float((best.get("golden_zone") or {}).get("score", 0) or 0) * 0.15, 2)
         out[key] = {**previous, **best}
-    # Terminal MACD event IDs are evicted from active discovery; the persistent
-    # consumed ledger prevents the same crossover from re-entering the queue.
-    terminal_event_ids = {
-        str(event_id) for event_id in
-        (memory.get("macd_extreme_terminal_events") or {}).keys()
-    }
-    if terminal_event_ids:
-        rows = memory.get("macd_extreme_candidates", [])
-        if isinstance(rows, list):
-            memory["macd_extreme_candidates"] = [
-                row for row in rows
-                if str((row or {}).get("macd_event_id") or (row or {}).get("event_id") or "")
-                not in terminal_event_ids
-            ]
     now = time.time()
     protected = {"ENTRY_READY", "WAITING_FOR_RETEST", "WAITING_FOR_REJECTION", "WAITING_FOR_CONFIRMATION", "NO_CHASE"}
     for key, value in list(out.items()):
@@ -1027,6 +1066,9 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
                     "symbol": str(value.get("symbol") or key),
                 }
             out.pop(key, None)
+    # Run after terminal states are recorded above so eviction happens in this
+    # same refresh, not one scanner cycle later.
+    _prune_terminal_macd_candidates(memory)
     memory["unified_watchlist_last_update"] = now
     memory["unified_watchlist_last_batch_count"] = len(selected)
     memory["unified_watchlist_source_count"] = len(items)
