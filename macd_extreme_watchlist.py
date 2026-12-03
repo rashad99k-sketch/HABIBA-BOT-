@@ -197,6 +197,7 @@ def validate_post_cross_retest(
     *,
     min_wick_ratio: float = 0.35,
     min_close_location: float = 0.65,
+    preferred_zone_kind: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Require a causal pre-cross zone and a later closed directional rejection."""
     direction = str(side or "").upper()
@@ -222,6 +223,9 @@ def validate_post_cross_retest(
             continue
     if not causal:
         return {"ready": False, "state": "WAITING_FOR_CONFIRMATION", "reason": "no_causal_pre_cross_zone"}
+    preferred = str(preferred_zone_kind or "").upper()
+    if preferred:
+        causal.sort(key=lambda zone: str(zone.get("kind") or "").upper() != preferred)
     try:
         post = frame[frame["timestamp"].astype("int64") > int(cross_timestamp)]
         if post.empty:
