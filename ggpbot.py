@@ -9918,6 +9918,8 @@ from ggp_institutional_bridge import (
 )
 from ggp_discovery_scanner import professional_lightweight_scan as _professional_lightweight_scan
 from roro_confluence import ema9_vwap_proximity as _roro_ema9_vwap_proximity, timeframe_seconds as _roro_timeframe_seconds
+from macd_extreme_prototype import MacdConfig
+from macd_extreme_watchlist import MacdExtremeWatchlist
 try:
     from roro_resource_manager import ResourceManager
     from roro_trade_journal import TradeJournal
@@ -10058,6 +10060,86 @@ def daily_loss_cooldown_active():
 def _integration_fetch_frame(symbol):
     return _get_scanner_frame(roro_exchange_symbol(symbol), 150)
 
+
+# MACD Extreme discovery is bounded and feeds the existing unified Watchlist only.
+_MACD_EXTREME_TIMEFRAME_MS = max(1, int(_roro_timeframe_seconds(INTERVAL) * 1000))
+_MACD_EXTREME_WATCHLIST = MacdExtremeWatchlist(
+    config=MacdConfig(timeframe_ms=_MACD_EXTREME_TIMEFRAME_MS),
+    max_items=INSTITUTIONAL_WATCHLIST_MAX_SYMBOLS,
+)
+_MACD_EXTREME_STATE_KEY = "macd_extreme_watchlist_v1"
+_MACD_EXTREME_SCAN_BATCH_SIZE = 6
+
+
+def _restore_macd_extreme_watchlist():
+    journal = globals().get("INSTITUTIONAL_TRADE_JOURNAL")
+    if journal is None:
+        return 0
+    try:
+        snapshot = journal.get_runtime_state(_MACD_EXTREME_STATE_KEY, {})
+        restored = _MACD_EXTREME_WATCHLIST.restore(snapshot, int(time.time() * 1000))
+        MEMORY["macd_extreme_candidates"] = _MACD_EXTREME_WATCHLIST.candidates()
+        if restored:
+            log_execution(f"[MACD_WATCHLIST] restored={restored}; fresh institutional re-analysis required", "INFO")
+        return restored
+    except Exception as exc:
+        log_execution(f"[MACD_WATCHLIST] restore failed closed: {type(exc).__name__}:{exc}", "ERROR")
+        return 0
+
+
+_restore_macd_extreme_watchlist()
+
+
+def _persist_macd_extreme_watchlist():
+    journal = globals().get("INSTITUTIONAL_TRADE_JOURNAL")
+    if journal is None:
+        return False
+    journal.set_runtime_state(_MACD_EXTREME_STATE_KEY, _MACD_EXTREME_WATCHLIST.snapshot())
+    return True
+
+
+def _refresh_macd_extreme_discovery(now_ms=None):
+    """Scan a small rotating slice of existing discovery candidates for fresh MACD extremes."""
+    timestamp = int(time.time() * 1000 if now_ms is None else now_ms)
+    _MACD_EXTREME_WATCHLIST.expire(timestamp)
+    try:
+        universe = roro_merge_candidates(MEMORY)
+    except Exception as exc:
+        log_execution(f"[MACD_WATCHLIST] universe build failed: {type(exc).__name__}:{exc}", "WARN")
+        return []
+    ordered = sorted(universe.items(), key=lambda pair: pair[0])
+    if not ordered:
+        MEMORY["macd_extreme_candidates"] = _MACD_EXTREME_WATCHLIST.candidates()
+        return MEMORY["macd_extreme_candidates"]
+    cursor = int(MEMORY.get("_macd_extreme_scan_cursor", 0)) % len(ordered)
+    selected = [ordered[(cursor + i) % len(ordered)]
+                for i in range(min(_MACD_EXTREME_SCAN_BATCH_SIZE, len(ordered)))]
+    MEMORY["_macd_extreme_scan_cursor"] = (cursor + len(selected)) % len(ordered)
+    for _canonical, candidate in selected:
+        symbol = str(candidate.get("exchange_symbol") or candidate.get("symbol") or "")
+        if not symbol:
+            continue
+        try:
+            frame = _get_scanner_frame(symbol, 320)
+            event = _MACD_EXTREME_WATCHLIST.scan(symbol, frame, timestamp)
+            if event:
+                log_execution(
+                    f"[MACD_WATCHLIST] {event['symbol']} {event['side']} "
+                    f"cross={event['macd_event_id']} state=INSTITUTIONAL_ANALYSIS",
+                    "INFO",
+                )
+        except Exception as exc:
+            log_execution(
+                f"[MACD_WATCHLIST] scan failed {symbol}: {type(exc).__name__}:{exc}",
+                "WARN", debounce_key=f"macd_scan:{symbol}", debounce_sec=60,
+            )
+    MEMORY["macd_extreme_candidates"] = _MACD_EXTREME_WATCHLIST.candidates()
+    try:
+        _persist_macd_extreme_watchlist()
+    except Exception as exc:
+        log_execution(f"[MACD_WATCHLIST] persistence failed: {type(exc).__name__}:{exc}", "ERROR")
+    return MEMORY["macd_extreme_candidates"]
+
 # Per-symbol stateful trend/context engines. Keeping these instances separate avoids
 # one asset's trend state leaking into another asset's Watchlist decision.
 _WATCHLIST_TREND_ENGINES = {}
@@ -10171,12 +10253,26 @@ def refresh_unified_institutional_watchlist(force=False):
         return MEMORY.setdefault("watchlist", {})
     try:
         MEMORY["_proximity_batch_updates"] = 0
+        _refresh_macd_extreme_discovery()
         result = update_unified_watchlist(
             MEMORY, _integration_fetch_frame,
             max_items=INSTITUTIONAL_WATCHLIST_MAX_SYMBOLS,
             batch_size=INSTITUTIONAL_WATCHLIST_BATCH_SIZE,
             enrich=_enrich_with_existing_gpp_engines
         )
+        for _event in list(_MACD_EXTREME_WATCHLIST.candidates()):
+            _row = MEMORY.get("watchlist", {}).get(_event.get("symbol"), {})
+            _state = str((_row or {}).get("decision_state") or "").upper()
+            if _state in {"REJECTED", "INVALIDATED", "EXPIRED"}:
+                _MACD_EXTREME_WATCHLIST.update_state(
+                    _event.get("macd_event_id"), _state,
+                    str((_row or {}).get("decision_reason") or _state),
+                )
+        MEMORY["macd_extreme_candidates"] = _MACD_EXTREME_WATCHLIST.candidates()
+        try:
+            _persist_macd_extreme_watchlist()
+        except Exception as _persist_exc:
+            log_execution(f"[MACD_WATCHLIST] lifecycle persist failed: {type(_persist_exc).__name__}:{_persist_exc}", "ERROR")
         proximity_meta = MEMORY.setdefault("ema9_vwap_proximity_scanner_meta", {})
         proximity_meta.update({
             "observed_this_batch": int(MEMORY.get("_proximity_batch_updates", 0)),
@@ -10251,6 +10347,8 @@ def _entry_authorized_for(symbol, side, entry_type):
         canonical = normalize_symbol(symbol)
     direction = str(side or "").upper()
     return bool(context.get("entry_authority") == "UNIFIED_WATCHLIST"
+        and context.get("macd_extreme_event_id")
+        and str(context.get("macd_cross_side") or "").upper() == direction
         and context.get("setup_type") in allowed and context.get("event_id")
         and context.get("symbol") == canonical and context.get("side") == direction
         and str(entry_type or "").upper() == "RORO_INSTITUTIONAL"
@@ -10369,6 +10467,11 @@ def smart_opportunity_selection():
                 item["decision_state"] = "REJECTED"
                 item["rejection_reason"] = "no_unambiguous_authorized_side"
                 continue
+            macd_event_id = str(item.get("macd_event_id") or "")
+            if not macd_event_id or str(item.get("macd_cross_side") or "").upper() != side:
+                item["decision_state"] = "REJECTED"
+                item["rejection_reason"] = "MACD_EXTREME_EVENT_REQUIRED_OR_SIDE_MISMATCH"
+                continue
             event_id = str(item.get("event_id") or "")
             if not event_id:
                 item["decision_state"] = "REJECTED"
@@ -10458,6 +10561,9 @@ def smart_opportunity_selection():
             _INSTITUTIONAL_ENTRY_CONTEXT = {
                 "setup_type": setup,
                 "event_id": item.get("event_id"),
+                "macd_extreme_event_id": macd_event_id,
+                "macd_cross_side": side,
+                "macd_cross_timestamp": int(item.get("macd_cross_timestamp") or 0),
                 "evidence": evidence,
                 "structural_stop": float(sl),
                 "trading_mode": str(item.get("trading_mode") or market_intelligence.get("mode") or "UNCLASSIFIED"),
@@ -10506,6 +10612,9 @@ def smart_opportunity_selection():
                 trade_id = str(STATE.get("trade_id") or "")
                 if INSTITUTIONAL_TRADE_JOURNAL and trade_id:
                     INSTITUTIONAL_TRADE_JOURNAL.consume_event(event_id, trade_id)
+                _MACD_EXTREME_WATCHLIST.update_state(macd_event_id, "CONSUMED", "entry_executed")
+                MEMORY["macd_extreme_candidates"] = _MACD_EXTREME_WATCHLIST.candidates()
+                _persist_macd_extreme_watchlist()
                 RORO_ENTRY_AUTHORITY.consume(event_id)
                 log_execution(f"[INSTITUTIONAL_ENTRY] {setup} {side} {exchange_sym} event={event_id}", "SUCCESS")
                 return True
@@ -10519,6 +10628,9 @@ def smart_opportunity_selection():
                 globals()["RECOVERY_BLOCK_ENTRIES"] = True
             else:
                 RORO_ENTRY_AUTHORITY.consume(event_id)
+                _MACD_EXTREME_WATCHLIST.update_state(macd_event_id, "CONSUMED", "entry_attempt_failed")
+                MEMORY["macd_extreme_candidates"] = _MACD_EXTREME_WATCHLIST.candidates()
+                _persist_macd_extreme_watchlist()
                 item["decision_state"] = "REJECTED"
                 item["entry_status"] = "FAILED_CONSUMED"
                 item["event_id"] = None
