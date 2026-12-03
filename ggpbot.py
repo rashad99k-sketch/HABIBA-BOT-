@@ -5966,8 +5966,8 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             market = {}
             contract_size = 1.0  # PAPER fallback only; LIVE must use exchange market metadata.
 
-        # A caller-supplied label such as SNIPER is not proof of setup quality.
-        # Only the unified institutional Watchlist may authorize the strong 30% tier.
+        # Strong labels are classification metadata only; every classification
+        # remains subject to the same approved 20% margin ceiling.
         if institutional_entry_ctx.get("sniper_v2") is True:
             if classification != "SNIPER_V2" or institutional_entry_ctx.get("sizing_balance_basis") != "WALLET_TOTAL":
                 raise ValueError("SNIPER_V2_SIZING_POLICY_CONTEXT_INVALID")
@@ -6030,7 +6030,9 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
 
         margin_percent = sizing.allocation_pct
         notional = actual_notional
-        trade_type_label = "STRONG" if margin_percent >= 0.30 else "STANDARD"
+        trade_type_label = "STRONG" if sizing_classification in {
+            "SNIPER", "INSTITUTIONAL_SNIPER", "STRONG", "HIGH_CONFIDENCE"
+        } else "STANDARD"
         # Structured, auditable proof that the allocation reached the order:
         # target (from the real available balance) vs the actual exchange quantity.
         min_notional = float(min_cost) if min_cost is not None else 0.0

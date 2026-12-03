@@ -9,7 +9,7 @@ from ggp_position_sizing import (
 )
 
 
-def test_strong_setup_gets_30_percent_margin_target_when_risk_cap_allows():
+def test_strong_setup_obeys_20_percent_margin_ceiling():
     result = calculate_position_size(
         classification="SNIPER",
         available_balance=1000,
@@ -21,7 +21,7 @@ def test_strong_setup_gets_30_percent_margin_target_when_risk_cap_allows():
         max_trade_risk_pct=5,
         stop_execution_buffer_pct=0.05,
     )
-    assert result.allocation_pct == pytest.approx(0.30)
+    assert result.allocation_pct == pytest.approx(0.20)
     assert result.target_margin == pytest.approx(300)
     assert result.margin_required == pytest.approx(300)
     assert result.estimated_loss_at_stop <= result.max_risk_usdt
@@ -49,7 +49,7 @@ def test_wide_stop_automatically_reduces_margin_to_respect_risk_cap():
         entry_price=100, stop_price=98, side="BUY", leverage=20,
         max_trade_risk_pct=1.5, stop_execution_buffer_pct=0.05,
     )
-    assert result.allocation_pct == pytest.approx(0.30)
+    assert result.allocation_pct == pytest.approx(0.20)
     assert result.target_margin == pytest.approx(300)
     assert result.margin_required < result.target_margin
     assert result.estimated_risk_pct <= 1.5
@@ -85,7 +85,7 @@ def test_rejects_wrong_side_stop_and_non_20x():
 
 
 def test_margin_allocation_classification_is_two_tiered():
-    assert allocation_for_classification("SNIPER")[0] == pytest.approx(0.30)
+    assert allocation_for_classification("SNIPER")[0] == pytest.approx(0.20)
     assert allocation_for_classification("TREND")[0] == pytest.approx(0.20)
     assert allocation_for_classification("LOW")[0] == pytest.approx(0.20)
 
@@ -161,7 +161,7 @@ def test_trade_geometry_rejects_inverted_stop_or_targets(side, entry, stop, tp1,
         validate_trade_geometry(side=side, entry_price=entry, stop_price=stop, tp1_price=tp1, tp2_price=tp2)
 
 
-def test_exact_20_and_30_percent_margin_math_at_20x():
+def test_all_classifications_obey_20_percent_margin_math_at_20x():
     medium = calculate_position_size(
         classification="TREND", available_balance=10, entry_price=100,
         stop_price=99.99, side="BUY", leverage=20,
@@ -173,9 +173,9 @@ def test_exact_20_and_30_percent_margin_math_at_20x():
     assert medium.target_margin == pytest.approx(2.0)
     assert medium.final_notional == pytest.approx(40.0)
     assert medium.margin_required == pytest.approx(2.0)
-    assert strong.target_margin == pytest.approx(3.0)
+    assert strong.target_margin == pytest.approx(2.0)
     assert strong.final_notional == pytest.approx(60.0)
-    assert strong.margin_required == pytest.approx(3.0)
+    assert strong.margin_required == pytest.approx(2.0)
 
 
 def test_risk_cap_is_authoritative_even_when_margin_target_is_not_reachable():
@@ -198,6 +198,6 @@ def test_medium_and_strong_targets_are_caps_not_forced_margin_spend():
         stop_price=99, side="BUY", leverage=20,
         max_trade_risk_pct=1.5, stop_execution_buffer_pct=0.0)
     assert medium.margin_required <= 2.0
-    assert strong.margin_required <= 3.0
+    assert strong.margin_required <= 2.0
     assert medium.estimated_risk_pct <= 1.5
     assert strong.estimated_risk_pct <= 1.5
