@@ -6479,8 +6479,10 @@ _SCANNER_FRAME_CACHE_LOCK = threading.RLock()
 _SCANNER_FRAME_CACHE_TTL = _env_float_range("SCANNER_FRAME_CACHE_TTL", 90.0, 15.0, 180.0)
 
 def _get_scanner_frame(symbol, limit=150):
-    """One short-lived frame snapshot per symbol shared by both discovery scanners."""
-    key = str(symbol)
+    """One short-lived frame snapshot per symbol and requested candle depth."""
+    # A 150-candle cache entry cannot satisfy the 280+ closed candles required
+    # by the historical MACD-extreme distribution.
+    key = (str(symbol), int(limit))
     now = time.monotonic()
     with _SCANNER_FRAME_CACHE_LOCK:
         item = _SCANNER_FRAME_CACHE.get(key)
