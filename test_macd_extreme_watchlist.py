@@ -478,3 +478,22 @@ def test_structural_stop_rejects_wrong_side_and_malformed_zone():
     assert not validate_structural_stop(
         "BUY", 98.0, 100.0, {"low": 0.0, "high": 100.0}, 1.0
     )["valid"]
+
+
+
+def test_post_cross_retest_prefers_the_zone_used_by_institutional_retest_evidence():
+    import pandas as pd
+
+    frame = pd.DataFrame([
+        {"timestamp": 900_000, "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0, "volume": 10.0},
+        {"timestamp": 1_800_000, "open": 99.7, "high": 100.2, "low": 98.8, "close": 100.0, "volume": 12.0},
+    ])
+    zones = [
+        {"kind": "ORDER_BLOCK", "low": 99.0, "high": 100.0, "available_timestamp": 800_000},
+        {"kind": "FVG", "low": 99.2, "high": 100.1, "available_timestamp": 850_000},
+    ]
+    result = validate_post_cross_retest(
+        frame, "BUY", 900_000, zones, preferred_zone_kind="FVG"
+    )
+    assert result["ready"] is True
+    assert result["selected_zone"]["kind"] == "FVG"
