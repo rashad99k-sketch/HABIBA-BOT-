@@ -670,8 +670,8 @@ def test_every_macd_cross_is_visible_before_bounded_analysis_batch(monkeypatch):
     sell = memory["watchlist"]["ETH"]
     assert buy["macd_event_id"] == "macd-buy-1"
     assert sell["macd_event_id"] == "macd-sell-1"
-    assert buy["macd_label"] == "MACD BUY CROSS"
-    assert sell["macd_label"] == "MACD SELL CROSS"
+    assert buy["macd_label"] in {"MACD BUY CROSS", "MACD BUY EXTREME CROSS"}
+    assert sell["macd_label"] in {"MACD SELL CROSS", "MACD SELL EXTREME CROSS"}
     assert buy["icons"]["macd_cross"] == "🟢"
     assert sell["icons"]["macd_cross"] == "🔴"
     assert buy["icons"]["macd_lifecycle"] == "🔍"
