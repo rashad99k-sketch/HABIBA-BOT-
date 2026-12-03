@@ -734,6 +734,19 @@ def _prune_terminal_macd_candidates(memory: Dict[str, Any]) -> int:
     return removed
 
 
+def _macd_candidate_is_extreme(candidate: Dict[str, Any], side: str) -> bool:
+    """Use explicit classification when present; infer legacy rows from their percentile."""
+    explicit = candidate.get("macd_extreme_confirmed")
+    if explicit is not None:
+        return bool(explicit)
+    try:
+        percentile = float(candidate.get("extreme_percentile", candidate.get("macd_extreme_percentile")))
+    except (TypeError, ValueError, OverflowError):
+        return False
+    direction = str(side or "").upper()
+    return (direction == "BUY" and percentile <= 0.15) or (direction == "SELL" and percentile >= 0.85)
+
+
 def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
                              max_items: int = 150, batch_size: int = 24, enrich=None) -> Dict[str, Dict[str, Any]]:
     """Rotate all discovery sources in bounded batches and analyze both BUY/SELL."""
@@ -757,6 +770,7 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
         icons.update({
             "macd_cross": "🟢" if side == "BUY" else "🔴",
             "macd_lifecycle": icons.get("macd_lifecycle", "🔍") if same_event else "🔍",
+            "macd_execution": icons.get("macd_execution", "🔍") if same_event else "🔍",
             "status": "🟡" if not same_event else icons.get("status", "🟡"),
         })
         queued_state = (
@@ -776,7 +790,9 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
             "macd_event_id": event_id,
             "macd_cross_timestamp": int(candidate.get("macd_cross_timestamp") or 0),
             "macd_extreme_percentile": candidate.get("extreme_percentile"),
-            "macd_label": f"MACD {side} CROSS",
+            "macd_extreme_confirmed": _macd_candidate_is_extreme(candidate, side),
+            "macd_label": f"MACD {side}" + (" EXTREME" if _macd_candidate_is_extreme(candidate, side) else "") + " CROSS",
+            "macd_execution_status": "ANALYZING",
             "macd_status": "CROSS_DETECTED",
             "macd_analysis_status": queued_analysis,
             "macd_lifecycle_state": "INSTITUTIONAL_ANALYSIS",
@@ -1019,6 +1035,7 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
             _icons = dict(best.get("icons") or {})
             _icons["macd_cross"] = "🟢" if _macd_side == "BUY" else "🔴"
             _icons["macd_lifecycle"] = _macd_icon_by_state.get(_macd_state, "⚪")
+            _icons["macd_execution"] = "🎯" if _macd_state == "ENTRY_READY" else "🔍" if _macd_state.startswith("WAITING") else "⛔" if _macd_state in {"REJECTED", "INVALIDATED"} else "⚪"
             best["icons"] = _icons
             best.update({
                 "macd_event_id": str(candidate.get("macd_event_id")),
@@ -1026,8 +1043,10 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
                 "macd_cross_side": _macd_side,
                 "macd_atr": candidate.get("macd_atr"),
                 "macd_extreme_percentile": candidate.get("extreme_percentile"),
+                "macd_extreme_confirmed": _macd_candidate_is_extreme(candidate, _macd_side),
+                "macd_execution_status": "READY" if _macd_state == "ENTRY_READY" else "ANALYZING" if _macd_state.startswith("WAITING") else _macd_state,
                 "macd_status": "ENTRY_READY" if _macd_state == "ENTRY_READY" else "CROSS_DETECTED",
-                "macd_label": f"MACD { _macd_side } EXTREME CROSS",
+                "macd_label": f"MACD { _macd_side }" + (" EXTREME" if _macd_candidate_is_extreme(candidate, _macd_side) else "") + " CROSS",
                 "macd_analysis_status": _macd_state,
                 "watchlist_stage": _macd_stage_by_state.get(_macd_state, "MACD_INSTITUTIONAL_ANALYSIS"),
             })
@@ -1038,7 +1057,7 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
             + float((best.get("golden_zone") or {}).get("score", 0) or 0) * 0.15, 2)
         out[key] = {**previous, **best}
     now = time.time()
-    protected = {"ENTRY_READY", "WAITING_FOR_RETEST", "WAITING_FOR_REJECTION", "WAITING_FOR_CONFIRMATION", "NO_CHASE"}
+    protected = {"ENTRY_READY", "ENTRY_OPEN", "ENTRY_UNRESOLVED", "WAITING_FOR_RETEST", "WAITING_FOR_REJECTION", "WAITING_FOR_CONFIRMATION", "NO_CHASE"}
     for key, value in list(out.items()):
         unavailable_since = float(value.get("data_unavailable_since", 0) or 0)
         age = now - float(value.get("last_update", value.get("last_updated", now)) or now)

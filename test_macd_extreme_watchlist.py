@@ -26,6 +26,7 @@ def test_macd_watchlist_restore_requires_fresh_revalidation():
         "events": [{
             "event_id": "event-2", "symbol": "ETH/USDT:USDT",
             "side": "SELL", "cross_timestamp": 1_000_000,
+            "extreme_percentile": 0.96,
             "decision_state": "ENTRY_READY",
         }],
         "consumed": {},
@@ -34,6 +35,21 @@ def test_macd_watchlist_restore_requires_fresh_revalidation():
     row = watchlist.candidates()[0]
     assert row["decision_state"] == "WAITING_FOR_CONFIRMATION"
     assert row["fresh_revalidation_required"] is True
+
+
+def test_restore_discards_legacy_non_extreme_macd_candidates():
+    watchlist = MacdExtremeWatchlist()
+    snapshot = {
+        "schema_version": 1, "saved_at": 1,
+        "events": [{
+            "event_id": "standard-cross", "symbol": "BTC/USDT:USDT",
+            "side": "BUY", "cross_timestamp": 1_000_000,
+            "extreme_percentile": 0.52,
+        }],
+        "consumed": {},
+    }
+    assert watchlist.restore(snapshot, now_ms=1_900_000) == 0
+    assert watchlist.candidates() == []
 
 
 def test_macd_watchlist_rejects_malformed_snapshot():
@@ -699,3 +715,44 @@ def test_every_macd_cross_is_visible_and_institutionally_analyzed_immediately(mo
     assert buy["decision_state"] == "WAITING_FOR_RETEST"
     assert sell["decision_state"] == "WAITING_FOR_RETEST"
     assert buy["event_id"] is None and sell["event_id"] is None
+
+
+
+def test_scanner_labels_non_extreme_cross_as_a_valid_macd_event(monkeypatch):
+    from macd_extreme_prototype import MacdEvent, Side
+    import macd_extreme_watchlist as module
+
+    event = MacdEvent(
+        event_id="macd-buy-standard-cross", symbol="ETH/USDT:USDT",
+        side=Side.BUY, cross_timestamp=900_000,
+        macd_atr=0.25, signal_atr=0.20, histogram_atr=0.05,
+        extreme_threshold=-1.0, extreme_percentile=0.52,
+        extreme_confirmed=False,
+    )
+    monkeypatch.setattr(module, "detect_extreme_cross", lambda *args, **kwargs: event)
+
+    row = MacdExtremeWatchlist().scan("ETH/USDT:USDT", None, 1_800_000)
+    assert row is None  # Standard, non-extreme cross is not a production Watchlist event.
+
+
+def test_dashboard_and_scanner_expose_macd_scan_ready_and_verified_entry_states():
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parent / "ggpbot.py").read_text(encoding="utf-8")
+    assert "_MACD_EXTREME_SCAN_BATCH_SIZE = min(SCANNER_UNIVERSE_MAX, INSTITUTIONAL_WATCHLIST_MAX_SYMBOLS)" in source
+    assert "require_extreme=True" in source
+    assert '_MACD_EXTREME_FRAME_CACHE_TTL = _env_float_range("MACD_EXTREME_FRAME_CACHE_TTL", 30.0, 10.0, 60.0)' in source
+    assert "cache_ttl = _MACD_EXTREME_FRAME_CACHE_TTL if int(limit) >= 320 else _SCANNER_FRAME_CACHE_TTL" in source
+    assert '"macd_extreme_scan_meta": MEMORY.get("macd_extreme_scan_meta", {})' in source
+    assert '"macd_execution_status": entry_execution_status' in source
+    assert '"ENTRY_SIMULATED" if PAPER_MODE else "ENTRY_VERIFIED"' in source
+    assert '"ENTRY_VERIFIED", "ENTRY_SIMULATED"' in source
+    assert '"decision_state": "ENTRY_OPEN" if entry_is_verified else "ENTRY_UNRESOLVED"' in source
+    assert "MACD CROSS MONITOR" in source
+    assert "Missing frames" in source
+    assert "EXECUTION:" in source
+    bridge_source = (Path(__file__).resolve().parent / "ggp_institutional_bridge.py").read_text(encoding="utf-8")
+    assert '"ENTRY_OPEN", "ENTRY_UNRESOLVED"' in bridge_source
+    assert "entry_needs_recovery" in source
+    assert 'item["macd_execution_status"] = "ENTRY_UNRESOLVED"' in source
+    assert 'item_icons["macd_execution"] = "⚠️"' in source

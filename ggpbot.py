@@ -6753,16 +6753,18 @@ def dynamic_spread_tolerance(symbol):
 _SCANNER_FRAME_CACHE = {}
 _SCANNER_FRAME_CACHE_LOCK = threading.RLock()
 _SCANNER_FRAME_CACHE_TTL = _env_float_range("SCANNER_FRAME_CACHE_TTL", 90.0, 15.0, 180.0)
+_MACD_EXTREME_FRAME_CACHE_TTL = _env_float_range("MACD_EXTREME_FRAME_CACHE_TTL", 30.0, 10.0, 60.0)
 
 def _get_scanner_frame(symbol, limit=150):
     """One short-lived frame snapshot per symbol and requested candle depth."""
     # The 150-candle institutional cache entry cannot satisfy the 280+ candles
     # needed to compute the historical MACD-extreme distribution.
     key = (str(symbol), int(limit))
+    cache_ttl = _MACD_EXTREME_FRAME_CACHE_TTL if int(limit) >= 320 else _SCANNER_FRAME_CACHE_TTL
     now = time.monotonic()
     with _SCANNER_FRAME_CACHE_LOCK:
         item = _SCANNER_FRAME_CACHE.get(key)
-        if item and now - item[0] < _SCANNER_FRAME_CACHE_TTL:
+        if item and now - item[0] < cache_ttl:
             return item[1].copy()
     frame = get_ohlcv_safe(symbol, limit)
     if frame is not None:
@@ -8830,16 +8832,17 @@ function updateUI(d) {{
         document.getElementById("proximity-scanner-panel").innerHTML = "Waiting for scanner data";
     }}
     if(d.watchlist) {{
-        let wHtml = "";
+        let macdMeta = d.macd_extreme_scan_meta || {{}};
+        let wHtml = `<div style="padding:7px 9px;margin-bottom:8px;border:1px solid #26364a;border-radius:6px;color:#cbd5e1;font-size:12px;">📡 MACD CROSS MONITOR · ${{macdMeta.state || "WAITING"}} · Scanned ${{macdMeta.selected_count ?? 0}}/${{macdMeta.universe_count ?? 0}} · Detected ${{macdMeta.events_detected ?? 0}} · Active ${{macdMeta.active_events ?? 0}} · Missing frames ${{macdMeta.frames_unavailable ?? 0}} · Closed candles only</div>`;
         for (let sym in d.watchlist) {{
             let w = d.watchlist[sym];
             let sideIcon = w.side === "BUY" ? "🟢" : (w.side === "SELL" ? "🔴" : "⚪");
             let state = w.decision_state || w.state || "UNKNOWN";
-            let stateColor = state === "ENTRY_READY" || state === "CONFIRMED" ? "#2ecc71" :
-                (String(state).startsWith("WAITING") || state === "NO_CHASE" ? "#f1c40f" :
+            let stateColor = state === "ENTRY_READY" || state === "ENTRY_OPEN" || state === "CONFIRMED" ? "#2ecc71" :
+                (String(state).startsWith("WAITING") || state === "NO_CHASE" || state === "ENTRY_UNRESOLVED" ? "#f1c40f" :
                 (state === "INVALIDATED" || state === "REJECTED" ? "#e74c3c" : "#95a5a6"));
             let ic = w.icons || {{}};
-            let iconRow = [ic.macd_cross || "⚪", ic.macd_lifecycle || "⚪", ic.regime || "⚪", ic.structure || "⚪", ic.liquidity || "⚪", ic.sweep || "⚪", ic.failed_auction || "⚪", ic.ob || "⚪", ic.fvg || "⚪", ic.volume || "⚪", ic.smart_money || "⚪", ic.momentum || "⚪", ic.trend || "⚪", ic.setup || "⚪", ic.pullback || "⚪", ic.stop || "⚪"].join(" ");
+            let iconRow = [ic.macd_cross || "⚪", ic.macd_lifecycle || "⚪", ic.macd_execution || "⚪", ic.regime || "⚪", ic.structure || "⚪", ic.liquidity || "⚪", ic.sweep || "⚪", ic.failed_auction || "⚪", ic.ob || "⚪", ic.fvg || "⚪", ic.volume || "⚪", ic.smart_money || "⚪", ic.momentum || "⚪", ic.trend || "⚪", ic.setup || "⚪", ic.pullback || "⚪", ic.stop || "⚪"].join(" ");
             let structure = w.market_structure || {{}};
             let ob = w.order_block || {{}};
             let fvg = w.fvg || {{}};
@@ -8866,7 +8869,7 @@ function updateUI(d) {{
               <div><b>${{sideIcon}} ${{w.symbol || sym}}</b> | ${{w.decision_setup_type || w.setup_type || w.trade_type || "UNCLASSIFIED"}} | Score: ${{w.score ?? w.discovery_score ?? "-"}} | <span style="color:${{stateColor}}">${{state}}</span></div>
               <div style="font-size:17px;letter-spacing:2px;margin:4px 0;">${{iconRow}}</div>
               <small>Price: ${{priceText}} | Regime: ${{w.market_regime || "UNKNOWN"}} | Structure: ${{structure.pattern || structure.direction || "UNKNOWN"}} | Liquidity: ${{liq.event || "UNKNOWN"}} / ${{liq.direction || "UNKNOWN"}}</small>
-              ${{w.macd_event_id ? `<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:7px 0;padding:7px 9px;border:1px solid #34445a;border-radius:6px;background:#0b1420;"><b style="color:${{w.macd_cross_side === "BUY" ? "#2ecc71" : "#ff5b61"}};font-size:13px;">${{ic.macd_cross || (w.macd_cross_side === "BUY" ? "🟢" : "🔴")}} MACD ${{w.macd_cross_side || w.side}} CROSS</b><span style="color:#cbd5e1;">${{ic.macd_lifecycle || "🔍"}} ANALYSIS: ${{macdLifecycle}}</span><small style="color:#94a3b8;">Event: ${{macdEventShort}} · ${{w.watchlist_stage || "MACD_CROSS_DETECTED_QUEUED"}} · Extreme: ${{w.macd_extreme_percentile ?? "?"}}</small></div>` : ""}}
+              ${{w.macd_event_id ? `<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:7px 0;padding:7px 9px;border:1px solid #34445a;border-radius:6px;background:#0b1420;"><b style="color:${{w.macd_cross_side === "BUY" ? "#2ecc71" : "#ff5b61"}};font-size:13px;">${{ic.macd_cross || (w.macd_cross_side === "BUY" ? "🟢" : "🔴")}} ${{w.macd_label || ("MACD " + (w.macd_cross_side || w.side) + " CROSS")}}</b><span style="color:#cbd5e1;">${{ic.macd_lifecycle || "🔍"}} ANALYSIS: ${{macdLifecycle}}</span><span style="color:#cbd5e1;">${{ic.macd_execution || "🔍"}} EXECUTION: ${{w.macd_execution_status || "ANALYZING"}}</span><small style="color:#94a3b8;">Event: ${{macdEventShort}} · ${{w.watchlist_stage || "MACD_CROSS_DETECTED_QUEUED"}} · ${{w.macd_extreme_confirmed ? "EXTREME" : "STANDARD"}} · Percentile: ${{w.macd_extreme_percentile ?? "?"}}</small></div>` : ""}}
               <br><small>OB: ${{ob.low ?? "?"}}–${{ob.high ?? "?"}} (${{w.order_block_state || "UNKNOWN"}}) | FVG: ${{fvg.lower ?? "?"}}–${{fvg.upper ?? "?"}} (${{fvg.status || "UNKNOWN"}})</small>
               <br><small>Volume ratio: ${{w.volume_ratio ?? "UNKNOWN"}} | Smart Money: ${{sm.institutional_bias_detailed || "UNKNOWN"}} | Momentum: ${{mom.flow_bias || "UNKNOWN"}} / ${{mom.continuation_strength ?? "?"}} | ADX: ${{adxdi.adx ?? "?"}} (${{adxdi.adx_state || "UNKNOWN"}}) | DI: ${{adxdi.di_dominant || "UNKNOWN"}}</small>
               <br><small>Golden Zone: ${{golden.state || "UNKNOWN"}} | Confluence: ${{golden.score ?? "?"}}/100 | OB/FVG overlap: ${{golden.ob_fvg_overlap ? "YES" : "NO"}} | FVG fill: ${{fvg.fill_pct ?? "?"}}%</small>
@@ -9136,6 +9139,7 @@ def data():
             "ema9_vwap_proximity_scanner": MEMORY.get("ema9_vwap_proximity_scanner", [])[:30],
             "ema9_vwap_proximity_scanner_meta": MEMORY.get("ema9_vwap_proximity_scanner_meta", {}),
             "watchlist": watchlist_data,
+            "macd_extreme_scan_meta": MEMORY.get("macd_extreme_scan_meta", {}),
             "no_entry_feed": no_entry_feed,
             "entry_rejection_metrics": MEMORY.get("entry_rejection_metrics", {}),
             "last_closed_candle_validation": MEMORY.get("last_closed_candle_validation", {}),
@@ -10222,12 +10226,12 @@ _MACD_EXTREME_WATCHLIST = MacdExtremeWatchlist(
     config=MacdConfig(
         fast=12, slow=26, signal=9, extreme_lookback=240,
         extreme_tail=0.15, timeframe_ms=_MACD_EXTREME_TIMEFRAME_MS,
-        max_cross_age_bars=4, min_history=80,
+        max_cross_age_bars=4, min_history=80, require_extreme=True,
     ),
     max_items=INSTITUTIONAL_WATCHLIST_MAX_SYMBOLS,
 )
 _MACD_EXTREME_STATE_KEY = "macd_extreme_watchlist_v1"
-_MACD_EXTREME_SCAN_BATCH_SIZE = 6
+_MACD_EXTREME_SCAN_BATCH_SIZE = min(SCANNER_UNIVERSE_MAX, INSTITUTIONAL_WATCHLIST_MAX_SYMBOLS)
 
 
 def _restore_macd_extreme_watchlist():
@@ -10295,6 +10299,7 @@ def _refresh_macd_extreme_discovery(now_ms=None):
     if globals().get("INSTITUTIONAL_TRADE_JOURNAL") is None:
         MEMORY["macd_extreme_persistence_ok"] = False
         MEMORY["macd_extreme_candidates"] = []
+        MEMORY["macd_extreme_scan_meta"] = {"state": "PERSISTENCE_UNAVAILABLE", "universe_count": 0, "selected_count": 0, "events_detected": 0, "updated_at": time.time()}
         log_execution("[MACD_WATCHLIST] persistence unavailable; MACD candidates cannot authorize entries", "ERROR")
         return []
     _MACD_EXTREME_WATCHLIST.expire(timestamp)
@@ -10308,17 +10313,28 @@ def _refresh_macd_extreme_discovery(now_ms=None):
     if isinstance(active_watchlist, dict):
         for watch_key, watch_row in list(active_watchlist.items()):
             if isinstance(watch_row, dict) and watch_row.get("macd_event_id"):
-                if str(watch_row.get("macd_event_id")) not in active_event_ids:
+                entry_is_open = bool(
+                    watch_row.get("macd_execution_status") in {"ENTRY_VERIFIED", "ENTRY_SIMULATED"}
+                    and STATE.get("open")
+                    and roro_canonical_symbol(STATE.get("current_symbol")) == roro_canonical_symbol(watch_row.get("symbol") or watch_key)
+                )
+                entry_needs_recovery = bool(
+                    watch_row.get("macd_execution_status") == "ENTRY_UNRESOLVED"
+                    and (STATE.get("execution_unresolved") or STATE.get("recovery_hold") or MEMORY.get("position_status") == "UNKNOWN")
+                )
+                if str(watch_row.get("macd_event_id")) not in active_event_ids and not entry_is_open and not entry_needs_recovery:
                     active_watchlist.pop(watch_key, None)
     MEMORY["macd_extreme_candidates"] = _MACD_EXTREME_WATCHLIST.candidates()
     try:
         universe = roro_merge_candidates(MEMORY)
     except Exception as exc:
+        MEMORY["macd_extreme_scan_meta"] = {"state": "UNIVERSE_BUILD_FAILED", "universe_count": 0, "selected_count": 0, "events_detected": 0, "updated_at": time.time(), "error": type(exc).__name__}
         log_execution(f"[MACD_WATCHLIST] universe build failed: {type(exc).__name__}:{exc}", "WARN")
         return []
     ordered = sorted(universe.items(), key=lambda pair: pair[0])
     if not ordered:
         MEMORY["macd_extreme_candidates"] = _MACD_EXTREME_WATCHLIST.candidates()
+        MEMORY["macd_extreme_scan_meta"] = {"state": "NO_CANDIDATES", "universe_count": 0, "selected_count": 0, "events_detected": 0, "updated_at": time.time()}
         return MEMORY["macd_extreme_candidates"]
     cursor = int(MEMORY.get("_macd_extreme_scan_cursor", 0)) % len(ordered)
     active_events_by_symbol = {
@@ -10338,6 +10354,8 @@ def _refresh_macd_extreme_discovery(now_ms=None):
         if candidate_symbol and candidate_key not in active_events_by_symbol:
             selected.append(pair)
     MEMORY["_macd_extreme_scan_cursor"] = (cursor + max(1, visited)) % len(ordered)
+    events_detected = 0
+    frames_unavailable = 0
     for _canonical, candidate in selected:
         symbol = str(candidate.get("exchange_symbol") or candidate.get("symbol") or "")
         if not symbol:
@@ -10346,8 +10364,11 @@ def _refresh_macd_extreme_discovery(now_ms=None):
         # Consumed/rejected events remain in the bounded persistent ledger.
         try:
             frame = _get_scanner_frame(symbol, 320)
+            if frame is None:
+                frames_unavailable += 1
             event = _MACD_EXTREME_WATCHLIST.scan(symbol, frame, timestamp)
             if event:
+                events_detected += 1
                 log_execution(
                     f"[MACD_WATCHLIST] {event['symbol']} {event['side']} "
                     f"cross={event['macd_event_id']} state=INSTITUTIONAL_ANALYSIS",
@@ -10359,10 +10380,27 @@ def _refresh_macd_extreme_discovery(now_ms=None):
                 "WARN", debounce_key=f"macd_scan:{symbol}", debounce_sec=60,
             )
     MEMORY["macd_extreme_candidates"] = _MACD_EXTREME_WATCHLIST.candidates()
+    persistence_ok = True
     try:
         _persist_macd_extreme_watchlist()
     except Exception as exc:
+        persistence_ok = False
         log_execution(f"[MACD_WATCHLIST] persistence failed: {type(exc).__name__}:{exc}", "ERROR")
+    active_macd_count = len(MEMORY.get("macd_extreme_candidates", []))
+    MEMORY["macd_extreme_scan_meta"] = {
+        "state": "OK" if persistence_ok else "PERSISTENCE_ERROR",
+        "universe_count": len(ordered), "selected_count": len(selected),
+        "events_detected": events_detected, "frames_unavailable": frames_unavailable,
+        "active_events": len(MEMORY["macd_extreme_candidates"]),
+        "batch_limit": _MACD_EXTREME_SCAN_BATCH_SIZE,
+        "updated_at": time.time(), "closed_candles_only": True,
+        "frame_cache_ttl_sec": _MACD_EXTREME_FRAME_CACHE_TTL,
+    }
+    log_execution(
+        f"[MACD_WATCHLIST_SCAN] universe={len(ordered)} scanned={len(selected)} "
+        f"detected={events_detected} active={active_macd_count} "
+        f"missing_frames={frames_unavailable}", "INFO",
+    )
     return MEMORY["macd_extreme_candidates"]
 
 
@@ -10753,7 +10791,16 @@ def cleanup_watchlist(ttl=900):
     # Snapshot before iteration: scanner threads may add/remove watchlist keys.
     for key, value in wl.copy().items():
         age=now-float(value.get("last_update", value.get("last_updated", now)) or now)
-        if age>ttl and value.get("decision_state") not in ("ENTRY_READY","WAITING_FOR_RETEST","WAITING_FOR_CONFIRMATION"):
+        entry_is_open = bool(
+            value.get("macd_execution_status") in {"ENTRY_VERIFIED", "ENTRY_SIMULATED"}
+            and STATE.get("open")
+            and roro_canonical_symbol(STATE.get("current_symbol")) == roro_canonical_symbol(value.get("symbol") or key)
+        )
+        entry_needs_recovery = bool(
+            value.get("macd_execution_status") == "ENTRY_UNRESOLVED"
+            and (STATE.get("execution_unresolved") or STATE.get("recovery_hold") or MEMORY.get("position_status") == "UNKNOWN")
+        )
+        if age>ttl and value.get("decision_state") not in ("ENTRY_READY","WAITING_FOR_RETEST","WAITING_FOR_CONFIRMATION") and not entry_is_open and not entry_needs_recovery:
             wl.pop(key,None)
     if INSTITUTIONAL_RESOURCE_MANAGER:
         INSTITUTIONAL_RESOURCE_MANAGER.cleanup(preserve_keys=())
@@ -11313,7 +11360,33 @@ def smart_opportunity_selection():
                         globals()["RECOVERY_BLOCK_ENTRIES"] = True
                 _MACD_EXTREME_WATCHLIST.update_state(macd_event_id, "CONSUMED", "entry_executed")
                 MEMORY["macd_extreme_candidates"] = _MACD_EXTREME_WATCHLIST.candidates()
-                MEMORY.setdefault("watchlist", {}).pop(canonical, None)
+                entry_is_verified = bool(
+                    STATE.get("open")
+                    and roro_canonical_symbol(STATE.get("current_symbol")) == canonical
+                    and STATE.get("trade_id")
+                )
+                entry_execution_status = (
+                    ("ENTRY_SIMULATED" if PAPER_MODE else "ENTRY_VERIFIED")
+                    if entry_is_verified else "ENTRY_UNRESOLVED"
+                )
+                entry_icons = dict(item.get("icons") or {})
+                entry_icons.update({
+                    "macd_lifecycle": "✅",
+                    "macd_execution": ("🧪" if PAPER_MODE else "🚀") if entry_is_verified else "⚠️",
+                })
+                item.update({
+                    "decision_state": "ENTRY_OPEN" if entry_is_verified else "ENTRY_UNRESOLVED",
+                    "entry_status": "EXECUTED_VIA_GGP_EXECUTE_ENTRY" if entry_is_verified else "EXECUTION_UNRESOLVED",
+                    "macd_execution_status": entry_execution_status,
+                    "macd_analysis_status": entry_execution_status,
+                    "watchlist_stage": ("MACD_ENTRY_SIMULATED" if PAPER_MODE else "MACD_ENTRY_OPEN") if entry_is_verified else "MACD_ENTRY_UNRESOLVED",
+                    "entry_timestamp": time.time(), "icons": entry_icons,
+                    "last_update": time.time(),
+                })
+                MEMORY.setdefault("watchlist", {})[canonical] = item
+                if not entry_is_verified:
+                    globals()["RECOVERY_BLOCK_ENTRIES"] = True
+                    log_execution(f"[MACD_ENTRY_STATUS] execute_entry returned success without verified open state for {canonical}", "ERROR")
                 _persist_macd_extreme_watchlist()
                 RORO_ENTRY_AUTHORITY.consume(event_id)
                 log_execution(f"[INSTITUTIONAL_ENTRY] {setup} {side} {exchange_sym} event={event_id}", "SUCCESS")
@@ -11323,7 +11396,14 @@ def smart_opportunity_selection():
             if STATE.get("execution_unresolved") or STATE.get("recovery_hold") or MEMORY.get("position_status") == "UNKNOWN":
                 item["decision_state"] = "WAITING_FOR_CONFIRMATION"
                 item["entry_status"] = "RECOVERY_HOLD"
+                item["macd_execution_status"] = "ENTRY_UNRESOLVED"
+                item["watchlist_stage"] = "MACD_ENTRY_UNRESOLVED"
+                item_icons = dict(item.get("icons") or {})
+                item_icons["macd_execution"] = "⚠️"
+                item["icons"] = item_icons
                 item["rejection_reason"] = "execution_state_requires_exchange_reconciliation"
+                item["last_update"] = time.time()
+                MEMORY.setdefault("watchlist", {})[canonical] = item
                 MEMORY["position_status"] = "UNKNOWN"
                 globals()["RECOVERY_BLOCK_ENTRIES"] = True
             else:
@@ -11372,6 +11452,13 @@ def smart_opportunity_selection():
                         "ERROR",
                     )
             elif unresolved:
+                item["macd_execution_status"] = "ENTRY_UNRESOLVED"
+                item["watchlist_stage"] = "MACD_ENTRY_UNRESOLVED"
+                item_icons = dict(item.get("icons") or {})
+                item_icons["macd_execution"] = "⚠️"
+                item["icons"] = item_icons
+                item["last_update"] = time.time()
+                MEMORY.setdefault("watchlist", {})[canonical] = item
                 globals()["RECOVERY_BLOCK_ENTRIES"] = True
                 log_execution(
                     f"[MACD_EVENT_RESERVATION] {macd_event_id} retained for exchange reconciliation",
