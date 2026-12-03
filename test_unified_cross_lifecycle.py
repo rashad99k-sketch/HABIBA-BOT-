@@ -262,7 +262,7 @@ def _install_analyzer_stubs(monkeypatch, adx_value):
     monkeypatch.setattr(bridge, "classify_price_pattern", lambda *a, **k: {"stage": "TEST"})
 
 
-def test_macd_9_26_12_snapshot_is_side_aware_and_diagnostic_only():
+def test_macd_9_26_12_snapshot_is_side_aware_and_entry_confirmation():
     import numpy as np
     from ggp_institutional_bridge import _macd_confirmation_snapshot
 
@@ -277,7 +277,7 @@ def test_macd_9_26_12_snapshot_is_side_aware_and_diagnostic_only():
     assert buy["confirmation"] == "ALIGNED"
     assert sell["confirmation"] == "ALIGNED"
     assert counter["confirmation"] == "COUNTER"
-    assert buy["role"] == "ADDITIONAL_CONFIRMATION_ONLY_NOT_AN_ENTRY_GATE"
+    assert buy["role"] == "BUY_ENTRY_CONFIRMATION_WITH_INSTITUTIONAL_AUTHORITY"
 
 
 def test_macd_unavailable_is_reported_without_throwing():
