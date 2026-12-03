@@ -17,7 +17,8 @@ def _synthetic_cross(side: Side):
     slow_multiplier = 0.999 if side == Side.BUY else 1.001
     for _ in range(15):
         closes.append(closes[-1] * multiplier)
-    for _ in range(8):
+    slow_bars = 8 if side == Side.BUY else 9
+    for _ in range(slow_bars):
         closes.append(closes[-1] * slow_multiplier)
     candles = []
     for i, close in enumerate(closes):
