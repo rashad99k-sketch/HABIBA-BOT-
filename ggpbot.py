@@ -11181,6 +11181,18 @@ def smart_opportunity_selection():
                 trade_id = str(STATE.get("trade_id") or "")
                 if INSTITUTIONAL_TRADE_JOURNAL and trade_id:
                     INSTITUTIONAL_TRADE_JOURNAL.consume_event(event_id, trade_id)
+                    if not INSTITUTIONAL_TRADE_JOURNAL.resolve_entry_event_reservation(
+                        macd_event_id, reserved_trade_id, outcome="EXECUTED", consume=True
+                    ):
+                        log_execution(
+                            f"[MACD_EVENT_RESERVATION] could not resolve executed event={macd_event_id}; "
+                            "startup reconciliation remains required",
+                            "ERROR",
+                        )
+                        globals()["RECOVERY_BLOCK_ENTRIES"] = True
+                _MACD_EXTREME_WATCHLIST.update_state(macd_event_id, "CONSUMED", "entry_executed")
+                MEMORY["macd_extreme_candidates"] = _MACD_EXTREME_WATCHLIST.candidates()
+                _persist_macd_extreme_watchlist()
                 RORO_ENTRY_AUTHORITY.consume(event_id)
                 log_execution(f"[INSTITUTIONAL_ENTRY] {setup} {side} {exchange_sym} event={event_id}", "SUCCESS")
                 return True
@@ -11194,6 +11206,17 @@ def smart_opportunity_selection():
                 globals()["RECOVERY_BLOCK_ENTRIES"] = True
             else:
                 RORO_ENTRY_AUTHORITY.consume(event_id)
+                if INSTITUTIONAL_TRADE_JOURNAL and not INSTITUTIONAL_TRADE_JOURNAL.resolve_entry_event_reservation(
+                    macd_event_id, reserved_trade_id, outcome="FAILED_FINAL", consume=True
+                ):
+                    log_execution(
+                        f"[MACD_EVENT_RESERVATION] could not resolve failed event={macd_event_id}",
+                        "ERROR",
+                    )
+                    globals()["RECOVERY_BLOCK_ENTRIES"] = True
+                _MACD_EXTREME_WATCHLIST.update_state(macd_event_id, "CONSUMED", "entry_attempt_failed")
+                MEMORY["macd_extreme_candidates"] = _MACD_EXTREME_WATCHLIST.candidates()
+                _persist_macd_extreme_watchlist()
                 item["decision_state"] = "REJECTED"
                 item["entry_status"] = "FAILED_CONSUMED"
                 item["event_id"] = None
