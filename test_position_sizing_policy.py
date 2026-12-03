@@ -188,7 +188,7 @@ def test_doge_example_33_35_sell_allocation_binding():
 # Integration: the REAL execute_entry sizing path emits [POSITION_SIZING_AUDIT]
 # proving the 20% allocation reached the order, and BUY/SELL use the same size.
 # --------------------------------------------------------------------------- #
-def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05):
+def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.1):
     """Drive ggpbot.execute_entry in PAPER mode and return captured logs + STATE."""
     import numpy as np
     import pandas as pd
@@ -228,6 +228,18 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
     monkeypatch.setattr(ggpbot, "log_execution", capture)
 
     stop = price * (1 - stop_pct / 100.0) if side == "BUY" else price * (1 + stop_pct / 100.0)
+    atr_value = 0.00001
+    stop_buffer = max(0.25 * atr_value, price * 0.0005)
+    if side == "BUY":
+        retested_zone = {"kind": "ORDER_BLOCK", "low": stop + stop_buffer,
+                         "high": stop + 2 * stop_buffer}
+    else:
+        retested_zone = {"kind": "ORDER_BLOCK", "low": stop - 2 * stop_buffer,
+                         "high": stop - stop_buffer}
+    stop_proof = ggpbot.validate_structural_stop(
+        side, stop, price, retested_zone, atr_value
+    )
+    assert stop_proof["valid"] is True
     tp1 = price * (1 + 0.008) if side == "BUY" else price * (1 - 0.008)
     tp2 = price * (1 + 0.02) if side == "BUY" else price * (1 - 0.02)
     canonical = ggpbot.roro_canonical_symbol("DOGE/USDT")
@@ -266,6 +278,9 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
         "macd_post_cross_retest_timestamp": cross_timestamp + int(ggpbot._MACD_EXTREME_TIMEFRAME_MS),
         "macd_execution_reserved": True,
         "reserved_trade_id": reserved_trade_id,
+        "structural_stop": stop,
+        "structural_stop_validation": stop_proof,
+        "macd_retested_zone": retested_zone,
         "authorization": {
             "authority": "UNIFIED_WATCHLIST",
             "event_id": event_id,
@@ -275,7 +290,7 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
     }
     try:
         ok = ggpbot.execute_entry(side, "DOGE/USDT", price, stop, tp1, tp2, 80,
-                                  "test", 0.001, "TREND", "RORO_INSTITUTIONAL", "TREND")
+                                  "test", atr_value, "TREND", "RORO_INSTITUTIONAL", "TREND")
     finally:
         ggpbot._ENTRY_AUTHORITY_LOCAL.context = None
     return ok, logs, ggpbot.STATE
