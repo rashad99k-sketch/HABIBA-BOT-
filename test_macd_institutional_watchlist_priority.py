@@ -23,7 +23,7 @@ def test_active_macd_cross_is_analyzed_before_generic_rotation(monkeypatch):
     memory = {
         "macd_extreme_candidates": [{
             "symbol": "BTC/USDT:USDT", "side": "BUY",
-            "macd_event_id": "macd-event-1", "cross_timestamp": 1_700_000_000_000,
+            "macd_event_id": "macd-event-1", "cross_timestamp": 1_700_000_000_000, "extreme_percentile": 0.04,
         }],
         "scanner_v2_sell": [{"symbol": "ETH/USDT:USDT", "side": "SELL"}],
         "watchlist": {},
