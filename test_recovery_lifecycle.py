@@ -1006,6 +1006,10 @@ def test_flat_exchange_snapshot_does_not_clear_unresolved_entry_order_reservatio
         "execution_unresolved": True, "recovery_hold": True,
     })
     monkeypatch.setattr(ggpbot, "INSTITUTIONAL_TRADE_JOURNAL", journal)
+    assert journal.reserve_entry_event(
+        event_id="macd-pending-recovery", trade_id=trade_id,
+        symbol="BTC/USDT:USDT", side="BUY",
+    )
     monkeypatch.setattr(ggpbot, "ex", MockExchange(position=None, open_orders=[]))
     _fresh_state()
 
@@ -1014,6 +1018,7 @@ def test_flat_exchange_snapshot_does_not_clear_unresolved_entry_order_reservatio
     assert ggpbot.MEMORY["position_status"] == "UNKNOWN"
     assert ggpbot.MEMORY["recovery_status"] == "ENTRY_ORDER_OUTCOME_UNRESOLVED"
     assert any(row["trade_id"] == trade_id for row in journal.open_trades())
+    assert journal.pending_entry_events()[0]["event_id"] == "macd-pending-recovery"
 
 
 def test_entry_pending_without_fill_evidence_still_holds(tmp_path, monkeypatch):
