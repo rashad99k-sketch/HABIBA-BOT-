@@ -72,6 +72,7 @@ from ggp_position_sizing import (
     POLICY_RISK_OF_ALLOCATED_MARGIN_PCT,
     POLICY_MIN_STOP_LIQUIDATION_BUFFER_RATIO,
     parse_maintenance_margin_tier,
+    extract_margin_mode,
     estimate_isolated_liquidation_price,
     validate_liquidation_safety,
     validate_trade_geometry,
@@ -1172,6 +1173,40 @@ def get_compounding_balance_snapshot(max_age_sec=5.0):
 _MAINTENANCE_TIER_CACHE_TTL_SEC = 3600.0
 
 
+
+def get_bingx_margin_mode(symbol, market):
+    """Read the actual per-symbol BingX margin mode; never infer isolated mode."""
+    if PAPER_MODE:
+        return "ISOLATED", "PAPER_ASSUMPTION"
+    market_id = str((market or {}).get("id") or "").strip()
+    if not market_id:
+        raise ValueError("BINGX_MARGIN_MODE_SYMBOL_MISSING")
+    cache_key = f"bingx_margin_mode:{market_id}"
+    cached = cache_get(cache_key, 5.0)
+    if isinstance(cached, str):
+        mode = cached
+    else:
+        endpoint = getattr(ex, "privateGetSwapV2TradeMarginType", None)
+        if callable(endpoint):
+            payload = safe_api_call(lambda: endpoint({"symbol": market_id}))
+        else:
+            request = getattr(ex, "request", None)
+            if not callable(request):
+                raise ValueError("BINGX_MARGIN_MODE_ENDPOINT_UNAVAILABLE")
+            payload = safe_api_call(lambda: request(
+                "swap/v2/trade/marginType", "private", "GET", {"symbol": market_id}
+            ))
+        if not isinstance(payload, dict) or safe_float(payload.get("code"), -1) != 0:
+            raise ValueError("BINGX_MARGIN_MODE_QUERY_FAILED")
+        mode = extract_margin_mode(payload)
+        if mode is None:
+            raise ValueError("BINGX_MARGIN_MODE_RESPONSE_INVALID")
+        cache_set(cache_key, mode)
+    if mode != "ISOLATED":
+        raise ValueError(f"LIQUIDATION_GUARD_REQUIRES_ISOLATED_MARGIN:actual={mode}")
+    return mode, "BINGX_ACCOUNT_MARGIN_MODE"
+
+
 def get_bingx_maintenance_tier(symbol, market, notional):
     market_id = str((market or {}).get("id") or normalize_symbol(symbol).replace("/", "-")).strip()
     if not market_id:
@@ -1234,6 +1269,7 @@ def get_bingx_taker_fee_rate(symbol, market):
 
 def build_liquidation_guard(symbol, side, entry_price, stop_price, quantity,
                             contract_size, leverage, market):
+    margin_mode, margin_mode_source = get_bingx_margin_mode(symbol, market)
     notional = float(quantity) * float(contract_size) * float(entry_price)
     tier = get_bingx_maintenance_tier(symbol, market, notional)
     fee_rate, fee_source = get_bingx_taker_fee_rate(symbol, market)
@@ -1257,7 +1293,8 @@ def build_liquidation_guard(symbol, side, entry_price, stop_price, quantity,
         "maintenance_amount": tier["maintenance_amount"],
         "maintenance_tier_min": tier["min_notional"], "maintenance_tier_max": tier["max_notional"],
         "maintenance_source": tier["source"], "closing_fee_rate": fee_rate,
-        "closing_fee_source": fee_source, "mode_assumption": "ISOLATED",
+        "closing_fee_source": fee_source, "margin_mode": margin_mode,
+        "margin_mode_source": margin_mode_source,
     }
 
 def get_available_balance_snapshot(max_age_sec=15.0):
