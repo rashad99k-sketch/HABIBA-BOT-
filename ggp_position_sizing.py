@@ -365,7 +365,8 @@ def estimate_isolated_liquidation_price(*, side: str, entry_price: float, quanti
                                         contract_size: float, leverage: float,
                                         maintenance_margin_rate: float,
                                         maintenance_amount: float = 0.0,
-                                        closing_fee_rate: float = 0.001) -> float:
+                                        closing_fee_rate: float = 0.001,
+                                        opening_fee_rate: float = 0.001) -> float:
     """Pre-trade isolated liquidation estimate; not a substitute for BingX post-fill data."""
     direction = str(side or "").strip().upper()
     if direction not in {"BUY", "SELL"}:
@@ -375,6 +376,9 @@ def estimate_isolated_liquidation_price(*, side: str, entry_price: float, quanti
     contracts = _finite_positive(contract_size, "contract_size")
     lev = _finite_positive(leverage, "leverage")
     rate, amount, fee = float(maintenance_margin_rate), float(maintenance_amount), float(closing_fee_rate)
+    open_fee_rate = float(opening_fee_rate)
+    if not isfinite(open_fee_rate) or not (0.0 <= open_fee_rate < 0.1):
+        raise ValueError("opening_fee_rate must be in [0,0.1)")
     if not isfinite(rate) or not (0.0 <= rate < 1.0):
         raise ValueError("maintenance_margin_rate must be in [0,1)")
     if not isfinite(amount) or amount < 0:
@@ -384,12 +388,13 @@ def estimate_isolated_liquidation_price(*, side: str, entry_price: float, quanti
     base_qty = qty * contracts
     notional = base_qty * entry
     initial_margin = notional / lev
+    opening_fee = notional * open_fee_rate
     if direction == "BUY":
         denominator = base_qty * (1.0 - rate - fee)
-        numerator = base_qty * entry - initial_margin - amount
+        numerator = base_qty * entry - initial_margin + opening_fee - amount
     else:
         denominator = base_qty * (1.0 + rate + fee)
-        numerator = base_qty * entry + initial_margin + amount
+        numerator = base_qty * entry + initial_margin - opening_fee + amount
     if denominator <= 0 or numerator <= 0:
         raise ValueError("ISOLATED_LIQUIDATION_ESTIMATE_INVALID")
     price = numerator / denominator
