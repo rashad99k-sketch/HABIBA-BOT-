@@ -91,6 +91,12 @@ class MacdExtremeWatchlist:
             "watchlist_stage": "MACD_CROSS_DETECTED",
             "macd_lifecycle_state": "INSTITUTIONAL_ANALYSIS",
             "decision_reason": "MACD_EXTREME_CROSS_DETECTED_INSTITUTIONAL_ANALYSIS_PENDING",
+            "icons": {
+                "macd_cross": "🟢" if event.side == Side.BUY else "🔴",
+                "macd_lifecycle": "🔍",
+                "status": "🟡",
+            },
+            "macd_label": f"MACD {event.side.value} EXTREME CROSS",
             "source": "macd_extreme_scanner",
             "first_seen": time.time(),
             "last_update": time.time(),
