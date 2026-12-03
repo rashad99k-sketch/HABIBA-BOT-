@@ -80,6 +80,12 @@ def test_detects_extreme_macd_cross_on_closed_candle(side):
     assert event is not None
     assert event.side == side
     assert event.cross_timestamp == candles[-1].timestamp
+    if side == Side.BUY:
+        assert event.macd_atr < 0 and event.signal_atr < 0
+        assert event.extreme_percentile <= 0.15
+    else:
+        assert event.macd_atr > 0 and event.signal_atr > 0
+        assert event.extreme_percentile >= 0.85
     assert "historical_extreme_confirmed" in event.reasons
 
 
