@@ -10276,6 +10276,7 @@ def _refresh_macd_extreme_discovery(now_ms=None):
             if isinstance(watch_row, dict) and watch_row.get("macd_event_id"):
                 if str(watch_row.get("macd_event_id")) not in active_event_ids:
                     active_watchlist.pop(watch_key, None)
+    MEMORY["macd_extreme_candidates"] = _MACD_EXTREME_WATCHLIST.candidates()
     try:
         universe = roro_merge_candidates(MEMORY)
     except Exception as exc:
