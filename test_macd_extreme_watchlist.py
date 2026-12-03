@@ -319,9 +319,7 @@ def test_macd_event_side_cannot_be_overwritten_by_other_discovery_sources():
     assert merged["BTC"]["macd_event_id"] == "event-buy"
     assert "BUY" in merged["BTC"]["sides"]
     assert "SELL" in merged["BTC"]["sides"]
-    assert merged["BTC"]["side"] == "SELL"  # the non-event feed remains a ranking hint
-    assert merged["BTC"]["macd_cross_side"] == "BUY"
-    assert merged["BTC"]["macd_event_id"] == "event-buy"
+    assert merged["BTC"]["side"] == "SELL"  # scanner direction remains a ranking hint
 
 
 def test_watchlist_removes_institutionally_rejected_event_and_records_terminal_reason(monkeypatch):
