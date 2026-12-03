@@ -10552,6 +10552,59 @@ def smart_opportunity_selection():
                 )
                 continue
 
+            # MACD Extreme lifecycle requires a zone that existed no later than
+            # the cross, then a later CLOSED candle that retests and rejects it.
+            macd_cross_ts = int(item.get("macd_cross_timestamp") or 0)
+            causal_locations = [
+                zone for zone in actionable_locations
+                if int(zone.get("available_timestamp") or 0) > 0
+                and int(zone.get("available_timestamp") or 0) <= macd_cross_ts
+            ]
+            if macd_cross_ts <= 0 or not causal_locations:
+                item["decision_state"] = "WAITING_FOR_CONFIRMATION"
+                item["watchlist_stage"] = "WAITING_FOR_CAUSAL_POST_CROSS_RETEST"
+                item["rejection_reason"] = "MACD_CROSS_REQUIRES_PRE_EXISTING_INSTITUTIONAL_ZONE"
+                continue
+            post_cross = closed_df[closed_df["timestamp"].astype("int64") > macd_cross_ts]
+            if post_cross.empty:
+                item["decision_state"] = "WAITING_FOR_RETEST"
+                item["watchlist_stage"] = "WAITING_FOR_POST_CROSS_RETEST"
+                item["rejection_reason"] = "NO_CLOSED_CANDLE_AFTER_MACD_CROSS"
+                continue
+            retest = post_cross.iloc[-1]
+            candle_range = float(retest["high"]) - float(retest["low"])
+            if candle_range <= 0 or not any(
+                float(retest["low"]) <= float(zone["high"])
+                and float(retest["high"]) >= float(zone["low"])
+                for zone in causal_locations
+            ):
+                item["decision_state"] = "WAITING_FOR_RETEST"
+                item["watchlist_stage"] = "WAITING_FOR_POST_CROSS_RETEST"
+                item["rejection_reason"] = "POST_CROSS_CANDLE_HAS_NOT_RETESTED_CAUSAL_ZONE"
+                continue
+            if side == "BUY":
+                wick_ratio = max(0.0, min(float(retest["open"]), float(retest["close"])) - float(retest["low"])) / candle_range
+                close_location = (float(retest["close"]) - float(retest["low"])) / candle_range
+                rejection_confirmed = (
+                    float(retest["close"]) > float(retest["open"])
+                    and wick_ratio >= 0.35 and close_location >= 0.65
+                )
+            else:
+                wick_ratio = max(0.0, float(retest["high"]) - max(float(retest["open"]), float(retest["close"]))) / candle_range
+                close_location = (float(retest["high"]) - float(retest["close"])) / candle_range
+                rejection_confirmed = (
+                    float(retest["close"]) < float(retest["open"])
+                    and wick_ratio >= 0.35 and close_location >= 0.65
+                )
+            if not rejection_confirmed:
+                item["decision_state"] = "WAITING_FOR_CONFIRMATION"
+                item["watchlist_stage"] = "WAITING_FOR_CLOSED_REJECTION"
+                item["rejection_reason"] = "POST_CROSS_ZONE_RETEST_WITHOUT_DIRECTIONAL_REJECTION"
+                continue
+            item["macd_post_cross_retest_timestamp"] = int(retest["timestamp"])
+            item["macd_post_cross_rejection_confirmed"] = True
+            item["macd_post_cross_rejection_wick_ratio"] = float(wick_ratio)
+
             setup = str(item.get("decision_setup_type") or item.get("setup_type", "")).upper()
             if not ("REVERSAL" in setup or "CONTINUATION" in setup):
                 item["decision_state"] = "REJECTED"
