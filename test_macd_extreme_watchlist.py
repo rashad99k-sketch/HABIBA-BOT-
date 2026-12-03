@@ -46,7 +46,7 @@ def test_production_entry_authority_requires_macd_event_and_unified_watchlist():
 
     source = (Path(__file__).resolve().parent / "ggpbot.py").read_text(encoding="utf-8")
     gate_start = source.index("def _entry_authorized_for(")
-    gate_end = source.index("\ndef smart_opportunity_selection(", gate_start)
+    gate_end = source.index("def smart_opportunity_selection(", gate_start)
     gate = source[gate_start:gate_end]
     assert 'context.get("entry_authority") == "UNIFIED_WATCHLIST"' in gate
     assert 'context.get("macd_extreme_event_id")' in gate
@@ -532,3 +532,108 @@ def test_post_cross_retest_prefers_the_zone_used_by_institutional_retest_evidenc
     )
     assert result["ready"] is True
     assert result["selected_zone"]["kind"] == "FVG"
+
+
+@pytest.mark.parametrize(
+    "side, candle",
+    [
+        ("BUY", {"timestamp": 900_000, "open": 100.0, "high": 102.0, "low": 98.0, "close": 101.8}),
+        ("SELL", {"timestamp": 900_000, "open": 100.0, "high": 102.0, "low": 98.0, "close": 98.2}),
+    ],
+)
+def test_first_extreme_cross_can_enter_on_same_closed_candle_after_institutional_rejection(side, candle):
+    import pandas as pd
+
+    frame = pd.DataFrame([candle])
+    result = validate_post_cross_retest(
+        frame, side, 900_000,
+        [{"low": 99.0, "high": 101.0, "available_timestamp": 800_000, "kind": "ORDER_BLOCK"}],
+        allow_cross_candle_entry=True,
+    )
+    assert result["ready"] is True
+    assert result["state"] == "REJECTION_CONFIRMED"
+    assert result["trigger_type"] == "CROSS_CANDLE"
+    assert result["timestamp"] == 900_000
+    assert result["selected_zone"]["available_timestamp"] <= 900_000
+
+
+def test_first_cross_entry_waits_when_cross_candle_does_not_touch_causal_zone():
+    import pandas as pd
+
+    frame = pd.DataFrame([{
+        "timestamp": 900_000, "open": 102.0, "high": 103.0,
+        "low": 101.2, "close": 102.8,
+    }])
+    result = validate_post_cross_retest(
+        frame, "BUY", 900_000,
+        [{"low": 99.0, "high": 101.0, "available_timestamp": 800_000}],
+        allow_cross_candle_entry=True,
+    )
+    assert result["ready"] is False
+    assert result["state"] == "WAITING_FOR_RETEST"
+    assert result["reason"] == "cross_candle_zone_touch_missing"
+
+
+def test_first_cross_entry_rejects_zone_formed_after_cross():
+    import pandas as pd
+
+    frame = pd.DataFrame([{
+        "timestamp": 900_000, "open": 100.0, "high": 102.0,
+        "low": 98.0, "close": 101.8,
+    }])
+    result = validate_post_cross_retest(
+        frame, "BUY", 900_000,
+        [{"low": 99.0, "high": 101.0, "available_timestamp": 900_001}],
+        allow_cross_candle_entry=True,
+    )
+    assert result["ready"] is False
+    assert result["reason"] == "no_causal_pre_cross_zone"
+
+
+def test_entry_authority_accepts_first_cross_proof_but_keeps_durable_event_and_direction_gates():
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parent / "ggpbot.py").read_text(encoding="utf-8")
+    gate_start = source.index("def _entry_authorized_for(")
+    gate_end = source.index("def smart_opportunity_selection(", gate_start)
+    gate = source[gate_start:gate_end]
+    assert "cross_candle_entry_proof_valid" in gate
+    assert "post_cross_retest_proof_valid or cross_candle_entry_proof_valid" in gate
+    assert 'context.get("entry_authority") == "UNIFIED_WATCHLIST"' in gate
+    assert 'context.get("macd_cross_side")' in gate
+    assert "durable_reservation_valid" in gate
+
+
+def test_scanner_emits_directional_macd_cross_and_analysis_icons(monkeypatch):
+    from macd_extreme_prototype import MacdEvent, Side
+    import macd_extreme_watchlist as module
+
+    event = MacdEvent(
+        event_id="macd-buy-first-cross", symbol="BTC/USDT:USDT",
+        side=Side.BUY, cross_timestamp=900_000,
+        macd_atr=-2.0, signal_atr=-1.8, histogram_atr=0.2,
+        extreme_threshold=-1.0, extreme_percentile=0.05,
+    )
+    monkeypatch.setattr(module, "detect_extreme_cross", lambda *args, **kwargs: event)
+    row = MacdExtremeWatchlist().scan("BTC/USDT:USDT", None, 1_800_000)
+    assert row["macd_event_id"] == event.event_id
+    assert row["side"] == "BUY"
+    assert row["icons"]["macd_cross"] == "🟢"
+    assert row["icons"]["macd_lifecycle"] == "🔍"
+
+
+def test_first_cross_candidate_falls_back_to_later_closed_retest_when_cross_candle_is_not_ready():
+    import pandas as pd
+
+    frame = pd.DataFrame([
+        {"timestamp": 900_000, "open": 102.0, "high": 103.0, "low": 101.2, "close": 102.8},
+        {"timestamp": 1_800_000, "open": 99.5, "high": 100.5, "low": 98.0, "close": 100.3},
+    ])
+    result = validate_post_cross_retest(
+        frame, "BUY", 900_000,
+        [{"low": 99.0, "high": 100.0, "available_timestamp": 800_000}],
+        allow_cross_candle_entry=True,
+    )
+    assert result["ready"] is True
+    assert result["trigger_type"] == "POST_CROSS_RETEST"
+    assert result["timestamp"] == 1_800_000

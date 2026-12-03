@@ -6109,9 +6109,9 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             raise ValueError("entry price must be finite and positive")
         if not math.isfinite(structural_stop) or structural_stop <= 0:
             raise ValueError("structural stop must be finite and positive")
-        # Bind the exchange order's SL to the exact institutional stop that was
-        # validated against the post-cross retested zone. Re-check against the
-        # current entry price so price drift cannot leave the stop inside the zone.
+        # Bind the exchange order's SL to the exact institutional stop validated
+        # against the causal zone selected by same-cross-candle rejection or a later retest.
+        # Re-check at the current entry price so price drift cannot leave the stop inside the zone.
         authorized_stop = safe_float(institutional_entry_ctx.get("structural_stop"), 0.0)
         stop_proof = institutional_entry_ctx.get("structural_stop_validation")
         retested_zone = institutional_entry_ctx.get("macd_retested_zone")
@@ -8839,7 +8839,7 @@ function updateUI(d) {{
                 (String(state).startsWith("WAITING") || state === "NO_CHASE" ? "#f1c40f" :
                 (state === "INVALIDATED" || state === "REJECTED" ? "#e74c3c" : "#95a5a6"));
             let ic = w.icons || {{}};
-            let iconRow = [ic.regime || "⚪", ic.structure || "⚪", ic.liquidity || "⚪", ic.sweep || "⚪", ic.failed_auction || "⚪", ic.ob || "⚪", ic.fvg || "⚪", ic.volume || "⚪", ic.smart_money || "⚪", ic.momentum || "⚪", ic.trend || "⚪", ic.setup || "⚪", ic.pullback || "⚪", ic.stop || "⚪"].join(" ");
+            let iconRow = [ic.macd_cross || "⚪", ic.macd_lifecycle || "⚪", ic.regime || "⚪", ic.structure || "⚪", ic.liquidity || "⚪", ic.sweep || "⚪", ic.failed_auction || "⚪", ic.ob || "⚪", ic.fvg || "⚪", ic.volume || "⚪", ic.smart_money || "⚪", ic.momentum || "⚪", ic.trend || "⚪", ic.setup || "⚪", ic.pullback || "⚪", ic.stop || "⚪"].join(" ");
             let structure = w.market_structure || {{}};
             let ob = w.order_block || {{}};
             let fvg = w.fvg || {{}};
@@ -8859,10 +8859,14 @@ function updateUI(d) {{
             let lastTs = w.last_updated || w.last_update || 0;
             let lastUpdate = lastTs ? new Date(lastTs * 1000).toLocaleTimeString() : "UNKNOWN";
             let quality = w.data_quality || "UNKNOWN";
+            let macdEventId = String(w.macd_event_id || "NONE");
+            let macdEventShort = macdEventId === "NONE" ? "NONE" : macdEventId.slice(0, 12);
+            let macdLifecycle = w.macd_analysis_status || w.macd_status || "UNKNOWN";
             wHtml += `<div style="margin-bottom:10px;border:1px solid #26364a;border-radius:8px;padding:8px;background:#101a29;">
               <div><b>${{sideIcon}} ${{w.symbol || sym}}</b> | ${{w.decision_setup_type || w.setup_type || w.trade_type || "UNCLASSIFIED"}} | Score: ${{w.score ?? w.discovery_score ?? "-"}} | <span style="color:${{stateColor}}">${{state}}</span></div>
               <div style="font-size:17px;letter-spacing:2px;margin:4px 0;">${{iconRow}}</div>
               <small>Price: ${{priceText}} | Regime: ${{w.market_regime || "UNKNOWN"}} | Structure: ${{structure.pattern || structure.direction || "UNKNOWN"}} | Liquidity: ${{liq.event || "UNKNOWN"}} / ${{liq.direction || "UNKNOWN"}}</small>
+              <br><small>MACD Extreme: ${{ic.macd_cross || "⚪"}} ${{w.macd_label || "NO MACD EXTREME EVENT"}} | Event: ${{macdEventShort}} | Analysis: ${{macdLifecycle}} | Stage: ${{w.watchlist_stage || "UNKNOWN"}} | Extreme percentile: ${{w.macd_extreme_percentile ?? "?"}}</small>
               <br><small>OB: ${{ob.low ?? "?"}}–${{ob.high ?? "?"}} (${{w.order_block_state || "UNKNOWN"}}) | FVG: ${{fvg.lower ?? "?"}}–${{fvg.upper ?? "?"}} (${{fvg.status || "UNKNOWN"}})</small>
               <br><small>Volume ratio: ${{w.volume_ratio ?? "UNKNOWN"}} | Smart Money: ${{sm.institutional_bias_detailed || "UNKNOWN"}} | Momentum: ${{mom.flow_bias || "UNKNOWN"}} / ${{mom.continuation_strength ?? "?"}} | ADX: ${{adxdi.adx ?? "?"}} (${{adxdi.adx_state || "UNKNOWN"}}) | DI: ${{adxdi.di_dominant || "UNKNOWN"}}</small>
               <br><small>Golden Zone: ${{golden.state || "UNKNOWN"}} | Confluence: ${{golden.score ?? "?"}}/100 | OB/FVG overlap: ${{golden.ob_fvg_overlap ? "YES" : "NO"}} | FVG fill: ${{fvg.fill_pct ?? "?"}}%</small>
@@ -10799,11 +10803,18 @@ def _entry_authorized_for(symbol, side, entry_type):
     timeframe_ms = int(_MACD_EXTREME_TIMEFRAME_MS)
     now_ms = int(time.time() * 1000)
     retest_ts = safe_float(context.get("macd_post_cross_retest_timestamp"), 0.0)
-    retest_proof_valid = bool(
+    post_cross_retest_proof_valid = bool(
         context.get("macd_post_cross_rejection_confirmed") is True
         and retest_ts > macd_cross_ts
         and retest_ts + timeframe_ms <= now_ms
     )
+    cross_candle_entry_proof_valid = bool(
+        context.get("macd_cross_candle_entry_confirmed") is True
+        and context.get("macd_post_cross_rejection_confirmed") is True
+        and retest_ts == macd_cross_ts
+        and retest_ts + timeframe_ms <= now_ms
+    )
+    retest_proof_valid = post_cross_retest_proof_valid or cross_candle_entry_proof_valid
     journal = globals().get("INSTITUTIONAL_TRADE_JOURNAL")
     reserved_trade_id = str(context.get("reserved_trade_id") or "").strip()
     try:
@@ -11089,8 +11100,9 @@ def smart_opportunity_selection():
                 )
                 continue
 
-            # A MACD event is not entry-ready until a pre-existing causal zone
-            # has been retested after the cross and rejected directionally on a closed candle.
+            # First-cross execution is allowed only when the MACD cross candle itself
+            # is closed, touches a pre-existing causal institutional zone, and rejects
+            # directionally. Otherwise the event remains in the Watchlist for a later retest.
             macd_cross_ts = int(item.get("macd_cross_timestamp") or 0)
             preferred_zone_kind = None
             for _evidence_item in item.get("evidence") or []:
@@ -11105,6 +11117,7 @@ def smart_opportunity_selection():
                 closed_df, side, macd_cross_ts, actionable_locations,
                 min_wick_ratio=0.35, min_close_location=0.65,
                 preferred_zone_kind=preferred_zone_kind,
+                allow_cross_candle_entry=True,
             )
             if not retest_result.get("ready"):
                 retest_state = str(retest_result.get("state") or "WAITING_FOR_CONFIRMATION")
@@ -11121,6 +11134,11 @@ def smart_opportunity_selection():
                 continue
             item["macd_post_cross_retest_timestamp"] = int(retest_result["timestamp"])
             item["macd_post_cross_rejection_confirmed"] = True
+            item["macd_cross_candle_entry_confirmed"] = (
+                retest_result.get("trigger_type") == "CROSS_CANDLE"
+                and int(retest_result["timestamp"]) == macd_cross_ts
+            )
+            item["macd_entry_trigger_type"] = str(retest_result.get("trigger_type") or "POST_CROSS_RETEST")
             item["macd_post_cross_rejection_wick_ratio"] = float(retest_result["wick_ratio"])
             active_event = _MACD_EXTREME_WATCHLIST.events.get(macd_event_id)
             if not isinstance(active_event, dict):
@@ -11138,9 +11156,17 @@ def smart_opportunity_selection():
                 item["decision_state"] = "WAITING_FOR_CONFIRMATION"
                 item["rejection_reason"] = f"macd_revalidation_persist_failed:{type(persist_exc).__name__}"
                 continue
-            item["macd_status"] = "POST_CROSS_REJECTION_CONFIRMED"
+            item["macd_status"] = (
+                "FIRST_CROSS_ENTRY_CONFIRMED"
+                if item["macd_cross_candle_entry_confirmed"]
+                else "POST_CROSS_REJECTION_CONFIRMED"
+            )
             item["macd_analysis_status"] = "INSTITUTIONAL_ENTRY_REVALIDATION"
-            item["watchlist_stage"] = "MACD_POST_CROSS_REJECTION_CONFIRMED"
+            item["watchlist_stage"] = (
+                "MACD_FIRST_CROSS_INSTITUTIONAL_READY"
+                if item["macd_cross_candle_entry_confirmed"]
+                else "MACD_POST_CROSS_REJECTION_CONFIRMED"
+            )
 
             setup = str(item.get("decision_setup_type") or item.get("setup_type", "")).upper()
             if not ("REVERSAL" in setup or "CONTINUATION" in setup):
@@ -11183,6 +11209,8 @@ def smart_opportunity_selection():
                 "macd_cross_timestamp": int(item.get("macd_cross_timestamp") or 0),
                 "macd_post_cross_rejection_confirmed": bool(item.get("macd_post_cross_rejection_confirmed") is True),
                 "macd_post_cross_retest_timestamp": int(item.get("macd_post_cross_retest_timestamp") or 0),
+                "macd_cross_candle_entry_confirmed": bool(item.get("macd_cross_candle_entry_confirmed") is True),
+                "macd_entry_trigger_type": str(item.get("macd_entry_trigger_type") or "POST_CROSS_RETEST"),
                 "evidence": evidence,
                 "structural_stop": float(sl),
                 "structural_stop_validation": dict(stop_validation),
