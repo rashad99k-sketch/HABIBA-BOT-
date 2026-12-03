@@ -26,6 +26,7 @@ def test_macd_watchlist_restore_requires_fresh_revalidation():
         "events": [{
             "event_id": "event-2", "symbol": "ETH/USDT:USDT",
             "side": "SELL", "cross_timestamp": 1_000_000,
+            "extreme_percentile": 0.96,
             "decision_state": "ENTRY_READY",
         }],
         "consumed": {},
@@ -34,6 +35,21 @@ def test_macd_watchlist_restore_requires_fresh_revalidation():
     row = watchlist.candidates()[0]
     assert row["decision_state"] == "WAITING_FOR_CONFIRMATION"
     assert row["fresh_revalidation_required"] is True
+
+
+def test_restore_discards_legacy_non_extreme_macd_candidates():
+    watchlist = MacdExtremeWatchlist()
+    snapshot = {
+        "schema_version": 1, "saved_at": 1,
+        "events": [{
+            "event_id": "standard-cross", "symbol": "BTC/USDT:USDT",
+            "side": "BUY", "cross_timestamp": 1_000_000,
+            "extreme_percentile": 0.52,
+        }],
+        "consumed": {},
+    }
+    assert watchlist.restore(snapshot, now_ms=1_900_000) == 0
+    assert watchlist.candidates() == []
 
 
 def test_macd_watchlist_rejects_malformed_snapshot():
@@ -716,12 +732,7 @@ def test_scanner_labels_non_extreme_cross_as_a_valid_macd_event(monkeypatch):
     monkeypatch.setattr(module, "detect_extreme_cross", lambda *args, **kwargs: event)
 
     row = MacdExtremeWatchlist().scan("ETH/USDT:USDT", None, 1_800_000)
-    assert row is not None
-    assert row["macd_event_id"] == event.event_id
-    assert row["macd_extreme_confirmed"] is False
-    assert row["macd_label"] == "MACD BUY CROSS"
-    assert row["icons"]["macd_cross"] == "🟢"
-    assert row["icons"]["macd_lifecycle"] == "🔍"
+    assert row is None  # Standard, non-extreme cross is not a production Watchlist event.
 
 
 def test_dashboard_and_scanner_expose_macd_scan_ready_and_verified_entry_states():
@@ -729,7 +740,7 @@ def test_dashboard_and_scanner_expose_macd_scan_ready_and_verified_entry_states(
 
     source = (Path(__file__).resolve().parent / "ggpbot.py").read_text(encoding="utf-8")
     assert "_MACD_EXTREME_SCAN_BATCH_SIZE = min(SCANNER_UNIVERSE_MAX, INSTITUTIONAL_WATCHLIST_MAX_SYMBOLS)" in source
-    assert "require_extreme=False" in source
+    assert "require_extreme=True" in source
     assert '_MACD_EXTREME_FRAME_CACHE_TTL = _env_float_range("MACD_EXTREME_FRAME_CACHE_TTL", 30.0, 10.0, 60.0)' in source
     assert "cache_ttl = _MACD_EXTREME_FRAME_CACHE_TTL if int(limit) >= 320 else _SCANNER_FRAME_CACHE_TTL" in source
     assert '"macd_extreme_scan_meta": MEMORY.get("macd_extreme_scan_meta", {})' in source
