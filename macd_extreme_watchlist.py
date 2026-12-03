@@ -234,57 +234,71 @@ def validate_post_cross_retest(
     if preferred:
         causal.sort(key=lambda zone: str(zone.get("kind") or "").upper() != preferred)
     try:
+        candidates = []
         if allow_cross_candle_entry:
             cross_rows = frame[frame["timestamp"].astype("int64") == int(cross_timestamp)]
-            if cross_rows.empty:
-                return {"ready": False, "state": "WAITING_FOR_CONFIRMATION", "reason": "closed_macd_cross_candle_unavailable"}
-            candle = cross_rows.iloc[-1]
-            trigger_type = "CROSS_CANDLE"
-        else:
-            post = frame[frame["timestamp"].astype("int64") > int(cross_timestamp)]
-            if post.empty:
-                return {"ready": False, "state": "WAITING_FOR_RETEST", "reason": "no_closed_candle_after_cross"}
-            candle = post.iloc[-1]
-            trigger_type = "POST_CROSS_RETEST"
-        op, hi, lo, cl = (float(candle[k]) for k in ("open", "high", "low", "close"))
-        candle_range = hi - lo
-        if candle_range <= 0:
-            return {"ready": False, "state": "WAITING_FOR_REJECTION", "reason": "zero_range_entry_confirmation_candle"}
-        touched = [z for z in causal if lo <= z["high"] and hi >= z["low"]]
-        if not touched:
+            if not cross_rows.empty:
+                candidates.append(("CROSS_CANDLE", cross_rows.iloc[-1]))
+        post = frame[frame["timestamp"].astype("int64") > int(cross_timestamp)]
+        if not post.empty:
+            candidates.append(("POST_CROSS_RETEST", post.iloc[-1]))
+        if not candidates:
             return {
-                "ready": False, "state": "WAITING_FOR_RETEST",
-                "reason": "cross_candle_zone_touch_missing" if trigger_type == "CROSS_CANDLE" else "post_cross_zone_retest_missing",
+                "ready": False,
+                "state": "WAITING_FOR_RETEST" if not allow_cross_candle_entry else "WAITING_FOR_CONFIRMATION",
+                "reason": "no_closed_candle_after_cross" if not allow_cross_candle_entry else "closed_macd_cross_candle_unavailable",
             }
-        if direction == "BUY":
-            wick_ratio = max(0.0, min(op, cl) - lo) / candle_range
-            close_location = (cl - lo) / candle_range
-            directional = cl > op
-        else:
-            wick_ratio = max(0.0, hi - max(op, cl)) / candle_range
-            close_location = (hi - cl) / candle_range
-            directional = cl < op
-        ready = bool(
-            directional and wick_ratio >= float(min_wick_ratio)
-            and close_location >= float(min_close_location)
-        )
-        return {
-            "ready": ready,
-            "state": "REJECTION_CONFIRMED" if ready else "WAITING_FOR_REJECTION",
-            "reason": (
-                ("cross_candle_institutional_rejection_confirmed" if trigger_type == "CROSS_CANDLE"
-                 else "post_cross_retest_rejection_confirmed")
-                if ready else
-                ("cross_candle_without_directional_rejection" if trigger_type == "CROSS_CANDLE"
-                 else "post_cross_retest_without_directional_rejection")
-            ),
-            "trigger_type": trigger_type,
-            "timestamp": int(candle["timestamp"]),
-            "wick_ratio": float(wick_ratio),
-            "close_location": float(close_location),
-            "zone_count": len(touched),
-            "selected_zone": dict(touched[0]),
-        }
+
+        last_waiting = {"ready": False, "state": "WAITING_FOR_RETEST", "reason": "post_cross_zone_retest_missing"}
+        for trigger_type, candle in candidates:
+            op, hi, lo, cl = (float(candle[k]) for k in ("open", "high", "low", "close"))
+            candle_range = hi - lo
+            if candle_range <= 0:
+                last_waiting = {
+                    "ready": False, "state": "WAITING_FOR_REJECTION",
+                    "reason": "zero_range_entry_confirmation_candle",
+                }
+                continue
+            touched = [z for z in causal if lo <= z["high"] and hi >= z["low"]]
+            if not touched:
+                last_waiting = {
+                    "ready": False, "state": "WAITING_FOR_RETEST",
+                    "reason": "cross_candle_zone_touch_missing" if trigger_type == "CROSS_CANDLE" else "post_cross_zone_retest_missing",
+                }
+                continue
+            if direction == "BUY":
+                wick_ratio = max(0.0, min(op, cl) - lo) / candle_range
+                close_location = (cl - lo) / candle_range
+                directional = cl > op
+            else:
+                wick_ratio = max(0.0, hi - max(op, cl)) / candle_range
+                close_location = (hi - cl) / candle_range
+                directional = cl < op
+            ready = bool(
+                directional and wick_ratio >= float(min_wick_ratio)
+                and close_location >= float(min_close_location)
+            )
+            result = {
+                "ready": ready,
+                "state": "REJECTION_CONFIRMED" if ready else "WAITING_FOR_REJECTION",
+                "reason": (
+                    ("cross_candle_institutional_rejection_confirmed" if trigger_type == "CROSS_CANDLE"
+                     else "post_cross_retest_rejection_confirmed")
+                    if ready else
+                    ("cross_candle_without_directional_rejection" if trigger_type == "CROSS_CANDLE"
+                     else "post_cross_retest_without_directional_rejection")
+                ),
+                "trigger_type": trigger_type,
+                "timestamp": int(candle["timestamp"]),
+                "wick_ratio": float(wick_ratio),
+                "close_location": float(close_location),
+                "zone_count": len(touched),
+                "selected_zone": dict(touched[0]),
+            }
+            if ready:
+                return result
+            last_waiting = result
+        return last_waiting
     except (TypeError, ValueError, KeyError, OverflowError):
         return {"ready": False, "state": "REJECTED", "reason": "post_cross_retest_validation_error"}
 
