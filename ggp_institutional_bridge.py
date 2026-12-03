@@ -881,16 +881,40 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
             best["data_unavailable_since"] = 0
         best["first_seen"] = previous.get("first_seen", time.time())
         if candidate.get("macd_event_id"):
+            _macd_side = str(candidate.get("macd_cross_side") or candidate.get("side") or "").upper()
+            _macd_state = str(best.get("decision_state") or "WAITING_FOR_CONFIRMATION").upper()
+            _macd_stage_by_state = {
+                "ENTRY_READY": "MACD_ENTRY_READY",
+                "WAITING_FOR_RETEST": "MACD_WAITING_FOR_RETEST",
+                "WAITING_FOR_CONFIRMATION": "MACD_INSTITUTIONAL_ANALYSIS",
+                "NO_CHASE": "MACD_WAITING_FOR_ZONE",
+                "REJECTED": "MACD_REJECTED",
+                "INVALIDATED": "MACD_INVALIDATED",
+                "EXPIRED": "MACD_EXPIRED",
+            }
+            _macd_icon_by_state = {
+                "ENTRY_READY": "🎯",
+                "WAITING_FOR_RETEST": "🔄",
+                "WAITING_FOR_CONFIRMATION": "🔍",
+                "NO_CHASE": "🟡",
+                "REJECTED": "⛔",
+                "INVALIDATED": "🛑",
+                "EXPIRED": "⚪",
+            }
+            _icons = dict(best.get("icons") or {})
+            _icons["macd_cross"] = "🟢" if _macd_side == "BUY" else "🔴"
+            _icons["macd_lifecycle"] = _macd_icon_by_state.get(_macd_state, "⚪")
+            best["icons"] = _icons
             best.update({
                 "macd_event_id": str(candidate.get("macd_event_id")),
                 "macd_cross_timestamp": int(candidate.get("macd_cross_timestamp") or 0),
-                "macd_cross_side": str(candidate.get("macd_cross_side") or candidate.get("side") or "").upper(),
+                "macd_cross_side": _macd_side,
                 "macd_atr": candidate.get("macd_atr"),
                 "macd_extreme_percentile": candidate.get("extreme_percentile"),
-                "macd_status": "CROSS_DETECTED",
-                "macd_label": f"MACD {str(candidate.get('macd_cross_side') or candidate.get('side') or '').upper()} CROSS",
-                "macd_analysis_status": "INSTITUTIONAL_ANALYSIS",
-                "watchlist_stage": "MACD_CROSS_DETECTED_INSTITUTIONAL_ANALYSIS",
+                "macd_status": "ENTRY_READY" if _macd_state == "ENTRY_READY" else "CROSS_DETECTED",
+                "macd_label": f"MACD { _macd_side } EXTREME CROSS",
+                "macd_analysis_status": _macd_state,
+                "watchlist_stage": _macd_stage_by_state.get(_macd_state, "MACD_INSTITUTIONAL_ANALYSIS"),
             })
         best["discovery_sources"] = list(candidate.get("sources", []))
         best["discovery_score"] = float(candidate.get("score", 0) or 0)
