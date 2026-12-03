@@ -10258,14 +10258,15 @@ def _refresh_macd_extreme_discovery(now_ms=None):
     selected = [ordered[(cursor + i) % len(ordered)]
                 for i in range(min(_MACD_EXTREME_SCAN_BATCH_SIZE, len(ordered)))]
     MEMORY["_macd_extreme_scan_cursor"] = (cursor + len(selected)) % len(ordered)
+    active_events_by_symbol = {
+        str(row.get("symbol") or "") for row in _MACD_EXTREME_WATCHLIST.candidates()
+    }
     for _canonical, candidate in selected:
         symbol = str(candidate.get("exchange_symbol") or candidate.get("symbol") or "")
-        if not symbol:
+        if not symbol or symbol in active_events_by_symbol:
             continue
-        # Avoid redundant scans while this symbol already has an active event.
-        # Consumed/rejected events remain in the durable consumed ledger.
-        if any(str(row.get("symbol") or "") == symbol for row in _MACD_EXTREME_WATCHLIST.candidates()):
-            continue
+        # Avoid redundant scans while a symbol has an active reserved event.
+        # Consumed/rejected events are kept in the bounded persistent ledger.
         try:
             frame = _get_scanner_frame(symbol, 320)
             event = _MACD_EXTREME_WATCHLIST.scan(symbol, frame, timestamp)
