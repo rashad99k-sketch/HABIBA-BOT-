@@ -6109,9 +6109,9 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             raise ValueError("entry price must be finite and positive")
         if not math.isfinite(structural_stop) or structural_stop <= 0:
             raise ValueError("structural stop must be finite and positive")
-        # Bind the exchange order's SL to the exact institutional stop that was
-        # validated against the post-cross retested zone. Re-check against the
-        # current entry price so price drift cannot leave the stop inside the zone.
+        # Bind the exchange order's SL to the exact institutional stop validated
+        # against the causal zone selected by same-cross-candle rejection or a later retest.
+        # Re-check at the current entry price so price drift cannot leave the stop inside the zone.
         authorized_stop = safe_float(institutional_entry_ctx.get("structural_stop"), 0.0)
         stop_proof = institutional_entry_ctx.get("structural_stop_validation")
         retested_zone = institutional_entry_ctx.get("macd_retested_zone")
@@ -8839,7 +8839,7 @@ function updateUI(d) {{
                 (String(state).startsWith("WAITING") || state === "NO_CHASE" ? "#f1c40f" :
                 (state === "INVALIDATED" || state === "REJECTED" ? "#e74c3c" : "#95a5a6"));
             let ic = w.icons || {{}};
-            let iconRow = [ic.regime || "⚪", ic.structure || "⚪", ic.liquidity || "⚪", ic.sweep || "⚪", ic.failed_auction || "⚪", ic.ob || "⚪", ic.fvg || "⚪", ic.volume || "⚪", ic.smart_money || "⚪", ic.momentum || "⚪", ic.trend || "⚪", ic.setup || "⚪", ic.pullback || "⚪", ic.stop || "⚪"].join(" ");
+            let iconRow = [ic.macd_cross || "⚪", ic.macd_lifecycle || "⚪", ic.regime || "⚪", ic.structure || "⚪", ic.liquidity || "⚪", ic.sweep || "⚪", ic.failed_auction || "⚪", ic.ob || "⚪", ic.fvg || "⚪", ic.volume || "⚪", ic.smart_money || "⚪", ic.momentum || "⚪", ic.trend || "⚪", ic.setup || "⚪", ic.pullback || "⚪", ic.stop || "⚪"].join(" ");
             let structure = w.market_structure || {{}};
             let ob = w.order_block || {{}};
             let fvg = w.fvg || {{}};
@@ -8859,10 +8859,14 @@ function updateUI(d) {{
             let lastTs = w.last_updated || w.last_update || 0;
             let lastUpdate = lastTs ? new Date(lastTs * 1000).toLocaleTimeString() : "UNKNOWN";
             let quality = w.data_quality || "UNKNOWN";
+            let macdEventId = String(w.macd_event_id || "NONE");
+            let macdEventShort = macdEventId === "NONE" ? "NONE" : macdEventId.slice(0, 12);
+            let macdLifecycle = w.macd_analysis_status || w.macd_status || "UNKNOWN";
             wHtml += `<div style="margin-bottom:10px;border:1px solid #26364a;border-radius:8px;padding:8px;background:#101a29;">
               <div><b>${{sideIcon}} ${{w.symbol || sym}}</b> | ${{w.decision_setup_type || w.setup_type || w.trade_type || "UNCLASSIFIED"}} | Score: ${{w.score ?? w.discovery_score ?? "-"}} | <span style="color:${{stateColor}}">${{state}}</span></div>
               <div style="font-size:17px;letter-spacing:2px;margin:4px 0;">${{iconRow}}</div>
               <small>Price: ${{priceText}} | Regime: ${{w.market_regime || "UNKNOWN"}} | Structure: ${{structure.pattern || structure.direction || "UNKNOWN"}} | Liquidity: ${{liq.event || "UNKNOWN"}} / ${{liq.direction || "UNKNOWN"}}</small>
+              <br><small>MACD Extreme: ${{ic.macd_cross || "⚪"}} ${{w.macd_label || "NO MACD EXTREME EVENT"}} | Event: ${{macdEventShort}} | Analysis: ${{macdLifecycle}} | Stage: ${{w.watchlist_stage || "UNKNOWN"}} | Extreme percentile: ${{w.macd_extreme_percentile ?? "?"}}</small>
               <br><small>OB: ${{ob.low ?? "?"}}–${{ob.high ?? "?"}} (${{w.order_block_state || "UNKNOWN"}}) | FVG: ${{fvg.lower ?? "?"}}–${{fvg.upper ?? "?"}} (${{fvg.status || "UNKNOWN"}})</small>
               <br><small>Volume ratio: ${{w.volume_ratio ?? "UNKNOWN"}} | Smart Money: ${{sm.institutional_bias_detailed || "UNKNOWN"}} | Momentum: ${{mom.flow_bias || "UNKNOWN"}} / ${{mom.continuation_strength ?? "?"}} | ADX: ${{adxdi.adx ?? "?"}} (${{adxdi.adx_state || "UNKNOWN"}}) | DI: ${{adxdi.di_dominant || "UNKNOWN"}}</small>
               <br><small>Golden Zone: ${{golden.state || "UNKNOWN"}} | Confluence: ${{golden.score ?? "?"}}/100 | OB/FVG overlap: ${{golden.ob_fvg_overlap ? "YES" : "NO"}} | FVG fill: ${{fvg.fill_pct ?? "?"}}%</small>
