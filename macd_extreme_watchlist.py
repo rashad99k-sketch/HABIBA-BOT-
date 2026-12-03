@@ -176,3 +176,70 @@ class MacdExtremeWatchlist:
         if len(self.consumed) > self.max_items * 4:
             ordered = sorted(self.consumed.items(), key=lambda pair: pair[1], reverse=True)
             self.consumed = dict(ordered[: self.max_items * 4])
+
+
+def validate_post_cross_retest(
+    frame: Any,
+    side: str,
+    cross_timestamp: int,
+    zones: list[Mapping[str, Any]],
+    *,
+    min_wick_ratio: float = 0.35,
+    min_close_location: float = 0.65,
+) -> Dict[str, Any]:
+    """Require a causal pre-cross zone and a later closed directional rejection."""
+    direction = str(side or "").upper()
+    if direction not in {"BUY", "SELL"} or int(cross_timestamp or 0) <= 0:
+        return {"ready": False, "state": "REJECTED", "reason": "invalid_cross_context"}
+    if frame is None or not hasattr(frame, "iloc") or len(frame) == 0:
+        return {"ready": False, "state": "WAITING_FOR_RETEST", "reason": "closed_frame_unavailable"}
+    required = {"timestamp", "open", "high", "low", "close"}
+    if not required.issubset(set(frame.columns)):
+        return {"ready": False, "state": "REJECTED", "reason": "closed_frame_schema_invalid"}
+    causal = []
+    for zone in zones or []:
+        try:
+            low = float(zone.get("low"))
+            high = float(zone.get("high"))
+            formed = int(zone.get("available_timestamp") or 0)
+            if 0 < low < high and 0 < formed <= int(cross_timestamp):
+                causal.append({"low": low, "high": high, "available_timestamp": formed})
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            continue
+    if not causal:
+        return {"ready": False, "state": "WAITING_FOR_CONFIRMATION", "reason": "no_causal_pre_cross_zone"}
+    try:
+        post = frame[frame["timestamp"].astype("int64") > int(cross_timestamp)]
+        if post.empty:
+            return {"ready": False, "state": "WAITING_FOR_RETEST", "reason": "no_closed_candle_after_cross"}
+        candle = post.iloc[-1]
+        op, hi, lo, cl = (float(candle[k]) for k in ("open", "high", "low", "close"))
+        candle_range = hi - lo
+        if candle_range <= 0:
+            return {"ready": False, "state": "WAITING_FOR_REJECTION", "reason": "zero_range_post_cross_candle"}
+        touched = [z for z in causal if lo <= z["high"] and hi >= z["low"]]
+        if not touched:
+            return {"ready": False, "state": "WAITING_FOR_RETEST", "reason": "post_cross_zone_retest_missing"}
+        if direction == "BUY":
+            wick_ratio = max(0.0, min(op, cl) - lo) / candle_range
+            close_location = (cl - lo) / candle_range
+            directional = cl > op
+        else:
+            wick_ratio = max(0.0, hi - max(op, cl)) / candle_range
+            close_location = (hi - cl) / candle_range
+            directional = cl < op
+        ready = bool(
+            directional and wick_ratio >= float(min_wick_ratio)
+            and close_location >= float(min_close_location)
+        )
+        return {
+            "ready": ready,
+            "state": "REJECTION_CONFIRMED" if ready else "WAITING_FOR_REJECTION",
+            "reason": "post_cross_retest_rejection_confirmed" if ready else "post_cross_retest_without_directional_rejection",
+            "timestamp": int(candle["timestamp"]),
+            "wick_ratio": float(wick_ratio),
+            "close_location": float(close_location),
+            "zone_count": len(touched),
+        }
+    except (TypeError, ValueError, KeyError, OverflowError):
+        return {"ready": False, "state": "REJECTED", "reason": "post_cross_retest_validation_error"}
