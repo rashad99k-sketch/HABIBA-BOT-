@@ -722,6 +722,15 @@ def _prune_terminal_macd_candidates(memory: Dict[str, Any]) -> int:
                 continue
         kept.append(row)
     memory["macd_extreme_candidates"] = kept
+    watchlist = memory.get("watchlist")
+    if isinstance(watchlist, dict):
+        for key, row in list(watchlist.items()):
+            if not isinstance(row, dict):
+                continue
+            event_id = str(row.get("macd_event_id") or row.get("event_id") or "")
+            if event_id and event_id in terminal_ids:
+                watchlist.pop(key, None)
+                removed += 1
     return removed
 
 
