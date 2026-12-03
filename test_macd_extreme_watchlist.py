@@ -1,6 +1,8 @@
 import pytest
 
-from macd_extreme_watchlist import MacdExtremeWatchlist, validate_post_cross_retest
+from macd_extreme_watchlist import (
+    MacdExtremeWatchlist, validate_post_cross_retest, validate_structural_stop,
+)
 
 
 def test_macd_watchlist_event_is_reserved_once():
@@ -87,6 +89,8 @@ def test_post_cross_retest_requires_preexisting_zone_and_closed_directional_reje
     assert result["ready"] is True
     assert result["state"] == "REJECTION_CONFIRMED"
     assert result["timestamp"] == 1_800_000
+    assert result["selected_zone"]["low"] == 99.0
+    assert result["selected_zone"]["high"] == 100.0
 
 
 def test_post_cross_retest_rejects_zone_formed_after_macd_cross():
@@ -448,3 +452,29 @@ def test_macd_event_runs_only_its_directional_institutional_analysis(monkeypatch
     assert calls == ["BUY"]
     assert result["BTC"]["side"] == "BUY"
     assert result["BTC"]["macd_event_id"] == "event-buy-only"
+
+
+def test_structural_stop_must_clear_the_retested_zone_with_atr_buffer():
+    zone = {"low": 99.0, "high": 100.0, "kind": "ORDER_BLOCK"}
+
+    buy_valid = validate_structural_stop("BUY", 98.5, 101.0, zone, 1.0)
+    buy_too_close = validate_structural_stop("BUY", 98.9, 101.0, zone, 1.0)
+    sell_valid = validate_structural_stop("SELL", 101.5, 99.0, zone, 1.0)
+    sell_too_close = validate_structural_stop("SELL", 101.1, 99.0, zone, 1.0)
+
+    assert buy_valid["valid"] is True
+    assert buy_too_close["valid"] is False
+    assert sell_valid["valid"] is True
+    assert sell_too_close["valid"] is False
+
+
+def test_structural_stop_rejects_wrong_side_and_malformed_zone():
+    assert not validate_structural_stop(
+        "BUY", 101.0, 100.0, {"low": 99.0, "high": 100.0}, 1.0
+    )["valid"]
+    assert not validate_structural_stop(
+        "SELL", 99.0, 100.0, {"low": 99.0, "high": 100.0}, 1.0
+    )["valid"]
+    assert not validate_structural_stop(
+        "BUY", 98.0, 100.0, {"low": 0.0, "high": 100.0}, 1.0
+    )["valid"]
