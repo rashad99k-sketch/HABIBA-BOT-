@@ -58,7 +58,9 @@ def test_macd_events_are_merged_into_existing_institutional_analyzer():
     source = (Path(__file__).resolve().parent / "ggp_institutional_bridge.py").read_text(encoding="utf-8")
     assert '("macd_extreme_candidates", memory.get("macd_extreme_candidates", []), None)' in source
     assert 'entry["macd_cross_side"] = side' in source
-    assert 'results = [row for row in results if str(row.get("side") or "").upper() == macd_side]' in source
+    assert 'entry["macd_event_id"] = str(item.get("macd_event_id") or item.get("event_id") or "")' in source
+    assert 'directional = [row for row in macd_all_results if str(row.get("side") or "").upper() == macd_side]' in source
+    assert 'for row in (macd_all_results if macd_event_id else results)' in source
 
 
 def test_open_position_has_only_one_production_call_site():
