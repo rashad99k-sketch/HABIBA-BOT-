@@ -8833,7 +8833,7 @@ function updateUI(d) {{
     }}
     if(d.watchlist) {{
         let macdMeta = d.macd_extreme_scan_meta || {{}};
-        let wHtml = `<div style="padding:7px 9px;margin-bottom:8px;border:1px solid #26364a;border-radius:6px;color:#cbd5e1;font-size:12px;">📡 MACD CROSS MONITOR · ${{macdMeta.state || "WAITING"}} · Scanned ${{macdMeta.selected_count ?? 0}}/${{macdMeta.universe_count ?? 0}} · Detected ${{macdMeta.events_detected ?? 0}} · Active ${{macdMeta.active_events ?? 0}} · Closed candles only</div>`;
+        let wHtml = `<div style="padding:7px 9px;margin-bottom:8px;border:1px solid #26364a;border-radius:6px;color:#cbd5e1;font-size:12px;">📡 MACD CROSS MONITOR · ${{macdMeta.state || "WAITING"}} · Scanned ${{macdMeta.selected_count ?? 0}}/${{macdMeta.universe_count ?? 0}} · Detected ${{macdMeta.events_detected ?? 0}} · Active ${{macdMeta.active_events ?? 0}} · Missing frames ${{macdMeta.frames_unavailable ?? 0}} · Closed candles only</div>`;
         for (let sym in d.watchlist) {{
             let w = d.watchlist[sym];
             let sideIcon = w.side === "BUY" ? "🟢" : (w.side === "SELL" ? "🔴" : "⚪");
