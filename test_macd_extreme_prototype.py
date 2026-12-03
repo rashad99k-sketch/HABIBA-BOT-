@@ -243,8 +243,8 @@ def test_risk_sizing_respects_margin_and_dollar_risk_caps(side):
     )
     assert result.margin_cap == pytest.approx(8.722)
     assert result.required_margin <= result.margin_cap
-    assert result.risk_budget_usdt == pytest.approx(0.50)
-    assert result.estimated_stop_loss <= 0.50 + 1e-9
+    assert result.risk_budget_usdt == pytest.approx(0.65)
+    assert result.estimated_stop_loss <= 0.65 + 1e-9
     assert result.leverage == 20
 
 
@@ -307,3 +307,28 @@ def test_event_age_is_configurable_and_enforced():
         4 * TF, atr=1.0, timeframe_ms=TF, max_event_age_bars=2,
     )
     assert result.state == SetupState.EXPIRED
+
+
+
+def test_risk_budget_compounds_with_equity_until_hard_cap():
+    from macd_extreme_prototype import calculate_risk_sized_order
+
+    def budget(balance):
+        return calculate_risk_sized_order(
+            wallet_balance=balance, entry_price=100.0, stop_price=99.0,
+            side=Side.BUY,
+        ).risk_budget_usdt
+
+    assert budget(15.0) == pytest.approx(0.225)
+    assert budget(30.0) == pytest.approx(0.45)
+    assert budget(40.0) == pytest.approx(0.60)
+    assert budget(50.0) == pytest.approx(0.65)
+
+
+def test_explicit_target_risk_is_only_an_optional_lower_ceiling():
+    from macd_extreme_prototype import calculate_risk_sized_order
+    result = calculate_risk_sized_order(
+        wallet_balance=40.0, entry_price=100.0, stop_price=99.0,
+        side=Side.BUY, target_risk_usdt=0.50,
+    )
+    assert result.risk_budget_usdt == pytest.approx(0.50)
