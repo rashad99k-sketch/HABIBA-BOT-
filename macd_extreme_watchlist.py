@@ -1,0 +1,177 @@
+"""MACD Extreme event lifecycle for the existing unified institutional Watchlist.
+
+Discovery only: this module never authorizes or submits an order. The production
+entry boundary must independently validate the matching MACD event identity.
+"""
+from __future__ import annotations
+
+from dataclasses import asdict
+from typing import Any, Dict, Mapping, Optional
+import time
+
+from macd_extreme_prototype import (
+    Candle, MacdConfig, MacdEvent, Side, detect_extreme_cross,
+)
+
+TERMINAL_STATES = {"REJECTED", "INVALIDATED", "EXPIRED", "CONSUMED"}
+ACTIVE_STATES = {
+    "MACD_CROSS_DETECTED", "INSTITUTIONAL_ANALYSIS",
+    "WAITING_FOR_RETEST", "WAITING_FOR_REJECTION", "ENTRY_READY",
+}
+
+
+def _number(value: Any) -> Optional[float]:
+    try:
+        result = float(value)
+        return result if result == result and abs(result) != float("inf") else None
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def dataframe_to_candles(frame: Any) -> list[Candle]:
+    """Convert a pandas-like OHLCV frame without relying on its current row being closed."""
+    if frame is None or not hasattr(frame, "columns"):
+        return []
+    required = {"timestamp", "open", "high", "low", "close", "volume"}
+    if not required.issubset(set(frame.columns)):
+        return []
+    candles: list[Candle] = []
+    try:
+        rows = frame.loc[:, ["timestamp", "open", "high", "low", "close", "volume"]].to_dict("records")
+    except Exception:
+        return []
+    for row in rows:
+        values = [_number(row.get(k)) for k in ("timestamp", "open", "high", "low", "close", "volume")]
+        if any(value is None for value in values):
+            return []
+        candles.append(Candle(
+            timestamp=int(values[0]), open=values[1], high=values[2],
+            low=values[3], close=values[4], volume=values[5],
+        ))
+    return candles
+
+
+class MacdExtremeWatchlist:
+    """Bounded, persistent event state; candidate rows are discovery hints only."""
+
+    def __init__(self, config: MacdConfig = MacdConfig(), max_items: int = 150):
+        self.config = config
+        self.max_items = max(1, min(int(max_items), 500))
+        self.events: Dict[str, Dict[str, Any]] = {}
+        self.consumed: Dict[str, int] = {}
+
+    def scan(self, symbol: str, frame: Any, now_ms: int) -> Optional[Dict[str, Any]]:
+        candles = dataframe_to_candles(frame)
+        event = detect_extreme_cross(symbol, candles, now_ms, self.config)
+        if event is None:
+            self.expire(now_ms)
+            return None
+        if event.event_id in self.consumed or event.event_id in self.events:
+            return self.events.get(event.event_id)
+        row = {
+            "event_id": event.event_id,
+            "macd_event_id": event.event_id,
+            "symbol": event.symbol,
+            "side": event.side.value,
+            "side_hints": [event.side.value],
+            "cross_timestamp": int(event.cross_timestamp),
+            "macd_atr": float(event.macd_atr),
+            "signal_atr": float(event.signal_atr),
+            "histogram_atr": float(event.histogram_atr),
+            "extreme_percentile": float(event.extreme_percentile),
+            "decision_state": "WAITING_FOR_CONFIRMATION",
+            "watchlist_stage": "MACD_CROSS_DETECTED",
+            "macd_lifecycle_state": "INSTITUTIONAL_ANALYSIS",
+            "decision_reason": "MACD_EXTREME_CROSS_DETECTED_INSTITUTIONAL_ANALYSIS_PENDING",
+            "source": "macd_extreme_scanner",
+            "first_seen": time.time(),
+            "last_update": time.time(),
+            "fresh_revalidation_required": False,
+        }
+        self.events[event.event_id] = row
+        self._bound()
+        return dict(row)
+
+    def update_state(self, event_id: str, state: str, reason: str = "") -> bool:
+        row = self.events.get(str(event_id))
+        if not row:
+            return False
+        normalized = str(state or "").upper()
+        if normalized not in ACTIVE_STATES | TERMINAL_STATES:
+            raise ValueError("invalid_macd_watchlist_state")
+        row["macd_lifecycle_state"] = normalized
+        row["decision_reason"] = str(reason or normalized)[:256]
+        row["last_update"] = time.time()
+        if normalized in TERMINAL_STATES:
+            self.consumed[str(event_id)] = int(row.get("cross_timestamp", 0))
+            self.events.pop(str(event_id), None)
+        self._bound()
+        return True
+
+    def expire(self, now_ms: int) -> int:
+        expired = []
+        ttl = self.config.max_cross_age_bars * self.config.timeframe_ms
+        for event_id, row in self.events.items():
+            cross_ts = int(row.get("cross_timestamp", 0) or 0)
+            if now_ms - (cross_ts + self.config.timeframe_ms) > ttl:
+                expired.append(event_id)
+        for event_id in expired:
+            row = self.events.pop(event_id)
+            self.consumed[event_id] = int(row.get("cross_timestamp", 0))
+        self._bound()
+        return len(expired)
+
+    def candidates(self) -> list[Dict[str, Any]]:
+        return [dict(row) for row in self.events.values()]
+
+    def snapshot(self) -> Dict[str, Any]:
+        return {
+            "schema_version": 1,
+            "saved_at": time.time(),
+            "events": [dict(row) for row in self.events.values()],
+            "consumed": dict(self.consumed),
+        }
+
+    def restore(self, snapshot: Any, now_ms: int) -> int:
+        if not isinstance(snapshot, dict) or snapshot.get("schema_version") != 1:
+            return 0
+        events = snapshot.get("events")
+        consumed = snapshot.get("consumed")
+        if not isinstance(events, list) or not isinstance(consumed, dict):
+            return 0
+        restored = {}
+        for row in events[: self.max_items]:
+            if not isinstance(row, dict):
+                continue
+            event_id = str(row.get("event_id") or "")
+            symbol = str(row.get("symbol") or "")
+            side = str(row.get("side") or "").upper()
+            cross_ts = _number(row.get("cross_timestamp"))
+            if not event_id or not symbol or side not in {"BUY", "SELL"} or cross_ts is None:
+                continue
+            if now_ms - (int(cross_ts) + self.config.timeframe_ms) > self.config.max_cross_age_bars * self.config.timeframe_ms:
+                continue
+            clean = dict(row)
+            clean["decision_state"] = "WAITING_FOR_CONFIRMATION"
+            clean["watchlist_stage"] = "MACD_CROSS_RESTORED_REVALIDATION_REQUIRED"
+            clean["fresh_revalidation_required"] = True
+            restored[event_id] = clean
+        self.events = restored
+        self.consumed = {
+            str(k): int(v) for k, v in list(consumed.items())[-self.max_items * 4 :]
+            if str(k)
+        }
+        self._bound()
+        return len(self.events)
+
+    def _bound(self) -> None:
+        if len(self.events) > self.max_items:
+            ordered = sorted(
+                self.events.items(),
+                key=lambda pair: int(pair[1].get("cross_timestamp", 0)),
+                reverse=True,
+            )
+            self.events = dict(ordered[: self.max_items])
+        if len(self.consumed) > self.max_items * 4:
+            ordered = sorted(self.consumed.items(), key=lambda pair: pair[1], reverse=True)
+            self.consumed = dict(ordered[: self.max_items * 4])
