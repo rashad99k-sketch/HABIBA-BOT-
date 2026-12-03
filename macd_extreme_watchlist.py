@@ -159,6 +159,8 @@ class MacdExtremeWatchlist:
             if (not event_id or event_id in consumed_ids or not symbol
                     or side not in {"BUY", "SELL"} or cross_ts is None):
                 continue
+            if int(cross_ts) + self.config.timeframe_ms > int(now_ms):
+                continue
             if now_ms - (int(cross_ts) + self.config.timeframe_ms) > self.config.max_cross_age_bars * self.config.timeframe_ms:
                 continue
             clean = dict(row)
