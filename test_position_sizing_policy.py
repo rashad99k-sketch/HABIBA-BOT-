@@ -297,3 +297,22 @@ def test_execute_entry_risk_gate_logged_not_silent(monkeypatch):
     assert any("SIZING_RISK_GATE" in m for m in logs), "a risk-gate reduction must be logged"
     audit = [m for m in logs if "POSITION_SIZING_AUDIT" in m]
     assert audit and "Binding Constraint: RISK_GATE" in audit[-1]
+
+
+
+def test_macd_institutional_entry_compounds_risk_and_size_with_realized_paper_equity(monkeypatch):
+    # With identical direction, stop geometry and 20x leverage, doubling the
+    # settled PAPER wallet doubles both the 1.5% stop-risk budget and risk-bound
+    # quantity. No fixed 0.65 USDT ceiling may flatten this growth curve.
+    ok_small, logs_small, state_small = _run_execute_entry(
+        monkeypatch, side="BUY", balance=15.0, stop_pct=2.0
+    )
+    ok_large, logs_large, state_large = _run_execute_entry(
+        monkeypatch, side="BUY", balance=30.0, stop_pct=2.0
+    )
+    assert ok_small and ok_large
+    assert state_small["risk_budget_usdt"] == pytest.approx(0.225)
+    assert state_large["risk_budget_usdt"] == pytest.approx(0.45)
+    assert state_large["qty"] == pytest.approx(state_small["qty"] * 2.0, rel=1e-6)
+    assert state_small["max_trade_risk_pct"] == pytest.approx(1.5)
+    assert state_large["max_trade_risk_pct"] == pytest.approx(1.5)
