@@ -75,3 +75,38 @@ def test_institutionally_rejected_macd_cross_is_removed_from_active_watchlist(mo
     assert "macd-event-rejected" in memory["macd_extreme_terminal_events"]
     assert memory["macd_extreme_terminal_events"]["macd-event-rejected"]["state"] == "REJECTED"
     assert memory["macd_extreme_candidates"] == []
+
+
+
+def test_previously_terminal_macd_event_is_pruned_before_candidate_merge(monkeypatch):
+    import ggp_institutional_bridge as bridge
+
+    def unexpected_analysis(*_args, **_kwargs):
+        raise AssertionError("terminal MACD event must not be re-analyzed")
+
+    monkeypatch.setattr(bridge, "analyze_symbol", unexpected_analysis)
+    event_id = "macd-event-already-rejected"
+    memory = {
+        "macd_extreme_terminal_events": {
+            event_id: {"state": "REJECTED", "reason": "institutional_zone_failed"},
+        },
+        "macd_extreme_candidates": [{
+            "symbol": "ETH/USDT:USDT", "side": "SELL",
+            "macd_event_id": event_id, "cross_timestamp": 1_700_000_000_000,
+        }],
+        "watchlist": {
+            "ETH": {
+                "symbol": "ETH", "exchange_symbol": "ETH/USDT:USDT",
+                "side": "SELL", "decision_state": "WAITING_FOR_RETEST",
+                "macd_event_id": event_id, "macd_cross_side": "SELL",
+            },
+        },
+    }
+
+    result = update_unified_watchlist(
+        memory, lambda _symbol: object(), max_items=10, batch_size=1,
+    )
+
+    assert result == {}
+    assert memory["macd_extreme_candidates"] == []
+    assert memory["watchlist"] == {}
