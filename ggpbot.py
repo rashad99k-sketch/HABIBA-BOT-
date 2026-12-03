@@ -6753,16 +6753,18 @@ def dynamic_spread_tolerance(symbol):
 _SCANNER_FRAME_CACHE = {}
 _SCANNER_FRAME_CACHE_LOCK = threading.RLock()
 _SCANNER_FRAME_CACHE_TTL = _env_float_range("SCANNER_FRAME_CACHE_TTL", 90.0, 15.0, 180.0)
+_MACD_EXTREME_FRAME_CACHE_TTL = _env_float_range("MACD_EXTREME_FRAME_CACHE_TTL", 30.0, 10.0, 60.0)
 
 def _get_scanner_frame(symbol, limit=150):
     """One short-lived frame snapshot per symbol and requested candle depth."""
     # The 150-candle institutional cache entry cannot satisfy the 280+ candles
     # needed to compute the historical MACD-extreme distribution.
     key = (str(symbol), int(limit))
+    cache_ttl = _MACD_EXTREME_FRAME_CACHE_TTL if int(limit) >= 320 else _SCANNER_FRAME_CACHE_TTL
     now = time.monotonic()
     with _SCANNER_FRAME_CACHE_LOCK:
         item = _SCANNER_FRAME_CACHE.get(key)
-        if item and now - item[0] < _SCANNER_FRAME_CACHE_TTL:
+        if item and now - item[0] < cache_ttl:
             return item[1].copy()
     frame = get_ohlcv_safe(symbol, limit)
     if frame is not None:
@@ -10392,6 +10394,7 @@ def _refresh_macd_extreme_discovery(now_ms=None):
         "active_events": len(MEMORY["macd_extreme_candidates"]),
         "batch_limit": _MACD_EXTREME_SCAN_BATCH_SIZE,
         "updated_at": time.time(), "closed_candles_only": True,
+        "frame_cache_ttl_sec": _MACD_EXTREME_FRAME_CACHE_TTL,
     }
     log_execution(
         f"[MACD_WATCHLIST_SCAN] universe={len(ordered)} scanned={len(selected)} "
