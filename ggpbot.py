@@ -5943,12 +5943,9 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 f"{geometry_exc}; side={side} entry={reference_price:.12g} "
                 f"SL={structural_stop:.12g} TP1={float(tp1):.12g} TP2={float(tp2):.12g}"
             ) from geometry_exc
-        # Real available balance from BingX Futures ("free" USDT), with source and
-        # fetch timestamp so freshness is provable. A stale/unreadable balance must
-        # block the entry rather than silently produce a tiny position.
-        # Sniper V2 targets 20% of TOTAL wallet balance. Free balance is
-        # checked separately as an exchange feasibility gate. Other strategies
-        # keep their existing free-margin sizing path unchanged.
+        # Compound risk and margin allocation against total wallet equity.
+        # Free USDT is a separate execution-feasibility gate; never use it as
+        # the compounding base because locked margin would distort position risk.
         if institutional_entry_ctx.get("sniper_v2") is True:
             if institutional_entry_ctx.get("sizing_balance_basis") != "WALLET_TOTAL":
                 raise ValueError("SNIPER_V2_WALLET_TOTAL_BASIS_REQUIRED")
@@ -6063,7 +6060,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "[POSITION_SIZING_AUDIT]\n"
             f"  Symbol: {sym}\n"
             f"  Direction: {side}\n"
-            f"  Sizing Balance Basis: {'WALLET_TOTAL' if institutional_entry_ctx.get('sniper_v2') is True else 'AVAILABLE_FREE'}\n"
+            f"  Sizing Balance Basis: WALLET_TOTAL_EQUITY
             f"  Sizing Balance: {balance:.4f} USDT\n"
             f"  Balance Source: {balance_source}\n"
             f"  Balance Timestamp: {balance_ts:.3f}\n"
