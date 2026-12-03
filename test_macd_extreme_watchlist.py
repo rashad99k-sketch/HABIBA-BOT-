@@ -124,3 +124,31 @@ def test_post_cross_retest_waits_for_rejection_after_touch():
     )
     assert result["ready"] is False
     assert result["state"] == "WAITING_FOR_REJECTION"
+
+
+def test_post_cross_retest_sell_side_is_symmetric():
+    import pandas as pd
+
+    frame = pd.DataFrame([
+        {"timestamp": 1_800_000, "open": 100.3, "high": 101.2, "low": 99.8, "close": 100.0, "volume": 12.0},
+    ])
+    result = validate_post_cross_retest(
+        frame, "SELL", 900_000,
+        [{"low": 100.0, "high": 101.0, "available_timestamp": 800_000}],
+    )
+    assert result["ready"] is True
+    assert result["state"] == "REJECTION_CONFIRMED"
+
+
+def test_restore_never_reactivates_an_already_consumed_event():
+    watchlist = MacdExtremeWatchlist()
+    snapshot = {
+        "schema_version": 1, "saved_at": 1,
+        "events": [{
+            "event_id": "consumed-event", "symbol": "BTC/USDT:USDT",
+            "side": "BUY", "cross_timestamp": 1_000_000,
+        }],
+        "consumed": {"consumed-event": 1_000_000},
+    }
+    assert watchlist.restore(snapshot, now_ms=1_900_000) == 0
+    assert watchlist.candidates() == []
