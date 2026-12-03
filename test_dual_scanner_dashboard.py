@@ -202,7 +202,8 @@ def test_dashboard_highlights_macd_cross_direction_and_analysis_state():
     from pathlib import Path
 
     source = (Path(__file__).resolve().parent / "ggpbot.py").read_text(encoding="utf-8")
-    assert "MACD ${{w.macd_cross_side || w.side}} CROSS" in source
+    assert "w.macd_label ||" in source
+    assert "EXECUTION: ${{w.macd_execution_status || \"ANALYZING\"}}" in source
     assert "ANALYSIS: ${{macdLifecycle}}" in source
     assert 'w.macd_cross_side === "BUY" ? "#2ecc71" : "#ff5b61"' in source
     assert 'w.macd_event_id ? `<div style="display:flex' in source
