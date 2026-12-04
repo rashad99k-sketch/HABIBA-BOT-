@@ -755,10 +755,8 @@ if not math.isfinite(_requested_leverage) or not math.isclose(
     print(f"[CONFIG] Requested LEVERAGE={_requested_leverage!r} rejected; GGP policy is fixed at 20x")
 LEVERAGE = 20  # Fixed policy: all LIVE entries require verified 20x on BingX.
 
-# Fixed policy: stop-risk budget is 1.5% of the authoritative sizing balance.
-# Older Render/.env values (for example 0.9%, 10% or 10.0) must not silently
-# shrink or expand position size across deployments. Keep the variable for
-# backwards-compatible configuration visibility, but do not let it override policy.
+# Legacy compatibility only. Institutional entries now budget risk as a percentage
+# of their dynamically allocated margin (5% standard / 6% authorized strong).
 try:
     _requested_risk_pct = float(os.getenv("MAX_TRADE_RISK_PCT", str(POLICY_MAX_TRADE_RISK_PCT)))
 except (TypeError, ValueError, OverflowError):
@@ -5926,10 +5924,20 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 "INFO",
             )
         else:
-            free_bal, balance_source, balance_ts = get_available_balance_snapshot()
-            balance = max(0.0, free_bal * BALANCE_SAFETY_FACTOR)
-            if balance <= 0:
-                raise ValueError("available USDT balance is zero or unreadable")
+            wallet_snapshot = None if PAPER_MODE else safe_api_call(ex.fetch_balance)
+            wallet_balance, free_balance, balance_source = _sniper_v2_wallet_balances(
+                wallet_snapshot=wallet_snapshot,
+                paper_wallet_balance=paper.get("balance", 0.0),
+                paper_mode=PAPER_MODE,
+            )
+            balance_ts = time.time()
+            balance = wallet_balance
+            if free_balance <= 0:
+                raise ValueError("FUTURES_FREE_MARGIN_UNAVAILABLE")
+            log_execution(
+                f"[COMPOUNDING_EQUITY] wallet_total={wallet_balance:.4f} "
+                f"free_margin={free_balance:.4f} source={balance_source}", "INFO"
+            )
         sym = normalize_symbol(symbol)
         try:
             market = ex.market(sym)
@@ -5966,6 +5974,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             contract_size=contract_size,
             max_trade_risk_pct=MAX_TRADE_RISK_PCT,
             stop_execution_buffer_pct=STOP_EXECUTION_BUFFER_PCT,
+            risk_of_allocated_margin_pct=(6.0 if strong_tier_authorized else 5.0),
         )
         qty = sizing.quantity
         if market:
@@ -5977,15 +5986,13 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
 
         actual_notional = qty * contract_size * reference_price
         margin = actual_notional / LEVERAGE
-        if institutional_entry_ctx.get("sniper_v2") is True:
-            required_free_margin = margin * 1.01
-            if free_balance + 1e-9 < required_free_margin:
-                raise ValueError(
-                    f"SNIPER_FREE_MARGIN_INSUFFICIENT_AFTER_RISK_GATE: "
-                    f"wallet_total={wallet_balance:.4f} target_margin={target_margin:.4f} "
-                    f"actual_margin={margin:.4f} required_with_buffer={required_free_margin:.4f} "
-                    f"free={free_balance:.4f}"
-                )
+        required_free_margin = margin * 1.01
+        if free_balance + 1e-9 < required_free_margin:
+            raise ValueError(
+                f"COMPOUNDING_FREE_MARGIN_INSUFFICIENT: "
+                f"wallet_total={wallet_balance:.4f} actual_margin={margin:.4f} "
+                f"required_with_buffer={required_free_margin:.4f} free={free_balance:.4f}"
+            )
         effective_stop_distance = abs(reference_price - structural_stop) + reference_price * (STOP_EXECUTION_BUFFER_PCT / 100.0)
         estimated_stop_loss = qty * contract_size * effective_stop_distance
         max_stop_loss = sizing.max_risk_usdt
@@ -6035,8 +6042,8 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             f"  Minimum Notional: {min_notional:.4f}\n"
             f"  Contract Size: {contract_size:g}\n"
             f"  Risk Check: estimated_stop_loss={estimated_stop_loss:.4f} USDT "
-            f"({estimated_stop_loss/balance*100:.3f}% of sizing balance) "
-            f"cap={MAX_TRADE_RISK_PCT:.2f}% of sizing balance => "
+            f"({estimated_stop_loss/sizing.target_margin*100:.3f}% of target margin) "
+            f"cap={sizing.risk_of_allocated_margin_pct:.2f}% of allocated margin => "
             f"{'PASS' if estimated_stop_loss <= max_stop_loss * 1.000001 else 'REJECT'}\n"
             f"  Native SL Check: pending exchange verification\n"
             f"  Final Status: PASS",
@@ -6218,7 +6225,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "position_notional": notional, "position_leverage": LEVERAGE,
              "estimated_stop_loss_usdt": estimated_stop_loss,
             "max_trade_risk_pct": MAX_TRADE_RISK_PCT,
-            "risk_budget_basis": "WALLET_TOTAL" if institutional_entry_ctx.get("sniper_v2") is True else "AVAILABLE_FREE",
+            "risk_budget_basis": "ALLOCATED_MARGIN",
             "risk_budget_usdt": sizing.max_risk_usdt,
             "trade_type": trade_type, "entry_type": entry_type, "be_done": False,
             "zone_event": "INSIDE_ZONE" if safe_float(institutional_entry_ctx.get("entry_zone_low"), 0.0) > 0 else "INSUFFICIENT_DATA",
