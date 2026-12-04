@@ -6010,8 +6010,6 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 quote_cost_usdt += take * level_price * contract_size
                 filled_contracts += take
                 remaining_contracts -= take
-                if remaining_contracts <= max(qty * 1e-9, 1e-12):
-                    break
             required_notional = qty * contract_size * reference_price
             if filled_contracts < qty * 0.999999:
                 raise ValueError(
@@ -6404,7 +6402,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "position_notional": notional, "position_leverage": LEVERAGE,
              "estimated_stop_loss_usdt": estimated_stop_loss,
             "max_trade_risk_pct": MAX_TRADE_RISK_PCT,
-            "risk_budget_basis": "WALLET_TOTAL" if institutional_entry_ctx.get("sniper_v2") is True else "AVAILABLE_FREE",
+            "risk_budget_basis": "ALLOCATED_TRADE_MARGIN",
             "risk_budget_usdt": sizing.max_risk_usdt,
             "trade_type": trade_type, "entry_type": entry_type, "be_done": False,
             "zone_event": "INSIDE_ZONE" if safe_float(institutional_entry_ctx.get("entry_zone_low"), 0.0) > 0 else "INSUFFICIENT_DATA",
