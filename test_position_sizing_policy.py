@@ -1,8 +1,8 @@
-"""Position sizing regression: 50% of real available balance at 20x.
+"""Position sizing regression: 50%/60% margin allocations with 5% allocated-margin risk.
 
 Proves the capital-allocation policy end to end from the available balance to the
 final exchange quantity, including the mandatory DOGE/USDT example, BUY/SELL
-symmetry, the independent stop-risk gate, and the fail-closed balance rules.
+symmetry, the allocated-margin stop-risk gate, and the fail-closed balance rules.
 No network or live keys are used.
 """
 import math
