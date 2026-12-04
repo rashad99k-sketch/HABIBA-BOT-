@@ -291,7 +291,7 @@ def test_execute_entry_sizes_down_to_trade_margin_risk_budget(monkeypatch):
     assert state.get("risk_budget_basis") == "ALLOCATED_TRADE_MARGIN"
 
 
-def test_partial_allocation_is_accepted_when_at_least_70pct_of_target():
+def test_risk_budget_is_five_percent_of_allocated_margin():
     # $28 target: a $20.00 margin is 71.4% and is acceptable within the same risk cap.
     result = calculate_position_size(
         classification="TREND", available_balance=56.0,
@@ -299,9 +299,10 @@ def test_partial_allocation_is_accepted_when_at_least_70pct_of_target():
         max_trade_risk_pct=5.0, stop_execution_buffer_pct=0.0,
     )
     assert result.target_margin == pytest.approx(28.0)
-    assert result.margin_required == pytest.approx(9.8)
-    assert result.margin_achieved_ratio == pytest.approx(0.35)
+    assert result.margin_required == pytest.approx(28.0)
+    assert result.margin_achieved_ratio == pytest.approx(1.0)
     assert result.binding_constraint == "RISK_GATE"
+    assert result.max_risk_usdt == pytest.approx(result.target_margin * 0.05)
     assert result.estimated_loss_at_stop <= result.max_risk_usdt * 1.000001
 
 
@@ -311,7 +312,6 @@ def test_full_allocation_mode_opens_only_when_stop_supports_target():
         classification="TREND", available_balance=42.5018,
         entry_price=100.0, stop_price=99.90, side="BUY", leverage=20,
         max_trade_risk_pct=5.0, stop_execution_buffer_pct=0.0,
-        min_allocation_ratio=0.70,
     )
     assert result.target_margin == pytest.approx(21.2509)
     assert result.margin_required == pytest.approx(21.2509)
