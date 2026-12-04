@@ -755,10 +755,8 @@ if not math.isfinite(_requested_leverage) or not math.isclose(
     print(f"[CONFIG] Requested LEVERAGE={_requested_leverage!r} rejected; GGP policy is fixed at 20x")
 LEVERAGE = 20  # Fixed policy: all LIVE entries require verified 20x on BingX.
 
-# Fixed policy: stop-risk budget is 1.5% of the authoritative sizing balance.
-# Older Render/.env values (for example 0.9%, 10% or 10.0) must not silently
-# shrink or expand position size across deployments. Keep the variable for
-# backwards-compatible configuration visibility, but do not let it override policy.
+# Fixed policy: stop-risk budget is 5% of allocated trade margin, never wallet balance.
+# Older Render/.env values cannot silently shrink or expand position size.
 try:
     _requested_risk_pct = float(os.getenv("MAX_TRADE_RISK_PCT", str(POLICY_MAX_TRADE_RISK_PCT)))
 except (TypeError, ValueError, OverflowError):
@@ -769,7 +767,7 @@ if not math.isfinite(_requested_risk_pct) or not math.isclose(
 ):
     print(
         f"[RISK_CONFIG_OVERRIDE_REJECTED] requested={_requested_risk_pct!r}% "
-        f"policy_fixed={POLICY_MAX_TRADE_RISK_PCT:.2f}% of sizing balance; "
+        f"policy_fixed={POLICY_MAX_TRADE_RISK_PCT:.2f}% of allocated trade margin; "
         "deployment override ignored"
     )
 try:
@@ -5966,7 +5964,6 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             contract_size=contract_size,
             max_trade_risk_pct=MAX_TRADE_RISK_PCT,
             stop_execution_buffer_pct=STOP_EXECUTION_BUFFER_PCT,
-            min_allocation_ratio=0.70,
         )
         qty = sizing.quantity
         if market:
@@ -6036,8 +6033,8 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             f"  Minimum Notional: {min_notional:.4f}\n"
             f"  Contract Size: {contract_size:g}\n"
             f"  Risk Check: estimated_stop_loss={estimated_stop_loss:.4f} USDT "
-            f"({estimated_stop_loss/balance*100:.3f}% of sizing balance) "
-            f"cap={MAX_TRADE_RISK_PCT:.2f}% of sizing balance => "
+            f"({estimated_stop_loss/sizing.target_margin*100:.3f}% of allocated margin) "
+            f"cap={MAX_TRADE_RISK_PCT:.2f}% of allocated margin => "
             f"{'PASS' if estimated_stop_loss <= max_stop_loss * 1.000001 else 'REJECT'}\n"
             f"  Native SL Check: pending exchange verification\n"
             f"  Final Status: PASS",
@@ -6219,7 +6216,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "position_notional": notional, "position_leverage": LEVERAGE,
              "estimated_stop_loss_usdt": estimated_stop_loss,
             "max_trade_risk_pct": MAX_TRADE_RISK_PCT,
-            "risk_budget_basis": "WALLET_TOTAL" if institutional_entry_ctx.get("sniper_v2") is True else "AVAILABLE_FREE",
+            "risk_budget_basis": "ALLOCATED_TRADE_MARGIN",
             "risk_budget_usdt": sizing.max_risk_usdt,
             "trade_type": trade_type, "entry_type": entry_type, "be_done": False,
             "zone_event": "INSIDE_ZONE" if safe_float(institutional_entry_ctx.get("entry_zone_low"), 0.0) > 0 else "INSUFFICIENT_DATA",
