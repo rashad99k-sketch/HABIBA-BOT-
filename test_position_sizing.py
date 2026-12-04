@@ -130,14 +130,14 @@ def test_strong_candidate_accepts_exact_price_inside_causal_ob_distance_zero():
     assert is_strong_candidate(item) is True
 
 
-def test_requested_allocation_math_uses_available_balance_at_20x():
+def test_requested_allocation_math_uses_50_percent_available_balance_at_20x():
     result = calculate_position_size(
         classification="TREND", available_balance=14.2254,
         entry_price=1.0, stop_price=0.9995, side="BUY", leverage=20,
         contract_size=1.0, max_trade_risk_pct=1.0,
         stop_execution_buffer_pct=0.0)
-    assert result.target_margin == pytest.approx(14.2254 * 0.20)
-    assert result.target_notional == pytest.approx(14.2254 * 0.20 * 20)
+    assert result.target_margin == pytest.approx(14.2254 * 0.50)
+    assert result.target_notional == pytest.approx(14.2254 * 0.50 * 20)
     assert result.margin_required == pytest.approx(result.target_margin)
 
 
