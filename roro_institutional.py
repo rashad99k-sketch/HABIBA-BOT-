@@ -118,6 +118,39 @@ def _include_causal_zone_boundary(side: str, extreme: float,
     return anchor
 
 
+def validate_liquidity_anchored_stop(side: str, stop: float, sweep_extreme: float,
+                                  zone_bounds: Optional[Tuple[float, float]] = None) -> Tuple[bool, str]:
+    """Require the protective stop to sit beyond the swept extreme and causal zone.
+
+    BUY stops must be below sell-side liquidity sweep lows and the demand-zone floor.
+    SELL stops must be above buy-side liquidity sweep highs and the supply-zone ceiling.
+    This validates location only; monetary risk sizing remains a separate authority.
+    """
+    direction = str(side or "").upper()
+    try:
+        stop_value, extreme_value = float(stop), float(sweep_extreme)
+    except (TypeError, ValueError, OverflowError):
+        return False, "liquidity_stop_anchor_unavailable"
+    if direction not in {"BUY", "SELL"} or not all(math.isfinite(v) and v > 0 for v in (stop_value, extreme_value)):
+        return False, "liquidity_stop_anchor_invalid"
+    if direction == "BUY" and not stop_value < extreme_value:
+        return False, "buy_stop_not_below_swept_sell_side_liquidity"
+    if direction == "SELL" and not stop_value > extreme_value:
+        return False, "sell_stop_not_above_swept_buy_side_liquidity"
+    if zone_bounds is not None:
+        try:
+            low, high = float(zone_bounds[0]), float(zone_bounds[1])
+        except (TypeError, ValueError, IndexError, OverflowError):
+            return False, "causal_zone_bounds_invalid"
+        if not (math.isfinite(low) and math.isfinite(high) and 0 < low < high):
+            return False, "causal_zone_bounds_invalid"
+        if direction == "BUY" and not stop_value < low:
+            return False, "buy_stop_inside_or_above_demand_zone"
+        if direction == "SELL" and not stop_value > high:
+            return False, "sell_stop_inside_or_below_supply_zone"
+    return True, "liquidity_anchored_stop_valid"
+
+
 class StructuralStopLossEngine:
     @staticmethod
     def calculate(side: str, setup_type: str, entry: float, extreme: float, atr: float,
@@ -160,6 +193,11 @@ class StructuralStopLossEngine:
             return None, "invalid_calculated_stop"
         if (side == "BUY" and stop >= entry_value) or (side == "SELL" and stop <= entry_value):
             return None, "stop_wrong_side"
+        liquidity_valid, liquidity_reason = validate_liquidity_anchored_stop(
+            side, stop, extreme_value, zone_bounds=zone_bounds
+        )
+        if not liquidity_valid:
+            return None, liquidity_reason
         risk_pct = abs(entry_value - stop) / entry_value * 100.0
         if risk_limit is not None and risk_pct > risk_limit:
             return None, "structural_risk_exceeds_limit"

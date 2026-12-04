@@ -5,6 +5,7 @@ from roro_institutional import (
     STRUCTURAL_STOP_ATR_BUFFER,
     STRUCTURAL_STOP_MIN_PRICE_BUFFER_PCT,
     StructuralStopLossEngine,
+    validate_liquidity_anchored_stop,
     _include_causal_zone_boundary,
 )
 
@@ -81,3 +82,15 @@ def test_invalid_tick_or_risk_constraints_fail_closed():
 
 def test_zone_helper_ignores_malformed_bounds_without_changing_anchor():
     assert _include_causal_zone_boundary("BUY", 98.0, (99.0, 98.0)) == pytest.approx(98.0)
+
+
+def test_liquidity_anchor_requires_long_stop_below_swept_low_and_demand_floor():
+    assert validate_liquidity_anchored_stop("BUY", 96.5, 97.0, (97.0, 98.0)) == (True, "liquidity_anchored_stop_valid")
+    assert validate_liquidity_anchored_stop("BUY", 97.2, 97.0, (97.0, 98.0))[0] is False
+    assert validate_liquidity_anchored_stop("BUY", 97.0, 97.0, (97.0, 98.0))[0] is False
+
+
+def test_liquidity_anchor_requires_short_stop_above_swept_high_and_supply_ceiling():
+    assert validate_liquidity_anchored_stop("SELL", 103.5, 103.0, (102.0, 103.0)) == (True, "liquidity_anchored_stop_valid")
+    assert validate_liquidity_anchored_stop("SELL", 102.8, 103.0, (102.0, 103.0))[0] is False
+    assert validate_liquidity_anchored_stop("SELL", 103.0, 103.0, (102.0, 103.0))[0] is False
