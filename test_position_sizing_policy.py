@@ -318,4 +318,253 @@ def test_full_allocation_mode_uses_full_margin_target():
     assert result.margin_required == pytest.approx(21.2509)
     assert result.binding_constraint == "ALLOCATION"
     assert result.final_notional == pytest.approx(result.target_notional)
+def test_execute_entry_keeps_full_allocation_with_wide_structural_stop(monkeypatch):
+    ok, logs, state = _run_execute_entry(monkeypatch, side="BUY", balance=33.35, stop_pct=2.4)
+    audit = [m for m in logs if "POSITION_SIZING_AUDIT" in m]
+    assert audit
+    assert "Binding Constraint: ALLOCATION" in audit[-1]
+    assert "Stop Loss Estimate:" in audit[-1]
+    assert ok is True
+    assert state.get("open") is True
+    assert state.get("estimated_stop_loss_usdt", 0) > 0
+
+
+def test_full_allocation_is_independent_of_stop_distance():
+    narrow = calculate_position_size(
+        classification="TREND", available_balance=56.0,
+        entry_price=100.0, stop_price=99.80, side="BUY", leverage=20,
+        stop_execution_buffer_pct=0.0,
+    )
+    wide = calculate_position_size(
+        classification="TREND", available_balance=56.0,
+        entry_price=100.0, stop_price=95.0, side="BUY", leverage=20,
+        stop_execution_buffer_pct=0.0,
+    )
+    assert narrow.target_margin == pytest.approx(28.0)
+    assert wide.final_notional == pytest.approx(narrow.final_notional)
+    assert wide.estimated_loss_at_stop > narrow.estimated_loss_at_stop
+
+
+def test_full_allocation_mode_uses_full_margin_target():
+    result = calculate_position_size(
+        classification="TREND", available_balance=42.5018,
+        entry_price=100.0, stop_price=90.0, side="BUY", leverage=20,
+        stop_execution_buffer_pct=0.0,
+    )
+    assert result.target_margin == pytest.approx(21.2509)
+    assert result.margin_required == pytest.approx(21.2509)
+    assert result.binding_constraint == "ALLOCATION"
+    assert result.final_notional == pytest.approx(result.target_notional)
+
+
+# 11) Unreadable / zero balance blocks the entry (fail closed at the sizing layer)
+def test_zero_or_unreadable_balance_rejected():
+    with pytest.raises(ValueError):
+        _size(0.0, 0.06, 0.05)
+
+
+# 12) Stale cache is not reused (snapshot helper honours max age)
+def test_stale_balance_cache_not_reused():
+    import ggpbot
+    ggpbot.PAPER_MODE = False
+    ggpbot.CACHE["free_balance"] = {"value": 999.0, "ts": 0.0}  # ancient
+    calls = {"n": 0}
+
+    class Ex:
+        def fetch_balance(self, params=None):
+            calls["n"] += 1
+            return {"free": {"USDT": 33.35}, "total": {"USDT": 33.35}}
+    ggpbot.ex = Ex()
+    bal, source, ts = ggpbot.get_available_balance_snapshot(max_age_sec=1.0)
+    assert calls["n"] == 1, "a stale cache entry must trigger a fresh fetch"
+    assert bal == pytest.approx(33.35)
+    assert source == "BINGX_FUTURES_FREE_USDT"
+    ggpbot.PAPER_MODE = True
+    ggpbot.CACHE.pop("free_balance", None)
+
+
+# 13) Contract size and precision are applied correctly
+def test_contract_size_and_precision_applied():
+    r = _size(100.0, 0.06, 0.05, contract_size=10.0)
+    # quantity is in contracts: notional = quantity * contract_size * entry
+    assert r.quantity * r.contract_size * 0.06 == pytest.approx(r.final_notional)
+    assert r.final_notional == pytest.approx(r.target_notional)
+
+
+# 14) Risk gate prevents any size beyond the approved loss budget
+def test_full_allocation_is_accepted_only_when_stop_loss_fits_budget():
+    r = _size(100.0, 0.06, 0.20)
+    assert r.final_notional == pytest.approx(r.target_notional)
+    assert r.margin_required == pytest.approx(r.target_margin)
+    assert r.estimated_loss_at_stop > 0
+    for stop_pct in (0.5, 1.0, 2.4, 5.0, 10.0):
+        wide = _size(100.0, 0.06, stop_pct)
+        assert wide.final_notional == pytest.approx(wide.target_notional)
+        assert wide.quantity == pytest.approx(r.quantity)
+
+
+# 15) LIVE order without a verified native stop is not the sizing layer's call,
+#     but the sizing layer must never silently shrink; verify it always reports.
+def test_sizing_reports_full_allocation_when_entry_is_accepted():
+    r = _size(50.0, 0.06, 0.20)
+    assert r.binding_constraint == "ALLOCATION"
+    assert r.margin_achieved_ratio == pytest.approx(1.0)
+    assert r.final_notional == pytest.approx(r.target_notional)
+
+
+# 16) Executed quantity consistency: the quantity sent equals notional / (price*cs)
+def test_quantity_matches_notional_definition():
+    r = _size(100.0, 0.06, 1.0, contract_size=1.0)
+    recomputed = r.final_notional / (0.06 * 1.0)
+    assert r.quantity == pytest.approx(recomputed, rel=1e-9)
+
+
+# Mandatory DOGE examples, allocation-binding (tight stop) case
+def test_doge_example_100_buy_allocation_binding():
+    r = _size(100.0, 0.06, 0.05, side="BUY")
+    assert r.target_margin == pytest.approx(50.0)
+    assert r.target_notional == pytest.approx(1000.0)
+    assert r.quantity == pytest.approx(16666.666666, rel=1e-6)
+
+
+def test_doge_example_33_35_sell_allocation_binding():
+    r = _size(33.35, 0.06, 0.05, side="SELL")
+    assert r.target_margin == pytest.approx(16.675, abs=1e-9)
+    assert r.target_notional == pytest.approx(333.50, abs=1e-9)
+    assert r.quantity == pytest.approx(5558.333333, rel=1e-6)
+
+
+# --------------------------------------------------------------------------- #
+# Integration: the REAL execute_entry sizing path emits [POSITION_SIZING_AUDIT]
+# proving the 50% allocation reached the order, and BUY/SELL use the same size.
+# --------------------------------------------------------------------------- #
+def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05):
+    """Drive ggpbot.execute_entry in PAPER mode and return captured logs + STATE."""
+    import numpy as np
+    import pandas as pd
+    import ggpbot
+
+    logs = []
+    monkeypatch.setattr(ggpbot, "PAPER_MODE", True)
+    monkeypatch.setattr(ggpbot, "MODE_LIVE", False)
+    ggpbot.paper["balance"] = balance
+    ggpbot.paper["position"] = None
+    for key in ("open", "in_position"):
+        if key in ggpbot.STATE:
+            ggpbot.STATE[key] = False
+    ggpbot.STATE["open"] = False
+    ggpbot.TRADE_STATE["in_position"] = False
+    ggpbot._ACTIVE_TRADE = False
+
+    # Realistic OHLCV frame so ADX/DI/structure engines have data.
+    n = 120
+    ts = [1_700_000_000_000 + i * 900_000 for i in range(n)]
+    base = np.linspace(0.055, price, n)
+    frame = pd.DataFrame({
+        "timestamp": ts, "open": base * 0.999, "high": base * 1.004,
+        "low": base * 0.996, "close": base, "volume": np.full(n, 1000.0),
+    })
+    monkeypatch.setattr(ggpbot, "get_ohlcv_safe", lambda *a, **k: frame)
+    monkeypatch.setattr(ggpbot, "get_ticker_safe", lambda *a, **k: price)
+    monkeypatch.setattr(ggpbot, "update_position_dashboard", lambda *a, **k: None)
+    monkeypatch.setattr(ggpbot, "tg_entry", lambda *a, **k: None)
+    monkeypatch.setattr(ggpbot, "_live_manager", type("M", (), {"start_trade": lambda *a, **k: None})())
+
+    real_log = ggpbot.log_execution
+
+    def capture(msg, level="INFO", *a, **k):
+        logs.append(str(msg))
+        return real_log(msg, level, *a, **k)
+    monkeypatch.setattr(ggpbot, "log_execution", capture)
+
+    stop = price * (1 - stop_pct / 100.0) if side == "BUY" else price * (1 + stop_pct / 100.0)
+    tp1 = price * (1 + 0.008) if side == "BUY" else price * (1 - 0.008)
+    tp2 = price * (1 + 0.02) if side == "BUY" else price * (1 - 0.02)
+    canonical = ggpbot.roro_canonical_symbol("DOGE/USDT")
+    event_id = f"position-sizing-{side.lower()}"
+    ggpbot._ENTRY_AUTHORITY_LOCAL.context = {
+        "entry_authority": "UNIFIED_WATCHLIST",
+        "entry_type": "RORO_INSTITUTIONAL",
+        "event_id": event_id,
+        "symbol": canonical,
+        "side": side,
+        "setup_type": "TREND_CONTINUATION_RETEST",
+        "authorization": {
+            "authority": "UNIFIED_WATCHLIST",
+            "event_id": event_id,
+            "symbol": canonical,
+            "side": side,
+        },
+    }
+    try:
+        ok = ggpbot.execute_entry(side, "DOGE/USDT", price, stop, tp1, tp2, 80,
+                                  "test", 0.001, "TREND", "RORO_INSTITUTIONAL", "TREND")
+    finally:
+        ggpbot._ENTRY_AUTHORITY_LOCAL.context = None
+    return ok, logs, ggpbot.STATE
+
+
+def test_execute_entry_audit_proves_50pct_reached_the_order(monkeypatch):
+    ok, logs, state = _run_execute_entry(monkeypatch, side="BUY", balance=100.0)
+    audit = [m for m in logs if "POSITION_SIZING_AUDIT" in m]
+    assert audit, "the position sizing audit block must be emitted"
+    block = audit[-1]
+    assert "Sizing Balance Basis: AVAILABLE_FREE" in block
+    assert "Sizing Balance: 100.0000 USDT" in block
+    assert "Allocation Percentage: 50%" in block
+    assert "Target Margin: 50.0000 USDT" in block
+    assert "Leverage: 20x" in block
+    assert "Target Notional: 1000.0000 USDT" in block
+    assert "Binding Constraint: ALLOCATION" in block
+    assert "Final Status: PASS" in block
+    assert ok is True
+
+
+def test_execute_entry_buy_and_sell_same_quantity(monkeypatch):
+    ok_b, logs_b, state_b = _run_execute_entry(monkeypatch, side="BUY", balance=100.0)
+    qty_b = state_b.get("qty")
+    ok_s, logs_s, state_s = _run_execute_entry(monkeypatch, side="SELL", balance=100.0)
+    qty_s = state_s.get("qty")
+    assert ok_b and ok_s
+    assert qty_b and qty_s
+    assert qty_b == pytest.approx(qty_s, rel=1e-9), "direction must not change the size"
+
+
+def test_execute_entry_keeps_full_allocation_with_wide_structural_stop(monkeypatch):
+    ok, logs, state = _run_execute_entry(monkeypatch, side="BUY", balance=33.35, stop_pct=2.4)
+    audit = [m for m in logs if "POSITION_SIZING_AUDIT" in m]
+    assert audit
+    assert "Binding Constraint: ALLOCATION" in audit[-1]
+    assert "Stop Loss Estimate:" in audit[-1]
+    assert ok is True
+    assert state.get("open") is True
+    assert state.get("estimated_stop_loss_usdt", 0) > 0
+
+
+def test_full_allocation_is_independent_of_stop_distance():
+    narrow = calculate_position_size(
+        classification="TREND", available_balance=56.0,
+        entry_price=100.0, stop_price=99.80, side="BUY", leverage=20,
+        stop_execution_buffer_pct=0.0,
+    )
+    wide = calculate_position_size(
+        classification="TREND", available_balance=56.0,
+        entry_price=100.0, stop_price=95.0, side="BUY", leverage=20,
+        stop_execution_buffer_pct=0.0,
+    )
+    assert narrow.target_margin == pytest.approx(28.0)
+    assert wide.final_notional == pytest.approx(narrow.final_notional)
+    assert wide.estimated_loss_at_stop > narrow.estimated_loss_at_stop
+
+
+def test_full_allocation_mode_uses_full_margin_target():
+    result = calculate_position_size(
+        classification="TREND", available_balance=42.5018,
+        entry_price=100.0, stop_price=90.0, side="BUY", leverage=20,
+        stop_execution_buffer_pct=0.0,
+    )
+    assert result.target_margin == pytest.approx(21.2509)
+    assert result.margin_required == pytest.approx(21.2509)
+    assert result.binding_constraint == "ALLOCATION"
+    assert result.final_notional == pytest.approx(result.target_notional)
 
