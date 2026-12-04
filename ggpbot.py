@@ -6129,7 +6129,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         # Real available balance from BingX Futures ("free" USDT), with source and
         # fetch timestamp so freshness is provable. A stale/unreadable balance must
         # block the entry rather than silently produce a tiny position.
-        # Sniper V2 targets 20% of TOTAL wallet balance. Free balance is
+        # Sniper V2 targets 50% of TOTAL wallet balance. Free balance is
         # checked separately as an exchange feasibility gate. Other strategies
         # keep their existing free-margin sizing path unchanged.
         if institutional_entry_ctx.get("sniper_v2") is True:
