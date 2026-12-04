@@ -68,7 +68,7 @@ from ggp_position_sizing import (
     effective_sizing_classification,
     extract_leverage_value,
     is_strong_candidate,
-     validate_trade_geometry,
+    validate_trade_geometry,
     validate_execution_size,
 )
 from bingx_execution import (TradeExecutionService, BingXPositionModeAdapter,
@@ -6029,7 +6029,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 )
         effective_stop_distance = abs(reference_price - structural_stop) + reference_price * (STOP_EXECUTION_BUFFER_PCT / 100.0)
         estimated_stop_loss = qty * contract_size * effective_stop_distance
-         target_margin_cap = balance * sizing.allocation_pct
+        target_margin_cap = balance * sizing.allocation_pct
         if margin > target_margin_cap * 1.000001:
             raise ValueError("rounded quantity exceeds configured margin allocation cap")
         min_qty = ((market.get("limits") or {}).get("amount") or {}).get("min") if market else None
