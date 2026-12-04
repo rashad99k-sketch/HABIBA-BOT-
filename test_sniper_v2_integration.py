@@ -67,17 +67,16 @@ def test_sniper_v2_uses_fifty_percent_wallet_target_and_allocated_margin_risk_at
         side="BUY",
         leverage=20,
         contract_size=1.0,
-        max_trade_risk_pct=5.0,
         stop_execution_buffer_pct=0.0,
     )
     assert sizing.target_margin == pytest.approx(50.0)
     assert sizing.target_notional == pytest.approx(1000.0)
     assert sizing.margin_required == pytest.approx(50.0)
     assert sizing.final_notional == pytest.approx(1000.0)
-    assert sizing.max_risk_usdt == pytest.approx(2.5)  # 5% of $50 allocated margin
+    assert sizing.estimated_loss_at_stop == pytest.approx(1.0)
 
 
-def test_sniper_v2_risk_gate_can_still_reduce_target_position():
+def test_sniper_v2_wide_stop_preserves_target_position_and_reports_loss():
     from ggp_position_sizing import calculate_position_size
 
     sizing = calculate_position_size(
@@ -88,12 +87,10 @@ def test_sniper_v2_risk_gate_can_still_reduce_target_position():
         side="BUY",
         leverage=20,
         contract_size=1.0,
-        max_trade_risk_pct=5.0,
         stop_execution_buffer_pct=0.0,
     )
-    assert sizing.target_margin == pytest.approx(50.0)
-    assert sizing.binding_constraint == "RISK_GATE"
-    assert sizing.margin_required < sizing.target_margin
+    assert sizing.final_notional == pytest.approx(1000.0)
+    assert sizing.estimated_loss_at_stop == pytest.approx(50.0)
 
 
 def _closed_zone_frame(ts_base, *, previous_close=100.0, last_open=100.0,

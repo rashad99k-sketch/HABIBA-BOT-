@@ -914,8 +914,7 @@ def test_no_new_entry_when_position_status_unknown(monkeypatch):
 def test_medium_allocation_is_fifty_percent_of_available_balance():
     result = calculate_position_size(
         classification="TREND", available_balance=1000.0, entry_price=100.0,
-        stop_price=99.99, side="BUY", leverage=20, contract_size=1.0,
-        max_trade_risk_pct=1.0, stop_execution_buffer_pct=0.0)
+        stop_price=99.99, side="BUY", leverage=20, contract_size=1.0)
     assert result.allocation_pct == pytest.approx(0.50)
     assert result.target_margin == pytest.approx(500.0)
     assert result.target_notional == pytest.approx(10000.0)
@@ -926,8 +925,7 @@ def test_medium_allocation_is_fifty_percent_of_available_balance():
 def test_strong_allocation_is_sixty_percent_only_with_authorization():
     result = calculate_position_size(
         classification="SNIPER", available_balance=1000.0, entry_price=100.0,
-        stop_price=99.99, side="BUY", leverage=20, contract_size=1.0,
-        max_trade_risk_pct=1.0, stop_execution_buffer_pct=0.0)
+        stop_price=99.99, side="BUY", leverage=20, contract_size=1.0)
     assert result.allocation_pct == pytest.approx(0.60)
     assert result.target_margin == pytest.approx(600.0)
     assert result.margin_required == pytest.approx(600.0)
@@ -946,27 +944,26 @@ def test_strong_tier_requires_independent_evidence_not_label():
 
 
 # --------------------------------------------------------------------------- #
-# 19 & 20: contract size / precision respected and risk cap never exceeded
+# 19 & 20: contract size / precision respected; stop loss is reported, not capped
 # --------------------------------------------------------------------------- #
 def test_contract_size_and_precision_are_respected():
     result = calculate_position_size(
         classification="TREND", available_balance=1000.0, entry_price=100.0,
-        stop_price=100.01, side="SELL", leverage=20, contract_size=0.01,
-        max_trade_risk_pct=1.0, stop_execution_buffer_pct=0.0)
+        stop_price=100.01, side="SELL", leverage=20, contract_size=0.01)
     assert result.quantity * result.contract_size * 100 == pytest.approx(result.final_notional)
-    # The notional is the min of the margin ceiling and the risk-permitted size.
-    assert result.final_notional <= result.target_notional + 1e-9
+    assert result.final_notional == pytest.approx(result.target_notional)
+    assert result.margin_required == pytest.approx(result.target_margin)
 
 
-def test_risk_cap_is_authoritative_and_never_raised_for_margin():
+def test_wide_stop_does_not_reduce_the_authorized_margin_allocation():
     result = calculate_position_size(
         classification="SNIPER", available_balance=10.0, entry_price=100.0,
-        stop_price=99.0, side="BUY", leverage=20, contract_size=1.0,
-        max_trade_risk_pct=1.0, stop_execution_buffer_pct=0.0)
-    # Wide stop forces the size down below the 60% margin ceiling.
-    assert result.margin_required < result.target_margin
-    assert result.estimated_risk_pct <= 1.0 + 1e-9
-    assert result.estimated_loss_at_stop <= result.max_risk_usdt + 1e-9
+        stop_price=99.0, side="BUY", leverage=20, contract_size=1.0)
+    # A wide technical stop changes reported loss, never the approved position size.
+    assert result.margin_required == pytest.approx(result.target_margin)
+    assert result.final_notional == pytest.approx(result.target_notional)
+    assert result.estimated_risk_pct > 1.0
+    assert result.estimated_loss_at_stop > 0
 
 
 # --------------------------------------------------------------------------- #
