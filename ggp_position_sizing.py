@@ -2,7 +2,7 @@
 
 Capital allocation policy (margin target, not loss-at-stop):
 
-    TRADE_ALLOCATION_PCT = 0.20   # medium trades: 20% of available balance
+    TRADE_ALLOCATION_PCT = 0.50   # standard trades: 50% of available balance
     LEVERAGE             = 20     # fixed
 
     target_margin   = available_balance * allocation_pct
@@ -80,7 +80,7 @@ def validate_trade_geometry(*, side: str, entry_price: float, stop_price: float,
         raise ValueError("SELL geometry requires TP2 < TP1 < Entry < SL")
 
 def effective_sizing_classification(requested: str, *, strong_tier_authorized: bool) -> str:
-    """Prevent caller labels/manual routes from receiving the 30% tier by themselves."""
+    """Prevent caller labels/manual routes from receiving the 60% tier by themselves."""
     label = str(requested or "TREND").strip().upper()
     if label in STRONG_CLASSIFICATIONS and not strong_tier_authorized:
         return "TREND"
@@ -454,7 +454,7 @@ def validate_liquidation_safety(*, side: str, entry_price: float, stop_price: fl
 
 
 def is_strong_candidate(item: Any) -> bool:
-    """Require independent structure, volume and causal-zone evidence for strong 30% allocation."""
+    """Require independent structure, volume and causal-zone evidence for strong 60% allocation."""
     if not isinstance(item, dict):
         return False
     try:
