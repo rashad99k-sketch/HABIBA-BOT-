@@ -13,5 +13,3 @@ def test_template_uses_single_sizing_balance_risk_budget():
     assert 'MAX_TRADE_RISK_PCT=1.5' in TEMPLATE
     assert 'applied exactly once' in TEMPLATE
     assert 'WALLET TOTAL' in TEMPLATE
-    assert 'PAPER_MODE=true' in TEMPLATE
-    assert 'ENABLE_LIVE_TRADING=false' in TEMPLATE

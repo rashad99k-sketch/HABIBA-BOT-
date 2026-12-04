@@ -187,23 +187,3 @@ def test_effective_watchlist_cleanup_uses_copy_snapshot():
     )
     source = ast.get_source_segment(SOURCE, fn)
     assert "wl.copy().items()" in source
-
-
-def test_dashboard_renders_macd_extreme_event_identity_and_lifecycle_icons():
-    assert 'ic.macd_cross || "⚪"' in SOURCE
-    assert 'ic.macd_lifecycle || "⚪"' in SOURCE
-    assert "w.macd_event_id" in SOURCE
-    assert "w.macd_analysis_status" in SOURCE
-    assert "w.watchlist_stage" in SOURCE
-
-
-
-def test_dashboard_highlights_macd_cross_direction_and_analysis_state():
-    from pathlib import Path
-
-    source = (Path(__file__).resolve().parent / "ggpbot.py").read_text(encoding="utf-8")
-    assert "w.macd_label ||" in source
-    assert "EXECUTION: ${{w.macd_execution_status || \"ANALYZING\"}}" in source
-    assert "ANALYSIS: ${{macdLifecycle}}" in source
-    assert 'w.macd_cross_side === "BUY" ? "#2ecc71" : "#ff5b61"' in source
-    assert 'w.macd_event_id ? `<div style="display:flex' in source

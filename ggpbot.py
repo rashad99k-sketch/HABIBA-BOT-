@@ -69,12 +69,6 @@ from ggp_position_sizing import (
     extract_leverage_value,
     is_strong_candidate,
     POLICY_MAX_TRADE_RISK_PCT,
-    POLICY_RISK_OF_ALLOCATED_MARGIN_PCT,
-    POLICY_MIN_STOP_LIQUIDATION_BUFFER_RATIO,
-    parse_maintenance_margin_tier,
-    extract_margin_mode,
-    estimate_isolated_liquidation_price,
-    validate_liquidation_safety,
     validate_trade_geometry,
     validate_execution_size,
 )
@@ -761,8 +755,10 @@ if not math.isfinite(_requested_leverage) or not math.isclose(
     print(f"[CONFIG] Requested LEVERAGE={_requested_leverage!r} rejected; GGP policy is fixed at 20x")
 LEVERAGE = 20  # Fixed policy: all LIVE entries require verified 20x on BingX.
 
-# Risk target scales with allocated margin, with an independent wallet-equity ceiling.
-# Deployment variables cannot silently override the reviewed risk policy.
+# Fixed policy: stop-risk budget is 1.5% of the authoritative sizing balance.
+# Older Render/.env values (for example 0.9%, 10% or 10.0) must not silently
+# shrink or expand position size across deployments. Keep the variable for
+# backwards-compatible configuration visibility, but do not let it override policy.
 try:
     _requested_risk_pct = float(os.getenv("MAX_TRADE_RISK_PCT", str(POLICY_MAX_TRADE_RISK_PCT)))
 except (TypeError, ValueError, OverflowError):
@@ -773,35 +769,9 @@ if not math.isfinite(_requested_risk_pct) or not math.isclose(
 ):
     print(
         f"[RISK_CONFIG_OVERRIDE_REJECTED] requested={_requested_risk_pct!r}% "
-        f"policy_fixed={POLICY_MAX_TRADE_RISK_PCT:.2f}% of wallet equity; "
+        f"policy_fixed={POLICY_MAX_TRADE_RISK_PCT:.2f}% of sizing balance; "
         "deployment override ignored"
     )
-try:
-    _requested_margin_risk_pct = float(os.getenv(
-        "RISK_OF_ALLOCATED_MARGIN_PCT", str(POLICY_RISK_OF_ALLOCATED_MARGIN_PCT)
-    ))
-except (TypeError, ValueError, OverflowError):
-    _requested_margin_risk_pct = float("nan")
-RISK_OF_ALLOCATED_MARGIN_PCT = POLICY_RISK_OF_ALLOCATED_MARGIN_PCT
-if not math.isfinite(_requested_margin_risk_pct) or not math.isclose(
-    _requested_margin_risk_pct, POLICY_RISK_OF_ALLOCATED_MARGIN_PCT, rel_tol=0.0, abs_tol=1e-9
-):
-    print(f"[RISK_CONFIG_OVERRIDE_REJECTED] requested_margin_risk={_requested_margin_risk_pct!r}% "
-          f"policy_fixed={POLICY_RISK_OF_ALLOCATED_MARGIN_PCT:.2f}% of allocated margin")
-try:
-    BINGX_TAKER_FEE_RATE = float(os.getenv("BINGX_TAKER_FEE_RATE", "0.001"))
-except (TypeError, ValueError, OverflowError):
-    BINGX_TAKER_FEE_RATE = 0.001
-if not math.isfinite(BINGX_TAKER_FEE_RATE) or not (0.0 <= BINGX_TAKER_FEE_RATE <= 0.01):
-    BINGX_TAKER_FEE_RATE = 0.001
-try:
-    LIQUIDATION_STOP_BUFFER_RATIO = float(os.getenv(
-        "LIQUIDATION_STOP_BUFFER_RATIO", str(POLICY_MIN_STOP_LIQUIDATION_BUFFER_RATIO)
-    ))
-except (TypeError, ValueError, OverflowError):
-    LIQUIDATION_STOP_BUFFER_RATIO = POLICY_MIN_STOP_LIQUIDATION_BUFFER_RATIO
-if not math.isfinite(LIQUIDATION_STOP_BUFFER_RATIO) or not (0.05 <= LIQUIDATION_STOP_BUFFER_RATIO <= 0.80):
-    LIQUIDATION_STOP_BUFFER_RATIO = POLICY_MIN_STOP_LIQUIDATION_BUFFER_RATIO
 try:
     STOP_EXECUTION_BUFFER_PCT = float(os.getenv("STOP_EXECUTION_BUFFER_PCT", "0.05"))
 except (TypeError, ValueError):
@@ -1133,169 +1103,6 @@ def get_free_balance_safe():
     cache_set("free_balance", bal)
     return bal
 
-
-def invalidate_balance_caches():
-    """Invalidate balance snapshots after a verified close."""
-    with CACHE_LOCK:
-        for key in ("balance", "free_balance", "compounding_balance_snapshot"):
-            CACHE.pop(key, None)
-
-
-def get_compounding_balance_snapshot(max_age_sec=5.0):
-    """Return (total wallet equity, free margin, source, timestamp)."""
-    now = time.time()
-    if PAPER_MODE:
-        balance = safe_float(paper.get("balance"), 0.0)
-        if not math.isfinite(balance) or balance <= 0:
-            raise ValueError("PAPER_COMPOUNDING_EQUITY_INVALID")
-        return balance, balance, "PAPER_WALLET_EQUITY", now
-    cached = cache_get("compounding_balance_snapshot", max_age_sec)
-    if isinstance(cached, dict):
-        total = safe_float(cached.get("total"), 0.0)
-        free = safe_float(cached.get("free"), 0.0)
-        if total > 0 and free >= 0:
-            item = CACHE.get("compounding_balance_snapshot")
-            ts = float(item.get("ts", now)) if isinstance(item, dict) else now
-            return total, free, "BINGX_FUTURES_WALLET_EQUITY", ts
-    snapshot = safe_api_call(ex.fetch_balance)
-    if not isinstance(snapshot, dict):
-        raise ValueError("BINGX_COMPOUNDING_BALANCE_UNAVAILABLE")
-    total = safe_float((snapshot.get("total") or {}).get("USDT"), 0.0)
-    free = safe_float((snapshot.get("free") or {}).get("USDT"), 0.0)
-    if not math.isfinite(total) or total <= 0 or not math.isfinite(free) or free < 0:
-        raise ValueError("BINGX_COMPOUNDING_BALANCE_INVALID")
-    payload = {"total": total, "free": free}
-    cache_set("compounding_balance_snapshot", payload)
-    return total, free, "BINGX_FUTURES_WALLET_EQUITY", time.time()
-
-
-
-_MAINTENANCE_TIER_CACHE_TTL_SEC = 3600.0
-
-
-
-def get_bingx_margin_mode(symbol, market):
-    """Read the actual per-symbol BingX margin mode; never infer isolated mode."""
-    if PAPER_MODE:
-        return "ISOLATED", "PAPER_ASSUMPTION"
-    market_id = str((market or {}).get("id") or "").strip()
-    if not market_id:
-        raise ValueError("BINGX_MARGIN_MODE_SYMBOL_MISSING")
-    cache_key = f"bingx_margin_mode:{market_id}"
-    cached = cache_get(cache_key, 5.0)
-    if isinstance(cached, str):
-        mode = cached
-    else:
-        endpoint = getattr(ex, "privateGetSwapV2TradeMarginType", None)
-        if callable(endpoint):
-            payload = safe_api_call(lambda: endpoint({"symbol": market_id}))
-        else:
-            request = getattr(ex, "request", None)
-            if not callable(request):
-                raise ValueError("BINGX_MARGIN_MODE_ENDPOINT_UNAVAILABLE")
-            payload = safe_api_call(lambda: request(
-                "swap/v2/trade/marginType", "private", "GET", {"symbol": market_id}
-            ))
-        if not isinstance(payload, dict) or safe_float(payload.get("code"), -1) != 0:
-            raise ValueError("BINGX_MARGIN_MODE_QUERY_FAILED")
-        mode = extract_margin_mode(payload)
-        if mode is None:
-            raise ValueError("BINGX_MARGIN_MODE_RESPONSE_INVALID")
-        cache_set(cache_key, mode)
-    if mode != "ISOLATED":
-        raise ValueError(f"LIQUIDATION_GUARD_REQUIRES_ISOLATED_MARGIN:actual={mode}")
-    return mode, "BINGX_ACCOUNT_MARGIN_MODE"
-
-
-def get_bingx_maintenance_tier(symbol, market, notional):
-    market_id = str((market or {}).get("id") or normalize_symbol(symbol).replace("/", "-")).strip()
-    if not market_id:
-        raise ValueError("BINGX_MAINTENANCE_SYMBOL_MISSING")
-    if PAPER_MODE:
-        return {
-            "min_notional": 0.0, "max_notional": 1.0e15,
-            "maintenance_margin_rate": 0.005, "maintenance_amount": 0.0,
-            "source": "PAPER_CONSERVATIVE_ASSUMPTION", "fetched_at": time.time(),
-        }
-    cache_key = f"maint_margin_tiers:{market_id}"
-    cached = cache_get(cache_key, _MAINTENANCE_TIER_CACHE_TTL_SEC)
-    if isinstance(cached, dict):
-        tier = parse_maintenance_margin_tier(cached, notional)
-        return {
-            "min_notional": tier.min_notional, "max_notional": tier.max_notional,
-            "maintenance_margin_rate": tier.maintenance_margin_rate,
-            "maintenance_amount": tier.maintenance_amount,
-            "source": "BINGX_PUBLIC_MAINT_MARGIN_RATIO", "fetched_at": time.time(),
-        }
-    endpoint = getattr(ex, "privateGetSwapV1MaintMarginRatio", None)
-    if callable(endpoint):
-        payload = safe_api_call(lambda: endpoint({"symbol": market_id}))
-    else:
-        request = getattr(ex, "request", None)
-        if not callable(request):
-            raise ValueError("BINGX_MAINTENANCE_TIER_ENDPOINT_UNAVAILABLE")
-        payload = safe_api_call(lambda: request(
-            "swap/v1/maintMarginRatio", "private", "GET", {"symbol": market_id}
-        ))
-    if not isinstance(payload, dict) or safe_float(payload.get("code"), -1) != 0:
-        raise ValueError("BINGX_MAINTENANCE_TIER_FETCH_FAILED")
-    tier = parse_maintenance_margin_tier(payload, notional)
-    cache_set(cache_key, payload)
-    return {
-        "min_notional": tier.min_notional, "max_notional": tier.max_notional,
-        "maintenance_margin_rate": tier.maintenance_margin_rate,
-        "maintenance_amount": tier.maintenance_amount,
-        "source": "BINGX_PUBLIC_MAINT_MARGIN_RATIO", "fetched_at": time.time(),
-    }
-
-
-def get_bingx_taker_fee_rate(symbol, market):
-    if PAPER_MODE:
-        return BINGX_TAKER_FEE_RATE, "PAPER_CONSERVATIVE_CONFIG_FALLBACK"
-    fetch_fee = getattr(ex, "fetch_trading_fee", None)
-    if callable(fetch_fee):
-        try:
-            result = safe_api_call(lambda: fetch_fee(symbol))
-            rate = safe_float((result or {}).get("taker"), -1.0)
-            if 0.0 <= rate <= 0.01:
-                return rate, "ACCOUNT_FEE"
-        except Exception as exc:
-            log_execution(f"[LIQUIDATION_GUARD] account fee lookup unavailable: {exc}", "WARN")
-    market_rate = safe_float((market or {}).get("taker"), -1.0)
-    if 0.0 <= market_rate <= 0.01:
-        return market_rate, "MARKET_TAKER_FEE"
-    return BINGX_TAKER_FEE_RATE, "CONSERVATIVE_CONFIG_FALLBACK"
-
-
-def build_liquidation_guard(symbol, side, entry_price, stop_price, quantity,
-                            contract_size, leverage, market):
-    margin_mode, margin_mode_source = get_bingx_margin_mode(symbol, market)
-    notional = float(quantity) * float(contract_size) * float(entry_price)
-    tier = get_bingx_maintenance_tier(symbol, market, notional)
-    fee_rate, fee_source = get_bingx_taker_fee_rate(symbol, market)
-    liq_price = estimate_isolated_liquidation_price(
-        side=side, entry_price=entry_price, quantity=quantity,
-        contract_size=contract_size, leverage=leverage,
-        maintenance_margin_rate=tier["maintenance_margin_rate"],
-        maintenance_amount=tier["maintenance_amount"], closing_fee_rate=fee_rate,
-        opening_fee_rate=fee_rate,
-    )
-    check = validate_liquidation_safety(
-        side=side, entry_price=entry_price, stop_price=stop_price,
-        liquidation_price=liq_price, min_buffer_ratio=LIQUIDATION_STOP_BUFFER_RATIO,
-    )
-    return {
-        "estimated_liquidation_price": check.estimated_liquidation_price,
-        "stop_to_liquidation_distance": check.stop_to_liquidation_distance,
-        "entry_to_liquidation_gap": check.available_entry_to_liquidation_gap,
-        "buffer_ratio": check.buffer_ratio, "required_buffer_ratio": LIQUIDATION_STOP_BUFFER_RATIO,
-        "maintenance_margin_rate": tier["maintenance_margin_rate"],
-        "maintenance_amount": tier["maintenance_amount"],
-        "maintenance_tier_min": tier["min_notional"], "maintenance_tier_max": tier["max_notional"],
-        "maintenance_source": tier["source"], "closing_fee_rate": fee_rate,
-        "closing_fee_source": fee_source, "margin_mode": margin_mode,
-        "margin_mode_source": margin_mode_source,
-    }
 
 def get_available_balance_snapshot(max_age_sec=15.0):
     """Return (balance, source, timestamp) for the real BingX available balance.
@@ -2903,15 +2710,9 @@ def _verified_market_reduce_impl(symbol, qty=None, *, ratio=None, target_remaini
         entry = safe_float(STATE.get("entry"))
         pnl = ((fill_price-entry) if side == "BUY" else (entry-fill_price)) * requested
         after = max(0.0, before-requested)
-        close_order_id = f"PAPER-{uuid.uuid4().hex[:12]}"
-        if not _apply_paper_realized_pnl(close_order_id, pnl):
-            globals()["RECOVERY_BLOCK_ENTRIES"] = True
-            MEMORY["paper_wallet_persistence_ok"] = False
-            log_execution("[PAPER_WALLET] realized PnL persistence failed; new entries blocked", "ERROR")
-        invalidate_balance_caches()
         paper_pos["remaining_qty"] = after
         STATE.update({"remaining_qty": after, "exchange_qty": after,
-                      "last_close_order_id": close_order_id,
+                      "last_close_order_id": f"PAPER-{uuid.uuid4().hex[:12]}",
                       "last_close_reason": str(close_reason), "last_close_fill_price": fill_price,
                       "last_close_filled_qty": requested,
                       "last_close_order_realized_pnl": pnl, "last_close_order_pnl_source": "PAPER_MARK_ESTIMATE",
@@ -3141,7 +2942,6 @@ def _verified_market_reduce_impl(symbol, qty=None, *, ratio=None, target_remaini
                       "pending_close_target_remaining_qty": None, "pending_close_started_at": 0.0,
                       "last_close_pnl_complete": bool(STATE.get("last_close_pnl_complete", True) and pnl_source == "BINGX_ORDER_REALIZED_PNL")})
         TRADE_STATE["qty"] = max(0.0, after)
-    invalidate_balance_caches()
     if close_reason == "TP1":
         STATE["tp1_filled_qty"] = safe_float(STATE.get("tp1_filled_qty"), 0.0)+filled
         STATE["tp1_execution_price"] = average or STATE.get("tp1_execution_price")
@@ -5482,13 +5282,7 @@ STATE = {
     "entry_behavior": "WAIT_FOR_STRUCTURE",
     "market_intelligence": {},
 }
-try:
-    PAPER_INITIAL_BALANCE_USDT = float(os.getenv("PAPER_INITIAL_BALANCE_USDT", "20"))
-except (TypeError, ValueError, OverflowError):
-    PAPER_INITIAL_BALANCE_USDT = 20.0
-if not math.isfinite(PAPER_INITIAL_BALANCE_USDT) or PAPER_INITIAL_BALANCE_USDT <= 0:
-    PAPER_INITIAL_BALANCE_USDT = 10000.0
-paper = {"balance": float(PAPER_INITIAL_BALANCE_USDT), "position": None}
+paper = {"balance": 10000.0, "position": None}
 _ACTIVE_TRADE = False
 _TRADE_LOCK = threading.RLock()
 _CLOSE_ORDER_LOCK = threading.Lock()
@@ -5678,19 +5472,6 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
             if (side == "BUY" and stop_value >= price) or (side == "SELL" and stop_value <= price):
                 log_execution(f"[LIVE_SAFETY] Structural SL is on the wrong side: side={side} entry={price} SL={stop_value}", "ERROR")
                 return None
-            # Recompute liquidation distance at the live submission price and exact
-            # rounded quantity immediately before sending the market order.
-            live_liquidation_guard = build_liquidation_guard(
-                sym, side, price, stop_value, amount, contract_size, LEVERAGE, market,
-            )
-            log_execution(
-                f"[LIVE_LIQUIDATION_RECHECK] {sym} {side} qty={amount:.10f} "
-                f"estimated_liq={live_liquidation_guard['estimated_liquidation_price']:.10f} "
-                f"stop_buffer={live_liquidation_guard['buffer_ratio']*100:.1f}% "
-                f"required={live_liquidation_guard['required_buffer_ratio']*100:.1f}% "
-                f"tier={live_liquidation_guard['maintenance_source']} => PASS",
-                "INFO",
-            )
             service = TradeExecutionService(
                 ex, journal=globals().get("INSTITUTIONAL_TRADE_JOURNAL"),
                 logger=lambda message: log_execution(f"[EXECUTION] {message}", "INFO"),
@@ -5719,11 +5500,6 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
                           "clientOrderId": result.client_order_id,
                           "positionMode": result.position_mode, "positionSide": result.position_side,
                           "native_sl_order_id": native_sl_id, "native_sl_verified": bool(native_sl_id),
-                          "exchange_liquidation_price": safe_float(
-                              (result.raw_position or {}).get("liquidationPrice")
-                              or ((result.raw_position or {}).get("info") or {}).get("liquidationPrice"),
-                              0.0,
-                          ),
                           "protection_unverified": not bool(native_sl_id)})
             if not native_sl_id:
                 # Exposure is real and must be represented in the caller's durable
@@ -6097,8 +5873,8 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
     if side not in {"BUY", "SELL"}:
         log_execution(f"[ENTRY_DIRECTION_REJECT] invalid side={side!r}; expected BUY or SELL", "ERROR")
         return False
+    trade_id = uuid.uuid4().hex
     institutional_entry_ctx = _get_institutional_entry_context()
-    trade_id = str(institutional_entry_ctx.get("reserved_trade_id") or uuid.uuid4().hex)
     entry_spread_pct = safe_float(institutional_entry_ctx.get("spread_pct"), 0.0) or 0.0
     entry_liquidity_quality = str(institutional_entry_ctx.get("liquidity_quality") or "UNKNOWN")
     entry_orderbook_depth = safe_float(institutional_entry_ctx.get("orderbook_depth_usdt"), 0.0) or 0.0
@@ -6109,36 +5885,6 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             raise ValueError("entry price must be finite and positive")
         if not math.isfinite(structural_stop) or structural_stop <= 0:
             raise ValueError("structural stop must be finite and positive")
-        # Bind the exchange order's SL to the exact institutional stop validated
-        # against the causal zone selected by same-cross-candle rejection or a later retest.
-        # Re-check at the current entry price so price drift cannot leave the stop inside the zone.
-        authorized_stop = safe_float(institutional_entry_ctx.get("structural_stop"), 0.0)
-        stop_proof = institutional_entry_ctx.get("structural_stop_validation")
-        retested_zone = institutional_entry_ctx.get("macd_retested_zone")
-        if authorized_stop <= 0 or not math.isclose(
-            authorized_stop, structural_stop, rel_tol=1e-10,
-            abs_tol=max(reference_price * 1e-10, 1e-12),
-        ):
-            raise ValueError("STRUCTURAL_STOP_AUTHORITY_MISMATCH")
-        if (
-            not isinstance(stop_proof, dict)
-            or stop_proof.get("valid") is not True
-            or not math.isclose(
-                safe_float(stop_proof.get("stop_price"), 0.0),
-                structural_stop, rel_tol=1e-10,
-                abs_tol=max(reference_price * 1e-10, 1e-12),
-            )
-            or not isinstance(retested_zone, dict)
-        ):
-            raise ValueError("STRUCTURAL_STOP_PROOF_MISSING_OR_INVALID")
-        execution_stop_proof = validate_structural_stop(
-            side, structural_stop, reference_price, retested_zone, safe_float(atr_val, 0.0)
-        )
-        if execution_stop_proof.get("valid") is not True:
-            raise ValueError(
-                "STRUCTURAL_STOP_REVALIDATION_FAILED:"
-                + str(execution_stop_proof.get("reason") or "invalid")
-            )
         try:
             validate_trade_geometry(
                 side=side, entry_price=reference_price, stop_price=structural_stop,
@@ -6149,9 +5895,12 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 f"{geometry_exc}; side={side} entry={reference_price:.12g} "
                 f"SL={structural_stop:.12g} TP1={float(tp1):.12g} TP2={float(tp2):.12g}"
             ) from geometry_exc
-        # Compound risk and margin allocation against total wallet equity.
-        # Free USDT is a separate execution-feasibility gate; never use it as
-        # the compounding base because locked margin would distort position risk.
+        # Real available balance from BingX Futures ("free" USDT), with source and
+        # fetch timestamp so freshness is provable. A stale/unreadable balance must
+        # block the entry rather than silently produce a tiny position.
+        # Sniper V2 targets 20% of TOTAL wallet balance. Free balance is
+        # checked separately as an exchange feasibility gate. Other strategies
+        # keep their existing free-margin sizing path unchanged.
         if institutional_entry_ctx.get("sniper_v2") is True:
             if institutional_entry_ctx.get("sizing_balance_basis") != "WALLET_TOTAL":
                 raise ValueError("SNIPER_V2_WALLET_TOTAL_BASIS_REQUIRED")
@@ -6177,12 +5926,10 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 "INFO",
             )
         else:
-            wallet_balance, free_balance, balance_source, balance_ts = get_compounding_balance_snapshot()
-            balance = max(0.0, wallet_balance * BALANCE_SAFETY_FACTOR)
+            free_bal, balance_source, balance_ts = get_available_balance_snapshot()
+            balance = max(0.0, free_bal * BALANCE_SAFETY_FACTOR)
             if balance <= 0:
-                raise ValueError("total USDT wallet equity is zero or unreadable")
-            if free_balance <= 0:
-                raise ValueError("BINGX_FREE_MARGIN_UNAVAILABLE")
+                raise ValueError("available USDT balance is zero or unreadable")
         sym = normalize_symbol(symbol)
         try:
             market = ex.market(sym)
@@ -6218,7 +5965,6 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             leverage=LEVERAGE,
             contract_size=contract_size,
             max_trade_risk_pct=MAX_TRADE_RISK_PCT,
-            risk_of_allocated_margin_pct=RISK_OF_ALLOCATED_MARGIN_PCT,
             stop_execution_buffer_pct=STOP_EXECUTION_BUFFER_PCT,
         )
         qty = sizing.quantity
@@ -6231,13 +5977,15 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
 
         actual_notional = qty * contract_size * reference_price
         margin = actual_notional / LEVERAGE
-        required_free_margin = margin * 1.01
-        if free_balance + 1e-9 < required_free_margin:
-            raise ValueError(
-                f"FREE_MARGIN_INSUFFICIENT_AFTER_RISK_GATE: "
-                f"wallet_total={balance:.4f} actual_margin={margin:.4f} "
-                f"required_with_buffer={required_free_margin:.4f} free={free_balance:.4f}"
-            )
+        if institutional_entry_ctx.get("sniper_v2") is True:
+            required_free_margin = margin * 1.01
+            if free_balance + 1e-9 < required_free_margin:
+                raise ValueError(
+                    f"SNIPER_FREE_MARGIN_INSUFFICIENT_AFTER_RISK_GATE: "
+                    f"wallet_total={wallet_balance:.4f} target_margin={target_margin:.4f} "
+                    f"actual_margin={margin:.4f} required_with_buffer={required_free_margin:.4f} "
+                    f"free={free_balance:.4f}"
+                )
         effective_stop_distance = abs(reference_price - structural_stop) + reference_price * (STOP_EXECUTION_BUFFER_PCT / 100.0)
         estimated_stop_loss = qty * contract_size * effective_stop_distance
         max_stop_loss = sizing.max_risk_usdt
@@ -6249,9 +5997,6 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         target_margin_cap = balance * sizing.allocation_pct
         if margin > target_margin_cap * 1.000001:
             raise ValueError("rounded quantity exceeds configured margin allocation cap")
-        liquidation_guard = build_liquidation_guard(
-            sym, side, reference_price, structural_stop, qty, contract_size, LEVERAGE, market,
-        )
         min_qty = ((market.get("limits") or {}).get("amount") or {}).get("min") if market else None
         min_cost = ((market.get("limits") or {}).get("cost") or {}).get("min") if market else None
         if min_qty is not None and qty < float(min_qty):
@@ -6270,7 +6015,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "[POSITION_SIZING_AUDIT]\n"
             f"  Symbol: {sym}\n"
             f"  Direction: {side}\n"
-            f"  Sizing Balance Basis: WALLET_TOTAL_EQUITY\n"
+            f"  Sizing Balance Basis: {'WALLET_TOTAL' if institutional_entry_ctx.get('sniper_v2') is True else 'AVAILABLE_FREE'}\n"
             f"  Sizing Balance: {balance:.4f} USDT\n"
             f"  Balance Source: {balance_source}\n"
             f"  Balance Timestamp: {balance_ts:.3f}\n"
@@ -6287,13 +6032,6 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             f"  Sizing Difference: margin_target_minus_actual={sizing.target_margin - expected_margin:+.4f} USDT "
             f"(achieved={sizing.margin_achieved_ratio*100:.1f}%)\n"
             f"  Binding Constraint: {sizing.binding_constraint}\n"
-            f"  Risk Budget: margin_target={sizing.risk_budget_from_margin:.4f} USDT "
-            f"equity_cap={sizing.risk_budget_from_equity:.4f} USDT approved={sizing.max_risk_usdt:.4f} USDT\n"
-            f"  Estimated Liquidation: {liquidation_guard['estimated_liquidation_price']:.10f} "
-            f"MMR={liquidation_guard['maintenance_margin_rate']:.6f} fee={liquidation_guard['closing_fee_rate']:.6f}\n"
-            f"  SL/Liquidation Buffer: {liquidation_guard['buffer_ratio']*100:.1f}% "
-            f"(required={liquidation_guard['required_buffer_ratio']*100:.1f}%)\n"
-            f"  Tier Source: {liquidation_guard['maintenance_source']}\\n"
             f"  Minimum Notional: {min_notional:.4f}\n"
             f"  Contract Size: {contract_size:g}\n"
             f"  Risk Check: estimated_stop_loss={estimated_stop_loss:.4f} USDT "
@@ -6480,12 +6218,8 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "position_notional": notional, "position_leverage": LEVERAGE,
              "estimated_stop_loss_usdt": estimated_stop_loss,
             "max_trade_risk_pct": MAX_TRADE_RISK_PCT,
-            "risk_budget_basis": "WALLET_TOTAL_EQUITY",
+            "risk_budget_basis": "WALLET_TOTAL" if institutional_entry_ctx.get("sniper_v2") is True else "AVAILABLE_FREE",
             "risk_budget_usdt": sizing.max_risk_usdt,
-            "risk_budget_from_margin_usdt": sizing.risk_budget_from_margin,
-            "risk_budget_from_equity_usdt": sizing.risk_budget_from_equity,
-            "risk_of_allocated_margin_pct": RISK_OF_ALLOCATED_MARGIN_PCT,
-            "liquidation_guard": liquidation_guard,
             "trade_type": trade_type, "entry_type": entry_type, "be_done": False,
             "zone_event": "INSIDE_ZONE" if safe_float(institutional_entry_ctx.get("entry_zone_low"), 0.0) > 0 else "INSUFFICIENT_DATA",
             "zone_event_last_candle_ts": 0.0,
@@ -6570,16 +6304,10 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         "tp1_price": tp1, "tp2_price": tp2, "synthetic_tp1": tp1,
         "initial_qty": qty, "qty": qty, "remaining_qty": qty,
         "trade_type": trade_type, "entry_type": entry_type,
-        "macd_extreme_event_id": str(institutional_entry_ctx.get("macd_extreme_event_id") or ""),
-        "institutional_event_id": str(institutional_entry_ctx.get("event_id") or ""),
         "margin_allocation_pct": margin_percent, "position_leverage": LEVERAGE,
         "max_trade_risk_pct": MAX_TRADE_RISK_PCT,
-        "risk_budget_basis": "WALLET_TOTAL_EQUITY",
+        "risk_budget_basis": "WALLET_TOTAL" if institutional_entry_ctx.get("sniper_v2") is True else "AVAILABLE_FREE",
         "risk_budget_usdt": sizing.max_risk_usdt,
-        "risk_budget_from_margin_usdt": sizing.risk_budget_from_margin,
-        "risk_budget_from_equity_usdt": sizing.risk_budget_from_equity,
-        "risk_of_allocated_margin_pct": RISK_OF_ALLOCATED_MARGIN_PCT,
-        "liquidation_guard": liquidation_guard,
         "max_margin_allocation_usdt": sizing.target_margin,
         "stop_execution_buffer_pct": STOP_EXECUTION_BUFFER_PCT,
         "sizing_balance_usdt": balance,
@@ -6615,12 +6343,8 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "position_notional": notional, "position_leverage": LEVERAGE,
              "estimated_stop_loss_usdt": estimated_stop_loss,
             "max_trade_risk_pct": MAX_TRADE_RISK_PCT,
-            "risk_budget_basis": "WALLET_TOTAL_EQUITY",
+            "risk_budget_basis": "WALLET_TOTAL" if institutional_entry_ctx.get("sniper_v2") is True else "AVAILABLE_FREE",
             "risk_budget_usdt": sizing.max_risk_usdt,
-            "risk_budget_from_margin_usdt": sizing.risk_budget_from_margin,
-            "risk_budget_from_equity_usdt": sizing.risk_budget_from_equity,
-            "risk_of_allocated_margin_pct": RISK_OF_ALLOCATED_MARGIN_PCT,
-            "liquidation_guard": liquidation_guard,
             "trade_type": trade_type, "entry_type": entry_type, "be_done": False,
             "zone_event": "INSIDE_ZONE" if safe_float(institutional_entry_ctx.get("entry_zone_low"), 0.0) > 0 else "INSUFFICIENT_DATA",
             "zone_event_last_candle_ts": 0.0,
@@ -6753,18 +6477,14 @@ def dynamic_spread_tolerance(symbol):
 _SCANNER_FRAME_CACHE = {}
 _SCANNER_FRAME_CACHE_LOCK = threading.RLock()
 _SCANNER_FRAME_CACHE_TTL = _env_float_range("SCANNER_FRAME_CACHE_TTL", 90.0, 15.0, 180.0)
-_MACD_EXTREME_FRAME_CACHE_TTL = _env_float_range("MACD_EXTREME_FRAME_CACHE_TTL", 30.0, 10.0, 60.0)
 
 def _get_scanner_frame(symbol, limit=150):
-    """One short-lived frame snapshot per symbol and requested candle depth."""
-    # The 150-candle institutional cache entry cannot satisfy the 280+ candles
-    # needed to compute the historical MACD-extreme distribution.
-    key = (str(symbol), int(limit))
-    cache_ttl = _MACD_EXTREME_FRAME_CACHE_TTL if int(limit) >= 320 else _SCANNER_FRAME_CACHE_TTL
+    """One short-lived frame snapshot per symbol shared by both discovery scanners."""
+    key = str(symbol)
     now = time.monotonic()
     with _SCANNER_FRAME_CACHE_LOCK:
         item = _SCANNER_FRAME_CACHE.get(key)
-        if item and now - item[0] < cache_ttl:
+        if item and now - item[0] < _SCANNER_FRAME_CACHE_TTL:
             return item[1].copy()
     frame = get_ohlcv_safe(symbol, limit)
     if frame is not None:
@@ -7968,7 +7688,6 @@ def finalize_trade_with_reality(symbol, close_reason=None):
             journal_finalized = INSTITUTIONAL_TRADE_JOURNAL.finalize_once(
                 str(trade_id), reason, close_price, pnl_usdt,
                 confidence="EXCHANGE_FILL_VERIFIED" if pnl_known else "EXCHANGE_FLAT_PNL_UNAVAILABLE")
-            _sync_realized_performance_from_journal()
         except Exception as exc:
             log_execution(f"[JOURNAL] finalization failed for {trade_id}: {exc}", "ERROR")
             journal_finalized = False
@@ -8832,17 +8551,16 @@ function updateUI(d) {{
         document.getElementById("proximity-scanner-panel").innerHTML = "Waiting for scanner data";
     }}
     if(d.watchlist) {{
-        let macdMeta = d.macd_extreme_scan_meta || {{}};
-        let wHtml = `<div style="padding:7px 9px;margin-bottom:8px;border:1px solid #26364a;border-radius:6px;color:#cbd5e1;font-size:12px;">📡 MACD CROSS MONITOR · ${{macdMeta.state || "WAITING"}} · Scanned ${{macdMeta.selected_count ?? 0}}/${{macdMeta.universe_count ?? 0}} · Detected ${{macdMeta.events_detected ?? 0}} · Active ${{macdMeta.active_events ?? 0}} · Missing frames ${{macdMeta.frames_unavailable ?? 0}} · Closed candles only</div>`;
+        let wHtml = "";
         for (let sym in d.watchlist) {{
             let w = d.watchlist[sym];
             let sideIcon = w.side === "BUY" ? "🟢" : (w.side === "SELL" ? "🔴" : "⚪");
             let state = w.decision_state || w.state || "UNKNOWN";
-            let stateColor = state === "ENTRY_READY" || state === "ENTRY_OPEN" || state === "CONFIRMED" ? "#2ecc71" :
-                (String(state).startsWith("WAITING") || state === "NO_CHASE" || state === "ENTRY_UNRESOLVED" ? "#f1c40f" :
+            let stateColor = state === "ENTRY_READY" || state === "CONFIRMED" ? "#2ecc71" :
+                (String(state).startsWith("WAITING") || state === "NO_CHASE" ? "#f1c40f" :
                 (state === "INVALIDATED" || state === "REJECTED" ? "#e74c3c" : "#95a5a6"));
             let ic = w.icons || {{}};
-            let iconRow = [ic.macd_cross || "⚪", ic.macd_lifecycle || "⚪", ic.macd_execution || "⚪", ic.regime || "⚪", ic.structure || "⚪", ic.liquidity || "⚪", ic.sweep || "⚪", ic.failed_auction || "⚪", ic.ob || "⚪", ic.fvg || "⚪", ic.volume || "⚪", ic.smart_money || "⚪", ic.momentum || "⚪", ic.trend || "⚪", ic.setup || "⚪", ic.pullback || "⚪", ic.stop || "⚪"].join(" ");
+            let iconRow = [ic.regime || "⚪", ic.structure || "⚪", ic.liquidity || "⚪", ic.sweep || "⚪", ic.failed_auction || "⚪", ic.ob || "⚪", ic.fvg || "⚪", ic.volume || "⚪", ic.smart_money || "⚪", ic.momentum || "⚪", ic.trend || "⚪", ic.setup || "⚪", ic.pullback || "⚪", ic.stop || "⚪"].join(" ");
             let structure = w.market_structure || {{}};
             let ob = w.order_block || {{}};
             let fvg = w.fvg || {{}};
@@ -8862,14 +8580,10 @@ function updateUI(d) {{
             let lastTs = w.last_updated || w.last_update || 0;
             let lastUpdate = lastTs ? new Date(lastTs * 1000).toLocaleTimeString() : "UNKNOWN";
             let quality = w.data_quality || "UNKNOWN";
-            let macdEventId = String(w.macd_event_id || "NONE");
-            let macdEventShort = macdEventId === "NONE" ? "NONE" : macdEventId.slice(0, 12);
-            let macdLifecycle = w.macd_analysis_status || w.macd_status || "UNKNOWN";
             wHtml += `<div style="margin-bottom:10px;border:1px solid #26364a;border-radius:8px;padding:8px;background:#101a29;">
               <div><b>${{sideIcon}} ${{w.symbol || sym}}</b> | ${{w.decision_setup_type || w.setup_type || w.trade_type || "UNCLASSIFIED"}} | Score: ${{w.score ?? w.discovery_score ?? "-"}} | <span style="color:${{stateColor}}">${{state}}</span></div>
               <div style="font-size:17px;letter-spacing:2px;margin:4px 0;">${{iconRow}}</div>
               <small>Price: ${{priceText}} | Regime: ${{w.market_regime || "UNKNOWN"}} | Structure: ${{structure.pattern || structure.direction || "UNKNOWN"}} | Liquidity: ${{liq.event || "UNKNOWN"}} / ${{liq.direction || "UNKNOWN"}}</small>
-              ${{w.macd_event_id ? `<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:7px 0;padding:7px 9px;border:1px solid #34445a;border-radius:6px;background:#0b1420;"><b style="color:${{w.macd_cross_side === "BUY" ? "#2ecc71" : "#ff5b61"}};font-size:13px;">${{ic.macd_cross || (w.macd_cross_side === "BUY" ? "🟢" : "🔴")}} ${{w.macd_label || ("MACD " + (w.macd_cross_side || w.side) + " CROSS")}}</b><span style="color:#cbd5e1;">${{ic.macd_lifecycle || "🔍"}} ANALYSIS: ${{macdLifecycle}}</span><span style="color:#cbd5e1;">${{ic.macd_execution || "🔍"}} EXECUTION: ${{w.macd_execution_status || "ANALYZING"}}</span><small style="color:#94a3b8;">Event: ${{macdEventShort}} · ${{w.watchlist_stage || "MACD_CROSS_DETECTED_QUEUED"}} · ${{w.macd_extreme_confirmed ? "EXTREME" : "STANDARD"}} · Percentile: ${{w.macd_extreme_percentile ?? "?"}}</small></div>` : ""}}
               <br><small>OB: ${{ob.low ?? "?"}}–${{ob.high ?? "?"}} (${{w.order_block_state || "UNKNOWN"}}) | FVG: ${{fvg.lower ?? "?"}}–${{fvg.upper ?? "?"}} (${{fvg.status || "UNKNOWN"}})</small>
               <br><small>Volume ratio: ${{w.volume_ratio ?? "UNKNOWN"}} | Smart Money: ${{sm.institutional_bias_detailed || "UNKNOWN"}} | Momentum: ${{mom.flow_bias || "UNKNOWN"}} / ${{mom.continuation_strength ?? "?"}} | ADX: ${{adxdi.adx ?? "?"}} (${{adxdi.adx_state || "UNKNOWN"}}) | DI: ${{adxdi.di_dominant || "UNKNOWN"}}</small>
               <br><small>Golden Zone: ${{golden.state || "UNKNOWN"}} | Confluence: ${{golden.score ?? "?"}}/100 | OB/FVG overlap: ${{golden.ob_fvg_overlap ? "YES" : "NO"}} | FVG fill: ${{fvg.fill_pct ?? "?"}}%</small>
@@ -9139,7 +8853,6 @@ def data():
             "ema9_vwap_proximity_scanner": MEMORY.get("ema9_vwap_proximity_scanner", [])[:30],
             "ema9_vwap_proximity_scanner_meta": MEMORY.get("ema9_vwap_proximity_scanner_meta", {}),
             "watchlist": watchlist_data,
-            "macd_extreme_scan_meta": MEMORY.get("macd_extreme_scan_meta", {}),
             "no_entry_feed": no_entry_feed,
             "entry_rejection_metrics": MEMORY.get("entry_rejection_metrics", {}),
             "last_closed_candle_validation": MEMORY.get("last_closed_candle_validation", {}),
@@ -10205,10 +9918,6 @@ from ggp_institutional_bridge import (
 )
 from ggp_discovery_scanner import professional_lightweight_scan as _professional_lightweight_scan
 from roro_confluence import ema9_vwap_proximity as _roro_ema9_vwap_proximity, timeframe_seconds as _roro_timeframe_seconds
-from macd_extreme_prototype import MacdConfig
-from macd_extreme_watchlist import (
-    MacdExtremeWatchlist, validate_post_cross_retest, validate_structural_stop,
-)
 try:
     from roro_resource_manager import ResourceManager
     from roro_trade_journal import TradeJournal
@@ -10218,279 +9927,6 @@ except Exception as _integration_init_error:
     INSTITUTIONAL_RESOURCE_MANAGER = None
     INSTITUTIONAL_TRADE_JOURNAL = None
     log_execution(f"[INTEGRATION] optional persistence unavailable: {_integration_init_error}", "WARN")
-
-
-# MACD Extreme discovery is bounded and feeds the existing unified Watchlist only.
-_MACD_EXTREME_TIMEFRAME_MS = max(1, int(_roro_timeframe_seconds(INTERVAL) * 1000))
-_MACD_EXTREME_WATCHLIST = MacdExtremeWatchlist(
-    config=MacdConfig(
-        fast=12, slow=26, signal=9, extreme_lookback=240,
-        extreme_tail=0.15, timeframe_ms=_MACD_EXTREME_TIMEFRAME_MS,
-        max_cross_age_bars=4, min_history=80, require_extreme=True,
-    ),
-    max_items=INSTITUTIONAL_WATCHLIST_MAX_SYMBOLS,
-)
-_MACD_EXTREME_STATE_KEY = "macd_extreme_watchlist_v1"
-_MACD_EXTREME_SCAN_BATCH_SIZE = min(SCANNER_UNIVERSE_MAX, INSTITUTIONAL_WATCHLIST_MAX_SYMBOLS)
-
-
-def _restore_macd_extreme_watchlist():
-    journal = globals().get("INSTITUTIONAL_TRADE_JOURNAL")
-    if journal is None:
-        MEMORY["macd_extreme_persistence_ok"] = False
-        return 0
-    try:
-        empty_snapshot = {"schema_version": 1, "events": [], "consumed": {}}
-        snapshot = journal.get_runtime_state(
-            _MACD_EXTREME_STATE_KEY, empty_snapshot, strict=True
-        )
-        if (
-            not isinstance(snapshot, dict)
-            or snapshot.get("schema_version") != 1
-            or not isinstance(snapshot.get("events"), list)
-            or not isinstance(snapshot.get("consumed"), dict)
-        ):
-            raise ValueError("macd_watchlist_snapshot_schema_invalid")
-        for row in snapshot["events"]:
-            if not isinstance(row, dict):
-                raise ValueError("macd_watchlist_event_record_invalid")
-            cross_ts = safe_float(row.get("cross_timestamp"), 0.0)
-            if (
-                not row.get("event_id") or not row.get("symbol")
-                or str(row.get("side") or "").upper() not in {"BUY", "SELL"}
-                or cross_ts <= 0
-            ):
-                raise ValueError("macd_watchlist_event_identity_invalid")
-        for event_id, consumed_ts in snapshot["consumed"].items():
-            if not str(event_id) or safe_float(consumed_ts, -1.0) < 0:
-                raise ValueError("macd_watchlist_consumed_ledger_invalid")
-        restored = _MACD_EXTREME_WATCHLIST.restore(snapshot, int(time.time() * 1000))
-        MEMORY["macd_extreme_candidates"] = _MACD_EXTREME_WATCHLIST.candidates()
-        MEMORY["macd_extreme_persistence_ok"] = True
-        if restored:
-            log_execution(f"[MACD_WATCHLIST] restored={restored}; fresh institutional re-analysis required", "INFO")
-        return restored
-    except Exception as exc:
-        MEMORY["macd_extreme_persistence_ok"] = False
-        log_execution(f"[MACD_WATCHLIST] restore failed closed: {type(exc).__name__}:{exc}", "ERROR")
-        return 0
-
-
-_restore_macd_extreme_watchlist()
-
-
-def _persist_macd_extreme_watchlist():
-    journal = globals().get("INSTITUTIONAL_TRADE_JOURNAL")
-    if journal is None:
-        MEMORY["macd_extreme_persistence_ok"] = False
-        return False
-    try:
-        journal.set_runtime_state(_MACD_EXTREME_STATE_KEY, _MACD_EXTREME_WATCHLIST.snapshot())
-        MEMORY["macd_extreme_persistence_ok"] = True
-        return True
-    except Exception:
-        MEMORY["macd_extreme_persistence_ok"] = False
-        raise
-
-
-def _refresh_macd_extreme_discovery(now_ms=None):
-    """Scan a small rotating slice of existing discovery candidates for fresh MACD extremes."""
-    timestamp = int(time.time() * 1000 if now_ms is None else now_ms)
-    if globals().get("INSTITUTIONAL_TRADE_JOURNAL") is None:
-        MEMORY["macd_extreme_persistence_ok"] = False
-        MEMORY["macd_extreme_candidates"] = []
-        MEMORY["macd_extreme_scan_meta"] = {"state": "PERSISTENCE_UNAVAILABLE", "universe_count": 0, "selected_count": 0, "events_detected": 0, "updated_at": time.time()}
-        log_execution("[MACD_WATCHLIST] persistence unavailable; MACD candidates cannot authorize entries", "ERROR")
-        return []
-    _MACD_EXTREME_WATCHLIST.expire(timestamp)
-    active_event_ids = {
-        str(row.get("macd_event_id") or row.get("event_id") or "")
-        for row in _MACD_EXTREME_WATCHLIST.candidates()
-    }
-    # Expired/consumed MACD rows must not be reintroduced through the
-    # unified_watchlist_active discovery source on the next merge cycle.
-    active_watchlist = MEMORY.get("watchlist", {})
-    if isinstance(active_watchlist, dict):
-        for watch_key, watch_row in list(active_watchlist.items()):
-            if isinstance(watch_row, dict) and watch_row.get("macd_event_id"):
-                entry_is_open = bool(
-                    watch_row.get("macd_execution_status") in {"ENTRY_VERIFIED", "ENTRY_SIMULATED"}
-                    and STATE.get("open")
-                    and roro_canonical_symbol(STATE.get("current_symbol")) == roro_canonical_symbol(watch_row.get("symbol") or watch_key)
-                )
-                entry_needs_recovery = bool(
-                    watch_row.get("macd_execution_status") == "ENTRY_UNRESOLVED"
-                    and (STATE.get("execution_unresolved") or STATE.get("recovery_hold") or MEMORY.get("position_status") == "UNKNOWN")
-                )
-                if str(watch_row.get("macd_event_id")) not in active_event_ids and not entry_is_open and not entry_needs_recovery:
-                    active_watchlist.pop(watch_key, None)
-    MEMORY["macd_extreme_candidates"] = _MACD_EXTREME_WATCHLIST.candidates()
-    try:
-        universe = roro_merge_candidates(MEMORY)
-    except Exception as exc:
-        MEMORY["macd_extreme_scan_meta"] = {"state": "UNIVERSE_BUILD_FAILED", "universe_count": 0, "selected_count": 0, "events_detected": 0, "updated_at": time.time(), "error": type(exc).__name__}
-        log_execution(f"[MACD_WATCHLIST] universe build failed: {type(exc).__name__}:{exc}", "WARN")
-        return []
-    ordered = sorted(universe.items(), key=lambda pair: pair[0])
-    if not ordered:
-        MEMORY["macd_extreme_candidates"] = _MACD_EXTREME_WATCHLIST.candidates()
-        MEMORY["macd_extreme_scan_meta"] = {"state": "NO_CANDIDATES", "universe_count": 0, "selected_count": 0, "events_detected": 0, "updated_at": time.time()}
-        return MEMORY["macd_extreme_candidates"]
-    cursor = int(MEMORY.get("_macd_extreme_scan_cursor", 0)) % len(ordered)
-    active_events_by_symbol = {
-        roro_canonical_symbol(row.get("symbol"))
-        for row in _MACD_EXTREME_WATCHLIST.candidates()
-        if row.get("symbol")
-    }
-    selected = []
-    visited = 0
-    while visited < len(ordered) and len(selected) < _MACD_EXTREME_SCAN_BATCH_SIZE:
-        pair = ordered[(cursor + visited) % len(ordered)]
-        visited += 1
-        candidate_symbol = str(
-            pair[1].get("exchange_symbol") or pair[1].get("symbol") or ""
-        )
-        candidate_key = roro_canonical_symbol(candidate_symbol) if candidate_symbol else ""
-        if candidate_symbol and candidate_key not in active_events_by_symbol:
-            selected.append(pair)
-    MEMORY["_macd_extreme_scan_cursor"] = (cursor + max(1, visited)) % len(ordered)
-    events_detected = 0
-    frames_unavailable = 0
-    for _canonical, candidate in selected:
-        symbol = str(candidate.get("exchange_symbol") or candidate.get("symbol") or "")
-        if not symbol:
-            continue
-        # Avoid redundant scans while a symbol has an active event.
-        # Consumed/rejected events remain in the bounded persistent ledger.
-        try:
-            frame = _get_scanner_frame(symbol, 320)
-            if frame is None:
-                frames_unavailable += 1
-            event = _MACD_EXTREME_WATCHLIST.scan(symbol, frame, timestamp)
-            if event:
-                events_detected += 1
-                log_execution(
-                    f"[MACD_WATCHLIST] {event['symbol']} {event['side']} "
-                    f"cross={event['macd_event_id']} state=INSTITUTIONAL_ANALYSIS",
-                    "INFO",
-                )
-        except Exception as exc:
-            log_execution(
-                f"[MACD_WATCHLIST] scan failed {symbol}: {type(exc).__name__}:{exc}",
-                "WARN", debounce_key=f"macd_scan:{symbol}", debounce_sec=60,
-            )
-    MEMORY["macd_extreme_candidates"] = _MACD_EXTREME_WATCHLIST.candidates()
-    persistence_ok = True
-    try:
-        _persist_macd_extreme_watchlist()
-    except Exception as exc:
-        persistence_ok = False
-        log_execution(f"[MACD_WATCHLIST] persistence failed: {type(exc).__name__}:{exc}", "ERROR")
-    active_macd_count = len(MEMORY.get("macd_extreme_candidates", []))
-    MEMORY["macd_extreme_scan_meta"] = {
-        "state": "OK" if persistence_ok else "PERSISTENCE_ERROR",
-        "universe_count": len(ordered), "selected_count": len(selected),
-        "events_detected": events_detected, "frames_unavailable": frames_unavailable,
-        "active_events": len(MEMORY["macd_extreme_candidates"]),
-        "batch_limit": _MACD_EXTREME_SCAN_BATCH_SIZE,
-        "updated_at": time.time(), "closed_candles_only": True,
-        "frame_cache_ttl_sec": _MACD_EXTREME_FRAME_CACHE_TTL,
-    }
-    log_execution(
-        f"[MACD_WATCHLIST_SCAN] universe={len(ordered)} scanned={len(selected)} "
-        f"detected={events_detected} active={active_macd_count} "
-        f"missing_frames={frames_unavailable}", "INFO",
-    )
-    return MEMORY["macd_extreme_candidates"]
-
-
-PAPER_WALLET_STATE_KEY = "paper_compounding_wallet_v1"
-
-
-def _restore_paper_wallet():
-    """Restore the durable simulated equity ledger; seed it only once."""
-    journal = globals().get("INSTITUTIONAL_TRADE_JOURNAL")
-    if journal is None:
-        MEMORY["paper_wallet_persistence_ok"] = False
-        return False
-    saved = journal.get_runtime_state(PAPER_WALLET_STATE_KEY, default=None)
-    if saved is None:
-        saved = {"balance": float(PAPER_INITIAL_BALANCE_USDT), "applied_close_ids": []}
-        journal.set_runtime_state(PAPER_WALLET_STATE_KEY, saved)
-    if not isinstance(saved, dict):
-        raise ValueError("PAPER_WALLET_STATE_INVALID")
-    balance = safe_float(saved.get("balance"), float("nan"))
-    if not math.isfinite(balance) or balance <= 0:
-        raise ValueError("PAPER_WALLET_BALANCE_INVALID")
-    paper["balance"] = float(balance)
-    MEMORY["paper_wallet_persistence_ok"] = True
-    return True
-
-
-def _apply_paper_realized_pnl(order_id, realized_pnl):
-    """Persist each simulated close fill once before updating in-memory equity."""
-    journal = globals().get("INSTITUTIONAL_TRADE_JOURNAL")
-    if journal is None:
-        return False
-    order_key = str(order_id or "").strip()
-    pnl = safe_float(realized_pnl, float("nan"))
-    if not order_key or not math.isfinite(pnl):
-        return False
-    try:
-        saved = journal.get_runtime_state(PAPER_WALLET_STATE_KEY, default=None)
-        if not isinstance(saved, dict):
-            return False
-        applied = [str(x) for x in saved.get("applied_close_ids", []) if x]
-        balance = safe_float(saved.get("balance"), float("nan"))
-        if not math.isfinite(balance) or balance <= 0:
-            return False
-        if order_key in applied:
-            paper["balance"] = balance
-            return True
-        next_balance = balance + pnl
-        if not math.isfinite(next_balance) or next_balance <= 0:
-            return False
-        applied.append(order_key)
-        journal.set_runtime_state(PAPER_WALLET_STATE_KEY, {
-            "balance": next_balance, "applied_close_ids": applied[-500:],
-            "updated_at": time.time(), "last_realized_pnl": pnl,
-            "last_close_order_id": order_key, "mode": "PAPER_GROSS_ESTIMATE",
-        })
-        paper["balance"] = next_balance
-        MEMORY["paper_wallet_persistence_ok"] = True
-        return True
-    except Exception as exc:
-        MEMORY["paper_wallet_persistence_ok"] = False
-        log_execution(f"[PAPER_WALLET] durable compounding update failed: {type(exc).__name__}:{exc}", "ERROR")
-        return False
-
-
-def _sync_realized_performance_from_journal():
-    journal = globals().get("INSTITUTIONAL_TRADE_JOURNAL")
-    if journal is None:
-        return False
-    try:
-        summary = journal.get_realized_pnl_summary()
-        PERF["total_pnl_usdt"] = safe_float(summary.get("total_realized_pnl"), 0.0)
-        PERF["trades"] = int(summary.get("finalized_trades", 0))
-        PERF["wins"] = int(summary.get("wins", 0))
-        PERF["losses"] = int(summary.get("losses", 0))
-        return True
-    except Exception as exc:
-        log_execution(f"[COMPOUNDING] realized performance restore failed: {exc}", "ERROR")
-        return False
-
-
-if PAPER_MODE:
-    try:
-        if not _restore_paper_wallet():
-            globals()["RECOVERY_BLOCK_ENTRIES"] = True
-            log_execution("[PAPER_WALLET] durable journal unavailable; new entries blocked", "ERROR")
-    except Exception as _paper_wallet_restore_error:
-        MEMORY["paper_wallet_persistence_ok"] = False
-        globals()["RECOVERY_BLOCK_ENTRIES"] = True
-        log_execution(f"[PAPER_WALLET] restore failed; new entries blocked: {_paper_wallet_restore_error}", "ERROR")
-_sync_realized_performance_from_journal()
 
 # Daily drawdown pause: separate from trade lifecycle and persisted independently.
 LOSS_COOLDOWN_SECONDS = _env_int_range("LOSS_COOLDOWN_SECONDS", 600, 60, 3600)
@@ -10735,25 +10171,12 @@ def refresh_unified_institutional_watchlist(force=False):
         return MEMORY.setdefault("watchlist", {})
     try:
         MEMORY["_proximity_batch_updates"] = 0
-        _refresh_macd_extreme_discovery()
         result = update_unified_watchlist(
             MEMORY, _integration_fetch_frame,
             max_items=INSTITUTIONAL_WATCHLIST_MAX_SYMBOLS,
             batch_size=INSTITUTIONAL_WATCHLIST_BATCH_SIZE,
             enrich=_enrich_with_existing_gpp_engines
         )
-        _terminal_events = MEMORY.pop("macd_extreme_terminal_events", {})
-        for _event_id, _terminal in list(_terminal_events.items()):
-            _MACD_EXTREME_WATCHLIST.update_state(
-                _event_id,
-                str((_terminal or {}).get("state") or "REJECTED"),
-                str((_terminal or {}).get("reason") or "institutional_candidate_terminal"),
-            )
-        MEMORY["macd_extreme_candidates"] = _MACD_EXTREME_WATCHLIST.candidates()
-        try:
-            _persist_macd_extreme_watchlist()
-        except Exception as _persist_exc:
-            log_execution(f"[MACD_WATCHLIST] lifecycle persist failed: {type(_persist_exc).__name__}:{_persist_exc}", "ERROR")
         proximity_meta = MEMORY.setdefault("ema9_vwap_proximity_scanner_meta", {})
         proximity_meta.update({
             "observed_this_batch": int(MEMORY.get("_proximity_batch_updates", 0)),
@@ -10791,16 +10214,7 @@ def cleanup_watchlist(ttl=900):
     # Snapshot before iteration: scanner threads may add/remove watchlist keys.
     for key, value in wl.copy().items():
         age=now-float(value.get("last_update", value.get("last_updated", now)) or now)
-        entry_is_open = bool(
-            value.get("macd_execution_status") in {"ENTRY_VERIFIED", "ENTRY_SIMULATED"}
-            and STATE.get("open")
-            and roro_canonical_symbol(STATE.get("current_symbol")) == roro_canonical_symbol(value.get("symbol") or key)
-        )
-        entry_needs_recovery = bool(
-            value.get("macd_execution_status") == "ENTRY_UNRESOLVED"
-            and (STATE.get("execution_unresolved") or STATE.get("recovery_hold") or MEMORY.get("position_status") == "UNKNOWN")
-        )
-        if age>ttl and value.get("decision_state") not in ("ENTRY_READY","WAITING_FOR_RETEST","WAITING_FOR_CONFIRMATION") and not entry_is_open and not entry_needs_recovery:
+        if age>ttl and value.get("decision_state") not in ("ENTRY_READY","WAITING_FOR_RETEST","WAITING_FOR_CONFIRMATION"):
             wl.pop(key,None)
     if INSTITUTIONAL_RESOURCE_MANAGER:
         INSTITUTIONAL_RESOURCE_MANAGER.cleanup(preserve_keys=())
@@ -10836,68 +10250,7 @@ def _entry_authorized_for(symbol, side, entry_type):
     except Exception:
         canonical = normalize_symbol(symbol)
     direction = str(side or "").upper()
-    macd_event_id = str(context.get("macd_extreme_event_id") or "")
-    macd_cross_ts = safe_float(context.get("macd_cross_timestamp"), 0.0)
-    active_macd_event = next(
-        (row for row in _MACD_EXTREME_WATCHLIST.candidates()
-         if str(row.get("macd_event_id") or "") == macd_event_id),
-        None,
-    )
-    try:
-        active_macd_symbol = roro_canonical_symbol(active_macd_event.get("symbol")) if active_macd_event else ""
-    except Exception:
-        active_macd_symbol = ""
-    timeframe_ms = int(_MACD_EXTREME_TIMEFRAME_MS)
-    now_ms = int(time.time() * 1000)
-    retest_ts = safe_float(context.get("macd_post_cross_retest_timestamp"), 0.0)
-    post_cross_retest_proof_valid = bool(
-        context.get("macd_post_cross_rejection_confirmed") is True
-        and retest_ts > macd_cross_ts
-        and retest_ts + timeframe_ms <= now_ms
-    )
-    cross_candle_entry_proof_valid = bool(
-        context.get("macd_cross_candle_entry_confirmed") is True
-        and context.get("macd_post_cross_rejection_confirmed") is True
-        and retest_ts == macd_cross_ts
-        and retest_ts + timeframe_ms <= now_ms
-    )
-    retest_proof_valid = post_cross_retest_proof_valid or cross_candle_entry_proof_valid
-    journal = globals().get("INSTITUTIONAL_TRADE_JOURNAL")
-    reserved_trade_id = str(context.get("reserved_trade_id") or "").strip()
-    try:
-        durable_reservation_valid = bool(
-            journal is not None
-            and callable(getattr(journal, "is_entry_event_reserved", None))
-            and journal.is_entry_event_reserved(
-                macd_event_id, reserved_trade_id, canonical, direction
-            )
-        )
-    except Exception as reservation_exc:
-        durable_reservation_valid = False
-        log_execution(
-            f"[ENTRY_AUTHORITY_REJECT] durable MACD reservation lookup failed: "
-            f"{type(reservation_exc).__name__}:{reservation_exc}",
-            "ERROR",
-        )
-    macd_event_valid = bool(
-        MEMORY.get("macd_extreme_persistence_ok") is True
-        and durable_reservation_valid
-        and active_macd_event
-        and active_macd_event.get("fresh_revalidation_required") is not True
-        and active_macd_symbol == canonical
-        and macd_cross_ts > 0
-        and int(active_macd_event.get("cross_timestamp") or 0) == int(macd_cross_ts)
-        and str(active_macd_event.get("side") or "").upper() == direction
-        and int(macd_cross_ts) + timeframe_ms <= now_ms
-        and now_ms - (int(macd_cross_ts) + timeframe_ms)
-            <= _MACD_EXTREME_WATCHLIST.config.max_cross_age_bars * timeframe_ms
-    )
     return bool(context.get("entry_authority") == "UNIFIED_WATCHLIST"
-        and context.get("macd_execution_reserved") is True
-        and bool(context.get("reserved_trade_id"))
-        and macd_event_valid
-        and retest_proof_valid
-        and str(context.get("macd_cross_side") or "").upper() == direction
         and context.get("setup_type") in allowed and context.get("event_id")
         and context.get("symbol") == canonical and context.get("side") == direction
         and str(entry_type or "").upper() == "RORO_INSTITUTIONAL"
@@ -10919,34 +10272,15 @@ def smart_opportunity_selection():
     if MEMORY.get("_unified_watchlist_refresh_ok") is False:
         log_execution("[ENTRY_GUARD] unified Watchlist refresh failed; stale candidates cannot authorize entries", "WARN")
         return False
-    if MEMORY.get("macd_extreme_persistence_ok") is not True:
-        log_execution("[ENTRY_GUARD] MACD event persistence is not confirmed; no entry may proceed", "ERROR")
-        return False
     if STATE.get("open") or TRADE_STATE.get("in_position"):
         return False
     if globals().get("RECOVERY_BLOCK_ENTRIES", False) or MEMORY.get("position_status") == "UNKNOWN":
         log_execution("[ENTRY_GUARD] Exchange recovery is unresolved; new entries blocked", "WARN")
         return False
-    journal = globals().get("INSTITUTIONAL_TRADE_JOURNAL")
-    try:
-        pending_reservations = journal.pending_entry_events() if journal is not None else []
-    except Exception as exc:
-        log_execution(f"[ENTRY_GUARD] MACD reservation ledger unreadable; entries blocked: {exc}", "ERROR")
-        return False
-    MEMORY["macd_pending_entry_events"] = pending_reservations
-    if pending_reservations:
-        log_execution(
-            f"[ENTRY_GUARD] {len(pending_reservations)} MACD entry reservation(s) await execution reconciliation",
-            "WARN",
-        )
-        return False
 
     watchlist = MEMORY.get("watchlist", {})
     ready = [(sym, item) for sym, item in watchlist.items()
-             if isinstance(item, dict)
-             and item.get("decision_state") == "ENTRY_READY"
-             and bool(item.get("macd_event_id"))
-             and str(item.get("macd_cross_side") or "").upper() == str(item.get("side") or "").upper()]
+             if isinstance(item, dict) and item.get("decision_state") == "ENTRY_READY"]
     def _location_first_rank(pair):
         _, candidate = pair
         side_value = str(candidate.get("side") or "").upper()
@@ -10999,35 +10333,8 @@ def smart_opportunity_selection():
         return (location_distance <= 1.5, -location_distance, location_quality, score)
 
     ready.sort(key=_location_first_rank, reverse=True)
-
-    def _terminalize_macd_candidate(canonical, item, event_id, reason, state="REJECTED"):
-        item["decision_state"] = state
-        item["entry_status"] = "FAILED_INSTITUTIONAL"
-        item["decision_reason"] = str(reason)
-        item["rejection_reason"] = str(reason)
-        if event_id:
-            _MACD_EXTREME_WATCHLIST.update_state(event_id, state, str(reason))
-            MEMORY["macd_extreme_candidates"] = _MACD_EXTREME_WATCHLIST.candidates()
-            try:
-                _persist_macd_extreme_watchlist()
-            except Exception as persist_exc:
-                globals()["RECOVERY_BLOCK_ENTRIES"] = True
-                MEMORY["macd_extreme_persistence_ok"] = False
-                log_execution(
-                    f"[MACD_WATCHLIST] terminal event persistence failed: {type(persist_exc).__name__}:{persist_exc}",
-                    "ERROR",
-                )
-        MEMORY.setdefault("watchlist", {}).pop(canonical, None)
-
     # Bound entry revalidation work per loop; the rotating Watchlist analyzes the rest.
     for canonical, item in ready[:8]:
-        if (
-            globals().get("RECOVERY_BLOCK_ENTRIES", False)
-            or MEMORY.get("macd_extreme_persistence_ok") is not True
-        ):
-            return False
-        macd_event_id = str(item.get("macd_event_id") or "")
-        reserved_trade_id = ""
         try:
             side = str(item.get("side", "")).upper()
             if side not in ("BUY", "SELL"):
@@ -11045,20 +10352,12 @@ def smart_opportunity_selection():
                 item["decision_state"] = "WAITING_FOR_CONFIRMATION"
                 item["rejection_reason"] = "insufficient_fresh_closed_ohlcv"
                 continue
-            # The MACD event's side is immutable. Revalidate only that hypothesis
-            # against the latest closed candles; do not spend a second analysis pass
-            # on the opposite side or allow scanner hints to flip the event.
-            macd_event_id = str(item.get("macd_event_id") or "")
-            macd_side = str(item.get("macd_cross_side") or "").upper()
-            if not macd_event_id or macd_side not in {"BUY", "SELL"} or macd_side != side:
-                _terminalize_macd_candidate(
-                    canonical, item, macd_event_id,
-                    "MACD_EXTREME_EVENT_REQUIRED_OR_SIDE_MISMATCH",
-                )
-                continue
-            fresh = roro_analyze_symbol(
-                exchange_sym, macd_side, closed_df,
+            # Re-evaluate BUY and SELL independently immediately before authorization.
+            # RF/V2 direction is only a tie-break hint and can never suppress the other side.
+            fresh = roro_analyze_symbol_both(
+                exchange_sym, closed_df,
                 now_ms=int(time.time() * 1000),
+                side_hints=item.get("side_hints") or [side],
             )
             fresh.update(_enrich_with_existing_gpp_engines(closed_df, fresh.get("side"), fresh))
             item.update(fresh)
@@ -11127,93 +10426,13 @@ def smart_opportunity_selection():
             ]
             actionable_locations = [check for check in location_checks if check.get("valid")]
             if not actionable_locations:
-                no_chase_only = any(
-                    str(check.get("reason") or "") == "zone_outside_no_chase_distance"
-                    for check in location_checks
-                )
-                if no_chase_only:
-                    item["decision_state"] = "NO_CHASE"
-                    item["rejection_reason"] = "ENTRY_WINDOW_MISSED_EXECUTION_PRICE_OUTSIDE_INSTITUTIONAL_ZONE"
-                    item["watchlist_stage"] = "WAITING_FOR_PRICE_TO_RETURN_TO_ZONE"
-                else:
-                    _terminalize_macd_candidate(
-                        canonical, item, macd_event_id,
-                        "NO_ACTIONABLE_CAUSAL_INSTITUTIONAL_ZONE",
-                    )
+                item["decision_state"] = "NO_CHASE"
+                item["rejection_reason"] = "ENTRY_WINDOW_MISSED_EXECUTION_PRICE_OUTSIDE_INSTITUTIONAL_ZONE"
                 log_execution(
-                    f"[LOCATION_FIRST] {exchange_sym} {side} blocked: "
-                    f"{'price outside zone; waiting' if no_chase_only else 'no valid institutional zone; candidate evicted'}",
+                    f"[LOCATION_FIRST] {exchange_sym} {side} blocked: no actionable zone within 1.5 ATR at execution price",
                     "WARN",
                 )
                 continue
-
-            # First-cross execution is allowed only when the MACD cross candle itself
-            # is closed, touches a pre-existing causal institutional zone, and rejects
-            # directionally. Otherwise the event remains in the Watchlist for a later retest.
-            macd_cross_ts = int(item.get("macd_cross_timestamp") or 0)
-            preferred_zone_kind = None
-            for _evidence_item in item.get("evidence") or []:
-                _evidence_text = str(_evidence_item)
-                for _marker in ("post_mss_retest:", "retest:", "PULLBACK:"):
-                    if _marker in _evidence_text:
-                        preferred_zone_kind = _evidence_text.split(_marker, 1)[1].split()[0].upper()
-                        break
-                if preferred_zone_kind:
-                    break
-            retest_result = validate_post_cross_retest(
-                closed_df, side, macd_cross_ts, actionable_locations,
-                min_wick_ratio=0.35, min_close_location=0.65,
-                preferred_zone_kind=preferred_zone_kind,
-                allow_cross_candle_entry=True,
-            )
-            if not retest_result.get("ready"):
-                retest_state = str(retest_result.get("state") or "WAITING_FOR_CONFIRMATION")
-                retest_reason = str(retest_result.get("reason") or "post_cross_retest_not_confirmed")
-                if retest_state in {"REJECTED", "INVALIDATED", "EXPIRED"} or retest_reason in {
-                    "no_causal_pre_cross_zone", "invalid_cross_context",
-                    "closed_frame_schema_invalid", "post_cross_retest_validation_error",
-                }:
-                    _terminalize_macd_candidate(canonical, item, macd_event_id, retest_reason, retest_state if retest_state in {"REJECTED", "INVALIDATED", "EXPIRED"} else "REJECTED")
-                else:
-                    item["decision_state"] = retest_state
-                    item["watchlist_stage"] = retest_state
-                    item["rejection_reason"] = retest_reason
-                continue
-            item["macd_post_cross_retest_timestamp"] = int(retest_result["timestamp"])
-            item["macd_post_cross_rejection_confirmed"] = True
-            item["macd_cross_candle_entry_confirmed"] = (
-                retest_result.get("trigger_type") == "CROSS_CANDLE"
-                and int(retest_result["timestamp"]) == macd_cross_ts
-            )
-            item["macd_entry_trigger_type"] = str(retest_result.get("trigger_type") or "POST_CROSS_RETEST")
-            item["macd_post_cross_rejection_wick_ratio"] = float(retest_result["wick_ratio"])
-            active_event = _MACD_EXTREME_WATCHLIST.events.get(macd_event_id)
-            if not isinstance(active_event, dict):
-                _terminalize_macd_candidate(
-                    canonical, item, macd_event_id, "macd_event_missing_during_revalidation"
-                )
-                continue
-            active_event["fresh_revalidation_required"] = False
-            active_event["last_update"] = time.time()
-            try:
-                if not _persist_macd_extreme_watchlist():
-                    raise RuntimeError("macd_watchlist_persistence_not_confirmed")
-            except Exception as persist_exc:
-                MEMORY["macd_extreme_persistence_ok"] = False
-                item["decision_state"] = "WAITING_FOR_CONFIRMATION"
-                item["rejection_reason"] = f"macd_revalidation_persist_failed:{type(persist_exc).__name__}"
-                continue
-            item["macd_status"] = (
-                "FIRST_CROSS_ENTRY_CONFIRMED"
-                if item["macd_cross_candle_entry_confirmed"]
-                else "POST_CROSS_REJECTION_CONFIRMED"
-            )
-            item["macd_analysis_status"] = "INSTITUTIONAL_ENTRY_REVALIDATION"
-            item["watchlist_stage"] = (
-                "MACD_FIRST_CROSS_INSTITUTIONAL_READY"
-                if item["macd_cross_candle_entry_confirmed"]
-                else "MACD_POST_CROSS_REJECTION_CONFIRMED"
-            )
 
             setup = str(item.get("decision_setup_type") or item.get("setup_type", "")).upper()
             if not ("REVERSAL" in setup or "CONTINUATION" in setup):
@@ -11223,20 +10442,8 @@ def smart_opportunity_selection():
             classification = "REVERSAL" if "REVERSAL" in setup else "TREND"
             sl = item.get("structural_stop")
             if sl is None or not np.isfinite(float(sl)) or float(sl) <= 0:
-                _terminalize_macd_candidate(
-                    canonical, item, macd_event_id, "structural_stop_missing"
-                )
-                continue
-            stop_validation = validate_structural_stop(
-                side, float(sl), price,
-                retest_result.get("selected_zone") or {}, float(atr_value),
-            )
-            item["structural_stop_validation"] = stop_validation
-            if not stop_validation.get("valid"):
-                _terminalize_macd_candidate(
-                    canonical, item, macd_event_id,
-                    str(stop_validation.get("reason") or "structural_stop_not_beyond_retested_zone"),
-                )
+                item["decision_state"] = "REJECTED"
+                item["rejection_reason"] = "structural_stop_missing"
                 continue
             _, tp1, tp2 = compute_sl_tp(
                 price, side, classification, float(atr_value), closed_df, symbol=exchange_sym
@@ -11251,17 +10458,8 @@ def smart_opportunity_selection():
             _INSTITUTIONAL_ENTRY_CONTEXT = {
                 "setup_type": setup,
                 "event_id": item.get("event_id"),
-                "macd_extreme_event_id": macd_event_id,
-                "macd_cross_side": side,
-                "macd_cross_timestamp": int(item.get("macd_cross_timestamp") or 0),
-                "macd_post_cross_rejection_confirmed": bool(item.get("macd_post_cross_rejection_confirmed") is True),
-                "macd_post_cross_retest_timestamp": int(item.get("macd_post_cross_retest_timestamp") or 0),
-                "macd_cross_candle_entry_confirmed": bool(item.get("macd_cross_candle_entry_confirmed") is True),
-                "macd_entry_trigger_type": str(item.get("macd_entry_trigger_type") or "POST_CROSS_RETEST"),
                 "evidence": evidence,
                 "structural_stop": float(sl),
-                "structural_stop_validation": dict(stop_validation),
-                "macd_retested_zone": dict(retest_result.get("selected_zone") or {}),
                 "trading_mode": str(item.get("trading_mode") or market_intelligence.get("mode") or "UNCLASSIFIED"),
                 "entry_behavior": str(item.get("entry_behavior") or market_intelligence.get("entry_behavior") or "WAIT_FOR_STRUCTURE"),
                 "entry_zone_low": safe_float(item.get("entry_zone_low", market_intelligence.get("reference_low")), 0.0),
@@ -11286,47 +10484,6 @@ def smart_opportunity_selection():
                 "authorization": {"authority": "UNIFIED_WATCHLIST", "event_id": event_id,
                                   "symbol": canonical, "side": side},
             })
-            reserved_trade_id = uuid.uuid4().hex
-            _INSTITUTIONAL_ENTRY_CONTEXT.update({
-                "reserved_trade_id": reserved_trade_id,
-                "macd_execution_reserved": True,
-            })
-            try:
-                reserved = bool(
-                    INSTITUTIONAL_TRADE_JOURNAL is not None
-                    and INSTITUTIONAL_TRADE_JOURNAL.reserve_entry_event(
-                        event_id=macd_event_id, trade_id=reserved_trade_id,
-                        symbol=canonical, side=side,
-                        metadata={"institutional_event_id": event_id, "setup_type": setup},
-                    )
-                )
-            except Exception as reservation_exc:
-                reserved = False
-                MEMORY["macd_extreme_persistence_ok"] = False
-                log_execution(
-                    f"[MACD_EVENT_RESERVATION] {macd_event_id} persistence failed: "
-                    f"{type(reservation_exc).__name__}:{reservation_exc}",
-                    "ERROR",
-                )
-            if not reserved:
-                consumed = bool(
-                    INSTITUTIONAL_TRADE_JOURNAL is not None
-                    and INSTITUTIONAL_TRADE_JOURNAL.is_event_consumed(macd_event_id)
-                )
-                if consumed:
-                    _terminalize_macd_candidate(
-                        canonical, item, macd_event_id, "macd_event_already_consumed", "CONSUMED"
-                    )
-                else:
-                    # A different durable reservation may have won the race.
-                    # Do not consume this still-valid crossover; wait for reconciliation.
-                    item["decision_state"] = "WAITING_FOR_CONFIRMATION"
-                    item["rejection_reason"] = "another_entry_reservation_pending_or_journal_unavailable"
-                    MEMORY["macd_extreme_persistence_ok"] = bool(INSTITUTIONAL_TRADE_JOURNAL is not None)
-                    _INSTITUTIONAL_ENTRY_CONTEXT = None
-                    return False
-                _INSTITUTIONAL_ENTRY_CONTEXT = None
-                continue
             _ENTRY_AUTHORITY_LOCAL.context = dict(_INSTITUTIONAL_ENTRY_CONTEXT)
             reason = "UNIFIED_INSTITUTIONAL_ENTRY | " + " | ".join(evidence)
             try:
@@ -11349,45 +10506,6 @@ def smart_opportunity_selection():
                 trade_id = str(STATE.get("trade_id") or "")
                 if INSTITUTIONAL_TRADE_JOURNAL and trade_id:
                     INSTITUTIONAL_TRADE_JOURNAL.consume_event(event_id, trade_id)
-                    if not INSTITUTIONAL_TRADE_JOURNAL.resolve_entry_event_reservation(
-                        macd_event_id, reserved_trade_id, outcome="EXECUTED", consume=True
-                    ):
-                        log_execution(
-                            f"[MACD_EVENT_RESERVATION] could not resolve executed event={macd_event_id}; "
-                            "startup reconciliation remains required",
-                            "ERROR",
-                        )
-                        globals()["RECOVERY_BLOCK_ENTRIES"] = True
-                _MACD_EXTREME_WATCHLIST.update_state(macd_event_id, "CONSUMED", "entry_executed")
-                MEMORY["macd_extreme_candidates"] = _MACD_EXTREME_WATCHLIST.candidates()
-                entry_is_verified = bool(
-                    STATE.get("open")
-                    and roro_canonical_symbol(STATE.get("current_symbol")) == canonical
-                    and STATE.get("trade_id")
-                )
-                entry_execution_status = (
-                    ("ENTRY_SIMULATED" if PAPER_MODE else "ENTRY_VERIFIED")
-                    if entry_is_verified else "ENTRY_UNRESOLVED"
-                )
-                entry_icons = dict(item.get("icons") or {})
-                entry_icons.update({
-                    "macd_lifecycle": "✅",
-                    "macd_execution": ("🧪" if PAPER_MODE else "🚀") if entry_is_verified else "⚠️",
-                })
-                item.update({
-                    "decision_state": "ENTRY_OPEN" if entry_is_verified else "ENTRY_UNRESOLVED",
-                    "entry_status": "EXECUTED_VIA_GGP_EXECUTE_ENTRY" if entry_is_verified else "EXECUTION_UNRESOLVED",
-                    "macd_execution_status": entry_execution_status,
-                    "macd_analysis_status": entry_execution_status,
-                    "watchlist_stage": ("MACD_ENTRY_SIMULATED" if PAPER_MODE else "MACD_ENTRY_OPEN") if entry_is_verified else "MACD_ENTRY_UNRESOLVED",
-                    "entry_timestamp": time.time(), "icons": entry_icons,
-                    "last_update": time.time(),
-                })
-                MEMORY.setdefault("watchlist", {})[canonical] = item
-                if not entry_is_verified:
-                    globals()["RECOVERY_BLOCK_ENTRIES"] = True
-                    log_execution(f"[MACD_ENTRY_STATUS] execute_entry returned success without verified open state for {canonical}", "ERROR")
-                _persist_macd_extreme_watchlist()
                 RORO_ENTRY_AUTHORITY.consume(event_id)
                 log_execution(f"[INSTITUTIONAL_ENTRY] {setup} {side} {exchange_sym} event={event_id}", "SUCCESS")
                 return True
@@ -11396,29 +10514,11 @@ def smart_opportunity_selection():
             if STATE.get("execution_unresolved") or STATE.get("recovery_hold") or MEMORY.get("position_status") == "UNKNOWN":
                 item["decision_state"] = "WAITING_FOR_CONFIRMATION"
                 item["entry_status"] = "RECOVERY_HOLD"
-                item["macd_execution_status"] = "ENTRY_UNRESOLVED"
-                item["watchlist_stage"] = "MACD_ENTRY_UNRESOLVED"
-                item_icons = dict(item.get("icons") or {})
-                item_icons["macd_execution"] = "⚠️"
-                item["icons"] = item_icons
                 item["rejection_reason"] = "execution_state_requires_exchange_reconciliation"
-                item["last_update"] = time.time()
-                MEMORY.setdefault("watchlist", {})[canonical] = item
                 MEMORY["position_status"] = "UNKNOWN"
                 globals()["RECOVERY_BLOCK_ENTRIES"] = True
             else:
                 RORO_ENTRY_AUTHORITY.consume(event_id)
-                if INSTITUTIONAL_TRADE_JOURNAL and not INSTITUTIONAL_TRADE_JOURNAL.resolve_entry_event_reservation(
-                    macd_event_id, reserved_trade_id, outcome="FAILED_FINAL", consume=True
-                ):
-                    log_execution(
-                        f"[MACD_EVENT_RESERVATION] could not resolve failed event={macd_event_id}",
-                        "ERROR",
-                    )
-                    globals()["RECOVERY_BLOCK_ENTRIES"] = True
-                _MACD_EXTREME_WATCHLIST.update_state(macd_event_id, "CONSUMED", "entry_attempt_failed")
-                MEMORY["macd_extreme_candidates"] = _MACD_EXTREME_WATCHLIST.candidates()
-                _persist_macd_extreme_watchlist()
                 item["decision_state"] = "REJECTED"
                 item["entry_status"] = "FAILED_CONSUMED"
                 item["event_id"] = None
@@ -11426,44 +10526,6 @@ def smart_opportunity_selection():
                 MEMORY.setdefault("watchlist", {}).pop(canonical, None)
         except Exception as exc:
             _INSTITUTIONAL_ENTRY_CONTEXT = None
-            unresolved = bool(
-                STATE.get("open") or STATE.get("execution_unresolved") or STATE.get("recovery_hold")
-                or MEMORY.get("position_status") == "UNKNOWN"
-            )
-            _reserved_trade_id = str(locals().get("reserved_trade_id") or "")
-            if not unresolved and _reserved_trade_id and INSTITUTIONAL_TRADE_JOURNAL:
-                try:
-                    resolved = INSTITUTIONAL_TRADE_JOURNAL.resolve_entry_event_reservation(
-                        macd_event_id, _reserved_trade_id,
-                        outcome="EXCEPTION_NO_EXPOSURE", consume=True,
-                    )
-                    if not resolved and not INSTITUTIONAL_TRADE_JOURNAL.is_event_consumed(macd_event_id):
-                        raise RuntimeError("reservation_not_resolved")
-                    _MACD_EXTREME_WATCHLIST.update_state(
-                        macd_event_id, "CONSUMED", "entry_exception_without_exposure"
-                    )
-                    MEMORY["macd_extreme_candidates"] = _MACD_EXTREME_WATCHLIST.candidates()
-                    _persist_macd_extreme_watchlist()
-                except Exception as resolve_exc:
-                    globals()["RECOVERY_BLOCK_ENTRIES"] = True
-                    log_execution(
-                        f"[MACD_EVENT_RESERVATION] exception resolution failed: "
-                        f"{type(resolve_exc).__name__}:{resolve_exc}",
-                        "ERROR",
-                    )
-            elif unresolved:
-                item["macd_execution_status"] = "ENTRY_UNRESOLVED"
-                item["watchlist_stage"] = "MACD_ENTRY_UNRESOLVED"
-                item_icons = dict(item.get("icons") or {})
-                item_icons["macd_execution"] = "⚠️"
-                item["icons"] = item_icons
-                item["last_update"] = time.time()
-                MEMORY.setdefault("watchlist", {})[canonical] = item
-                globals()["RECOVERY_BLOCK_ENTRIES"] = True
-                log_execution(
-                    f"[MACD_EVENT_RESERVATION] {macd_event_id} retained for exchange reconciliation",
-                    "ERROR",
-                )
             log_execution(f"[INSTITUTIONAL_ENTRY] candidate {canonical} failed: {type(exc).__name__}: {exc}", "ERROR")
     return False
 
@@ -12676,91 +11738,6 @@ def _attempt_runtime_trade_recovery(symbol, position=None, *, force=False):
         return _recovery_hold(f"runtime_recovery_exception:{type(exc).__name__}:{exc}", symbol=symbol)
 
 
-def _reconcile_pending_macd_entry_events(recovery_state, active_trade_id=None):
-    """Clear durable event reservations only after a final outcome or verified recovery."""
-    journal = globals().get("INSTITUTIONAL_TRADE_JOURNAL")
-    if journal is None:
-        MEMORY["macd_pending_entry_events"] = []
-        return False
-    safe_states = {
-        "PAPER_RECONCILED_FLAT", "PAPER_TRADE_RESTORED",
-        "EXCHANGE_RECONCILED_FLAT", "EXCHANGE_RECONCILED_OPEN",
-    }
-    try:
-        pending = journal.pending_entry_events()
-        MEMORY["macd_pending_entry_events"] = pending
-        if not pending:
-            return True
-        if str(recovery_state or "").upper() not in safe_states:
-            log_execution(
-                f"[MACD_RECOVERY] {len(pending)} pending event reservation(s) retained; "
-                f"recovery_state={recovery_state}",
-                "ERROR",
-            )
-            return False
-        for row in pending:
-            event_id = str(row.get("event_id") or "")
-            trade_id = str(row.get("trade_id") or "")
-            if str(recovery_state or "").upper() in {"PAPER_TRADE_RESTORED", "EXCHANGE_RECONCILED_OPEN"}:
-                if not active_trade_id or trade_id != str(active_trade_id):
-                    raise RuntimeError(
-                        f"pending_macd_trade_does_not_match_recovered_exposure:{event_id}"
-                    )
-            if not event_id or not journal.resolve_entry_event_reservation(
-                event_id, trade_id, outcome=str(recovery_state), consume=True
-            ):
-                raise RuntimeError(f"could_not_resolve_pending_macd_event:{event_id}")
-            _MACD_EXTREME_WATCHLIST.update_state(
-                event_id, "CONSUMED", f"startup_reconciled:{recovery_state}"
-            )
-        if not _persist_macd_extreme_watchlist():
-            raise RuntimeError("macd_watchlist_persistence_failed_after_recovery")
-        MEMORY["macd_extreme_candidates"] = _MACD_EXTREME_WATCHLIST.candidates()
-        MEMORY["macd_pending_entry_events"] = []
-        log_execution(
-            f"[MACD_RECOVERY] resolved={len(pending)} reservation(s) after {recovery_state}",
-            "SUCCESS",
-        )
-        return True
-    except Exception as exc:
-        log_execution(
-            f"[MACD_RECOVERY] pending event reconciliation failed closed: "
-            f"{type(exc).__name__}:{exc}",
-            "ERROR",
-        )
-        return False
-
-
-def _journal_has_unresolved_entry_order(row):
-    """Fail closed on durable entry/order outcomes that have not reached a terminal state."""
-    status = str((row or {}).get("status") or "").upper()
-    recovery = str((row or {}).get("recovery_status") or "").upper()
-    state = (row or {}).get("state") if isinstance((row or {}).get("state"), dict) else {}
-    unresolved_states = {
-        "ENTRY_PENDING", "EXECUTION_UNCERTAIN", "ENTRY_PRICE_UNKNOWN",
-        "PARTIAL_FILL", "PROTECTION_HOLD",
-    }
-    if status in unresolved_states or recovery in unresolved_states:
-        return True
-    if state.get("execution_unresolved") or state.get("recovery_hold"):
-        return True
-    if str(state.get("entry_execution_state") or "").upper() in unresolved_states:
-        return True
-    terminal_order_states = {
-        "FILLED", "CANCELED", "CANCELLED", "REJECTED", "EXPIRED", "CLOSED",
-    }
-    pending_orders = (row or {}).get("pending_orders_data") or []
-    if not isinstance(pending_orders, list):
-        return True
-    for order in pending_orders:
-        if not isinstance(order, dict):
-            return True
-        order_status = str(order.get("status") or order.get("state") or "UNKNOWN").upper()
-        if order_status not in terminal_order_states:
-            return True
-    return False
-
-
 def startup_trade_recovery():
     """Reconcile persisted journal with BingX before any fresh entry is permitted."""
     global RECOVERY_BLOCK_ENTRIES
@@ -12770,11 +11747,6 @@ def startup_trade_recovery():
             paper["position"] = None
             MEMORY["position_status"] = "FLAT"
             MEMORY["recovery_status"] = "PAPER_RECONCILED_FLAT"
-            if not _reconcile_pending_macd_entry_events("PAPER_RECONCILED_FLAT"):
-                MEMORY["position_status"] = "UNKNOWN"
-                MEMORY["recovery_status"] = "PENDING_MACD_EVENT_RECONCILIATION"
-                RECOVERY_BLOCK_ENTRIES = True
-                return False
             RECOVERY_BLOCK_ENTRIES = False
             return True
         if len(rows) != 1:
@@ -12804,11 +11776,6 @@ def startup_trade_recovery():
             paper["position"] = None
             MEMORY["position_status"] = "FLAT"
             MEMORY["recovery_status"] = "PAPER_CLOSED_TRADE_FINALIZED_AFTER_RESTART"
-            if not _reconcile_pending_macd_entry_events("PAPER_RECONCILED_FLAT"):
-                MEMORY["position_status"] = "UNKNOWN"
-                MEMORY["recovery_status"] = "PENDING_MACD_EVENT_RECONCILIATION"
-                RECOVERY_BLOCK_ENTRIES = True
-                return False
             RECOVERY_BLOCK_ENTRIES = False
             log_execution(f"[PAPER_RECOVERY] Finalized verified pre-restart close for {symbol}; no duplicate close action", "SUCCESS")
             return True
@@ -12856,10 +11823,6 @@ def startup_trade_recovery():
         MEMORY["current_position"] = {"symbol": symbol, "side": side, "qty": remaining_qty, "entry": entry}
         MEMORY["recovery_status"] = "PAPER_TRADE_RESTORED_FROM_JOURNAL"
         update_position_dashboard(symbol, side, entry, remaining_qty)
-        if not _reconcile_pending_macd_entry_events("PAPER_TRADE_RESTORED", trade_id):
-            RECOVERY_BLOCK_ENTRIES = True
-            MEMORY["recovery_status"] = "PENDING_MACD_EVENT_RECONCILIATION"
-            return False
         RECOVERY_BLOCK_ENTRIES = False
         log_execution(f"[PAPER_RECOVERY] Restored trade={trade_id} {symbol} {side} remaining={remaining_qty:.10f} TP1={STATE.get('tp1_hit')} TP2={STATE.get('tp2_hit')} trail={STATE.get('trail_activated')}", "SUCCESS")
         return True
@@ -12874,17 +11837,6 @@ def startup_trade_recovery():
     rows = list(INSTITUTIONAL_TRADE_JOURNAL.open_trades()) if INSTITUTIONAL_TRADE_JOURNAL else []
     positions = positions or []
     if status == "FLAT":
-        unresolved_rows = [row for row in rows if _journal_has_unresolved_entry_order(row)]
-        if unresolved_rows:
-            MEMORY["position_status"] = "UNKNOWN"
-            MEMORY["recovery_status"] = "ENTRY_ORDER_OUTCOME_UNRESOLVED"
-            RECOVERY_BLOCK_ENTRIES = True
-            log_execution(
-                f"[RECOVERY] Exchange reports flat but {len(unresolved_rows)} journal row(s) "
-                "still contain an unresolved entry/order outcome; MACD reservations retained",
-                "ERROR",
-            )
-            return False
         for row in rows:
             try:
                 saved = row.get("state") if isinstance(row.get("state"), dict) else {}
@@ -12914,11 +11866,6 @@ def startup_trade_recovery():
                 log_execution(f"[RECOVERY] close diagnosis/finalization pending: {exc}", "WARN")
         MEMORY["position_status"] = "FLAT"
         MEMORY["recovery_status"] = "RECONCILED_FLAT"
-        if not _reconcile_pending_macd_entry_events("EXCHANGE_RECONCILED_FLAT"):
-            MEMORY["position_status"] = "UNKNOWN"
-            MEMORY["recovery_status"] = "PENDING_MACD_EVENT_RECONCILIATION"
-            RECOVERY_BLOCK_ENTRIES = True
-            return False
         RECOVERY_BLOCK_ENTRIES = False
         return True
     if len(positions) != 1:
@@ -12939,12 +11886,6 @@ def startup_trade_recovery():
         if not critical:
             log_execution("[RECOVERY] Position restored but TP/SL state incomplete; new entries blocked and manual review required", "ERROR")
         else:
-            if not _reconcile_pending_macd_entry_events(
-                "EXCHANGE_RECONCILED_OPEN", STATE.get("trade_id")
-            ):
-                RECOVERY_BLOCK_ENTRIES = True
-                MEMORY["recovery_status"] = "PENDING_MACD_EVENT_RECONCILIATION"
-                return False
             log_execution(f"[RECOVERY] Restored {symbol_key} {STATE.get('side')} and management stages from SQLite", "SUCCESS")
         return critical
     # Exchange exposure exists but no unique durable trade state. Track exposure and stop all entries.

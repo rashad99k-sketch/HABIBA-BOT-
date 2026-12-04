@@ -1,13 +1,12 @@
-"""Position sizing regression: 20% of total wallet equity at 20x.
+"""Position sizing regression: 20% of real available balance at 20x.
 
-Proves the capital-allocation policy end to end from total wallet equity to the
+Proves the capital-allocation policy end to end from the available balance to the
 final exchange quantity, including the mandatory DOGE/USDT example, BUY/SELL
 symmetry, the independent stop-risk gate, and the fail-closed balance rules.
 No network or live keys are used.
 """
 import math
 import os
-import time
 from pathlib import Path
 
 import pytest
@@ -188,7 +187,7 @@ def test_doge_example_33_35_sell_allocation_binding():
 # Integration: the REAL execute_entry sizing path emits [POSITION_SIZING_AUDIT]
 # proving the 20% allocation reached the order, and BUY/SELL use the same size.
 # --------------------------------------------------------------------------- #
-def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.1, execution_stop_offset=0.0):
+def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05):
     """Drive ggpbot.execute_entry in PAPER mode and return captured logs + STATE."""
     import numpy as np
     import pandas as pd
@@ -228,42 +227,10 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.1, 
     monkeypatch.setattr(ggpbot, "log_execution", capture)
 
     stop = price * (1 - stop_pct / 100.0) if side == "BUY" else price * (1 + stop_pct / 100.0)
-    atr_value = 0.00001
-    stop_buffer = max(0.25 * atr_value, price * 0.0005)
-    if side == "BUY":
-        retested_zone = {"kind": "ORDER_BLOCK", "low": stop + stop_buffer,
-                         "high": stop + 2 * stop_buffer}
-    else:
-        retested_zone = {"kind": "ORDER_BLOCK", "low": stop - 2 * stop_buffer,
-                         "high": stop - stop_buffer}
-    stop_proof = ggpbot.validate_structural_stop(
-        side, stop, price, retested_zone, atr_value
-    )
-    assert stop_proof["valid"] is True
     tp1 = price * (1 + 0.008) if side == "BUY" else price * (1 - 0.008)
     tp2 = price * (1 + 0.02) if side == "BUY" else price * (1 - 0.02)
     canonical = ggpbot.roro_canonical_symbol("DOGE/USDT")
     event_id = f"position-sizing-{side.lower()}"
-    macd_event_id = f"macd-position-sizing-{side.lower()}"
-    cross_timestamp = int(time.time() * 1000) - 2 * int(ggpbot._MACD_EXTREME_TIMEFRAME_MS)
-    monkeypatch.setitem(ggpbot.MEMORY, "macd_extreme_persistence_ok", True)
-    monkeypatch.setitem(ggpbot._MACD_EXTREME_WATCHLIST.events, macd_event_id, {
-        "event_id": macd_event_id, "macd_event_id": macd_event_id,
-        "symbol": canonical, "side": side, "cross_timestamp": cross_timestamp,
-        "decision_state": "ENTRY_READY", "fresh_revalidation_required": False,
-    })
-    import tempfile
-    from roro_trade_journal import TradeJournal
-    fd, journal_path = tempfile.mkstemp(prefix="habiba-sizing-journal-", suffix=".sqlite3")
-    os.close(fd)
-    journal = TradeJournal(journal_path)
-    monkeypatch.setattr(ggpbot, "INSTITUTIONAL_TRADE_JOURNAL", journal)
-    reserved_trade_id = f"paper-test-{side.lower()}"
-    assert journal.reserve_entry_event(
-        event_id=macd_event_id, trade_id=reserved_trade_id,
-        symbol=canonical, side=side,
-        metadata={"source": "test_position_sizing_policy"},
-    )
     ggpbot._ENTRY_AUTHORITY_LOCAL.context = {
         "entry_authority": "UNIFIED_WATCHLIST",
         "entry_type": "RORO_INSTITUTIONAL",
@@ -271,16 +238,6 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.1, 
         "symbol": canonical,
         "side": side,
         "setup_type": "TREND_CONTINUATION_RETEST",
-        "macd_extreme_event_id": macd_event_id,
-        "macd_cross_timestamp": cross_timestamp,
-        "macd_cross_side": side,
-        "macd_post_cross_rejection_confirmed": True,
-        "macd_post_cross_retest_timestamp": cross_timestamp + int(ggpbot._MACD_EXTREME_TIMEFRAME_MS),
-        "macd_execution_reserved": True,
-        "reserved_trade_id": reserved_trade_id,
-        "structural_stop": stop,
-        "structural_stop_validation": stop_proof,
-        "macd_retested_zone": retested_zone,
         "authorization": {
             "authority": "UNIFIED_WATCHLIST",
             "event_id": event_id,
@@ -289,10 +246,8 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.1, 
         },
     }
     try:
-        ok = ggpbot.execute_entry(
-            side, "DOGE/USDT", price, stop + execution_stop_offset, tp1, tp2, 80,
-            "test", atr_value, "TREND", "RORO_INSTITUTIONAL", "TREND",
-        )
+        ok = ggpbot.execute_entry(side, "DOGE/USDT", price, stop, tp1, tp2, 80,
+                                  "test", 0.001, "TREND", "RORO_INSTITUTIONAL", "TREND")
     finally:
         ggpbot._ENTRY_AUTHORITY_LOCAL.context = None
     return ok, logs, ggpbot.STATE
@@ -303,7 +258,7 @@ def test_execute_entry_audit_proves_20pct_reached_the_order(monkeypatch):
     audit = [m for m in logs if "POSITION_SIZING_AUDIT" in m]
     assert audit, "the position sizing audit block must be emitted"
     block = audit[-1]
-    assert "Sizing Balance Basis: WALLET_TOTAL_EQUITY" in block
+    assert "Sizing Balance Basis: AVAILABLE_FREE" in block
     assert "Sizing Balance: 100.0000 USDT" in block
     assert "Allocation Percentage: 20%" in block
     assert "Target Margin: 20.0000 USDT" in block
@@ -330,121 +285,3 @@ def test_execute_entry_risk_gate_logged_not_silent(monkeypatch):
     assert any("SIZING_RISK_GATE" in m for m in logs), "a risk-gate reduction must be logged"
     audit = [m for m in logs if "POSITION_SIZING_AUDIT" in m]
     assert audit and "Binding Constraint: RISK_GATE" in audit[-1]
-
-
-
-def test_compounding_snapshot_uses_total_equity_and_separate_free_margin(monkeypatch):
-    import ggpbot
-
-    class Exchange:
-        def fetch_balance(self):
-            return {"total": {"USDT": 120.0}, "free": {"USDT": 36.0}}
-
-    monkeypatch.setattr(ggpbot, "PAPER_MODE", False)
-    monkeypatch.setattr(ggpbot, "ex", Exchange())
-    ggpbot.invalidate_balance_caches()
-    total, free, source, timestamp = ggpbot.get_compounding_balance_snapshot(max_age_sec=0)
-    assert total == pytest.approx(120.0)
-    assert free == pytest.approx(36.0)
-    assert source == "BINGX_FUTURES_WALLET_EQUITY"
-    assert timestamp > 0
-
-
-def test_paper_realized_profit_compounds_once_and_survives_reload(monkeypatch):
-    import ggpbot
-
-    class Journal:
-        def __init__(self):
-            self.state = {
-                "balance": 20.0,
-                "applied_close_ids": [],
-            }
-
-        def get_runtime_state(self, key, default=None):
-            return dict(self.state) if key == ggpbot.PAPER_WALLET_STATE_KEY else default
-
-        def set_runtime_state(self, key, value):
-            assert key == ggpbot.PAPER_WALLET_STATE_KEY
-            self.state = dict(value)
-
-    journal = Journal()
-    monkeypatch.setattr(ggpbot, "INSTITUTIONAL_TRADE_JOURNAL", journal)
-    ggpbot.paper["balance"] = 20.0
-    assert ggpbot._apply_paper_realized_pnl("PAPER-ORDER-1", 0.50)
-    assert ggpbot.paper["balance"] == pytest.approx(20.50)
-    assert ggpbot._apply_paper_realized_pnl("PAPER-ORDER-1", 0.50)
-    assert ggpbot.paper["balance"] == pytest.approx(20.50)
-    assert ggpbot._restore_paper_wallet()
-    assert ggpbot.paper["balance"] == pytest.approx(20.50)
-
-
-
-def test_margin_based_risk_budget_scales_with_target_margin_and_equity_cap():
-    medium = _size(42.56, 6.258, 6.20, risk_pct=1.5)
-    strong = calculate_position_size(
-        classification="SNIPER", available_balance=42.56, entry_price=6.258,
-        stop_price=6.20, side="BUY", leverage=20, contract_size=1.0,
-        max_trade_risk_pct=1.5, risk_of_allocated_margin_pct=7.5,
-    )
-    assert medium.target_margin == pytest.approx(8.512)
-    assert medium.max_risk_usdt == pytest.approx(min(8.512 * .075, 42.56 * .015))
-    assert strong.target_margin == pytest.approx(12.768)
-    assert strong.max_risk_usdt == pytest.approx(min(12.768 * .075, 42.56 * .015))
-    assert medium.estimated_risk_pct <= 1.5 + 1e-9
-    assert strong.estimated_risk_pct <= 1.75 + 1e-9
-
-
-def test_bingx_maintenance_tier_parser_selects_notional_band():
-    from ggp_position_sizing import parse_maintenance_margin_tier
-    tier = parse_maintenance_margin_tier({
-        "code": 0, "data": {"tiers": [
-            {"minPosition": "0", "maxPosition": "1000", "maintMarginRate": "0.004", "maintAmount": "0"},
-            {"minPosition": "1000", "maxPosition": "10000", "maintMarginRate": "0.01", "maintAmount": "6"},
-        ]}
-    }, 2500)
-    assert tier.maintenance_margin_rate == pytest.approx(.01)
-    assert tier.maintenance_amount == pytest.approx(6)
-
-
-def test_isolated_liquidation_estimate_and_long_short_safety():
-    from ggp_position_sizing import estimate_isolated_liquidation_price, validate_liquidation_safety
-    long_liq = estimate_isolated_liquidation_price(
-        side="BUY", entry_price=100, quantity=1, contract_size=1, leverage=20,
-        maintenance_margin_rate=.005, maintenance_amount=0, closing_fee_rate=.001,
-    )
-    short_liq = estimate_isolated_liquidation_price(
-        side="SELL", entry_price=100, quantity=1, contract_size=1, leverage=20,
-        maintenance_margin_rate=.005, maintenance_amount=0, closing_fee_rate=.001,
-    )
-    assert long_liq < 100 < short_liq
-    assert validate_liquidation_safety(
-        side="BUY", entry_price=100, stop_price=98, liquidation_price=95
-    ).buffer_ratio == pytest.approx(.6)
-    assert validate_liquidation_safety(
-        side="SELL", entry_price=100, stop_price=102, liquidation_price=105
-    ).buffer_ratio == pytest.approx(.6)
-
-
-def test_liquidation_guard_rejects_stop_too_close_to_liquidation():
-    from ggp_position_sizing import validate_liquidation_safety
-    with pytest.raises(ValueError, match="INSUFFICIENT_BUFFER"):
-        validate_liquidation_safety(
-            side="BUY", entry_price=100, stop_price=95.5, liquidation_price=95
-        )
-
-
-
-def test_margin_mode_parser_does_not_assume_isolated():
-    from ggp_position_sizing import extract_margin_mode
-    assert extract_margin_mode({"code": 0, "data": {"marginType": "ISOLATED"}}) == "ISOLATED"
-    assert extract_margin_mode({"code": 0, "data": {"marginType": "CROSSED"}}) == "CROSSED"
-    assert extract_margin_mode({"code": 0, "data": {}}) is None
-
-
-
-def test_execute_entry_rejects_stop_that_differs_from_institutional_zone_proof(monkeypatch):
-    ok, logs, _ = _run_execute_entry(
-        monkeypatch, side="BUY", balance=100.0, execution_stop_offset=0.00001
-    )
-    assert ok is False
-    assert any("STRUCTURAL_STOP_AUTHORITY_MISMATCH" in message for message in logs)
