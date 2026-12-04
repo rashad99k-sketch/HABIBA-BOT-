@@ -121,7 +121,7 @@ def _include_causal_zone_boundary(side: str, extreme: float,
 class StructuralStopLossEngine:
     @staticmethod
     def calculate(side: str, setup_type: str, entry: float, extreme: float, atr: float,
-                  tick_size: Optional[float] = None, max_risk_pct: Optional[float] = None,
+                  tick_size: Optional[float] = None,
                   zone_bounds: Optional[Tuple[float, float]] = None) -> Tuple[Optional[float], str]:
         side = str(side or "").upper()
         try:
@@ -134,20 +134,17 @@ class StructuralStopLossEngine:
             return None, "invalid_stop_inputs"
         try:
             tick = float(tick_size) if tick_size is not None else 0.0
-            risk_limit = float(max_risk_pct) if max_risk_pct is not None else None
         except (TypeError, ValueError, OverflowError):
             return None, "invalid_stop_constraints"
         if not math.isfinite(tick) or tick < 0:
             return None, "invalid_tick_size"
-        if risk_limit is not None and (not math.isfinite(risk_limit) or risk_limit <= 0):
-            return None, "invalid_max_risk_pct"
 
         # Include the far boundary of the actual retested causal zone where available.
         # This prevents a stop from sitting inside the OB/FVG/SR zone that justified entry.
         extreme_value = _include_causal_zone_boundary(side, extreme_value, zone_bounds)
         # ATR padding scales with volatility; the price floor avoids a near-zero buffer.
-        # Position sizing still owns the monetary risk cap and must reduce quantity
-        # or reject a wide structural stop; this engine never pulls the stop inward.
+        # Stop placement is purely structural. Position sizing is independent:
+        # it computes the 50%/60% margin allocation and reports loss at this stop.
         buffer = max(
             atr_value * STRUCTURAL_STOP_ATR_BUFFER,
             entry_value * STRUCTURAL_STOP_MIN_PRICE_BUFFER_PCT,
@@ -161,8 +158,6 @@ class StructuralStopLossEngine:
         if (side == "BUY" and stop >= entry_value) or (side == "SELL" and stop <= entry_value):
             return None, "stop_wrong_side"
         risk_pct = abs(entry_value - stop) / entry_value * 100.0
-        if risk_limit is not None and risk_pct > risk_limit:
-            return None, "structural_risk_exceeds_limit"
         return stop, (
             f"structural_stop:{setup_type}:risk_pct={risk_pct:.4f}:"
             f"buffer_atr={STRUCTURAL_STOP_ATR_BUFFER:.2f}"
