@@ -32,6 +32,7 @@ POLICY_LEVERAGE = 20
 POLICY_MAX_TRADE_RISK_PCT = 1.5  # Legacy compatibility only; new institutional path uses allocated-margin risk.
 POLICY_STANDARD_MARGIN_RISK_PCT = 5.0
 POLICY_STRONG_MARGIN_RISK_PCT = 6.0
+POLICY_MIN_STOP_LIQUIDATION_BUFFER_RATIO = 0.20
 
 STRONG_CLASSIFICATIONS = {
     "SNIPER",
@@ -293,6 +294,164 @@ def validate_execution_size(
         required_margin=required_margin, estimated_stop_loss=estimated_stop_loss,
         risk_budget_usdt=risk_cap, margin_cap_usdt=margin_cap,
     )
+
+
+@dataclass(frozen=True)
+class MaintenanceMarginTier:
+    min_notional: float
+    max_notional: float
+    maintenance_margin_rate: float
+    maintenance_amount: float
+
+
+@dataclass(frozen=True)
+class LiquidationSafetyCheck:
+    estimated_liquidation_price: float
+    stop_price: float
+    stop_to_liquidation_distance: float
+    available_entry_to_liquidation_gap: float
+    buffer_ratio: float
+
+
+def _first_numeric(item: dict[str, Any], names: tuple[str, ...], *, required: bool = False,
+                   default: float = 0.0) -> float:
+    for name in names:
+        if name in item:
+            try:
+                value = float(item[name])
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if isfinite(value):
+                return value
+    if required:
+        raise ValueError(f"maintenance tier missing numeric field: {names}")
+    return default
+
+
+
+def extract_margin_mode(payload: Any) -> str | None:
+    """Extract BingX's account marginType without guessing a default."""
+    if not isinstance(payload, dict):
+        return None
+    roots = [payload]
+    for key in ("data", "result", "info"):
+        value = payload.get(key)
+        if isinstance(value, dict):
+            roots.append(value)
+    for root in roots:
+        for key in ("marginType", "marginMode", "margin_type", "margin_mode"):
+            value = root.get(key)
+            if value is not None and str(value).strip():
+                mode = str(value).strip().upper()
+                return mode if mode in {"ISOLATED", "CROSSED", "SEPARATE_ISOLATED"} else None
+    return None
+
+
+def parse_maintenance_margin_tier(payload: Any, notional: float) -> MaintenanceMarginTier:
+    """Select the applicable tier from BingX's documented data.tiers response."""
+    target = _finite_positive(notional, "notional")
+    roots = [payload]
+    if isinstance(payload, dict):
+        for key in ("data", "result"):
+            if isinstance(payload.get(key), (dict, list)):
+                roots.append(payload[key])
+    tiers = None
+    for root in roots:
+        if isinstance(root, dict) and isinstance(root.get("tiers"), list):
+            tiers = root["tiers"]
+            break
+        if isinstance(root, list) and root and all(isinstance(x, dict) for x in root):
+            tiers = root
+            break
+    if not tiers:
+        raise ValueError("BINGX_MAINTENANCE_TIERS_UNAVAILABLE")
+    parsed = []
+    for row in tiers:
+        lower = _first_numeric(row, ("minPosition", "minNotional", "notionalFloor", "minNotionalValue"))
+        upper = _first_numeric(row, ("maxPosition", "maxNotional", "notionalCap", "maxNotionalValue", "maxPositionValue"), required=True)
+        rate = _first_numeric(row, ("maintMarginRate", "maintMarginRatio", "maintenanceMarginRate"), required=True)
+        amount = _first_numeric(row, ("maintAmount", "maintenanceAmount", "maintenanceMarginAmount", "cum"))
+        if lower < 0 or upper <= lower or not (0.0 <= rate < 1.0) or amount < 0:
+            raise ValueError("BINGX_MAINTENANCE_TIER_INVALID")
+        parsed.append(MaintenanceMarginTier(lower, upper, rate, amount))
+    parsed.sort(key=lambda x: x.min_notional)
+    selected = next((x for x in parsed if x.min_notional <= target <= x.max_notional), None)
+    if selected is None:
+        raise ValueError(f"BINGX_MAINTENANCE_TIER_NOT_FOUND:notional={target:.8f}")
+    return selected
+
+
+def estimate_isolated_liquidation_price(*, side: str, entry_price: float, quantity: float,
+                                        contract_size: float, leverage: float,
+                                        maintenance_margin_rate: float,
+                                        maintenance_amount: float = 0.0,
+                                        closing_fee_rate: float = 0.001,
+                                        opening_fee_rate: float = 0.001) -> float:
+    """Pre-trade isolated liquidation estimate; not a substitute for BingX post-fill data."""
+    direction = str(side or "").strip().upper()
+    if direction not in {"BUY", "SELL"}:
+        raise ValueError("side must be BUY or SELL")
+    entry = _finite_positive(entry_price, "entry_price")
+    qty = _finite_positive(quantity, "quantity")
+    contracts = _finite_positive(contract_size, "contract_size")
+    lev = _finite_positive(leverage, "leverage")
+    rate, amount, fee = float(maintenance_margin_rate), float(maintenance_amount), float(closing_fee_rate)
+    open_fee_rate = float(opening_fee_rate)
+    if not isfinite(open_fee_rate) or not (0.0 <= open_fee_rate < 0.1):
+        raise ValueError("opening_fee_rate must be in [0,0.1)")
+    if not isfinite(rate) or not (0.0 <= rate < 1.0):
+        raise ValueError("maintenance_margin_rate must be in [0,1)")
+    if not isfinite(amount) or amount < 0:
+        raise ValueError("maintenance_amount must be finite and >= 0")
+    if not isfinite(fee) or not (0.0 <= fee < 0.1):
+        raise ValueError("closing_fee_rate must be in [0,0.1)")
+    base_qty = qty * contracts
+    notional = base_qty * entry
+    initial_margin = notional / lev
+    opening_fee = notional * open_fee_rate
+    if direction == "BUY":
+        denominator = base_qty * (1.0 - rate - fee)
+        numerator = base_qty * entry - initial_margin + opening_fee - amount
+    else:
+        denominator = base_qty * (1.0 + rate + fee)
+        numerator = base_qty * entry + initial_margin - opening_fee + amount
+    if denominator <= 0 or numerator <= 0:
+        raise ValueError("ISOLATED_LIQUIDATION_ESTIMATE_INVALID")
+    price = numerator / denominator
+    if not isfinite(price) or price <= 0:
+        raise ValueError("ISOLATED_LIQUIDATION_ESTIMATE_INVALID")
+    return price
+
+
+def validate_liquidation_safety(*, side: str, entry_price: float, stop_price: float,
+                                liquidation_price: float,
+                                min_buffer_ratio: float = POLICY_MIN_STOP_LIQUIDATION_BUFFER_RATIO
+                                ) -> LiquidationSafetyCheck:
+    """Require the structural stop to trigger sufficiently before estimated liquidation."""
+    direction = str(side or "").strip().upper()
+    entry, stop, liquidation = (
+        _finite_positive(entry_price, "entry_price"),
+        _finite_positive(stop_price, "stop_price"),
+        _finite_positive(liquidation_price, "liquidation_price"),
+    )
+    required = float(min_buffer_ratio)
+    if not isfinite(required) or not (0.0 < required < 1.0):
+        raise ValueError("min_buffer_ratio must be between 0 and 1")
+    if direction == "BUY":
+        if not liquidation < stop < entry:
+            raise ValueError("LIQUIDATION_GUARD_STOP_NOT_ABOVE_LONG_LIQUIDATION")
+        gap, distance = entry - liquidation, stop - liquidation
+    elif direction == "SELL":
+        if not entry < stop < liquidation:
+            raise ValueError("LIQUIDATION_GUARD_STOP_NOT_BELOW_SHORT_LIQUIDATION")
+        gap, distance = liquidation - entry, liquidation - stop
+    else:
+        raise ValueError("side must be BUY or SELL")
+    ratio = distance / gap if gap > 0 else 0.0
+    if ratio < required:
+        raise ValueError(f"LIQUIDATION_GUARD_INSUFFICIENT_BUFFER:actual={ratio:.4f}:required={required:.4f}")
+    return LiquidationSafetyCheck(liquidation, stop, distance, gap, ratio)
+
 
 def is_strong_candidate(item: Any) -> bool:
     """Require independent structure, volume and causal-zone evidence for strong 30% allocation."""
