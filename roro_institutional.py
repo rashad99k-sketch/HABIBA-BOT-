@@ -49,6 +49,11 @@ class InstitutionalDecision:
     invalidation_level: Optional[float] = None
     structural_stop: Optional[float] = None
     score: float = 0.0
+    # Exact liquidity-sweep candle used as the structural stop anchor.
+    sweep_timestamp: Optional[int] = None
+    sweep_extreme: Optional[float] = None
+    sweep_candle_high: Optional[float] = None
+    sweep_candle_low: Optional[float] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -484,9 +489,16 @@ class ReversalEngine:
             if context.get("location_first_required") and retest_zone_ts is not None
             else _event_id(symbol, side, setup_name, ts)
         )
-        return InstitutionalDecision(DecisionState.ENTRY_READY.value, setup_name, side,
-                                     "reversal_sequence_confirmed", evidence, (),
-                                     location_event_id, ts, level, stop, min(100.0, score))
+        sweep_candle = x.iloc[sweep_idx]
+        return InstitutionalDecision(
+            DecisionState.ENTRY_READY.value, setup_name, side,
+            "reversal_sequence_confirmed", evidence, (),
+            location_event_id, ts, level, stop, min(100.0, score),
+            sweep_timestamp=int(sweep_candle.timestamp),
+            sweep_extreme=float(sweep_extreme),
+            sweep_candle_high=float(sweep_candle.high),
+            sweep_candle_low=float(sweep_candle.low),
+        )
 
 
 class ContinuationEngine:
