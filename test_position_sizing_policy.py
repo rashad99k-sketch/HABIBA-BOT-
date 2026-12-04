@@ -258,7 +258,7 @@ def test_execute_entry_audit_proves_20pct_reached_the_order(monkeypatch):
     audit = [m for m in logs if "POSITION_SIZING_AUDIT" in m]
     assert audit, "the position sizing audit block must be emitted"
     block = audit[-1]
-    assert "Sizing Balance Basis: AVAILABLE_FREE" in block
+    assert "Sizing Balance Basis: WALLET_TOTAL_EQUITY" in block
     assert "Sizing Balance: 100.0000 USDT" in block
     assert "Allocation Percentage: 20%" in block
     assert "Target Margin: 20.0000 USDT" in block
