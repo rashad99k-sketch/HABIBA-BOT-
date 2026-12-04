@@ -59,11 +59,6 @@ class TradeJournal:
             CREATE TABLE IF NOT EXISTS consumed_events (
                 event_id TEXT PRIMARY KEY, trade_id TEXT NOT NULL, created_ts REAL NOT NULL
             );
-            CREATE TABLE IF NOT EXISTS pending_entry_events (
-                event_id TEXT PRIMARY KEY, trade_id TEXT NOT NULL, symbol TEXT NOT NULL,
-                side TEXT NOT NULL, status TEXT NOT NULL, metadata_json TEXT NOT NULL,
-                created_ts REAL NOT NULL, updated_ts REAL NOT NULL
-            );
             CREATE TABLE IF NOT EXISTS runtime_state (
                 state_key TEXT PRIMARY KEY, state_json TEXT NOT NULL, updated_ts REAL NOT NULL
             );
@@ -109,9 +104,8 @@ class TradeJournal:
             "complete": int(busy) == 0 and int(checkpointed_frames) >= int(log_frames),
         }
 
-    def get_runtime_state(self, state_key: str, default: Any = None, *,
-                          strict: bool = False) -> Any:
-        """Read an independent runtime record; strict callers can detect corruption."""
+    def get_runtime_state(self, state_key: str, default: Any = None) -> Any:
+        """Read an independent runtime safety record without touching trade rows."""
         with self._db() as db:
             row = db.execute("SELECT state_json FROM runtime_state WHERE state_key=?",
                              (str(state_key),)).fetchone()
@@ -119,9 +113,7 @@ class TradeJournal:
                 return default
             try:
                 return json.loads(row[0])
-            except (TypeError, ValueError) as exc:
-                if strict:
-                    raise ValueError(f"runtime_state_corrupt:{state_key}") from exc
+            except (TypeError, ValueError):
                 return default
 
     def set_runtime_state(self, state_key: str, value: Any) -> None:
@@ -134,114 +126,6 @@ class TradeJournal:
                 state_json=excluded.state_json, updated_ts=excluded.updated_ts""",
                 (str(state_key), payload, time.time()))
             db.execute("COMMIT")
-
-    def reserve_entry_event(self, *, event_id: str, trade_id: str,
-                            symbol: str, side: str,
-                            metadata: Optional[Dict[str, Any]] = None) -> bool:
-        """Atomically reserve one MACD event before the entry path can submit an order."""
-        event = str(event_id or "").strip()
-        trade = str(trade_id or "").strip()
-        asset = str(symbol or "").strip()
-        direction = str(side or "").upper()
-        if not event or not trade or not asset or direction not in {"BUY", "SELL"}:
-            raise ValueError("invalid_entry_event_reservation")
-        payload = json.dumps(metadata or {}, sort_keys=True, default=str, separators=(",", ":"))
-        now = time.time()
-        with self._db() as db:
-            db.execute("BEGIN IMMEDIATE")
-            consumed = db.execute("SELECT 1 FROM consumed_events WHERE event_id=?", (event,)).fetchone()
-            pending = db.execute("SELECT event_id FROM pending_entry_events LIMIT 1").fetchone()
-            # This bot is single-position: reserve at most one entry event globally.
-            if consumed or pending:
-                db.execute("ROLLBACK")
-                return False
-            db.execute(
-                """INSERT INTO pending_entry_events(
-                    event_id,trade_id,symbol,side,status,metadata_json,created_ts,updated_ts
-                ) VALUES(?,?,?,?,?,?,?,?)""",
-                (event, trade, asset, direction, "RESERVED", payload, now, now),
-            )
-            db.execute("COMMIT")
-            return True
-
-    def pending_entry_events(self) -> list[Dict[str, Any]]:
-        """Return durable reservations that must be reconciled before another entry."""
-        with self._db() as db:
-            rows = db.execute(
-                """SELECT event_id,trade_id,symbol,side,status,metadata_json,created_ts,updated_ts
-                   FROM pending_entry_events ORDER BY created_ts"""
-            ).fetchall()
-        result = []
-        for row in rows:
-            try:
-                metadata = json.loads(row[5] or "{}")
-                if not isinstance(metadata, dict):
-                    metadata = {}
-            except (TypeError, ValueError):
-                metadata = {}
-            result.append({
-                "event_id": row[0], "trade_id": row[1], "symbol": row[2],
-                "side": row[3], "status": row[4], "metadata": metadata,
-                "created_ts": row[6], "updated_ts": row[7],
-            })
-        return result
-
-    def is_entry_event_reserved(
-        self, event_id: str, trade_id: str, symbol: str, side: str,
-    ) -> bool:
-        """Verify the exact durable entry permit before reaching the order gateway."""
-        event = str(event_id or "").strip()
-        trade = str(trade_id or "").strip()
-        asset = str(symbol or "").strip()
-        direction = str(side or "").strip().upper()
-        if not event or not trade or not asset or direction not in {"BUY", "SELL"}:
-            return False
-        with self._db() as db:
-            row = db.execute(
-                """SELECT 1 FROM pending_entry_events
-                   WHERE event_id=? AND trade_id=? AND symbol=? AND side=? AND status='RESERVED'""",
-                (event, trade, asset, direction),
-            ).fetchone()
-        return row is not None
-
-    def resolve_entry_event_reservation(self, event_id: str, trade_id: str,
-                                        *, outcome: str, consume: bool = True) -> bool:
-        """Resolve a reservation only after a final outcome or verified recovery state."""
-        event = str(event_id or "").strip()
-        trade = str(trade_id or "").strip()
-        if not event:
-            return False
-        with self._db() as db:
-            db.execute("BEGIN IMMEDIATE")
-            row = db.execute(
-                "SELECT trade_id FROM pending_entry_events WHERE event_id=?", (event,)
-            ).fetchone()
-            if not row:
-                already_consumed = db.execute(
-                    "SELECT trade_id FROM consumed_events WHERE event_id=?", (event,)
-                ).fetchone()
-                db.execute("ROLLBACK")
-                return bool(
-                    already_consumed
-                    and (not trade or str(already_consumed[0] or "") == trade)
-                )
-            reserved_trade = str(row[0] or "")
-            if trade and reserved_trade and trade != reserved_trade:
-                db.execute("ROLLBACK")
-                return False
-            resolved_trade = reserved_trade or trade or f"RECOVERY:{event[:24]}"
-            if consume:
-                db.execute(
-                    "INSERT OR IGNORE INTO consumed_events(event_id,trade_id,created_ts) VALUES(?,?,?)",
-                    (event, resolved_trade, time.time()),
-                )
-                self.event(
-                    resolved_trade, f"macd-entry-resolved:{event}", "MACD_ENTRY_EVENT_RESOLVED",
-                    {"event_id": event, "outcome": str(outcome or "UNKNOWN")}, db=db,
-                )
-            db.execute("DELETE FROM pending_entry_events WHERE event_id=?", (event,))
-            db.execute("COMMIT")
-            return True
 
     def persist_entry_pending(self, *, trade_id: str, client_order_id: str, symbol: str,
                               side: str, position_mode: str, position_side: str,
@@ -441,25 +325,6 @@ class TradeJournal:
                 self.event(str(trade_id), f"entry-event:{event_id}", "ENTRY_EVENT_CONSUMED", {"event_id": str(event_id)}, db=db)
             db.execute("COMMIT")
             return cur.rowcount == 1
-
-    def get_realized_pnl_summary(self) -> Dict[str, Any]:
-        """Aggregate finalized trade PnL from durable journal rows."""
-        with self._db() as db:
-            row = db.execute(
-                """SELECT COUNT(*),
-                          SUM(CASE WHEN realized_pnl IS NOT NULL THEN realized_pnl ELSE 0 END),
-                          SUM(CASE WHEN realized_pnl > 0 THEN 1 ELSE 0 END),
-                          SUM(CASE WHEN realized_pnl < 0 THEN 1 ELSE 0 END),
-                          SUM(CASE WHEN realized_pnl IS NOT NULL THEN 1 ELSE 0 END)
-                   FROM trades WHERE finalized=1"""
-            ).fetchone()
-        return {
-            "finalized_trades": int(row[0] or 0),
-            "total_realized_pnl": float(row[1] or 0.0),
-            "wins": int(row[2] or 0),
-            "losses": int(row[3] or 0),
-            "trades_with_realized_pnl": int(row[4] or 0),
-        }
 
     def get(self, trade_id: str) -> Optional[Dict[str, Any]]:
         with self._db() as db:
