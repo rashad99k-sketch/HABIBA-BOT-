@@ -1,9 +1,9 @@
 """Contract-aware sizing: full 50%/60% wallet allocation at fixed 20x.
 
 The target position notional is allocated capital multiplied by leverage.
-Structural stop risk is checked against 5% of allocated capital; if the full
-requested position breaches that cap, the entry is rejected rather than silently
-shrunk to a tiny position. Structural stops are never moved to force a fill.
+The wallet allocation determines margin; the exchange applies its configured
+leverage. The structural stop is selected by the strategy and its resulting
+cash loss is reported, never capped by a fixed percentage of allocated margin.
 """
 from __future__ import annotations
 
@@ -18,8 +18,6 @@ TRADE_ALLOCATION_PCT = 0.50
 STRONG_TRADE_ALLOCATION_PCT = 0.60
 # Fixed policy leverage.
 POLICY_LEVERAGE = 20
-# Owner-approved stop-risk ceiling; deployment variables cannot shadow it.
-POLICY_MAX_TRADE_RISK_PCT = 5.0
 
 STRONG_CLASSIFICATIONS = {
     "SNIPER",
@@ -82,7 +80,7 @@ class PositionSize:
     available_balance: float
     target_margin: float
     target_notional: float
-    max_risk_usdt: float
+    estimated_loss_at_stop: float
     stop_distance: float
     execution_buffer: float
     risk_limited_notional: float
@@ -90,7 +88,6 @@ class PositionSize:
     margin_required: float
     quantity: float
     contract_size: float
-    estimated_loss_at_stop: float
     estimated_risk_pct: float
     # Which limit set the final size, and how much of the margin target was reached.
     binding_constraint: str = "ALLOCATION"
@@ -106,14 +103,13 @@ def calculate_position_size(
     side: str,
     leverage: int = 20,
     contract_size: float = 1.0,
-    max_trade_risk_pct: float = POLICY_MAX_TRADE_RISK_PCT,
     stop_execution_buffer_pct: float = 0.05,
 ) -> PositionSize:
     """Calculate a linear USDT-contract position from margin ceiling and SL risk.
 
-    `max_trade_risk_pct` is a percentage of allocated wallet capital. The full
-    target notional is target_margin * 20; if its structural-stop loss exceeds
-    the budget, this function rejects the entry instead of reducing its size.
+    Target margin is the configured wallet allocation. The exchange leverage
+    determines exposure; the bot computes the matching quantity and reports
+    the cash loss implied by the supplied structural stop without a fixed risk cap.
     `stop_execution_buffer_pct` is an extra adverse price-move percentage,
     expressed in percentage points (0.05 means 0.05%).
     """
@@ -135,9 +131,6 @@ def calculate_position_size(
         raise ValueError("BUY structural stop must be below entry")
     if direction == "SELL" and stop <= entry:
         raise ValueError("SELL structural stop must be above entry")
-    risk_pct = float(max_trade_risk_pct)
-    if not isfinite(risk_pct) or not (0.1 <= risk_pct <= 5.0):
-        raise ValueError("max_trade_risk_pct must be between 0.1 and 5.0 percent of allocated trade margin")
     buffer_pct = float(stop_execution_buffer_pct)
     if not isfinite(buffer_pct) or not (0.0 <= buffer_pct <= 0.5):
         raise ValueError("stop_execution_buffer_pct must be between 0 and 0.5")
@@ -148,13 +141,10 @@ def calculate_position_size(
 
     stop_distance = abs(entry - stop)
     execution_buffer = entry * (buffer_pct / 100.0)
-    # Manual-trader model: allocate margin first, then calculate the maximum
-    # stop loss from that trade's margin only. Never use wallet balance here.
-    risk_budget = target_margin * (risk_pct / 100.0)
+    # Allocate the requested margin first. The stop only determines the
+    # estimated cash loss; it must never resize or veto a valid full allocation.
     effective_stop_distance = stop_distance + execution_buffer
-    risk_limited_notional = risk_budget * entry / effective_stop_distance
-    # Manual-entry sizing: never shrink the requested 50%/60% allocation.
-    # Either the complete target exposure fits the stop-risk budget, or reject.
+    risk_limited_notional = target_notional  # compatibility diagnostic; not a sizing constraint
     final_notional = target_notional
     if final_notional <= 0 or not isfinite(final_notional):
         raise ValueError("target notional is invalid")
@@ -163,12 +153,6 @@ def calculate_position_size(
     quantity = final_notional / (entry * contracts)
     estimated_loss = quantity * contracts * effective_stop_distance
     estimated_risk_pct = estimated_loss / target_margin * 100.0
-    if estimated_loss > risk_budget * 1.000001:
-        raise ValueError(
-            f"FULL_ALLOCATION_STOP_RISK_REJECT: target notional {target_notional:.8f} USDT "
-            f"would risk {estimated_loss:.8f} USDT at structural stop; "
-            f"maximum allowed is {risk_budget:.8f} USDT"
-        )
     binding_constraint = "ALLOCATION"
 
     if quantity <= 0 or not isfinite(quantity):
@@ -181,7 +165,7 @@ def calculate_position_size(
         available_balance=balance,
         target_margin=target_margin,
         target_notional=target_notional,
-        max_risk_usdt=risk_budget,
+        estimated_loss_at_stop=estimated_loss,
         stop_distance=stop_distance,
         execution_buffer=execution_buffer,
         risk_limited_notional=risk_limited_notional,
@@ -207,7 +191,6 @@ class ExecutionSizeCheck:
     leverage: int
     required_margin: float
     estimated_stop_loss: float
-    risk_budget_usdt: float
     margin_cap_usdt: float
 
 
@@ -219,7 +202,6 @@ def validate_execution_size(
     contract_size: float,
     stop_price: float,
     leverage: int,
-    risk_budget_usdt: float,
     margin_cap_usdt: float,
     stop_execution_buffer_pct: float = 0.05,
 ) -> ExecutionSizeCheck:
@@ -236,7 +218,6 @@ def validate_execution_size(
     live_price = _finite_positive(price, "price")
     contracts = _finite_positive(contract_size, "contract_size")
     stop = _finite_positive(stop_price, "stop_price")
-    risk_cap = _finite_positive(risk_budget_usdt, "risk_budget_usdt")
     margin_cap = _finite_positive(margin_cap_usdt, "margin_cap_usdt")
     try:
         lev_value = float(leverage)
@@ -261,14 +242,10 @@ def validate_execution_size(
         raise ValueError(
             f"execution margin {required_margin:.8f} exceeds approved cap {margin_cap:.8f} USDT"
         )
-    if estimated_stop_loss > risk_cap * tolerance:
-        raise ValueError(
-            f"execution stop risk {estimated_stop_loss:.8f} exceeds approved budget {risk_cap:.8f} USDT"
-        )
     return ExecutionSizeCheck(
         quantity=qty, price=live_price, contract_size=contracts, leverage=lev,
         required_margin=required_margin, estimated_stop_loss=estimated_stop_loss,
-        risk_budget_usdt=risk_cap, margin_cap_usdt=margin_cap,
+        margin_cap_usdt=margin_cap,
     )
 
 def is_strong_candidate(item: Any) -> bool:
