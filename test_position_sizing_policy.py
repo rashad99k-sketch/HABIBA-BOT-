@@ -101,13 +101,10 @@ def test_only_50_and_60_allocation_exist():
         effective_sizing_classification("SNIPER", strong_tier_authorized=False))[0] == pytest.approx(0.50)
 
 
-# 10) Reduction below the allocation target is explicit, not silent
-def test_reduction_below_target_is_explicit():
-    r = _size(33.35, 0.06, 2.4, risk_pct=5.0)  # wide stop -> risk gate binds
-    assert r.binding_constraint == "RISK_GATE"
-    assert r.final_notional < r.target_notional
-    assert r.margin_achieved_ratio < 1.0
-    assert r.margin_required < r.target_margin
+# 10) A wide stop rejects the full target rather than silently shrinking it.
+def test_wide_stop_rejects_full_allocation_instead_of_reducing():
+    with pytest.raises(ValueError, match="FULL_ALLOCATION_STOP_RISK_REJECT"):
+        _size(33.35, 0.06, 2.4, risk_pct=5.0)
 
 
 # 11) Unreadable / zero balance blocks the entry (fail closed at the sizing layer)
@@ -145,20 +142,23 @@ def test_contract_size_and_precision_applied():
 
 
 # 14) Risk gate prevents any size beyond the approved loss budget
-def test_risk_gate_caps_loss():
+def test_full_allocation_is_accepted_only_when_stop_loss_fits_budget():
+    r = _size(100.0, 0.06, 0.20, risk_pct=5.0)
+    assert r.final_notional == pytest.approx(r.target_notional)
+    assert r.margin_required == pytest.approx(r.target_margin)
+    assert r.estimated_loss_at_stop <= r.max_risk_usdt * 1.000001
     for stop_pct in (0.5, 1.0, 2.4, 5.0, 10.0):
-        r = _size(100.0, 0.06, stop_pct, risk_pct=5.0)
-        assert r.estimated_risk_pct <= 5.0 + 1e-9
-        assert r.estimated_loss_at_stop <= r.max_risk_usdt * 1.000001
+        with pytest.raises(ValueError, match="FULL_ALLOCATION_STOP_RISK_REJECT"):
+            _size(100.0, 0.06, stop_pct, risk_pct=5.0)
 
 
 # 15) LIVE order without a verified native stop is not the sizing layer's call,
 #     but the sizing layer must never silently shrink; verify it always reports.
-def test_sizing_always_reports_binding_constraint():
-    for stop_pct in (0.2, 1.0, 3.0, 8.0):
-        r = _size(50.0, 0.06, stop_pct, risk_pct=5.0)
-        assert r.binding_constraint in {"ALLOCATION", "RISK_GATE"}
-        assert 0.0 < r.margin_achieved_ratio <= 1.0 + 1e-9
+def test_sizing_reports_full_allocation_when_entry_is_accepted():
+    r = _size(50.0, 0.06, 0.20, risk_pct=5.0)
+    assert r.binding_constraint == "ALLOCATION"
+    assert r.margin_achieved_ratio == pytest.approx(1.0)
+    assert r.final_notional == pytest.approx(r.target_notional)
 
 
 # 16) Executed quantity consistency: the quantity sent equals notional / (price*cs)
