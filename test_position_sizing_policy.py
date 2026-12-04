@@ -48,8 +48,8 @@ def test_leverage_20_target_notional_1000():
     assert r.target_notional == pytest.approx(1000.0)
 
 
-# 3) DOGE @ 0.06 -> raw quantity 116666.666666 (allocation binding, not risk)
-def test_doge_raw_quantity_6666_666666():
+# 3) DOGE @ 0.06 -> raw quantity 16666.666666 (allocation binding, not risk)
+def test_doge_raw_quantity_16666_666666():
     # This tight stop needs >2% of target margin to allow the 1000 USDT allocation.
     r = _size(100.0, 0.06, 0.05, risk_pct=2.1)
     # raw quantity from the allocation target (before risk gate would reduce it)
@@ -66,7 +66,7 @@ def test_balance_33_35_target_margin_16_675():
 
 
 # 5) DOGE @ 0.06 with 33.35 -> raw quantity 5558.333333
-def test_doge_33_35_raw_quantity_2223_333333():
+def test_doge_33_35_raw_quantity_5558_333333():
     r = _size(33.35, 0.06, 0.05, risk_pct=1.0)
     raw = r.target_notional / 0.06
     assert raw == pytest.approx(5558.333333, rel=1e-9)
