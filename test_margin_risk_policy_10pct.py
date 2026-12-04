@@ -40,7 +40,7 @@ def test_standard_and_strong_risk_budgets_scale_with_allocated_margin():
         max_trade_risk_pct=5.0, stop_execution_buffer_pct=0.0)
     strong = calculate_position_size(
         classification="STRONG", available_balance=balance,
-        entry_price=100.0, stop_price=95.0, side="BUY", leverage=20,
+        entry_price=100.0, stop_price=99.9, side="BUY", leverage=20,
         max_trade_risk_pct=5.0, stop_execution_buffer_pct=0.0)
     assert standard.max_risk_usdt == pytest.approx(50.0 * 0.05)
     assert strong.max_risk_usdt == pytest.approx(60.0 * 0.05)
