@@ -10937,17 +10937,7 @@ def _entry_authorized_for(symbol, side, entry_type):
         and bool(context.get("reserved_trade_id"))
         and macd_event_valid
         and retest_proof_valid
-        and (
-            sweep_proof_valid
-            or (
-                # Legacy integration fixtures without sweep fields remain fail-closed
-                # only for MACD execution reservation; never allow real MACD trades
-                # through this compatibility path.
-                context.get("macd_execution_reserved") is not True
-                and not context.get("macd_sweep_timestamp")
-                and not context.get("sweep_stop_validation")
-            )
-        )
+        and sweep_proof_valid
         and str(context.get("macd_cross_side") or "").upper() == direction
         and context.get("setup_type") in allowed and context.get("event_id")
         and context.get("symbol") == canonical and context.get("side") == direction
