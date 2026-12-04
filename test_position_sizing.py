@@ -201,3 +201,24 @@ def test_medium_and_strong_targets_are_caps_not_forced_margin_spend():
     assert strong.margin_required <= 3.0
     assert medium.estimated_risk_pct <= 1.5
     assert strong.estimated_risk_pct <= 1.5
+
+
+def test_adaptive_risk_budget_is_percentage_of_allocated_margin():
+    standard = calculate_position_size(
+        classification="TREND", available_balance=100.0, entry_price=100.0,
+        stop_price=99.0, side="BUY", leverage=20,
+        risk_of_allocated_margin_pct=5.0, stop_execution_buffer_pct=0.0,
+    )
+    strong = calculate_position_size(
+        classification="SNIPER", available_balance=100.0, entry_price=100.0,
+        stop_price=99.0, side="BUY", leverage=20,
+        risk_of_allocated_margin_pct=6.0, stop_execution_buffer_pct=0.0,
+    )
+    assert standard.target_margin == pytest.approx(20.0)
+    assert standard.max_risk_usdt == pytest.approx(1.0)
+    assert standard.risk_budget_basis == "ALLOCATED_MARGIN"
+    assert strong.target_margin == pytest.approx(30.0)
+    assert strong.max_risk_usdt == pytest.approx(1.8)
+    assert strong.risk_budget_basis == "ALLOCATED_MARGIN"
+    assert standard.estimated_loss_at_stop <= standard.max_risk_usdt
+    assert strong.estimated_loss_at_stop <= strong.max_risk_usdt
