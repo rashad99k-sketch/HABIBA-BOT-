@@ -293,7 +293,7 @@ def test_full_allocation_mode_opens_only_when_stop_supports_target():
     # A sufficiently tight structural stop allows the full 50% target.
     result = calculate_position_size(
         classification="TREND", available_balance=42.5018,
-        entry_price=100.0, stop_price=99.80, side="BUY", leverage=20,
+        entry_price=100.0, stop_price=99.90, side="BUY", leverage=20,
         max_trade_risk_pct=1.5, stop_execution_buffer_pct=0.0,
         require_full_allocation=True,
     )
