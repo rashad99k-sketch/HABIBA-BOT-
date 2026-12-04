@@ -6520,18 +6520,53 @@ def _get_scanner_frame(symbol, limit=150):
     return frame
 
 def get_usdt_perp_symbols():
+    """Return canonical CCXT USDT perpetual symbols; tolerate missing active metadata."""
     try:
         ex.load_markets()
-        markets = ex.markets
+        markets = ex.markets or {}
         symbols = []
-        for s in markets:
-            if "USDT" in s and markets[s].get('swap') and markets[s].get('active'):
-                clean = s.replace(":USDT", "")
-                symbols.append(clean)
+        rejected = {"not_swap": 0, "not_usdt": 0, "inactive": 0, "invalid_symbol": 0}
+        for market_key, market in markets.items():
+            if not isinstance(market, dict):
+                rejected["invalid_symbol"] += 1
+                continue
+            if not bool(market.get("swap") or (market.get("contract") and market.get("linear"))):
+                rejected["not_swap"] += 1
+                continue
+            quote = str(market.get("quote") or "").upper()
+            settle = str(market.get("settle") or "").upper()
+            if quote != "USDT" or (settle and settle != "USDT"):
+                rejected["not_usdt"] += 1
+                continue
+            # Missing active metadata is not proof that a valid market is inactive.
+            if market.get("active") is False:
+                rejected["inactive"] += 1
+                continue
+            symbol = str(market.get("symbol") or market_key).strip()
+            if not symbol or "/" not in symbol:
+                rejected["invalid_symbol"] += 1
+                continue
+            if ":" not in symbol:
+                symbol = f"{symbol}:USDT"
+            if symbol not in symbols:
+                symbols.append(symbol)
+        if not symbols:
+            log_execution(
+                f"[SCANNER_UNIVERSE_EMPTY] markets={len(markets)} rejected={rejected}; "
+                "no active USDT linear perpetual symbols found",
+                "ERROR",
+            )
+            return []
+        symbols.sort()
+        log_execution(
+            f"[SCANNER_UNIVERSE] markets={len(markets)} selected_usdt_perps={len(symbols)} "
+            f"rejected={rejected}",
+            "INFO", debounce_key="scanner_universe_summary", debounce_sec=300,
+        )
         return symbols[:200]
     except Exception as e:
-        log_execution(f"Failed to load markets: {e}", "ERROR")
-        return [DEFAULT_SYMBOL]
+        log_execution(f"[SCANNER_UNIVERSE_ERROR] {type(e).__name__}: {e}", "ERROR")
+        return []
 
 def rf_proximity_score(rf, adx_val, vol_ok, rsi_val, atr_pct):
     dist = abs(rf["distance"]) if rf["distance"] else 1.0
@@ -9855,11 +9890,8 @@ def main_loop_sniper():
             sync_all_states()
             cooldown_active_now = daily_loss_cooldown_active()
             if cooldown_active_now and not (STATE.get("open") or TRADE_STATE.get("in_position")):
-                # Keep the normal bounded TTL/resource cleanup alive while entry scanning is paused.
-                # Do not force full GC on every one-second cooldown poll.
+                # Drawdown cooldown pauses entries, not market discovery or dashboard intelligence.
                 hourly_cleanup()
-                time.sleep(1)
-                continue
 
             if now - last_flow_update > 60:
                 update_institutional_flow_scanner()
@@ -9883,8 +9915,12 @@ def main_loop_sniper():
                     time.sleep(1)
                     continue
                 if now - last_scan >= GLOBAL_SCAN_INTERVAL:
-                    dispatch_scanner_task("global_discovery", run_global_discovery_scanner)
-                    last_scan = now
+                    dispatched = dispatch_scanner_task("global_discovery", run_global_discovery_scanner)
+                    if dispatched:
+                        last_scan = now
+                    else:
+                        log_execution("[SCANNER_1] global discovery dispatch skipped: worker already running",
+                                      "WARN", debounce_key="global_discovery_busy", debounce_sec=60)
                 # Scanner 2 is the rotating institutional/proximity Watchlist pass.
                 # smart_opportunity_selection() refreshes it at the configured batch interval,
                 # sharing the exact OHLCV frame with OB/FVG/liquidity/structure analysis.
@@ -10110,7 +10146,8 @@ def _enrich_with_existing_gpp_engines(frame, side, analysis):
         # Scanner 2 is informational/ranking-only; it never authorizes an entry.
         try:
             proximity = _roro_ema9_vwap_proximity(
-                closed, ema, ema_len=9, timeframe_seconds=timeframe_seconds, now_ms=now_ms
+                closed, lambda series, length: series.ewm(span=length, adjust=False).mean(),
+                ema_len=9, timeframe_seconds=timeframe_seconds, now_ms=now_ms
             )
             if proximity:
                 symbol_for_proximity = str(analysis.get("symbol") or analysis.get("exchange_symbol") or "")
@@ -10287,9 +10324,13 @@ def _entry_authorized_for(symbol, side, entry_type):
 def smart_opportunity_selection():
     """Unified Watchlist -> institutional engines -> one existing GGP execution path."""
     global _INSTITUTIONAL_ENTRY_CONTEXT
-    if daily_loss_cooldown_active():
-        return False
+    cooldown_active = daily_loss_cooldown_active()
+    # Keep market discovery and institutional analysis alive during cooldown.
     refresh_unified_institutional_watchlist()
+    if cooldown_active:
+        log_execution("[ENTRY_GUARD] daily drawdown cooldown active; discovery continues, entries paused",
+                      "WARN", debounce_key="daily_cooldown_entry_pause", debounce_sec=60)
+        return False
     # Never authorize a new entry from a stale Watchlist after an integration failure.
     # Existing position management runs in its independent lifecycle and is unaffected.
     if MEMORY.get("_unified_watchlist_refresh_ok") is False:
