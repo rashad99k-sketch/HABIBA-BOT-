@@ -208,7 +208,10 @@ def test_macd_candidate_cannot_use_continuation_without_verified_sweep_reversal(
         memory, lambda _symbol: frame, max_items=10, batch_size=10
     )
     candidate = result["BTC"]
+    # No sweep is a wait-state while the MACD event remains within its TTL,
+    # not a false entry and not an immediate terminal eviction.
     assert candidate["decision_state"] == DecisionState.WAITING_FOR_CONFIRMATION.value
     assert candidate["decision_setup_type"] == "LIQUIDITY_SWEEP_REVERSAL"
     assert candidate["structural_stop"] is None
     assert candidate.get("sweep_extreme") is None
+    assert candidate["decision_reason"] == "waiting_for_sweep_or_failed_auction"
