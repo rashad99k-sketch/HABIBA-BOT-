@@ -754,21 +754,6 @@ if not math.isfinite(_requested_leverage) or not math.isclose(
     print(f"[CONFIG] Requested LEVERAGE={_requested_leverage!r} rejected; GGP policy is fixed at 20x")
 LEVERAGE = 20  # Fixed policy: all LIVE entries require verified 20x on BingX.
 
-# Fixed policy: stop-risk budget is 5% of allocated trade margin, never wallet balance.
-# Older Render/.env values cannot silently shrink or expand position size.
-try:
-    _requested_risk_pct = float(os.getenv("MAX_TRADE_RISK_PCT", str(POLICY_MAX_TRADE_RISK_PCT)))
-except (TypeError, ValueError, OverflowError):
-    _requested_risk_pct = float("nan")
-MAX_TRADE_RISK_PCT = POLICY_MAX_TRADE_RISK_PCT
-if not math.isfinite(_requested_risk_pct) or not math.isclose(
-    _requested_risk_pct, POLICY_MAX_TRADE_RISK_PCT, rel_tol=0.0, abs_tol=1e-9
-):
-    print(
-        f"[RISK_CONFIG_OVERRIDE_REJECTED] requested={_requested_risk_pct!r}% "
-        f"policy_fixed={POLICY_MAX_TRADE_RISK_PCT:.2f}% of allocated trade margin; "
-        "deployment override ignored"
-    )
 try:
     STOP_EXECUTION_BUFFER_PCT = float(os.getenv("STOP_EXECUTION_BUFFER_PCT", "0.05"))
 except (TypeError, ValueError):
@@ -6084,23 +6069,12 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             f"  Binding Constraint: {sizing.binding_constraint}\n"
             f"  Minimum Notional: {min_notional:.4f}\n"
             f"  Contract Size: {contract_size:g}\n"
-            f"  Risk Check: estimated_stop_loss={estimated_stop_loss:.4f} USDT "
-            f"({estimated_stop_loss/sizing.target_margin*100:.3f}% of allocated margin) "
-            f"cap={MAX_TRADE_RISK_PCT:.2f}% of allocated margin => "
-            f"{'PASS' if estimated_stop_loss <= max_stop_loss * 1.000001 else 'REJECT'}\n"
+            f"  Stop Loss Estimate: {estimated_stop_loss:.4f} USDT "
+            f"({estimated_stop_loss/sizing.target_margin*100:.3f}% of allocated margin) — reported, not capped\n"
             f"  Native SL Check: pending exchange verification\n"
             f"  Final Status: PASS",
             "INFO"
         )
-        if sizing.binding_constraint == "RISK_GATE":
-            log_execution(
-                f"[SIZING_RISK_GATE] {sym} {side}: target margin {sizing.target_margin:.4f} USDT "
-                f"({margin_percent*100:.0f}%) not achievable at this structural stop; "
-                f"risk gate capped notional to {sizing.final_notional:.4f} USDT "
-                f"(margin {expected_margin:.4f} USDT, {sizing.margin_achieved_ratio*100:.1f}% of target). "
-                f"Size reduced by design, not silently.",
-                "WARN"
-            )
     except Exception as sizing_exc:
         log_execution(f"[SIZING_REJECT] {symbol}: {type(sizing_exc).__name__}: {sizing_exc}", "ERROR")
         return False
@@ -6267,7 +6241,6 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "margin_allocation_pct": margin_percent, "margin_allocated": margin,
             "position_notional": notional, "position_leverage": LEVERAGE,
              "estimated_stop_loss_usdt": estimated_stop_loss,
-            "estimated_stop_loss_usdt": estimated_stop_loss,
             "estimated_stop_loss_pct_of_margin": (
                 estimated_stop_loss / margin * 100.0 if margin > 0 else 0.0
             ),
@@ -6392,9 +6365,9 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "margin_allocation_pct": margin_percent, "margin_allocated": margin,
             "position_notional": notional, "position_leverage": LEVERAGE,
              "estimated_stop_loss_usdt": estimated_stop_loss,
-            "max_trade_risk_pct": MAX_TRADE_RISK_PCT,
-            "risk_budget_basis": "ALLOCATED_TRADE_MARGIN",
-            "risk_budget_usdt": sizing.max_risk_usdt,
+            "estimated_stop_loss_pct_of_margin": (
+                estimated_stop_loss / margin * 100.0 if margin > 0 else 0.0
+            ),
             "trade_type": trade_type, "entry_type": entry_type, "be_done": False,
             "zone_event": "INSIDE_ZONE" if safe_float(institutional_entry_ctx.get("entry_zone_low"), 0.0) > 0 else "INSUFFICIENT_DATA",
             "zone_event_last_candle_ts": 0.0,
