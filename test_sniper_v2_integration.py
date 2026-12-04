@@ -430,11 +430,11 @@ def test_entry_capability_is_bound_to_thread_event_symbol_side_and_setup(monkeyp
         "macd_post_cross_retest_timestamp": cross_timestamp + int(ggpbot._MACD_EXTREME_TIMEFRAME_MS),
         "sweep_stop_validation": {
             "valid": True, "stop_price": 99.0,
-            "sweep_timestamp": cross_timestamp,
+            "sweep_timestamp": cross_timestamp - int(ggpbot._MACD_EXTREME_TIMEFRAME_MS),
             "sweep_extreme": 99.25,
         },
         "structural_stop": 99.0,
-        "macd_sweep_timestamp": cross_timestamp,
+        "macd_sweep_timestamp": cross_timestamp - int(ggpbot._MACD_EXTREME_TIMEFRAME_MS),
         "macd_sweep_extreme": 99.25,
         "macd_execution_reserved": True,
         "reserved_trade_id": "test-reserved-trade-1",
