@@ -1,4 +1,4 @@
-"""Position sizing regression: 20% of real available balance at 20x.
+"""Position sizing regression: 50% of real available balance at 20x.
 
 Proves the capital-allocation policy end to end from the available balance to the
 final exchange quantity, including the mandatory DOGE/USDT example, BUY/SELL
@@ -34,42 +34,42 @@ def _size(balance, entry, stop_pct, side="BUY", classification="TREND",
         max_trade_risk_pct=risk_pct, stop_execution_buffer_pct=buffer_pct)
 
 
-# 1) Available Balance = 100 -> Target Margin = 20
-def test_balance_100_target_margin_20():
+# 1) Available Balance = 100 -> Target Margin = 50
+def test_balance_100_target_margin_50():
     r = _size(100.0, 0.06, 0.05, risk_pct=1.0)  # tiny stop so allocation binds
     assert r.allocation_pct == pytest.approx(TRADE_ALLOCATION_PCT)
-    assert r.target_margin == pytest.approx(20.0)
+    assert r.target_margin == pytest.approx(50.0)
 
 
-# 2) 20x -> Target Notional = 400
-def test_leverage_20_target_notional_400():
+# 2) 20x -> Target Notional = 1000
+def test_leverage_20_target_notional_1000():
     r = _size(100.0, 0.06, 0.05, risk_pct=1.0)
     assert POLICY_LEVERAGE == 20
-    assert r.target_notional == pytest.approx(400.0)
+    assert r.target_notional == pytest.approx(1000.0)
 
 
-# 3) DOGE @ 0.06 -> raw quantity 6666.666666 (allocation binding, not risk)
+# 3) DOGE @ 0.06 -> raw quantity 116666.666666 (allocation binding, not risk)
 def test_doge_raw_quantity_6666_666666():
-    # This tight stop needs >2% of target margin to allow the 400 USDT allocation.
+    # This tight stop needs >2% of target margin to allow the 1000 USDT allocation.
     r = _size(100.0, 0.06, 0.05, risk_pct=2.1)
     # raw quantity from the allocation target (before risk gate would reduce it)
     raw = r.target_notional / 0.06
-    assert raw == pytest.approx(6666.666666, rel=1e-9)
+    assert raw == pytest.approx(16666.666666, rel=1e-9)
     assert r.binding_constraint == "ALLOCATION"
-    assert r.quantity == pytest.approx(6666.666666, rel=1e-6)
+    assert r.quantity == pytest.approx(16666.666666, rel=1e-6)
 
 
-# 4) Available Balance = 33.35 -> Target Margin = 6.67
-def test_balance_33_35_target_margin_6_67():
+# 4) Available Balance = 33.35 -> Target Margin = 16.675
+def test_balance_33_35_target_margin_16_675():
     r = _size(33.35, 0.06, 0.05, risk_pct=1.0)
-    assert r.target_margin == pytest.approx(6.67, abs=1e-9)
+    assert r.target_margin == pytest.approx(16.675, abs=1e-9)
 
 
-# 5) DOGE @ 0.06 with 33.35 -> raw quantity 2223.333333
+# 5) DOGE @ 0.06 with 33.35 -> raw quantity 5558.333333
 def test_doge_33_35_raw_quantity_2223_333333():
     r = _size(33.35, 0.06, 0.05, risk_pct=1.0)
     raw = r.target_notional / 0.06
-    assert raw == pytest.approx(2223.333333, rel=1e-9)
+    assert raw == pytest.approx(5558.333333, rel=1e-9)
 
 
 # 6 & 7) BUY and SELL use the same size equation
@@ -91,14 +91,14 @@ def test_no_double_leverage():
 
 
 # 9) No competing allocation percentage
-def test_only_20_and_30_allocation_exist():
-    assert allocation_for_classification("TREND")[0] == pytest.approx(0.20)
-    assert allocation_for_classification("LOW")[0] == pytest.approx(0.20)
-    assert allocation_for_classification("SNIPER")[0] == pytest.approx(0.30)
-    # A bare SNIPER label without authorization is downgraded to 20%.
+def test_only_50_and_60_allocation_exist():
+    assert allocation_for_classification("TREND")[0] == pytest.approx(0.50)
+    assert allocation_for_classification("LOW")[0] == pytest.approx(0.50)
+    assert allocation_for_classification("SNIPER")[0] == pytest.approx(0.60)
+    # A bare SNIPER label without authorization is downgraded to 50%.
     assert effective_sizing_classification("SNIPER", strong_tier_authorized=False) == "TREND"
     assert allocation_for_classification(
-        effective_sizing_classification("SNIPER", strong_tier_authorized=False))[0] == pytest.approx(0.20)
+        effective_sizing_classification("SNIPER", strong_tier_authorized=False))[0] == pytest.approx(0.50)
 
 
 # 10) Reduction below the allocation target is explicit, not silent
@@ -171,21 +171,21 @@ def test_quantity_matches_notional_definition():
 # Mandatory DOGE examples, allocation-binding (tight stop) case
 def test_doge_example_100_buy_allocation_binding():
     r = _size(100.0, 0.06, 0.05, side="BUY", risk_pct=2.1)
-    assert r.target_margin == pytest.approx(20.0)
-    assert r.target_notional == pytest.approx(400.0)
-    assert r.quantity == pytest.approx(6666.666666, rel=1e-6)
+    assert r.target_margin == pytest.approx(50.0)
+    assert r.target_notional == pytest.approx(1000.0)
+    assert r.quantity == pytest.approx(16666.666666, rel=1e-6)
 
 
 def test_doge_example_33_35_sell_allocation_binding():
     r = _size(33.35, 0.06, 0.05, side="SELL", risk_pct=2.1)
-    assert r.target_margin == pytest.approx(6.67, abs=1e-9)
-    assert r.target_notional == pytest.approx(133.40, abs=1e-9)
-    assert r.quantity == pytest.approx(2223.333333, rel=1e-6)
+    assert r.target_margin == pytest.approx(16.675, abs=1e-9)
+    assert r.target_notional == pytest.approx(333.50, abs=1e-9)
+    assert r.quantity == pytest.approx(5558.333333, rel=1e-6)
 
 
 # --------------------------------------------------------------------------- #
 # Integration: the REAL execute_entry sizing path emits [POSITION_SIZING_AUDIT]
-# proving the 20% allocation reached the order, and BUY/SELL use the same size.
+# proving the 50% allocation reached the order, and BUY/SELL use the same size.
 # --------------------------------------------------------------------------- #
 def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05):
     """Drive ggpbot.execute_entry in PAPER mode and return captured logs + STATE."""
@@ -253,17 +253,17 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
     return ok, logs, ggpbot.STATE
 
 
-def test_execute_entry_audit_proves_20pct_reached_the_order(monkeypatch):
+def test_execute_entry_audit_proves_50pct_reached_the_order(monkeypatch):
     ok, logs, state = _run_execute_entry(monkeypatch, side="BUY", balance=100.0)
     audit = [m for m in logs if "POSITION_SIZING_AUDIT" in m]
     assert audit, "the position sizing audit block must be emitted"
     block = audit[-1]
     assert "Sizing Balance Basis: WALLET_TOTAL_EQUITY" in block
     assert "Sizing Balance: 100.0000 USDT" in block
-    assert "Allocation Percentage: 20%" in block
-    assert "Target Margin: 20.0000 USDT" in block
+    assert "Allocation Percentage: 50%" in block
+    assert "Target Margin: 50.0000 USDT" in block
     assert "Leverage: 20x" in block
-    assert "Target Notional: 400.0000 USDT" in block
+    assert "Target Notional: 1000.0000 USDT" in block
     assert "Binding Constraint: ALLOCATION" in block
     assert "Final Status: PASS" in block
     assert ok is True
