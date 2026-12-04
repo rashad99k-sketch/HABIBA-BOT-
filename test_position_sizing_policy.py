@@ -292,7 +292,7 @@ def test_execute_entry_sizes_down_to_trade_margin_risk_budget(monkeypatch):
 
 
 def test_risk_budget_is_five_percent_of_allocated_margin():
-    # $28 target: a $20.00 margin is 71.4% and is acceptable within the same risk cap.
+    # $28 target: 5% of that allocated margin is the entire stop-risk budget.
     result = calculate_position_size(
         classification="TREND", available_balance=56.0,
         entry_price=100.0, stop_price=99.80, side="BUY", leverage=20,
@@ -301,7 +301,7 @@ def test_risk_budget_is_five_percent_of_allocated_margin():
     assert result.target_margin == pytest.approx(28.0)
     assert result.margin_required == pytest.approx(28.0)
     assert result.margin_achieved_ratio == pytest.approx(1.0)
-    assert result.binding_constraint == "RISK_GATE"
+    assert result.binding_constraint == "ALLOCATION"
     assert result.max_risk_usdt == pytest.approx(result.target_margin * 0.05)
     assert result.estimated_loss_at_stop <= result.max_risk_usdt * 1.000001
 
