@@ -5966,7 +5966,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             contract_size=contract_size,
             max_trade_risk_pct=MAX_TRADE_RISK_PCT,
             stop_execution_buffer_pct=STOP_EXECUTION_BUFFER_PCT,
-            require_full_allocation=True,
+            min_allocation_ratio=0.70,
         )
         qty = sizing.quantity
         if market:
