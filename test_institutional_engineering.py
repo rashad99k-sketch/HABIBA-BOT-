@@ -158,3 +158,57 @@ def test_active_candidate_is_reanalyzed_in_both_directions_without_scanner_feed(
     assert ("ETH/USDT:USDT", "BUY") in calls
     assert ("ETH/USDT:USDT", "SELL") in calls
     assert memory["watchlist"]["ETH"]["decision_state"] == DecisionState.WAITING_FOR_RETEST.value
+
+
+
+def test_macd_candidate_cannot_use_continuation_without_verified_sweep_reversal(monkeypatch):
+    from ggp_institutional_bridge import update_unified_watchlist
+
+    def fake_analyze(symbol, side, frame):
+        return {
+            "symbol": "BTC", "exchange_symbol": symbol, "side": side,
+            "decision_state": DecisionState.ENTRY_READY.value,
+            "entry_status": DecisionState.ENTRY_READY.value,
+            "decision_setup_type": "TREND_CONTINUATION_RETEST",
+            "decision_reason": "continuation_only",
+            "event_id": "continuation-event", "structural_stop": 98.0,
+            "score": 90.0, "golden_zone": {"score": 80.0},
+            "reversal": {
+                "state": DecisionState.WAITING_FOR_CONFIRMATION.value,
+                "setup_type": "LIQUIDITY_SWEEP_REVERSAL",
+                "reason": "waiting_for_sweep_or_failed_auction",
+                "event_id": None, "structural_stop": None,
+                "evidence": [], "rejection_reasons": ["valid_sweep_not_confirmed"],
+                "score": 20.0, "sweep_timestamp": None, "sweep_extreme": None,
+            },
+            "continuation": {
+                "state": DecisionState.ENTRY_READY.value,
+                "setup_type": "TREND_CONTINUATION_RETEST",
+                "reason": "continuation_only",
+                "structural_stop": 98.0,
+            },
+        }
+
+    monkeypatch.setattr(bridge, "analyze_symbol", fake_analyze)
+    frame = pd.DataFrame([{
+        "timestamp": 1_700_000_000_000 + i * 900_000,
+        "open": 100.0, "high": 101.0, "low": 99.0,
+        "close": 100.0, "volume": 1000.0,
+    } for i in range(60)])
+    memory = {
+        "watchlist": {},
+        "macd_extreme_candidates": [{
+            "symbol": "BTC/USDT:USDT", "side": "BUY",
+            "macd_event_id": "macd-buy-1", "macd_cross_side": "BUY",
+            "cross_timestamp": 1_700_000_000_000 + 59 * 900_000,
+            "extreme_percentile": 0.05, "macd_extreme_confirmed": True,
+        }],
+    }
+    result = update_unified_watchlist(
+        memory, lambda _symbol: frame, max_items=10, batch_size=10
+    )
+    candidate = result["BTC"]
+    assert candidate["decision_state"] == DecisionState.WAITING_FOR_CONFIRMATION.value
+    assert candidate["decision_setup_type"] == "LIQUIDITY_SWEEP_REVERSAL"
+    assert candidate["structural_stop"] is None
+    assert candidate.get("sweep_extreme") is None
