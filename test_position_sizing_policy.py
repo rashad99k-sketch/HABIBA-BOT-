@@ -7,6 +7,7 @@ No network or live keys are used.
 """
 import math
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -90,15 +91,16 @@ def test_no_double_leverage():
     assert r.quantity * 0.06 == pytest.approx(r.final_notional)
 
 
-# 9) No competing allocation percentage
-def test_only_20_and_30_allocation_exist():
-    assert allocation_for_classification("TREND")[0] == pytest.approx(0.20)
-    assert allocation_for_classification("LOW")[0] == pytest.approx(0.20)
-    assert allocation_for_classification("SNIPER")[0] == pytest.approx(0.30)
-    # A bare SNIPER label without authorization is downgraded to 20%.
+# 9) Every classification shares one approved 20% margin ceiling.
+def test_all_classifications_obey_the_20_percent_margin_ceiling():
+    for classification in ("TREND", "LOW", "SNIPER", "INSTITUTIONAL_SNIPER", "STRONG", "HIGH_CONFIDENCE"):
+        assert allocation_for_classification(classification)[0] == pytest.approx(0.20)
+    assert TRADE_ALLOCATION_PCT == pytest.approx(0.20)
+    assert STRONG_TRADE_ALLOCATION_PCT == pytest.approx(0.20)
+    # A bare SNIPER label without authorization is still downgraded for auditability.
     assert effective_sizing_classification("SNIPER", strong_tier_authorized=False) == "TREND"
-    assert allocation_for_classification(
-        effective_sizing_classification("SNIPER", strong_tier_authorized=False))[0] == pytest.approx(0.20)
+    assert effective_sizing_classification("SNIPER", strong_tier_authorized=True) == "SNIPER"
+    assert allocation_for_classification("SNIPER")[0] == pytest.approx(0.20)
 
 
 # 10) Reduction below the allocation target is explicit, not silent
@@ -231,6 +233,38 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
     tp2 = price * (1 + 0.02) if side == "BUY" else price * (1 - 0.02)
     canonical = ggpbot.roro_canonical_symbol("DOGE/USDT")
     event_id = f"position-sizing-{side.lower()}"
+    macd_event_id = f"macd-position-sizing-{side.lower()}"
+    cross_timestamp = int(time.time() * 1000) - 2 * int(ggpbot._MACD_EXTREME_TIMEFRAME_MS)
+    monkeypatch.setitem(ggpbot.MEMORY, "macd_extreme_persistence_ok", True)
+    # This helper isolates the entry-capability contract; the journal's real
+    # SQLite reservation lifecycle is covered by dedicated journal tests.
+    monkeypatch.setattr(
+        ggpbot.INSTITUTIONAL_TRADE_JOURNAL,
+        "is_entry_event_reserved",
+        lambda event, trade, symbol, direction: (
+            event == macd_event_id and trade == f"paper-test-{side.lower()}"
+            and symbol == canonical and direction == side
+        ),
+    )
+    monkeypatch.setitem(ggpbot._MACD_EXTREME_WATCHLIST.events, macd_event_id, {
+        "event_id": macd_event_id, "macd_event_id": macd_event_id,
+        "symbol": canonical, "side": side, "cross_timestamp": cross_timestamp,
+        "decision_state": "ENTRY_READY", "fresh_revalidation_required": False,
+    })
+    # The execution authority requires the same durable permit used in production;
+    # do not weaken the gate to make a unit fixture pass.
+    import tempfile
+    from roro_trade_journal import TradeJournal
+    fd, journal_path = tempfile.mkstemp(prefix="habiba-sizing-journal-", suffix=".sqlite3")
+    os.close(fd)
+    journal = TradeJournal(journal_path)
+    monkeypatch.setattr(ggpbot, "INSTITUTIONAL_TRADE_JOURNAL", journal)
+    reserved_trade_id = f"paper-test-{side.lower()}"
+    assert journal.reserve_entry_event(
+        event_id=macd_event_id, trade_id=reserved_trade_id,
+        symbol=canonical, side=side,
+        metadata={"source": "test_position_sizing_policy"},
+    )
     ggpbot._ENTRY_AUTHORITY_LOCAL.context = {
         "entry_authority": "UNIFIED_WATCHLIST",
         "entry_type": "RORO_INSTITUTIONAL",
@@ -238,6 +272,13 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
         "symbol": canonical,
         "side": side,
         "setup_type": "TREND_CONTINUATION_RETEST",
+        "macd_extreme_event_id": macd_event_id,
+        "macd_cross_timestamp": cross_timestamp,
+        "macd_cross_side": side,
+        "macd_post_cross_rejection_confirmed": True,
+        "macd_post_cross_retest_timestamp": cross_timestamp + int(ggpbot._MACD_EXTREME_TIMEFRAME_MS),
+        "macd_execution_reserved": True,
+        "reserved_trade_id": reserved_trade_id,
         "authorization": {
             "authority": "UNIFIED_WATCHLIST",
             "event_id": event_id,
@@ -250,7 +291,9 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
                                   "test", 0.001, "TREND", "RORO_INSTITUTIONAL", "TREND")
     finally:
         ggpbot._ENTRY_AUTHORITY_LOCAL.context = None
-    return ok, logs, ggpbot.STATE
+    # STATE is process-global and mutable. Snapshot it so a later scenario
+    # cannot overwrite the result captured by an earlier scenario.
+    return ok, logs, dict(ggpbot.STATE)
 
 
 def test_execute_entry_audit_proves_20pct_reached_the_order(monkeypatch):
@@ -285,3 +328,22 @@ def test_execute_entry_risk_gate_logged_not_silent(monkeypatch):
     assert any("SIZING_RISK_GATE" in m for m in logs), "a risk-gate reduction must be logged"
     audit = [m for m in logs if "POSITION_SIZING_AUDIT" in m]
     assert audit and "Binding Constraint: RISK_GATE" in audit[-1]
+
+
+
+def test_macd_institutional_entry_compounds_risk_and_size_with_realized_paper_equity(monkeypatch):
+    # With identical direction, stop geometry and 20x leverage, doubling the
+    # settled PAPER wallet doubles both the 1.5% stop-risk budget and risk-bound
+    # quantity. No fixed 0.65 USDT ceiling may flatten this growth curve.
+    ok_small, logs_small, state_small = _run_execute_entry(
+        monkeypatch, side="BUY", balance=15.0, stop_pct=2.0
+    )
+    ok_large, logs_large, state_large = _run_execute_entry(
+        monkeypatch, side="BUY", balance=30.0, stop_pct=2.0
+    )
+    assert ok_small and ok_large
+    assert state_small["risk_budget_usdt"] == pytest.approx(0.225)
+    assert state_large["risk_budget_usdt"] == pytest.approx(0.45)
+    assert state_large["qty"] == pytest.approx(state_small["qty"] * 2.0, rel=1e-6)
+    assert state_small["max_trade_risk_pct"] == pytest.approx(1.5)
+    assert state_large["max_trade_risk_pct"] == pytest.approx(1.5)

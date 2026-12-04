@@ -24,8 +24,8 @@ from typing import Any
 
 # Medium trades target 20% of the real available wallet balance as margin.
 TRADE_ALLOCATION_PCT = 0.20
-# Strong (institutionally authorized) trades target 30%.
-STRONG_TRADE_ALLOCATION_PCT = 0.30
+# Strong classification does not increase the approved 20% margin ceiling.
+STRONG_TRADE_ALLOCATION_PCT = 0.20
 # Fixed policy leverage.
 POLICY_LEVERAGE = 20
 # Owner-approved stop-risk ceiling; deployment variables cannot shadow it.
@@ -50,10 +50,10 @@ def _finite_positive(value: Any, name: str) -> float:
 
 
 def allocation_for_classification(classification: str) -> tuple[float, str]:
-    """Return target margin allocation: 30% strong, 20% otherwise."""
+    """Return the approved 20% target margin for every classification."""
     label = str(classification or "").strip().upper()
     if label in STRONG_CLASSIFICATIONS:
-        return STRONG_TRADE_ALLOCATION_PCT, "STRONG_30_PERCENT_MARGIN"
+        return STRONG_TRADE_ALLOCATION_PCT, "STRONG_20_PERCENT_MARGIN"
     return TRADE_ALLOCATION_PCT, "STANDARD_20_PERCENT_MARGIN"
 
 
@@ -77,7 +77,7 @@ def validate_trade_geometry(*, side: str, entry_price: float, stop_price: float,
         raise ValueError("SELL geometry requires TP2 < TP1 < Entry < SL")
 
 def effective_sizing_classification(requested: str, *, strong_tier_authorized: bool) -> str:
-    """Prevent caller labels/manual routes from receiving the 30% tier by themselves."""
+    """Prevent caller labels/manual routes from bypassing the approved sizing policy."""
     label = str(requested or "TREND").strip().upper()
     if label in STRONG_CLASSIFICATIONS and not strong_tier_authorized:
         return "TREND"
@@ -284,7 +284,11 @@ def validate_execution_size(
     )
 
 def is_strong_candidate(item: Any) -> bool:
-    """Require independent structure, volume and causal-zone evidence for strong 30% allocation."""
+    """Require independent structure, volume and causal-zone evidence for STRONG classification.
+    
+    STRONG changes the setup label only; the sizing engine still enforces the same
+    20% margin ceiling and independent 1.5% stop-risk budget for every class.
+    """
     if not isinstance(item, dict):
         return False
     try:

@@ -13,6 +13,8 @@ def _context(**overrides):
             "low": 99.0, "high": 100.5, "timestamp": 1_699_999_000_000,
             "impulse_timestamp": 1_699_999_100_000, "strength": 8.0,
             "distance_atr": 0.0, "zone_definition": "BULLISH_LOW_TO_OPEN",
+            "valid": True, "status": "FRESH",
+            "validation": {"valid": True, "status": "FRESH", "fill_pct": 0.0},
         },
     }
     value.update(overrides)
@@ -114,6 +116,8 @@ def test_central_location_authority_accepts_fresh_side_aligned_ob():
     result = validate_location_zone({
         "kind": "ORDER_BLOCK", "low": 99.0, "high": 100.5,
         "zone_definition": "BULLISH_LOW_TO_OPEN", "strength": 8.0,
+        "valid": True, "status": "FRESH",
+        "validation": {"valid": True, "status": "FRESH"},
         "available_timestamp": 1_699_999_100_000,
     }, "BUY", 100.0, 1.0, 1_700_000_000_000, 900_000)
     assert result["valid"] is True
@@ -154,6 +158,8 @@ def test_central_authority_rejects_nan_order_block_strength():
     result = validate_location_zone({
         "kind": "ORDER_BLOCK", "low": 99.0, "high": 100.5,
         "zone_definition": "BULLISH_LOW_TO_OPEN", "strength": float("nan"),
+        "valid": True, "status": "FRESH",
+        "validation": {"valid": True, "status": "FRESH"},
         "available_timestamp": 1_699_999_100_000,
     }, "BUY", 100.0, 1.0, 1_700_000_000_000, 900_000)
     assert result["valid"] is False
@@ -164,7 +170,9 @@ def test_central_authority_rejects_contradictory_ob_geometry_and_direction():
     result = validate_location_zone({
         "kind": "ORDER_BLOCK", "low": 99.0, "high": 100.5,
         "zone_definition": "BEARISH_OPEN_TO_HIGH", "direction": "BULLISH",
-        "strength": 8.0, "available_timestamp": 1_699_999_100_000,
+        "strength": 8.0, "valid": True, "status": "FRESH",
+        "validation": {"valid": True, "status": "FRESH"},
+        "available_timestamp": 1_699_999_100_000,
     }, "BUY", 100.0, 1.0, 1_700_000_000_000, 900_000)
     assert result["valid"] is False
     assert result["reason"] == "order_block_direction_unconfirmed"

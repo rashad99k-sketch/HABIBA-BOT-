@@ -3,7 +3,7 @@ import pytest
 from ggp_position_sizing import POLICY_MAX_TRADE_RISK_PCT, calculate_position_size
 
 
-@pytest.mark.parametrize("classification,allocation", [("TREND", 0.20), ("STRONG", 0.30)])
+@pytest.mark.parametrize("classification,allocation", [("TREND", 0.20), ("STRONG", 0.20)])
 def test_risk_budget_is_1_5_percent_of_sizing_balance(classification, allocation):
     balance = 34.4755
     r = calculate_position_size(
@@ -43,7 +43,7 @@ def test_risk_budget_is_not_multiplied_by_margin_allocation_again():
     assert normal.estimated_loss_at_stop == pytest.approx(1.5)
     assert strong.estimated_loss_at_stop == pytest.approx(1.5)
     assert normal.target_margin == pytest.approx(20.0)
-    assert strong.target_margin == pytest.approx(30.0)
+    assert strong.target_margin == pytest.approx(20.0)
 
 
 def test_live_size_recheck_accepts_rounded_quantity_within_both_caps():
