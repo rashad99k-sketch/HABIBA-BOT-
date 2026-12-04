@@ -69,6 +69,11 @@ from ggp_position_sizing import (
     extract_leverage_value,
     is_strong_candidate,
     POLICY_MAX_TRADE_RISK_PCT,
+    POLICY_MIN_STOP_LIQUIDATION_BUFFER_RATIO,
+    parse_maintenance_margin_tier,
+    extract_margin_mode,
+    estimate_isolated_liquidation_price,
+    validate_liquidation_safety,
     validate_trade_geometry,
     validate_execution_size,
 )
@@ -754,6 +759,8 @@ if not math.isfinite(_requested_leverage) or not math.isclose(
 ):
     print(f"[CONFIG] Requested LEVERAGE={_requested_leverage!r} rejected; GGP policy is fixed at 20x")
 LEVERAGE = 20  # Fixed policy: all LIVE entries require verified 20x on BingX.
+BINGX_TAKER_FEE_RATE = 0.001  # Conservative fallback; account/market fee is preferred.
+LIQUIDATION_STOP_BUFFER_RATIO = POLICY_MIN_STOP_LIQUIDATION_BUFFER_RATIO
 
 # Legacy compatibility only. Institutional entries now budget risk as a percentage
 # of their dynamically allocated margin (5% standard / 6% authorized strong).
@@ -1101,6 +1108,170 @@ def get_free_balance_safe():
     cache_set("free_balance", bal)
     return bal
 
+
+
+def invalidate_balance_caches():
+    """Invalidate balance snapshots after a verified close."""
+    with CACHE_LOCK:
+        for key in ("balance", "free_balance", "compounding_balance_snapshot"):
+            CACHE.pop(key, None)
+
+
+def get_compounding_balance_snapshot(max_age_sec=5.0):
+    """Return (total wallet equity, free margin, source, timestamp)."""
+    now = time.time()
+    if PAPER_MODE:
+        balance = safe_float(paper.get("balance"), 0.0)
+        if not math.isfinite(balance) or balance <= 0:
+            raise ValueError("PAPER_COMPOUNDING_EQUITY_INVALID")
+        return balance, balance, "PAPER_WALLET_EQUITY", now
+    cached = cache_get("compounding_balance_snapshot", max_age_sec)
+    if isinstance(cached, dict):
+        total = safe_float(cached.get("total"), 0.0)
+        free = safe_float(cached.get("free"), 0.0)
+        if total > 0 and free >= 0:
+            item = CACHE.get("compounding_balance_snapshot")
+            ts = float(item.get("ts", now)) if isinstance(item, dict) else now
+            return total, free, "BINGX_FUTURES_WALLET_EQUITY", ts
+    snapshot = safe_api_call(ex.fetch_balance)
+    if not isinstance(snapshot, dict):
+        raise ValueError("BINGX_COMPOUNDING_BALANCE_UNAVAILABLE")
+    total = safe_float((snapshot.get("total") or {}).get("USDT"), 0.0)
+    free = safe_float((snapshot.get("free") or {}).get("USDT"), 0.0)
+    if not math.isfinite(total) or total <= 0 or not math.isfinite(free) or free < 0:
+        raise ValueError("BINGX_COMPOUNDING_BALANCE_INVALID")
+    payload = {"total": total, "free": free}
+    cache_set("compounding_balance_snapshot", payload)
+    return total, free, "BINGX_FUTURES_WALLET_EQUITY", time.time()
+
+
+
+_MAINTENANCE_TIER_CACHE_TTL_SEC = 3600.0
+
+
+
+def get_bingx_margin_mode(symbol, market):
+    """Read the actual per-symbol BingX margin mode; never infer isolated mode."""
+    if PAPER_MODE:
+        return "ISOLATED", "PAPER_ASSUMPTION"
+    market_id = str((market or {}).get("id") or "").strip()
+    if not market_id:
+        raise ValueError("BINGX_MARGIN_MODE_SYMBOL_MISSING")
+    cache_key = f"bingx_margin_mode:{market_id}"
+    cached = cache_get(cache_key, 5.0)
+    if isinstance(cached, str):
+        mode = cached
+    else:
+        endpoint = getattr(ex, "privateGetSwapV2TradeMarginType", None)
+        if callable(endpoint):
+            payload = safe_api_call(lambda: endpoint({"symbol": market_id}))
+        else:
+            request = getattr(ex, "request", None)
+            if not callable(request):
+                raise ValueError("BINGX_MARGIN_MODE_ENDPOINT_UNAVAILABLE")
+            payload = safe_api_call(lambda: request(
+                "swap/v2/trade/marginType", "private", "GET", {"symbol": market_id}
+            ))
+        if not isinstance(payload, dict) or safe_float(payload.get("code"), -1) != 0:
+            raise ValueError("BINGX_MARGIN_MODE_QUERY_FAILED")
+        mode = extract_margin_mode(payload)
+        if mode is None:
+            raise ValueError("BINGX_MARGIN_MODE_RESPONSE_INVALID")
+        cache_set(cache_key, mode)
+    if mode != "ISOLATED":
+        raise ValueError(f"LIQUIDATION_GUARD_REQUIRES_ISOLATED_MARGIN:actual={mode}")
+    return mode, "BINGX_ACCOUNT_MARGIN_MODE"
+
+
+def get_bingx_maintenance_tier(symbol, market, notional):
+    market_id = str((market or {}).get("id") or normalize_symbol(symbol).replace("/", "-")).strip()
+    if not market_id:
+        raise ValueError("BINGX_MAINTENANCE_SYMBOL_MISSING")
+    if PAPER_MODE:
+        return {
+            "min_notional": 0.0, "max_notional": 1.0e15,
+            "maintenance_margin_rate": 0.005, "maintenance_amount": 0.0,
+            "source": "PAPER_CONSERVATIVE_ASSUMPTION", "fetched_at": time.time(),
+        }
+    cache_key = f"maint_margin_tiers:{market_id}"
+    cached = cache_get(cache_key, _MAINTENANCE_TIER_CACHE_TTL_SEC)
+    if isinstance(cached, dict):
+        tier = parse_maintenance_margin_tier(cached, notional)
+        return {
+            "min_notional": tier.min_notional, "max_notional": tier.max_notional,
+            "maintenance_margin_rate": tier.maintenance_margin_rate,
+            "maintenance_amount": tier.maintenance_amount,
+            "source": "BINGX_PUBLIC_MAINT_MARGIN_RATIO", "fetched_at": time.time(),
+        }
+    endpoint = getattr(ex, "privateGetSwapV1MaintMarginRatio", None)
+    if callable(endpoint):
+        payload = safe_api_call(lambda: endpoint({"symbol": market_id}))
+    else:
+        request = getattr(ex, "request", None)
+        if not callable(request):
+            raise ValueError("BINGX_MAINTENANCE_TIER_ENDPOINT_UNAVAILABLE")
+        payload = safe_api_call(lambda: request(
+            "swap/v1/maintMarginRatio", "private", "GET", {"symbol": market_id}
+        ))
+    if not isinstance(payload, dict) or safe_float(payload.get("code"), -1) != 0:
+        raise ValueError("BINGX_MAINTENANCE_TIER_FETCH_FAILED")
+    tier = parse_maintenance_margin_tier(payload, notional)
+    cache_set(cache_key, payload)
+    return {
+        "min_notional": tier.min_notional, "max_notional": tier.max_notional,
+        "maintenance_margin_rate": tier.maintenance_margin_rate,
+        "maintenance_amount": tier.maintenance_amount,
+        "source": "BINGX_PUBLIC_MAINT_MARGIN_RATIO", "fetched_at": time.time(),
+    }
+
+
+def get_bingx_taker_fee_rate(symbol, market):
+    if PAPER_MODE:
+        return BINGX_TAKER_FEE_RATE, "PAPER_CONSERVATIVE_CONFIG_FALLBACK"
+    fetch_fee = getattr(ex, "fetch_trading_fee", None)
+    if callable(fetch_fee):
+        try:
+            result = safe_api_call(lambda: fetch_fee(symbol))
+            rate = safe_float((result or {}).get("taker"), -1.0)
+            if 0.0 <= rate <= 0.01:
+                return rate, "ACCOUNT_FEE"
+        except Exception as exc:
+            log_execution(f"[LIQUIDATION_GUARD] account fee lookup unavailable: {exc}", "WARN")
+    market_rate = safe_float((market or {}).get("taker"), -1.0)
+    if 0.0 <= market_rate <= 0.01:
+        return market_rate, "MARKET_TAKER_FEE"
+    return BINGX_TAKER_FEE_RATE, "CONSERVATIVE_CONFIG_FALLBACK"
+
+
+def build_liquidation_guard(symbol, side, entry_price, stop_price, quantity,
+                            contract_size, leverage, market):
+    margin_mode, margin_mode_source = get_bingx_margin_mode(symbol, market)
+    notional = float(quantity) * float(contract_size) * float(entry_price)
+    tier = get_bingx_maintenance_tier(symbol, market, notional)
+    fee_rate, fee_source = get_bingx_taker_fee_rate(symbol, market)
+    liq_price = estimate_isolated_liquidation_price(
+        side=side, entry_price=entry_price, quantity=quantity,
+        contract_size=contract_size, leverage=leverage,
+        maintenance_margin_rate=tier["maintenance_margin_rate"],
+        maintenance_amount=tier["maintenance_amount"], closing_fee_rate=fee_rate,
+        opening_fee_rate=fee_rate,
+    )
+    check = validate_liquidation_safety(
+        side=side, entry_price=entry_price, stop_price=stop_price,
+        liquidation_price=liq_price, min_buffer_ratio=LIQUIDATION_STOP_BUFFER_RATIO,
+    )
+    return {
+        "estimated_liquidation_price": check.estimated_liquidation_price,
+        "stop_to_liquidation_distance": check.stop_to_liquidation_distance,
+        "entry_to_liquidation_gap": check.available_entry_to_liquidation_gap,
+        "buffer_ratio": check.buffer_ratio, "required_buffer_ratio": LIQUIDATION_STOP_BUFFER_RATIO,
+        "maintenance_margin_rate": tier["maintenance_margin_rate"],
+        "maintenance_amount": tier["maintenance_amount"],
+        "maintenance_tier_min": tier["min_notional"], "maintenance_tier_max": tier["max_notional"],
+        "maintenance_source": tier["source"], "closing_fee_rate": fee_rate,
+        "closing_fee_source": fee_source, "margin_mode": margin_mode,
+        "margin_mode_source": margin_mode_source,
+    }
 
 def get_available_balance_snapshot(max_age_sec=15.0):
     """Return (balance, source, timestamp) for the real BingX available balance.
@@ -5470,6 +5641,19 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
             if (side == "BUY" and stop_value >= price) or (side == "SELL" and stop_value <= price):
                 log_execution(f"[LIVE_SAFETY] Structural SL is on the wrong side: side={side} entry={price} SL={stop_value}", "ERROR")
                 return None
+            # Recalculate isolated liquidation at the exact live price and rounded quantity.
+            # Missing margin mode/tier/fee evidence blocks the order; never guess liquidation.
+            liquidation_guard = build_liquidation_guard(
+                sym, side, price, stop_value, amount, contract_size, LEVERAGE, market,
+            )
+            log_execution(
+                f"[LIVE_LIQUIDATION_GUARD] {sym} {side} liq="
+                f"{liquidation_guard['estimated_liquidation_price']:.10f} "
+                f"stop_buffer={liquidation_guard['buffer_ratio']*100:.1f}% "
+                f"required={liquidation_guard['required_buffer_ratio']*100:.1f}% "
+                f"tier={liquidation_guard['maintenance_source']} "
+                f"margin_mode={liquidation_guard['margin_mode']} => PASS", "INFO"
+            )
             service = TradeExecutionService(
                 ex, journal=globals().get("INSTITUTIONAL_TRADE_JOURNAL"),
                 logger=lambda message: log_execution(f"[EXECUTION] {message}", "INFO"),
