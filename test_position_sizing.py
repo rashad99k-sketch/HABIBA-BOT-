@@ -9,7 +9,7 @@ from ggp_position_sizing import (
 )
 
 
-def test_strong_setup_gets_30_percent_margin_target_when_risk_cap_allows():
+def test_strong_setup_gets_60_percent_margin_target_when_risk_cap_allows():
     result = calculate_position_size(
         classification="SNIPER",
         available_balance=1000,
@@ -21,13 +21,13 @@ def test_strong_setup_gets_30_percent_margin_target_when_risk_cap_allows():
         max_trade_risk_pct=5,
         stop_execution_buffer_pct=0.05,
     )
-    assert result.allocation_pct == pytest.approx(0.30)
-    assert result.target_margin == pytest.approx(300)
-    assert result.margin_required == pytest.approx(300)
+    assert result.allocation_pct == pytest.approx(0.60)
+    assert result.target_margin == pytest.approx(600)
+    assert result.margin_required == pytest.approx(600)
     assert result.estimated_loss_at_stop <= result.max_risk_usdt
 
 
-def test_medium_setup_gets_20_percent_margin_target():
+def test_medium_setup_gets_50_percent_margin_target():
     result = calculate_position_size(
         classification="TREND",
         available_balance=1000,
@@ -38,9 +38,9 @@ def test_medium_setup_gets_20_percent_margin_target():
         max_trade_risk_pct=5,
         stop_execution_buffer_pct=0.05,
     )
-    assert result.allocation_pct == pytest.approx(0.20)
-    assert result.target_margin == pytest.approx(200)
-    assert result.margin_required == pytest.approx(200)
+    assert result.allocation_pct == pytest.approx(0.50)
+    assert result.target_margin == pytest.approx(500)
+    assert result.margin_required == pytest.approx(500)
 
 
 def test_wide_stop_automatically_reduces_margin_to_respect_risk_cap():
@@ -49,8 +49,8 @@ def test_wide_stop_automatically_reduces_margin_to_respect_risk_cap():
         entry_price=100, stop_price=98, side="BUY", leverage=20,
         max_trade_risk_pct=1.5, stop_execution_buffer_pct=0.05,
     )
-    assert result.allocation_pct == pytest.approx(0.30)
-    assert result.target_margin == pytest.approx(300)
+    assert result.allocation_pct == pytest.approx(0.60)
+    assert result.target_margin == pytest.approx(600)
     assert result.margin_required < result.target_margin
     assert result.estimated_risk_pct <= 1.5
 
@@ -85,9 +85,9 @@ def test_rejects_wrong_side_stop_and_non_20x():
 
 
 def test_margin_allocation_classification_is_two_tiered():
-    assert allocation_for_classification("SNIPER")[0] == pytest.approx(0.30)
-    assert allocation_for_classification("TREND")[0] == pytest.approx(0.20)
-    assert allocation_for_classification("LOW")[0] == pytest.approx(0.20)
+    assert allocation_for_classification("SNIPER")[0] == pytest.approx(0.60)
+    assert allocation_for_classification("TREND")[0] == pytest.approx(0.50)
+    assert allocation_for_classification("LOW")[0] == pytest.approx(0.50)
 
 
 def test_strong_candidate_requires_independent_evidence_not_setup_name():
@@ -110,7 +110,7 @@ def test_fetch_leverage_readback_handles_bingx_ccxt_shape():
 
 
 def test_reversal_sniper_label_alone_is_not_a_strong_allocation():
-    assert allocation_for_classification("REVERSAL_SNIPER")[0] == pytest.approx(0.20)
+    assert allocation_for_classification("REVERSAL_SNIPER")[0] == pytest.approx(0.50)
 
 
 def test_manual_or_unverified_sniper_label_cannot_get_40_percent_tier():
