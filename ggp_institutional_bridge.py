@@ -960,12 +960,27 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
                         "setup_type": "REVERSAL_ENGINE" if "REVERSAL" in str(reversal.get("setup_type") or "").upper() else "NONE",
                     })
                 else:
+                    # Missing reversal diagnostics must never preserve a continuation
+                    # ENTRY_READY. Keep non-ready states visible for analysis/retry.
+                    prior_state = str(best.get("decision_state") or DecisionState.REJECTED.value)
+                    fallback_state = (
+                        DecisionState.WAITING_FOR_CONFIRMATION.value
+                        if prior_state == DecisionState.ENTRY_READY.value else prior_state
+                    )
                     best.update({
-                        "decision_state": DecisionState.REJECTED.value,
-                        "entry_status": DecisionState.REJECTED.value,
+                        "decision_state": fallback_state,
+                        "entry_status": fallback_state,
                         "decision_setup_type": "NONE",
-                        "decision_reason": "macd_requires_verified_sweep_reversal",
-                        "rejection_reasons": ["macd_requires_verified_sweep_reversal"],
+                        "decision_reason": (
+                            "macd_requires_verified_sweep_reversal"
+                            if prior_state == DecisionState.ENTRY_READY.value
+                            else str(best.get("decision_reason") or "reversal_diagnostics_unavailable")
+                        ),
+                        "rejection_reasons": (
+                            ["macd_requires_verified_sweep_reversal"]
+                            if prior_state == DecisionState.ENTRY_READY.value
+                            else list(best.get("rejection_reasons") or ["reversal_diagnostics_unavailable"])
+                        ),
                         "event_id": None, "structural_stop": None,
                         "sweep_timestamp": None, "sweep_extreme": None,
                     })
