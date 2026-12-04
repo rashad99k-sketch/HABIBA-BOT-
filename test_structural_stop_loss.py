@@ -1,4 +1,4 @@
-"""Regression tests for structural, zone-aware institutional stops."""
+"""Regression tests for structural, zone-aware institutional stops without monetary risk caps."""
 import pytest
 
 from roro_institutional import (
@@ -55,28 +55,32 @@ def test_zone_boundary_never_moves_stop_toward_market():
     assert sell_stop == pytest.approx(103.25)
 
 
-@pytest.mark.parametrize("side, entry, extreme, atr, kwargs, expected_reason", [
-    ("BUY", 100.0, 101.0, 1.0, {}, "stop_wrong_side"),
-    ("SELL", 100.0, 99.0, 1.0, {}, "stop_wrong_side"),
-    ("BUY", 100.0, 98.0, 1.0, {"max_risk_pct": 1.0}, "structural_risk_exceeds_limit"),
-    ("BUY", 100.0, 98.0, 0.0, {}, "invalid_stop_inputs"),
-    ("SIDEWAYS", 100.0, 98.0, 1.0, {}, "invalid_stop_inputs"),
+@pytest.mark.parametrize("side, entry, extreme, atr, expected_reason", [
+    ("BUY", 100.0, 101.0, 1.0, "stop_wrong_side"),
+    ("SELL", 100.0, 99.0, 1.0, "stop_wrong_side"),
+    ("BUY", 100.0, 98.0, 0.0, "invalid_stop_inputs"),
+    ("SIDEWAYS", 100.0, 98.0, 1.0, "invalid_stop_inputs"),
 ])
-def test_invalid_geometry_or_risk_is_rejected(side, entry, extreme, atr, kwargs, expected_reason):
+def test_invalid_stop_geometry_is_rejected(side, entry, extreme, atr, expected_reason):
     stop, reason = StructuralStopLossEngine.calculate(
-        side, "REJECTION_TEST", entry, extreme, atr, **kwargs
+        side, "REJECTION_TEST", entry, extreme, atr
     )
     assert stop is None
     assert reason == expected_reason
 
 
-def test_invalid_tick_or_risk_constraints_fail_closed():
+def test_invalid_tick_fails_closed():
     assert StructuralStopLossEngine.calculate(
         "BUY", "BAD_TICK", 100.0, 98.0, 1.0, tick_size=-0.01
     ) == (None, "invalid_tick_size")
-    assert StructuralStopLossEngine.calculate(
-        "BUY", "BAD_RISK", 100.0, 98.0, 1.0, max_risk_pct=float("nan")
-    ) == (None, "invalid_max_risk_pct")
+
+
+def test_wide_sweep_stop_is_preserved_instead_of_rejected_by_percent_risk():
+    stop, reason = StructuralStopLossEngine.calculate(
+        "BUY", "SWEEP", 100.0, 98.0, 1.0
+    )
+    assert stop == pytest.approx(97.75)
+    assert "structural_stop:SWEEP" in reason
 
 
 def test_zone_helper_ignores_malformed_bounds_without_changing_anchor():
