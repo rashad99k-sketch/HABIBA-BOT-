@@ -128,7 +128,7 @@ def test_screenshot_trade_size_respects_fixed_wallet_risk_budget():
         stop_execution_buffer_pct=0.05,
     )
     assert POLICY_MAX_TRADE_RISK_PCT == pytest.approx(1.5)
-    assert result.target_margin == pytest.approx(4.37684)
+    assert result.target_margin == pytest.approx(balance * 0.50)
     assert result.max_risk_usdt == pytest.approx(0.328263)
     assert result.binding_constraint == "RISK_GATE"
     assert result.margin_required == pytest.approx(0.8150685826, rel=1e-8)
