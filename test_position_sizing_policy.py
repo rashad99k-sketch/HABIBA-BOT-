@@ -35,38 +35,38 @@ def _size(balance, entry, stop_pct, side="BUY", classification="TREND",
 
 
 # 1) Available Balance = 100 -> Target Margin = 20
-def test_balance_100_target_margin_20():
+def test_balance_100_target_margin_50():
     r = _size(100.0, 0.06, 0.05, risk_pct=1.0)  # tiny stop so allocation binds
     assert r.allocation_pct == pytest.approx(TRADE_ALLOCATION_PCT)
     assert r.target_margin == pytest.approx(50.0)
 
 
-# 2) 20x -> Target Notional = 400
-def test_leverage_20_target_notional_400():
+# 2) 20x -> Target Notional = 1000
+def test_leverage_20_target_notional_1000():
     r = _size(100.0, 0.06, 0.05, risk_pct=1.0)
     assert POLICY_LEVERAGE == 20
     assert r.target_notional == pytest.approx(1000.0)
 
 
-# 3) DOGE @ 0.06 -> raw quantity 6666.666666 (allocation binding, not risk)
-def test_doge_raw_quantity_6666_666666():
+# 3) DOGE @ 0.06 -> raw quantity 16666.666666 (allocation binding, not risk)
+def test_doge_raw_quantity_16666_666666():
     # This tight stop needs >2% of target margin to allow the 400 USDT allocation.
     r = _size(100.0, 0.06, 0.05, risk_pct=2.1)
     # raw quantity from the allocation target (before risk gate would reduce it)
     raw = r.target_notional / 0.06
-    assert raw == pytest.approx(6666.666666, rel=1e-9)
+    assert raw == pytest.approx(16666.666666, rel=1e-9)
     assert r.binding_constraint == "ALLOCATION"
-    assert r.quantity == pytest.approx(6666.666666, rel=1e-6)
+    assert r.quantity == pytest.approx(16666.666666, rel=1e-6)
 
 
 # 4) Available Balance = 33.35 -> Target Margin = 16.675
-def test_balance_33_35_target_margin_6_67():
+def test_balance_33_35_target_margin_16_675():
     r = _size(33.35, 0.06, 0.05, risk_pct=1.0)
     assert r.target_margin == pytest.approx(16.675, abs=1e-9)
 
 
 # 5) DOGE @ 0.06 with 33.35 -> raw quantity 5558.333333
-def test_doge_33_35_raw_quantity_2223_333333():
+def test_doge_33_35_raw_quantity_5558_333333():
     r = _size(33.35, 0.06, 0.05, risk_pct=1.0)
     raw = r.target_notional / 0.06
     assert raw == pytest.approx(5558.333333, rel=1e-9)
@@ -173,7 +173,7 @@ def test_doge_example_100_buy_allocation_binding():
     r = _size(100.0, 0.06, 0.05, side="BUY", risk_pct=2.1)
     assert r.target_margin == pytest.approx(50.0)
     assert r.target_notional == pytest.approx(1000.0)
-    assert r.quantity == pytest.approx(6666.666666, rel=1e-6)
+    assert r.quantity == pytest.approx(16666.666666, rel=1e-6)
 
 
 def test_doge_example_33_35_sell_allocation_binding():
