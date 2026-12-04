@@ -10740,7 +10740,7 @@ def smart_opportunity_selection():
             try:
                 is_strong = is_strong_candidate(item)
                 sizing_class = "SNIPER" if is_strong else "TREND"
-                item["capital_allocation_tier"] = "STRONG_60_PERCENT" if is_strong else "STANDARD_20_PERCENT"
+                item["capital_allocation_tier"] = "STRONG_60_PERCENT" if is_strong else "STANDARD_50_PERCENT"
                 _INSTITUTIONAL_ENTRY_CONTEXT["capital_allocation_tier"] = item["capital_allocation_tier"]
                 _INSTITUTIONAL_ENTRY_CONTEXT["sizing_eligible_strong"] = bool(is_strong)
                 ok = execute_entry(side, exchange_sym, price, float(sl), float(tp1), float(tp2),
