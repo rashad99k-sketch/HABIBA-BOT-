@@ -69,6 +69,8 @@ from ggp_position_sizing import (
     extract_leverage_value,
     is_strong_candidate,
     POLICY_MAX_TRADE_RISK_PCT,
+    POLICY_STANDARD_MARGIN_RISK_PCT,
+    POLICY_STRONG_MARGIN_RISK_PCT,
     POLICY_MIN_STOP_LIQUIDATION_BUFFER_RATIO,
     parse_maintenance_margin_tier,
     extract_margin_mode,
@@ -6205,7 +6207,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             contract_size=contract_size,
             max_trade_risk_pct=MAX_TRADE_RISK_PCT,
             stop_execution_buffer_pct=STOP_EXECUTION_BUFFER_PCT,
-            risk_of_allocated_margin_pct=(6.0 if strong_tier_authorized else 5.0),
+            risk_of_allocated_margin_pct=(POLICY_STRONG_MARGIN_RISK_PCT if strong_tier_authorized else POLICY_STANDARD_MARGIN_RISK_PCT),
         )
         qty = sizing.quantity
         if market:
