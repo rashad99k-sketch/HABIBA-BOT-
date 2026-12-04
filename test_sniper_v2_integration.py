@@ -79,18 +79,18 @@ def test_sniper_v2_uses_fifty_percent_wallet_target_and_allocated_margin_risk_at
 def test_sniper_v2_wide_stop_preserves_target_position_and_reports_loss():
     from ggp_position_sizing import calculate_position_size
 
-    with pytest.raises(ValueError, match="FULL_ALLOCATION_STOP_RISK_REJECT"):
-        calculate_position_size(
-            classification="SNIPER_V2",
-            available_balance=100.0,
-            entry_price=100.0,
-            stop_price=95.0,
-            side="BUY",
-            leverage=20,
-            contract_size=1.0,
-            max_trade_risk_pct=5.0,
-            stop_execution_buffer_pct=0.0,
-        )
+    sizing = calculate_position_size(
+        classification="SNIPER_V2",
+        available_balance=100.0,
+        entry_price=100.0,
+        stop_price=95.0,
+        side="BUY",
+        leverage=20,
+        contract_size=1.0,
+        stop_execution_buffer_pct=0.0,
+    )
+    assert sizing.final_notional == pytest.approx(1000.0)
+    assert sizing.estimated_loss_at_stop == pytest.approx(50.0)
 
 
 def _closed_zone_frame(ts_base, *, previous_close=100.0, last_open=100.0,
