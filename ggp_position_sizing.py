@@ -22,10 +22,10 @@ from math import isfinite
 from typing import Any
 
 
-# Medium trades target 20% of the real available wallet balance as margin.
-TRADE_ALLOCATION_PCT = 0.20
-# Strong (institutionally authorized) trades target 30%.
-STRONG_TRADE_ALLOCATION_PCT = 0.30
+# Standard trades target 50% of the real available wallet balance as margin.
+TRADE_ALLOCATION_PCT = 0.50
+# Strong (institutionally authorized) trades target 60%.
+STRONG_TRADE_ALLOCATION_PCT = 0.60
 # Fixed policy leverage.
 POLICY_LEVERAGE = 20
 # Owner-approved stop-risk ceiling; deployment variables cannot shadow it.
@@ -53,11 +53,11 @@ def _finite_positive(value: Any, name: str) -> float:
 
 
 def allocation_for_classification(classification: str) -> tuple[float, str]:
-    """Return target margin allocation: 30% strong, 20% otherwise."""
+    """Return target margin allocation: 60% strong, 50% otherwise."""
     label = str(classification or "").strip().upper()
     if label in STRONG_CLASSIFICATIONS:
-        return STRONG_TRADE_ALLOCATION_PCT, "STRONG_30_PERCENT_MARGIN"
-    return TRADE_ALLOCATION_PCT, "STANDARD_20_PERCENT_MARGIN"
+        return STRONG_TRADE_ALLOCATION_PCT, "STRONG_60_PERCENT_MARGIN"
+    return TRADE_ALLOCATION_PCT, "STANDARD_50_PERCENT_MARGIN"
 
 
 
