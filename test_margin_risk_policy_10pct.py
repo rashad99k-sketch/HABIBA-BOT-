@@ -3,7 +3,7 @@ import pytest
 from ggp_position_sizing import POLICY_MAX_TRADE_RISK_PCT, calculate_position_size
 
 
-@pytest.mark.parametrize("classification,allocation", [("TREND", 0.20), ("STRONG", 0.30)])
+@pytest.mark.parametrize("classification,allocation", [("TREND", 0.50), ("STRONG", 0.60)])
 def test_risk_budget_is_1_5_percent_of_sizing_balance(classification, allocation):
     balance = 34.4755
     r = calculate_position_size(
@@ -42,8 +42,8 @@ def test_risk_budget_is_not_multiplied_by_margin_allocation_again():
     assert strong.max_risk_usdt == pytest.approx(1.5)
     assert normal.estimated_loss_at_stop == pytest.approx(1.5)
     assert strong.estimated_loss_at_stop == pytest.approx(1.5)
-    assert normal.target_margin == pytest.approx(20.0)
-    assert strong.target_margin == pytest.approx(30.0)
+    assert normal.target_margin == pytest.approx(50.0)
+    assert strong.target_margin == pytest.approx(60.0)
 
 
 def test_live_size_recheck_accepts_rounded_quantity_within_both_caps():
@@ -128,7 +128,7 @@ def test_screenshot_trade_size_respects_fixed_wallet_risk_budget():
         stop_execution_buffer_pct=0.05,
     )
     assert POLICY_MAX_TRADE_RISK_PCT == pytest.approx(1.5)
-    assert result.target_margin == pytest.approx(4.37684)
+    assert result.target_margin == pytest.approx(balance * 0.50)
     assert result.max_risk_usdt == pytest.approx(0.328263)
     assert result.binding_constraint == "RISK_GATE"
     assert result.margin_required == pytest.approx(0.8150685826, rel=1e-8)
