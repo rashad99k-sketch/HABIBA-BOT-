@@ -29,7 +29,9 @@ STRONG_TRADE_ALLOCATION_PCT = 0.30
 # Fixed policy leverage.
 POLICY_LEVERAGE = 20
 # Owner-approved stop-risk ceiling; deployment variables cannot shadow it.
-POLICY_MAX_TRADE_RISK_PCT = 1.5
+POLICY_MAX_TRADE_RISK_PCT = 1.5  # Legacy compatibility only; new institutional path uses allocated-margin risk.
+POLICY_STANDARD_MARGIN_RISK_PCT = 5.0
+POLICY_STRONG_MARGIN_RISK_PCT = 6.0
 
 STRONG_CLASSIFICATIONS = {
     "SNIPER",
@@ -105,6 +107,8 @@ class PositionSize:
     # Which limit set the final size, and how much of the margin target was reached.
     binding_constraint: str = "ALLOCATION"
     margin_achieved_ratio: float = 1.0
+    risk_of_allocated_margin_pct: float = 0.0
+    risk_budget_basis: str = "LEGACY_BALANCE"
 
 
 def calculate_position_size(
@@ -118,6 +122,7 @@ def calculate_position_size(
     contract_size: float = 1.0,
     max_trade_risk_pct: float = POLICY_MAX_TRADE_RISK_PCT,
     stop_execution_buffer_pct: float = 0.05,
+    risk_of_allocated_margin_pct: float | None = None,
 ) -> PositionSize:
     """Calculate a linear USDT-contract position from margin ceiling and SL risk.
 
@@ -149,6 +154,9 @@ def calculate_position_size(
     risk_pct = float(max_trade_risk_pct)
     if not isfinite(risk_pct) or not (0.1 <= risk_pct <= 5.0):
         raise ValueError("max_trade_risk_pct must be between 0.1 and 5.0 percent of sizing balance")
+    allocated_risk_pct = None if risk_of_allocated_margin_pct is None else float(risk_of_allocated_margin_pct)
+    if allocated_risk_pct is not None and (not isfinite(allocated_risk_pct) or not (1.0 <= allocated_risk_pct <= 8.0)):
+        raise ValueError("risk_of_allocated_margin_pct must be between 1 and 8 percent")
     buffer_pct = float(stop_execution_buffer_pct)
     if not isfinite(buffer_pct) or not (0.0 <= buffer_pct <= 0.5):
         raise ValueError("stop_execution_buffer_pct must be between 0 and 0.5")
@@ -159,9 +167,10 @@ def calculate_position_size(
 
     stop_distance = abs(entry - stop)
     execution_buffer = entry * (buffer_pct / 100.0)
-    # Risk is budgeted once against the same authoritative balance used by
-    # this sizing route. Do NOT multiply the budget by allocation_pct again.
-    risk_budget = balance * (risk_pct / 100.0)
+    # New institutional policy budgets risk against the actual target margin.
+    # Legacy callers retain the old balance-based behavior until explicitly migrated.
+    risk_budget = (target_margin * (allocated_risk_pct / 100.0)
+                   if allocated_risk_pct is not None else balance * (risk_pct / 100.0))
     effective_stop_distance = stop_distance + execution_buffer
     risk_limited_notional = risk_budget * entry / effective_stop_distance
     # Allocation is a ceiling. Risk budget is authoritative: size down to the
@@ -205,6 +214,8 @@ def calculate_position_size(
         estimated_risk_pct=estimated_risk_pct,
         binding_constraint=binding_constraint,
         margin_achieved_ratio=margin_achieved_ratio,
+        risk_of_allocated_margin_pct=allocated_risk_pct or 0.0,
+        risk_budget_basis="ALLOCATED_MARGIN" if allocated_risk_pct is not None else "SIZING_BALANCE",
     )
 
 
