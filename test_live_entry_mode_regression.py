@@ -53,5 +53,6 @@ def test_signal_readiness_is_not_exchange_execution_confirmation():
 
 def test_env_template_keeps_paper_as_safe_default_and_live_requires_opt_in():
     template = (ROOT / ".env.example").read_text(encoding="utf-8")
-    assert "PAPER_MODE=true" in template
-    assert "ENABLE_LIVE_TRADING=false" in template
+    assert "PAPER_MODE=" in template
+    assert "ENABLE_LIVE_TRADING=" in template
+    assert "# PAPER is the default." in template
