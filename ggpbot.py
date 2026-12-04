@@ -5898,7 +5898,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         # Real available balance from BingX Futures ("free" USDT), with source and
         # fetch timestamp so freshness is provable. A stale/unreadable balance must
         # block the entry rather than silently produce a tiny position.
-        # Sniper V2 targets 20% of TOTAL wallet balance. Free balance is
+        # Sniper V2 targets 50% of TOTAL wallet balance. Free balance is
         # checked separately as an exchange feasibility gate. Other strategies
         # keep their existing free-margin sizing path unchanged.
         if institutional_entry_ctx.get("sniper_v2") is True:
@@ -5911,7 +5911,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 paper_mode=PAPER_MODE,
             )
             balance_ts = time.time()
-            target_margin = wallet_balance * 0.20
+            target_margin = wallet_balance * 0.50
             if wallet_balance <= 0 or target_margin <= 0:
                 raise ValueError("SNIPER_WALLET_TOTAL_INVALID")
             if free_balance <= 0:
@@ -5922,7 +5922,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             balance = wallet_balance
             log_execution(
                 f"[SNIPER_SIZING_BASIS] wallet_total={wallet_balance:.4f} "
-                f"target_margin_20pct={target_margin:.4f} free_margin={free_balance:.4f}",
+                f"target_margin_50pct={target_margin:.4f} free_margin={free_balance:.4f}",
                 "INFO",
             )
         else:
@@ -5943,14 +5943,14 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             contract_size = 1.0  # PAPER fallback only; LIVE must use exchange market metadata.
 
         # A caller-supplied label such as SNIPER is not proof of setup quality.
-        # Only the unified institutional Watchlist may authorize the strong 30% tier.
+        # Only the unified institutional Watchlist may authorize the strong 60% tier.
         if institutional_entry_ctx.get("sniper_v2") is True:
             if classification != "SNIPER_V2" or institutional_entry_ctx.get("sizing_balance_basis") != "WALLET_TOTAL":
                 raise ValueError("SNIPER_V2_SIZING_POLICY_CONTEXT_INVALID")
             strong_tier_authorized = False
         else:
             strong_tier_authorized = bool(
-                institutional_entry_ctx.get("capital_allocation_tier") == "STRONG_30_PERCENT"
+                institutional_entry_ctx.get("capital_allocation_tier") == "STRONG_60_PERCENT"
                 and institutional_entry_ctx.get("sizing_eligible_strong") is True
             )
         sizing_classification = effective_sizing_classification(
@@ -6006,7 +6006,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
 
         margin_percent = sizing.allocation_pct
         notional = actual_notional
-        trade_type_label = "STRONG" if margin_percent >= 0.30 else "STANDARD"
+        trade_type_label = "STRONG" if margin_percent >= 0.60 else "STANDARD"
         # Structured, auditable proof that the allocation reached the order:
         # target (from the real available balance) vs the actual exchange quantity.
         min_notional = float(min_cost) if min_cost is not None else 0.0
@@ -10489,7 +10489,7 @@ def smart_opportunity_selection():
             try:
                 is_strong = is_strong_candidate(item)
                 sizing_class = "SNIPER" if is_strong else "TREND"
-                item["capital_allocation_tier"] = "STRONG_30_PERCENT" if is_strong else "STANDARD_20_PERCENT"
+                item["capital_allocation_tier"] = "STRONG_60_PERCENT" if is_strong else "STANDARD_50_PERCENT"
                 _INSTITUTIONAL_ENTRY_CONTEXT["capital_allocation_tier"] = item["capital_allocation_tier"]
                 _INSTITUTIONAL_ENTRY_CONTEXT["sizing_eligible_strong"] = bool(is_strong)
                 ok = execute_entry(side, exchange_sym, price, float(sl), float(tp1), float(tp2),
