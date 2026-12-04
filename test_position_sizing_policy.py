@@ -279,9 +279,25 @@ def test_execute_entry_buy_and_sell_same_quantity(monkeypatch):
     assert qty_b == pytest.approx(qty_s, rel=1e-9), "direction must not change the size"
 
 
-def test_execute_entry_risk_gate_logged_not_silent(monkeypatch):
-    # Wide stop: the risk gate binds and the reduction must be logged explicitly.
+def test_execute_entry_rejects_wide_stop_instead_of_opening_undersized(monkeypatch):
+    # Production entries must either reach the requested 50/60% margin target
+    # within the unchanged 1.5% stop-risk budget, or be rejected before order.
     ok, logs, state = _run_execute_entry(monkeypatch, side="BUY", balance=33.35, stop_pct=2.4)
-    assert any("SIZING_RISK_GATE" in m for m in logs), "a risk-gate reduction must be logged"
-    audit = [m for m in logs if "POSITION_SIZING_AUDIT" in m]
-    assert audit and "Binding Constraint: RISK_GATE" in audit[-1]
+    assert ok is False
+    assert any("FULL_ALLOCATION_BLOCKED" in m for m in logs)
+    assert not any("POSITION_SIZING_AUDIT" in m for m in logs)
+    assert state.get("open") is False
+
+
+def test_full_allocation_mode_opens_only_when_stop_supports_target():
+    # A sufficiently tight structural stop allows the full 50% target.
+    result = calculate_position_size(
+        classification="TREND", available_balance=42.5018,
+        entry_price=100.0, stop_price=99.80, side="BUY", leverage=20,
+        max_trade_risk_pct=1.5, stop_execution_buffer_pct=0.0,
+        require_full_allocation=True,
+    )
+    assert result.target_margin == pytest.approx(21.2509)
+    assert result.margin_required == pytest.approx(21.2509)
+    assert result.binding_constraint == "ALLOCATION"
+    assert result.estimated_loss_at_stop <= result.max_risk_usdt * 1.000001
