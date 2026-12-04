@@ -1000,27 +1000,6 @@ def test_entry_pending_with_proven_fill_does_not_stay_in_hold(tmp_path, monkeypa
     assert ggpbot.STATE["actual_filled_qty"] == 2.0
 
 
-def test_flat_exchange_snapshot_does_not_clear_unresolved_entry_order_reservation(tmp_path, monkeypatch):
-    journal, trade_id = _seed_journal(tmp_path, snapshot_overrides={
-        "actual_filled_qty": 0.0, "entry_execution_state": "EXECUTION_UNCERTAIN",
-        "execution_unresolved": True, "recovery_hold": True,
-    })
-    monkeypatch.setattr(ggpbot, "INSTITUTIONAL_TRADE_JOURNAL", journal)
-    assert journal.reserve_entry_event(
-        event_id="macd-pending-recovery", trade_id=trade_id,
-        symbol="BTC/USDT:USDT", side="BUY",
-    )
-    monkeypatch.setattr(ggpbot, "ex", MockExchange(position=None, open_orders=[]))
-    _fresh_state()
-
-    assert ggpbot.startup_trade_recovery() is False
-    assert ggpbot.RECOVERY_BLOCK_ENTRIES is True
-    assert ggpbot.MEMORY["position_status"] == "UNKNOWN"
-    assert ggpbot.MEMORY["recovery_status"] == "ENTRY_ORDER_OUTCOME_UNRESOLVED"
-    assert any(row["trade_id"] == trade_id for row in journal.open_trades())
-    assert journal.pending_entry_events()[0]["event_id"] == "macd-pending-recovery"
-
-
 def test_entry_pending_without_fill_evidence_still_holds(tmp_path, monkeypatch):
     journal, trade_id = _seed_journal(tmp_path, snapshot_overrides={
         "actual_filled_qty": 0.0, "entry_execution_state": "ENTRY_PENDING"})
@@ -1192,9 +1171,8 @@ def test_periodic_exchange_reconcile_resolves_pending_close_by_client_id(monkeyp
     calls = []
     _stub_runtime_close_resolution(monkeypatch, calls)
     snap = SimpleNamespace(
-        symbol="BNB/USDT:USDT", qty=1.0, entry_price=100.0,
-        side="SELL", mark_price=99.0, unrealized_pnl=1.0,
-        margin=5.0, roe_pct=20.0, liquidation_price=150.0,
+        qty=1.0, entry_price=100.0, side="SELL", mark_price=99.0,
+        unrealized_pnl=1.0, margin=5.0, roe_pct=20.0, liquidation_price=150.0,
     )
     sync = ggpbot._exchange_sync
     monkeypatch.setattr(sync, "fetch_live_snapshot", lambda symbol: snap)
@@ -1212,9 +1190,8 @@ def test_sync_position_state_resolves_pending_close_by_client_id(monkeypatch):
     calls = []
     _stub_runtime_close_resolution(monkeypatch, calls)
     snap = SimpleNamespace(
-        symbol="BNB/USDT:USDT", qty=1.0, entry_price=100.0,
-        side="SELL", mark_price=99.0, unrealized_pnl=1.0,
-        margin=5.0, roe_pct=20.0, liquidation_price=150.0,
+        qty=1.0, entry_price=100.0, side="SELL", mark_price=99.0,
+        unrealized_pnl=1.0, margin=5.0, roe_pct=20.0, liquidation_price=150.0,
     )
     sync = ggpbot._exchange_sync
     monkeypatch.setattr(sync, "fetch_live_snapshot", lambda symbol: snap)

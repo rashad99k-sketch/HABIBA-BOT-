@@ -22,16 +22,7 @@ def _zone(kind="ORDER_BLOCK", side="BUY", low=99.0, high=100.0, age_bars=4):
         "zone_definition": "BULLISH_LOW_TO_OPEN" if side == "BUY" else "BEARISH_OPEN_TO_HIGH",
         "direction": "BULLISH" if side == "BUY" else "BEARISH",
         "strength": 8.0,
-        "valid": True if kind == "ORDER_BLOCK" else None,
-        "status": (
-            "FRESH" if kind == "ORDER_BLOCK"
-            else "CONFIRMED" if kind in {"SUPPORT", "RESISTANCE"}
-            else "UNFILLED"
-        ),
-        "validation": (
-            {"valid": True, "status": "FRESH", "fill_pct": 0.0}
-            if kind == "ORDER_BLOCK" else None
-        ),
+        "status": "CONFIRMED" if kind in {"SUPPORT", "RESISTANCE"} else "UNFILLED",
         "size_atr": 0.2,
         "available_timestamp": NOW - age_bars * TF,
     }
