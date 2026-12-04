@@ -206,6 +206,64 @@ class MacdExtremeWatchlist:
             self.consumed = dict(ordered[: self.max_items * 4])
 
 
+def validate_sweep_anchored_stop(
+    side: str,
+    stop_price: float,
+    entry_price: float,
+    sweep_extreme: float,
+    sweep_timestamp: int,
+    atr: float,
+    *,
+    cross_timestamp: int,
+    now_ms: int,
+    timeframe_ms: int = 900_000,
+    max_event_age_bars: int = 4,
+    buffer_atr: float = 0.25,
+    min_price_buffer_pct: float = 0.0005,
+) -> Dict[str, Any]:
+    """Fail closed unless the stop is beyond the verified sweep wick with volatility padding."""
+    direction = str(side or "").upper()
+    try:
+        stop, entry, extreme, volatility = map(
+            float, (stop_price, entry_price, sweep_extreme, atr)
+        )
+        sweep_ts, cross_ts, now = int(sweep_timestamp), int(cross_timestamp), int(now_ms)
+        tf, age = int(timeframe_ms), int(max_event_age_bars)
+        values = (stop, entry, extreme, volatility)
+        if direction not in {"BUY", "SELL"} or not all(
+            value == value and abs(value) != float("inf") for value in values
+        ):
+            return {"valid": False, "reason": "invalid_sweep_stop_inputs"}
+        if not (stop > 0 and entry > 0 and extreme > 0 and volatility > 0):
+            return {"valid": False, "reason": "invalid_sweep_stop_geometry"}
+        if sweep_ts <= 0 or cross_ts <= 0 or tf <= 0 or age < 1:
+            return {"valid": False, "reason": "invalid_sweep_event_timing"}
+        if sweep_ts + tf > now:
+            return {"valid": False, "reason": "sweep_candle_not_closed"}
+        if sweep_ts < cross_ts - age * tf:
+            return {"valid": False, "reason": "sweep_outside_macd_event_window"}
+        buffer = max(volatility * float(buffer_atr), entry * float(min_price_buffer_pct))
+        if not (buffer > 0 and buffer == buffer and abs(buffer) != float("inf")):
+            return {"valid": False, "reason": "invalid_sweep_stop_buffer"}
+        if direction == "BUY":
+            valid = stop < entry and stop <= extreme - buffer
+        else:
+            valid = stop > entry and stop >= extreme + buffer
+        return {
+            "valid": bool(valid),
+            "reason": "stop_beyond_sweep_extreme" if valid else "stop_not_beyond_sweep_extreme",
+            "side": direction,
+            "sweep_timestamp": sweep_ts,
+            "sweep_extreme": extreme,
+            "buffer": buffer,
+            "stop_price": stop,
+            "entry_price": entry,
+            "cross_timestamp": cross_ts,
+        }
+    except (TypeError, ValueError, OverflowError):
+        return {"valid": False, "reason": "malformed_sweep_stop_inputs"}
+
+
 def validate_post_cross_retest(
     frame: Any,
     side: str,
