@@ -1,19 +1,10 @@
-"""Contract-aware, stop-risk-capped GGP position sizing.
+"""Contract-aware position sizing under margin-allocation and stop-risk limits.
 
-Capital allocation policy (margin target, not loss-at-stop):
-
-    TRADE_ALLOCATION_PCT = 0.50   # standard trades: 50% of available balance
-    LEVERAGE             = 20     # fixed
-
-    target_margin   = available_balance * allocation_pct
-    target_notional = target_margin * leverage
-    raw_quantity    = target_notional / (entry_price * contract_size)
-
-The allocation is a *ceiling*. The independent stop-risk budget is authoritative:
-if the structural stop is wide, the risk gate reduces the size below the margin
-target. That reduction is never silent -- `binding_constraint` and
-`margin_achieved_ratio` record exactly which limit bound the final size so the
-caller can log it.
+Standard entries target 50% of available balance as margin; independently
+authorized strong entries target 60%. Leverage is fixed at 20x. The maximum
+stop-loss budget is 5% of the resulting allocated trade margin. The structural
+stop is preserved; if its distance makes the target exposure exceed that budget,
+quantity is reduced and the binding constraint is reported explicitly.
 """
 from __future__ import annotations
 
@@ -29,7 +20,7 @@ STRONG_TRADE_ALLOCATION_PCT = 0.60
 # Fixed policy leverage.
 POLICY_LEVERAGE = 20
 # Owner-approved stop-risk ceiling; deployment variables cannot shadow it.
-POLICY_MAX_TRADE_RISK_PCT = 1.5
+POLICY_MAX_TRADE_RISK_PCT = 5.0
 
 STRONG_CLASSIFICATIONS = {
     "SNIPER",
@@ -121,10 +112,10 @@ def calculate_position_size(
 ) -> PositionSize:
     """Calculate a linear USDT-contract position from margin ceiling and SL risk.
 
-    `max_trade_risk_pct` is a percentage of the sizing balance supplied by the
-    caller (AVAILABLE/FREE balance for ordinary entries; WALLET TOTAL for the
-    explicitly separate Sniper V2 path). It is applied exactly once. Margin
-    allocation remains an independent ceiling, not the risk-budget basis.
+    `max_trade_risk_pct` is a percentage of the allocated trade margin. The wallet
+    balance is used only to calculate the allocation tier; after `target_margin`
+    is determined, the stop-loss budget is derived exclusively from that amount.
+    It is applied exactly once for both ordinary and Sniper V2 entries.
     `stop_execution_buffer_pct` is an extra adverse price-move percentage,
     expressed in percentage points (0.05 means 0.05%).
     """
@@ -148,7 +139,7 @@ def calculate_position_size(
         raise ValueError("SELL structural stop must be above entry")
     risk_pct = float(max_trade_risk_pct)
     if not isfinite(risk_pct) or not (0.1 <= risk_pct <= 5.0):
-        raise ValueError("max_trade_risk_pct must be between 0.1 and 5.0 percent of sizing balance")
+        raise ValueError("max_trade_risk_pct must be between 0.1 and 5.0 percent of allocated trade margin")
     buffer_pct = float(stop_execution_buffer_pct)
     if not isfinite(buffer_pct) or not (0.0 <= buffer_pct <= 0.5):
         raise ValueError("stop_execution_buffer_pct must be between 0 and 0.5")
@@ -159,15 +150,14 @@ def calculate_position_size(
 
     stop_distance = abs(entry - stop)
     execution_buffer = entry * (buffer_pct / 100.0)
-    # Risk is budgeted once against the same authoritative balance used by
-    # this sizing route. Do NOT multiply the budget by allocation_pct again.
-    risk_budget = balance * (risk_pct / 100.0)
+    # Manual-trader model: allocate margin first, then calculate the maximum
+    # stop loss from that trade's margin only. Never use wallet balance here.
+    risk_budget = target_margin * (risk_pct / 100.0)
     effective_stop_distance = stop_distance + execution_buffer
     risk_limited_notional = risk_budget * entry / effective_stop_distance
-    # Allocation is a ceiling. Risk budget is authoritative: size down to the
-    # lesser of the allocation target and the notional permitted by the SL.
-    # This avoids both unsafe oversizing and unnecessary rejection of otherwise
-    # valid setups. The caller still rejects if exchange minimums cannot be met.
+    # A wide structural stop can require less than the target margin. Keep the
+    # structural stop unchanged and size down to the trade-local risk budget;
+    # never force a 70% fill floor that would violate the approved loss amount.
     final_notional = min(target_notional, risk_limited_notional)
     if final_notional <= 0 or not isfinite(final_notional):
         raise ValueError("risk-capped notional is invalid")
@@ -181,7 +171,7 @@ def calculate_position_size(
     margin_achieved_ratio = (margin_required / target_margin) if target_margin > 0 else 0.0
     quantity = final_notional / (entry * contracts)
     estimated_loss = quantity * contracts * effective_stop_distance
-    estimated_risk_pct = estimated_loss / balance * 100.0
+    estimated_risk_pct = estimated_loss / target_margin * 100.0
 
     if quantity <= 0 or not isfinite(quantity):
         raise ValueError("calculated quantity is invalid")

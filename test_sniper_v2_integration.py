@@ -52,7 +52,7 @@ def test_sniper_v2_pauses_when_position_open(monkeypatch):
     monkeypatch.setitem(ggpbot.STATE, "open", False)
 
 
-def test_sniper_v2_uses_fifty_percent_wallet_target_at_twenty_x():
+def test_sniper_v2_uses_fifty_percent_wallet_target_and_allocated_margin_risk_at_twenty_x():
     from ggp_position_sizing import allocation_for_classification, calculate_position_size
 
     allocation, reason = allocation_for_classification("SNIPER_V2")
@@ -67,13 +67,14 @@ def test_sniper_v2_uses_fifty_percent_wallet_target_at_twenty_x():
         side="BUY",
         leverage=20,
         contract_size=1.0,
-        max_trade_risk_pct=1.5,
+        max_trade_risk_pct=5.0,
         stop_execution_buffer_pct=0.0,
     )
     assert sizing.target_margin == pytest.approx(50.0)
     assert sizing.target_notional == pytest.approx(1000.0)
     assert sizing.margin_required == pytest.approx(50.0)
     assert sizing.final_notional == pytest.approx(1000.0)
+    assert sizing.max_risk_usdt == pytest.approx(2.5)  # 5% of $50 allocated margin
 
 
 def test_sniper_v2_risk_gate_can_still_reduce_target_position():
@@ -87,7 +88,7 @@ def test_sniper_v2_risk_gate_can_still_reduce_target_position():
         side="BUY",
         leverage=20,
         contract_size=1.0,
-        max_trade_risk_pct=1.5,
+        max_trade_risk_pct=5.0,
         stop_execution_buffer_pct=0.0,
     )
     assert sizing.target_margin == pytest.approx(50.0)
