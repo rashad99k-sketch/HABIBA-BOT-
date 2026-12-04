@@ -1273,6 +1273,47 @@ def build_liquidation_guard(symbol, side, entry_price, stop_price, quantity,
         "margin_mode_source": margin_mode_source,
     }
 
+
+PAPER_WALLET_STATE_KEY = "paper_compounding_wallet_v1"
+
+
+def _apply_paper_realized_pnl(order_id, realized_pnl):
+    """Apply a simulated close fill once, durably, before future sizing reads equity."""
+    journal = globals().get("INSTITUTIONAL_TRADE_JOURNAL")
+    order_key = str(order_id or "").strip()
+    pnl = safe_float(realized_pnl, float("nan"))
+    if journal is None or not order_key or not math.isfinite(pnl):
+        return False
+    try:
+        saved = journal.get_runtime_state(PAPER_WALLET_STATE_KEY, default=None)
+        if not isinstance(saved, dict):
+            saved = {"balance": safe_float(paper.get("balance"), 0.0), "applied_close_ids": []}
+        balance = safe_float(saved.get("balance"), 0.0)
+        if not math.isfinite(balance) or balance <= 0:
+            return False
+        applied = [str(x) for x in saved.get("applied_close_ids", []) if x]
+        if order_key in applied:
+            paper["balance"] = balance
+            return True
+        next_balance = balance + pnl
+        if not math.isfinite(next_balance) or next_balance <= 0:
+            return False
+        applied.append(order_key)
+        journal.set_runtime_state(PAPER_WALLET_STATE_KEY, {
+            "balance": next_balance, "applied_close_ids": applied[-500:],
+            "updated_at": time.time(), "last_realized_pnl": pnl,
+            "last_close_order_id": order_key, "mode": "PAPER_GROSS_ESTIMATE",
+        })
+        paper["balance"] = next_balance
+        MEMORY["paper_wallet_persistence_ok"] = True
+        return True
+    except Exception as exc:
+        MEMORY["paper_wallet_persistence_ok"] = False
+        log_execution(f"[PAPER_WALLET] durable compounding update failed: {type(exc).__name__}:{exc}", "ERROR")
+        return False
+
+
+
 def get_available_balance_snapshot(max_age_sec=15.0):
     """Return (balance, source, timestamp) for the real BingX available balance.
 
@@ -2879,9 +2920,15 @@ def _verified_market_reduce_impl(symbol, qty=None, *, ratio=None, target_remaini
         entry = safe_float(STATE.get("entry"))
         pnl = ((fill_price-entry) if side == "BUY" else (entry-fill_price)) * requested
         after = max(0.0, before-requested)
+        close_order_id = f"PAPER-{uuid.uuid4().hex[:12]}"
+        if not _apply_paper_realized_pnl(close_order_id, pnl):
+            globals()["RECOVERY_BLOCK_ENTRIES"] = True
+            MEMORY["paper_wallet_persistence_ok"] = False
+            log_execution("[PAPER_WALLET] realized PnL persistence failed; new entries blocked", "ERROR")
+        invalidate_balance_caches()
         paper_pos["remaining_qty"] = after
         STATE.update({"remaining_qty": after, "exchange_qty": after,
-                      "last_close_order_id": f"PAPER-{uuid.uuid4().hex[:12]}",
+                      "last_close_order_id": close_order_id,
                       "last_close_reason": str(close_reason), "last_close_fill_price": fill_price,
                       "last_close_filled_qty": requested,
                       "last_close_order_realized_pnl": pnl, "last_close_order_pnl_source": "PAPER_MARK_ESTIMATE",
@@ -10118,6 +10165,17 @@ except Exception as _integration_init_error:
     INSTITUTIONAL_RESOURCE_MANAGER = None
     INSTITUTIONAL_TRADE_JOURNAL = None
     log_execution(f"[INTEGRATION] optional persistence unavailable: {_integration_init_error}", "WARN")
+if PAPER_MODE and INSTITUTIONAL_TRADE_JOURNAL is not None:
+    try:
+        _paper_saved = INSTITUTIONAL_TRADE_JOURNAL.get_runtime_state(PAPER_WALLET_STATE_KEY, default=None)
+        if isinstance(_paper_saved, dict):
+            _paper_equity = safe_float(_paper_saved.get("balance"), 0.0)
+            if _paper_equity > 0 and math.isfinite(_paper_equity):
+                paper["balance"] = _paper_equity
+                MEMORY["paper_wallet_persistence_ok"] = True
+    except Exception as _paper_restore_exc:
+        MEMORY["paper_wallet_persistence_ok"] = False
+        log_execution(f"[PAPER_WALLET] restore failed: {_paper_restore_exc}", "ERROR")
 
 # Daily drawdown pause: separate from trade lifecycle and persisted independently.
 LOSS_COOLDOWN_SECONDS = _env_int_range("LOSS_COOLDOWN_SECONDS", 600, 60, 3600)
