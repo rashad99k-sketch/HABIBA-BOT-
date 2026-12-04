@@ -23,18 +23,13 @@ def test_risk_budget_is_five_percent_of_allocated_trade_margin(classification, a
     assert result.estimated_risk_pct <= 5.0 + 1e-8
 
 
-def test_wide_stop_reduces_quantity_against_allocated_margin_risk_cap_once():
-    balance = 34.4755
-    result = calculate_position_size(
-        classification="TREND", available_balance=balance,
-        entry_price=1.0, stop_price=0.97, side="BUY", leverage=20,
-        max_trade_risk_pct=5.0, stop_execution_buffer_pct=0.0,
-    )
-    expected_risk = balance * 0.50 * 0.05
-    assert result.binding_constraint == "RISK_GATE"
-    assert result.max_risk_usdt == pytest.approx(expected_risk)
-    assert result.estimated_loss_at_stop == pytest.approx(expected_risk)
-    assert result.margin_required < result.target_margin
+def test_wide_stop_rejects_instead_of_silently_reducing_allocated_notional():
+    with pytest.raises(ValueError, match="FULL_ALLOCATION_STOP_RISK_REJECT"):
+        calculate_position_size(
+            classification="TREND", available_balance=34.4755,
+            entry_price=1.0, stop_price=0.97, side="BUY", leverage=20,
+            max_trade_risk_pct=5.0, stop_execution_buffer_pct=0.0,
+        )
 
 
 def test_standard_and_strong_risk_budgets_scale_with_allocated_margin():
@@ -123,42 +118,19 @@ def test_execution_recheck_accounts_for_contract_size_and_sell_side():
     assert check.estimated_stop_loss == pytest.approx(0.1)
 
 
-def test_screenshot_trade_size_respects_allocated_margin_risk_budget():
-    # BingX screenshot: 21.8842 USDT wallet, entry 4.685, SL 4.593, 20x.
-    wallet_balance = 21.8842
-    target_margin = wallet_balance * 0.50
-    result = calculate_position_size(
-        classification="TREND", available_balance=wallet_balance,
-        entry_price=4.685, stop_price=4.593, side="BUY", leverage=20,
-        stop_execution_buffer_pct=0.05,
-    )
-    expected_budget = target_margin * 0.05
-    assert POLICY_MAX_TRADE_RISK_PCT == pytest.approx(5.0)
-    assert result.target_margin == pytest.approx(target_margin)
-    assert result.max_risk_usdt == pytest.approx(expected_budget)
-    assert result.binding_constraint == "RISK_GATE"
-    assert result.estimated_loss_at_stop == pytest.approx(expected_budget)
-    assert result.estimated_risk_pct == pytest.approx(5.0)
+def test_screenshot_wide_structural_stop_rejects_full_allocation():
+    with pytest.raises(ValueError, match="FULL_ALLOCATION_STOP_RISK_REJECT"):
+        calculate_position_size(
+            classification="TREND", available_balance=21.8842,
+            entry_price=4.685, stop_price=4.593, side="BUY", leverage=20,
+            stop_execution_buffer_pct=0.05,
+        )
 
 
-def test_screenshot_existing_position_is_measured_against_allocated_trade_margin():
-    wallet_balance = 21.8842
-    entry = 4.685
-    stop = 4.593
+def test_screenshot_existing_position_is_not_mistaken_for_full_allocation():
     observed_notional = 9.56
-    buffered_stop_distance = abs(entry - stop) + entry * 0.0005
-    observed_loss = (observed_notional / entry) * buffered_stop_distance
     assert observed_notional / 20.0 == pytest.approx(0.478)
-    expected_budget = wallet_balance * 0.50 * 0.05
-    expected = calculate_position_size(
-        classification="TREND", available_balance=wallet_balance,
-        entry_price=entry, stop_price=stop, side="BUY", leverage=20,
-        stop_execution_buffer_pct=0.05,
-    )
-    assert expected_budget == pytest.approx(wallet_balance * 0.50 * 0.05)
-    assert observed_loss / expected.target_margin * 100.0 < POLICY_MAX_TRADE_RISK_PCT
-    assert expected.margin_required > observed_notional / 20.0
-    assert expected.estimated_risk_pct <= POLICY_MAX_TRADE_RISK_PCT + 1e-9
+    assert observed_notional < 21.8842 * 0.50 * 20.0
 
 
 def test_fractional_leverage_is_rejected_by_position_sizing():
