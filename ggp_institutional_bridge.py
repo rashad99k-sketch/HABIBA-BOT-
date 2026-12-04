@@ -623,6 +623,10 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         "rejection_reasons": d.get("rejection_reasons", []), "event_id": decision.event_id,
         "origin_timestamp": decision.origin_timestamp, "structural_stop": decision.structural_stop,
         "invalidation_level": decision.invalidation_level, "score": float(decision.score),
+        "sweep_timestamp": decision.sweep_timestamp,
+        "sweep_extreme": decision.sweep_extreme,
+        "sweep_candle_high": decision.sweep_candle_high,
+        "sweep_candle_low": decision.sweep_candle_low,
         "last_updated": time.time(), "last_update": time.time(), "data_quality": "VALID_CLOSED_CANDLES",
         "liquidity": {"event": liq_name, "direction": liq_direction, "level": getattr(liq, "level", None),
                       "confidence": getattr(liq, "confidence", 0), "reasons": list(getattr(liq, "reasons", []))},
@@ -932,6 +936,54 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
             macd_all_results = results
             if macd_event_id and results:
                 best = dict(results[0])
+                # MACD extreme reversals must be backed by the reversal engine's
+                # actual sweep sequence. A continuation-only decision is not a
+                # substitute for the sweep-anchored stop required by this setup.
+                reversal = best.get("reversal")
+                if isinstance(reversal, dict):
+                    reversal_state = str(reversal.get("state") or DecisionState.REJECTED.value)
+                    best.update({
+                        "decision_state": reversal_state,
+                        "entry_status": reversal_state,
+                        "decision_setup_type": str(reversal.get("setup_type") or "NONE"),
+                        "decision_reason": str(reversal.get("reason") or "macd_sweep_reversal_not_confirmed"),
+                        "event_id": reversal.get("event_id"),
+                        "origin_timestamp": reversal.get("origin_timestamp"),
+                        "invalidation_level": reversal.get("invalidation_level"),
+                        "structural_stop": reversal.get("structural_stop"),
+                        "score": float(reversal.get("score") or 0.0),
+                        "evidence": list(reversal.get("evidence") or []),
+                        "sweep_timestamp": reversal.get("sweep_timestamp"),
+                        "sweep_extreme": reversal.get("sweep_extreme"),
+                        "sweep_candle_high": reversal.get("sweep_candle_high"),
+                        "sweep_candle_low": reversal.get("sweep_candle_low"),
+                        "setup_type": "REVERSAL_ENGINE" if "REVERSAL" in str(reversal.get("setup_type") or "").upper() else "NONE",
+                    })
+                else:
+                    # Missing reversal diagnostics must never preserve a continuation
+                    # ENTRY_READY. Keep non-ready states visible for analysis/retry.
+                    prior_state = str(best.get("decision_state") or DecisionState.REJECTED.value)
+                    fallback_state = (
+                        DecisionState.WAITING_FOR_CONFIRMATION.value
+                        if prior_state == DecisionState.ENTRY_READY.value else prior_state
+                    )
+                    best.update({
+                        "decision_state": fallback_state,
+                        "entry_status": fallback_state,
+                        "decision_setup_type": "NONE",
+                        "decision_reason": (
+                            "macd_requires_verified_sweep_reversal"
+                            if prior_state == DecisionState.ENTRY_READY.value
+                            else str(best.get("decision_reason") or "reversal_diagnostics_unavailable")
+                        ),
+                        "rejection_reasons": (
+                            ["macd_requires_verified_sweep_reversal"]
+                            if prior_state == DecisionState.ENTRY_READY.value
+                            else list(best.get("rejection_reasons") or ["reversal_diagnostics_unavailable"])
+                        ),
+                        "event_id": None, "structural_stop": None,
+                        "sweep_timestamp": None, "sweep_extreme": None,
+                    })
             elif macd_event_id:
                 best = {
                     "symbol": key, "exchange_symbol": candidate["exchange_symbol"],

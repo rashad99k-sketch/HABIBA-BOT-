@@ -140,8 +140,12 @@ def test_macd_institutional_ready_state_has_explicit_ready_icon_and_status(monke
         memory, lambda _symbol: object(), max_items=10, batch_size=1,
     )
     row = result["BTC"]
-    assert row["decision_state"] == "ENTRY_READY"
-    assert row["macd_execution_status"] == "READY"
-    assert row["icons"]["macd_execution"] == "🎯"
+    # A generic ENTRY_READY from the continuation path is insufficient for a
+    # MACD event; only the institutional sweep-reversal result may qualify.
+    assert row["decision_state"] == "WAITING_FOR_CONFIRMATION"
+    assert row["decision_setup_type"] == "NONE"
+    assert row["structural_stop"] is None
+    assert row["macd_execution_status"] != "READY"
+    assert row["icons"]["macd_execution"] != "🎯"
     assert row["macd_label"] == "MACD BUY CROSS"
     assert row["macd_extreme_confirmed"] is False
