@@ -91,14 +91,14 @@ def test_no_double_leverage():
 
 
 # 9) No competing allocation percentage
-def test_only_20_and_30_allocation_exist():
-    assert allocation_for_classification("TREND")[0] == pytest.approx(0.20)
-    assert allocation_for_classification("LOW")[0] == pytest.approx(0.20)
-    assert allocation_for_classification("SNIPER")[0] == pytest.approx(0.30)
-    # A bare SNIPER label without authorization is downgraded to 20%.
+def test_only_50_and_60_allocation_exist():
+    assert allocation_for_classification("TREND")[0] == pytest.approx(0.50)
+    assert allocation_for_classification("LOW")[0] == pytest.approx(0.50)
+    assert allocation_for_classification("SNIPER")[0] == pytest.approx(0.60)
+    # A bare SNIPER label without authorization is downgraded to 50%.
     assert effective_sizing_classification("SNIPER", strong_tier_authorized=False) == "TREND"
     assert allocation_for_classification(
-        effective_sizing_classification("SNIPER", strong_tier_authorized=False))[0] == pytest.approx(0.20)
+        effective_sizing_classification("SNIPER", strong_tier_authorized=False))[0] == pytest.approx(0.50)
 
 
 # 10) Reduction below the allocation target is explicit, not silent
@@ -253,17 +253,17 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
     return ok, logs, ggpbot.STATE
 
 
-def test_execute_entry_audit_proves_20pct_reached_the_order(monkeypatch):
+def test_execute_entry_audit_proves_50pct_reached_the_order(monkeypatch):
     ok, logs, state = _run_execute_entry(monkeypatch, side="BUY", balance=100.0)
     audit = [m for m in logs if "POSITION_SIZING_AUDIT" in m]
     assert audit, "the position sizing audit block must be emitted"
     block = audit[-1]
     assert "Sizing Balance Basis: AVAILABLE_FREE" in block
     assert "Sizing Balance: 100.0000 USDT" in block
-    assert "Allocation Percentage: 20%" in block
-    assert "Target Margin: 20.0000 USDT" in block
+    assert "Allocation Percentage: 50%" in block
+    assert "Target Margin: 50.0000 USDT" in block
     assert "Leverage: 20x" in block
-    assert "Target Notional: 400.0000 USDT" in block
+    assert "Target Notional: 1000.0000 USDT" in block
     assert "Binding Constraint: ALLOCATION" in block
     assert "Final Status: PASS" in block
     assert ok is True
