@@ -6139,6 +6139,31 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 "STRUCTURAL_STOP_REVALIDATION_FAILED:"
                 + str(execution_stop_proof.get("reason") or "invalid")
             )
+        sweep_execution_proof = validate_sweep_anchored_stop(
+            side, structural_stop, reference_price,
+            safe_float(institutional_entry_ctx.get("macd_sweep_extreme"), 0.0),
+            int(safe_float(institutional_entry_ctx.get("macd_sweep_timestamp"), 0.0)),
+            safe_float(atr_val, 0.0),
+            cross_timestamp=int(safe_float(institutional_entry_ctx.get("macd_cross_timestamp"), 0.0)),
+            now_ms=int(time.time() * 1000),
+            timeframe_ms=_MACD_EXTREME_TIMEFRAME_MS,
+            max_event_age_bars=_MACD_EXTREME_WATCHLIST.config.max_cross_age_bars,
+        )
+        stored_sweep_proof = institutional_entry_ctx.get("sweep_stop_validation")
+        if (
+            sweep_execution_proof.get("valid") is not True
+            or not isinstance(stored_sweep_proof, dict)
+            or stored_sweep_proof.get("valid") is not True
+            or not math.isclose(
+                safe_float(stored_sweep_proof.get("stop_price"), 0.0),
+                structural_stop, rel_tol=1e-10,
+                abs_tol=max(reference_price * 1e-10, 1e-12),
+            )
+        ):
+            raise ValueError(
+                "SWEEP_ANCHORED_STOP_REVALIDATION_FAILED:"
+                + str(sweep_execution_proof.get("reason") or "missing_sweep_stop_proof")
+            )
         try:
             validate_trade_geometry(
                 side=side, entry_price=reference_price, stop_price=structural_stop,
@@ -10208,6 +10233,7 @@ from roro_confluence import ema9_vwap_proximity as _roro_ema9_vwap_proximity, ti
 from macd_extreme_prototype import MacdConfig
 from macd_extreme_watchlist import (
     MacdExtremeWatchlist, validate_post_cross_retest, validate_structural_stop,
+    validate_sweep_anchored_stop,
 )
 try:
     from roro_resource_manager import ResourceManager
@@ -10862,6 +10888,20 @@ def _entry_authorized_for(symbol, side, entry_type):
         and retest_ts + timeframe_ms <= now_ms
     )
     retest_proof_valid = post_cross_retest_proof_valid or cross_candle_entry_proof_valid
+    sweep_proof = context.get("sweep_stop_validation")
+    sweep_stop = safe_float(context.get("structural_stop"), 0.0)
+    sweep_proof_valid = bool(
+        isinstance(sweep_proof, dict)
+        and sweep_proof.get("valid") is True
+        and math.isclose(
+            safe_float(sweep_proof.get("stop_price"), 0.0), sweep_stop,
+            rel_tol=1e-10, abs_tol=max(sweep_stop * 1e-10, 1e-12),
+        )
+        and int(sweep_proof.get("sweep_timestamp") or 0)
+            == int(context.get("macd_sweep_timestamp") or 0)
+        and safe_float(sweep_proof.get("sweep_extreme"), 0.0)
+            == safe_float(context.get("macd_sweep_extreme"), 0.0)
+    )
     journal = globals().get("INSTITUTIONAL_TRADE_JOURNAL")
     reserved_trade_id = str(context.get("reserved_trade_id") or "").strip()
     try:
@@ -10897,6 +10937,7 @@ def _entry_authorized_for(symbol, side, entry_type):
         and bool(context.get("reserved_trade_id"))
         and macd_event_valid
         and retest_proof_valid
+        and sweep_proof_valid
         and str(context.get("macd_cross_side") or "").upper() == direction
         and context.get("setup_type") in allowed and context.get("event_id")
         and context.get("symbol") == canonical and context.get("side") == direction
@@ -11216,11 +11257,14 @@ def smart_opportunity_selection():
             )
 
             setup = str(item.get("decision_setup_type") or item.get("setup_type", "")).upper()
-            if not ("REVERSAL" in setup or "CONTINUATION" in setup):
-                item["decision_state"] = "REJECTED"
-                item["rejection_reason"] = "unsupported_setup_type"
+            # MACD extreme entries are reversal hypotheses: require the institutional
+            # sweep/failed-auction path so every accepted stop has a real wick anchor.
+            if "REVERSAL" not in setup:
+                _terminalize_macd_candidate(
+                    canonical, item, macd_event_id, "macd_entry_requires_sweep_reversal"
+                )
                 continue
-            classification = "REVERSAL" if "REVERSAL" in setup else "TREND"
+            classification = "REVERSAL"
             sl = item.get("structural_stop")
             if sl is None or not np.isfinite(float(sl)) or float(sl) <= 0:
                 _terminalize_macd_candidate(
@@ -11236,6 +11280,22 @@ def smart_opportunity_selection():
                 _terminalize_macd_candidate(
                     canonical, item, macd_event_id,
                     str(stop_validation.get("reason") or "structural_stop_not_beyond_retested_zone"),
+                )
+                continue
+            sweep_extreme = safe_float(item.get("sweep_extreme"), 0.0)
+            sweep_timestamp = int(safe_float(item.get("sweep_timestamp"), 0.0))
+            sweep_stop_validation = validate_sweep_anchored_stop(
+                side, float(sl), price, sweep_extreme, sweep_timestamp, float(atr_value),
+                cross_timestamp=macd_cross_ts,
+                now_ms=int(time.time() * 1000),
+                timeframe_ms=_MACD_EXTREME_TIMEFRAME_MS,
+                max_event_age_bars=_MACD_EXTREME_WATCHLIST.config.max_cross_age_bars,
+            )
+            item["sweep_stop_validation"] = sweep_stop_validation
+            if not sweep_stop_validation.get("valid"):
+                _terminalize_macd_candidate(
+                    canonical, item, macd_event_id,
+                    str(sweep_stop_validation.get("reason") or "stop_not_beyond_verified_sweep"),
                 )
                 continue
             _, tp1, tp2 = compute_sl_tp(
@@ -11261,6 +11321,11 @@ def smart_opportunity_selection():
                 "evidence": evidence,
                 "structural_stop": float(sl),
                 "structural_stop_validation": dict(stop_validation),
+                "sweep_stop_validation": dict(sweep_stop_validation),
+                "macd_sweep_timestamp": sweep_timestamp,
+                "macd_sweep_extreme": sweep_extreme,
+                "macd_sweep_candle_high": safe_float(item.get("sweep_candle_high"), 0.0),
+                "macd_sweep_candle_low": safe_float(item.get("sweep_candle_low"), 0.0),
                 "macd_retested_zone": dict(retest_result.get("selected_zone") or {}),
                 "trading_mode": str(item.get("trading_mode") or market_intelligence.get("mode") or "UNCLASSIFIED"),
                 "entry_behavior": str(item.get("entry_behavior") or market_intelligence.get("entry_behavior") or "WAIT_FOR_STRUCTURE"),
