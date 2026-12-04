@@ -279,14 +279,28 @@ def test_execute_entry_buy_and_sell_same_quantity(monkeypatch):
     assert qty_b == pytest.approx(qty_s, rel=1e-9), "direction must not change the size"
 
 
-def test_execute_entry_rejects_wide_stop_instead_of_opening_undersized(monkeypatch):
-    # Production entries must either reach the requested 50/60% margin target
-    # within the unchanged 1.5% stop-risk budget, or be rejected before order.
+def test_execute_entry_rejects_if_stop_supports_less_than_70pct_of_target(monkeypatch):
+    # A very wide stop must not turn a $21-ish target into a sub-dollar order.
     ok, logs, state = _run_execute_entry(monkeypatch, side="BUY", balance=33.35, stop_pct=2.4)
     assert ok is False
-    assert any("FULL_ALLOCATION_BLOCKED" in m for m in logs)
+    assert any("ALLOCATION_BELOW_MINIMUM" in m for m in logs)
     assert not any("POSITION_SIZING_AUDIT" in m for m in logs)
     assert state.get("open") is False
+
+
+def test_partial_allocation_is_accepted_when_at_least_70pct_of_target():
+    # $28 target: a $20.00 margin is 71.4% and is acceptable within the same risk cap.
+    result = calculate_position_size(
+        classification="TREND", available_balance=56.0,
+        entry_price=100.0, stop_price=99.80, side="BUY", leverage=20,
+        max_trade_risk_pct=1.5, stop_execution_buffer_pct=0.0,
+        min_allocation_ratio=0.70,
+    )
+    assert result.target_margin == pytest.approx(28.0)
+    assert result.margin_required == pytest.approx(21.0)
+    assert result.margin_achieved_ratio == pytest.approx(0.75)
+    assert result.binding_constraint == "RISK_GATE"
+    assert result.estimated_loss_at_stop <= result.max_risk_usdt * 1.000001
 
 
 def test_full_allocation_mode_opens_only_when_stop_supports_target():
@@ -295,7 +309,7 @@ def test_full_allocation_mode_opens_only_when_stop_supports_target():
         classification="TREND", available_balance=42.5018,
         entry_price=100.0, stop_price=99.90, side="BUY", leverage=20,
         max_trade_risk_pct=1.5, stop_execution_buffer_pct=0.0,
-        require_full_allocation=True,
+        min_allocation_ratio=0.70,
     )
     assert result.target_margin == pytest.approx(21.2509)
     assert result.margin_required == pytest.approx(21.2509)
