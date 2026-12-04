@@ -1,19 +1,10 @@
-"""Contract-aware, stop-risk-capped GGP position sizing.
+"""Contract-aware position sizing under margin-allocation and stop-risk limits.
 
-Capital allocation policy (margin target, not loss-at-stop):
-
-    TRADE_ALLOCATION_PCT = 0.50   # standard trades: 50% of available balance
-    LEVERAGE             = 20     # fixed
-
-    target_margin   = available_balance * allocation_pct
-    target_notional = target_margin * leverage
-    raw_quantity    = target_notional / (entry_price * contract_size)
-
-The allocation is a *ceiling*. The independent stop-risk budget is authoritative:
-if the structural stop is wide, the risk gate reduces the size below the margin
-target. That reduction is never silent -- `binding_constraint` and
-`margin_achieved_ratio` record exactly which limit bound the final size so the
-caller can log it.
+Standard entries target 50% of available balance as margin; independently
+authorized strong entries target 60%. Leverage is fixed at 20x. The maximum
+stop-loss budget is 5% of the resulting allocated trade margin. The structural
+stop is preserved; if its distance makes the target exposure exceed that budget,
+quantity is reduced and the binding constraint is reported explicitly.
 """
 from __future__ import annotations
 
