@@ -5955,67 +5955,6 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         if not math.isfinite(qty) or qty <= 0:
             raise ValueError("position quantity rounded to zero")
 
-        # Fresh execution-time liquidity gate. Scanner liquidity is advisory;
-        # reject if the live book cannot absorb this exact exchange-rounded size.
-        if not PAPER_MODE:
-            book = fetch_orderbook(sym, 20)
-            bids = list((book or {}).get("bids") or [])
-            asks = list((book or {}).get("asks") or [])
-            if not bids or not asks:
-                raise ValueError("ENTRY_LIQUIDITY_UNAVAILABLE: fresh order book missing")
-            best_bid = safe_float(bids[0][0], 0.0)
-            best_ask = safe_float(asks[0][0], 0.0)
-            if best_bid <= 0 or best_ask <= best_bid:
-                raise ValueError("ENTRY_LIQUIDITY_INVALID: crossed or malformed order book")
-            mid_price = (best_bid + best_ask) / 2.0
-            spread_pct = (best_ask - best_bid) / mid_price * 100.0
-            spread_limit_pct = float(dynamic_spread_tolerance(symbol))
-            if not math.isfinite(spread_limit_pct) or spread_pct > spread_limit_pct:
-                raise ValueError(
-                    f"ENTRY_LIQUIDITY_SPREAD_REJECTED: spread={spread_pct:.5f}% "
-                    f"limit={spread_limit_pct:.5f}%"
-                )
-            executable_levels = asks if str(side).upper() == "BUY" else bids
-            remaining_contracts = qty
-            filled_contracts = 0.0
-            quote_depth_usdt = 0.0
-            quote_cost_usdt = 0.0
-            for level in executable_levels:
-                if not isinstance(level, (list, tuple)) or len(level) < 2:
-                    continue
-                level_price = safe_float(level[0], 0.0)
-                level_qty = safe_float(level[1], 0.0)
-                if level_price <= 0 or level_qty <= 0:
-                    continue
-                quote_depth_usdt += level_price * level_qty * contract_size
-                take = min(remaining_contracts, level_qty)
-                quote_cost_usdt += take * level_price * contract_size
-                filled_contracts += take
-                remaining_contracts -= take
-            required_notional = qty * contract_size * reference_price
-            if filled_contracts < qty * 0.999999:
-                raise ValueError(
-                    f"ENTRY_LIQUIDITY_INSUFFICIENT: executable_contracts={filled_contracts:.8f} "
-                    f"required={qty:.8f}"
-                )
-            if quote_depth_usdt < required_notional * 1.25:
-                raise ValueError(
-                    f"ENTRY_LIQUIDITY_DEPTH_REJECTED: depth={quote_depth_usdt:.4f} "
-                    f"required_depth={required_notional * 1.25:.4f} USDT"
-                )
-            simulated_vwap = quote_cost_usdt / (filled_contracts * contract_size)
-            slippage_pct = abs(simulated_vwap - mid_price) / mid_price * 100.0
-            if slippage_pct > spread_limit_pct * 1.5:
-                raise ValueError(
-                    f"ENTRY_LIQUIDITY_SLIPPAGE_REJECTED: estimated={slippage_pct:.5f}% "
-                    f"limit={spread_limit_pct * 1.5:.5f}%"
-                )
-            log_execution(
-                f"[ENTRY_LIQUIDITY_PASS] {sym} spread={spread_pct:.5f}% "
-                f"depth={quote_depth_usdt:.4f} USDT estimated_slippage={slippage_pct:.5f}%",
-                "INFO",
-            )
-
         actual_notional = qty * contract_size * reference_price
         margin = actual_notional / LEVERAGE
         if institutional_entry_ctx.get("sniper_v2") is True:
