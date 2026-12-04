@@ -282,10 +282,10 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.1, 
         "structural_stop_validation": stop_proof,
         "sweep_stop_validation": {
             "valid": True, "stop_price": stop,
-            "sweep_timestamp": cross_timestamp,
+            "sweep_timestamp": cross_timestamp - int(ggpbot._MACD_EXTREME_TIMEFRAME_MS),
             "sweep_extreme": stop - stop_buffer if side == "BUY" else stop + stop_buffer,
         },
-        "macd_sweep_timestamp": cross_timestamp,
+        "macd_sweep_timestamp": cross_timestamp - int(ggpbot._MACD_EXTREME_TIMEFRAME_MS),
         "macd_sweep_extreme": stop - stop_buffer if side == "BUY" else stop + stop_buffer,
         "macd_retested_zone": retested_zone,
         "authorization": {
