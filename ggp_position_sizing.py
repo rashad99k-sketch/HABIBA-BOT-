@@ -118,7 +118,7 @@ def calculate_position_size(
     contract_size: float = 1.0,
     max_trade_risk_pct: float = POLICY_MAX_TRADE_RISK_PCT,
     stop_execution_buffer_pct: float = 0.05,
-    require_full_allocation: bool = False,
+    min_allocation_ratio: float = 0.70,
 ) -> PositionSize:
     """Calculate a linear USDT-contract position from margin ceiling and SL risk.
 
@@ -165,16 +165,20 @@ def calculate_position_size(
     risk_budget = balance * (risk_pct / 100.0)
     effective_stop_distance = stop_distance + execution_buffer
     risk_limited_notional = risk_budget * entry / effective_stop_distance
-    # Allocation is a ceiling. Risk budget is authoritative: size down to the
-    # lesser of the allocation target and the notional permitted by the SL.
-    # This avoids both unsafe oversizing and unnecessary rejection of otherwise
-    # valid setups. The caller still rejects if exchange minimums cannot be met.
-    if require_full_allocation and risk_limited_notional < target_notional * 0.999999:
+    # Permit a bounded reduction for wide structural stops, but never let a
+    # production entry collapse to a negligible fraction of its intended margin.
+    # The 70% floor is a minimum fill ratio against the requested allocation;
+    # the existing stop-risk budget remains the hard upper bound.
+    min_ratio = float(min_allocation_ratio)
+    if not isfinite(min_ratio) or not (0.0 < min_ratio <= 1.0):
+        raise ValueError("min_allocation_ratio must be within (0, 1]")
+    if risk_limited_notional < target_notional * min_ratio:
         risk_supported_margin = risk_limited_notional / lev
         raise ValueError(
-            f"FULL_ALLOCATION_BLOCKED: requested_margin={target_margin:.8f} USDT "
+            f"ALLOCATION_BELOW_MINIMUM: requested_margin={target_margin:.8f} USDT "
+            f"minimum_acceptable_margin={target_margin * min_ratio:.8f} USDT "
             f"but structural_stop_supports_only={risk_supported_margin:.8f} USDT "
-            f"within_stop_risk_budget={risk_budget:.8f} USDT; entry rejected without downsizing"
+            f"within_stop_risk_budget={risk_budget:.8f} USDT; entry rejected"
         )
     final_notional = min(target_notional, risk_limited_notional)
     if final_notional <= 0 or not isfinite(final_notional):
