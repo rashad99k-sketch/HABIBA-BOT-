@@ -21,7 +21,7 @@ def test_strong_setup_gets_30_percent_margin_target_when_risk_cap_allows():
         max_trade_risk_pct=5,
         stop_execution_buffer_pct=0.05,
     )
-    assert result.allocation_pct == pytest.approx(0.30)
+    assert result.allocation_pct == pytest.approx(0.60)
     assert result.target_margin == pytest.approx(300)
     assert result.margin_required == pytest.approx(300)
     assert result.estimated_loss_at_stop <= result.max_risk_usdt
@@ -38,7 +38,7 @@ def test_medium_setup_gets_20_percent_margin_target():
         max_trade_risk_pct=5,
         stop_execution_buffer_pct=0.05,
     )
-    assert result.allocation_pct == pytest.approx(0.20)
+    assert result.allocation_pct == pytest.approx(0.50)
     assert result.target_margin == pytest.approx(200)
     assert result.margin_required == pytest.approx(200)
 
@@ -49,7 +49,7 @@ def test_wide_stop_automatically_reduces_margin_to_respect_risk_cap():
         entry_price=100, stop_price=98, side="BUY", leverage=20,
         max_trade_risk_pct=1.5, stop_execution_buffer_pct=0.05,
     )
-    assert result.allocation_pct == pytest.approx(0.30)
+    assert result.allocation_pct == pytest.approx(0.60)
     assert result.target_margin == pytest.approx(300)
     assert result.margin_required < result.target_margin
     assert result.estimated_risk_pct <= 1.5
@@ -85,9 +85,9 @@ def test_rejects_wrong_side_stop_and_non_20x():
 
 
 def test_margin_allocation_classification_is_two_tiered():
-    assert allocation_for_classification("SNIPER")[0] == pytest.approx(0.30)
-    assert allocation_for_classification("TREND")[0] == pytest.approx(0.20)
-    assert allocation_for_classification("LOW")[0] == pytest.approx(0.20)
+    assert allocation_for_classification("SNIPER")[0] == pytest.approx(0.60)
+    assert allocation_for_classification("TREND")[0] == pytest.approx(0.50)
+    assert allocation_for_classification("LOW")[0] == pytest.approx(0.50)
 
 
 def test_strong_candidate_requires_independent_evidence_not_setup_name():
@@ -110,10 +110,10 @@ def test_fetch_leverage_readback_handles_bingx_ccxt_shape():
 
 
 def test_reversal_sniper_label_alone_is_not_a_strong_allocation():
-    assert allocation_for_classification("REVERSAL_SNIPER")[0] == pytest.approx(0.20)
+    assert allocation_for_classification("REVERSAL_SNIPER")[0] == pytest.approx(0.50)
 
 
-def test_manual_or_unverified_sniper_label_cannot_get_40_percent_tier():
+def test_manual_or_unverified_sniper_label_cannot_get_60_percent_tier():
     assert effective_sizing_classification("SNIPER", strong_tier_authorized=False) == "TREND"
     assert effective_sizing_classification("SNIPER", strong_tier_authorized=True) == "SNIPER"
     assert effective_sizing_classification("REVERSAL_SNIPER", strong_tier_authorized=False) == "REVERSAL_SNIPER"
@@ -136,8 +136,8 @@ def test_requested_allocation_math_uses_available_balance_at_20x():
         entry_price=1.0, stop_price=0.9995, side="BUY", leverage=20,
         contract_size=1.0, max_trade_risk_pct=1.0,
         stop_execution_buffer_pct=0.0)
-    assert result.target_margin == pytest.approx(14.2254 * 0.20)
-    assert result.target_notional == pytest.approx(14.2254 * 0.20 * 20)
+    assert result.target_margin == pytest.approx(14.2254 * 0.50)
+    assert result.target_notional == pytest.approx(14.2254 * 0.50 * 20)
     assert result.margin_required == pytest.approx(result.target_margin)
 
 
@@ -161,7 +161,7 @@ def test_trade_geometry_rejects_inverted_stop_or_targets(side, entry, stop, tp1,
         validate_trade_geometry(side=side, entry_price=entry, stop_price=stop, tp1_price=tp1, tp2_price=tp2)
 
 
-def test_exact_20_and_30_percent_margin_math_at_20x():
+def test_exact_50_and_60_percent_margin_math_at_20x():
     medium = calculate_position_size(
         classification="TREND", available_balance=10, entry_price=100,
         stop_price=99.99, side="BUY", leverage=20,
@@ -170,11 +170,11 @@ def test_exact_20_and_30_percent_margin_math_at_20x():
         classification="SNIPER", available_balance=10, entry_price=100,
         stop_price=99.99, side="BUY", leverage=20,
         max_trade_risk_pct=1, stop_execution_buffer_pct=0.0)
-    assert medium.target_margin == pytest.approx(2.0)
-    assert medium.final_notional == pytest.approx(40.0)
+    assert medium.target_margin == pytest.approx(5.0)
+    assert medium.final_notional == pytest.approx(100.0)
     assert medium.margin_required == pytest.approx(2.0)
-    assert strong.target_margin == pytest.approx(3.0)
-    assert strong.final_notional == pytest.approx(60.0)
+    assert strong.target_margin == pytest.approx(6.0)
+    assert strong.final_notional == pytest.approx(120.0)
     assert strong.margin_required == pytest.approx(3.0)
 
 
@@ -214,10 +214,10 @@ def test_adaptive_risk_budget_is_percentage_of_allocated_margin():
         stop_price=99.0, side="BUY", leverage=20,
         risk_of_allocated_margin_pct=6.0, stop_execution_buffer_pct=0.0,
     )
-    assert standard.target_margin == pytest.approx(20.0)
+    assert standard.target_margin == pytest.approx(50.0)
     assert standard.max_risk_usdt == pytest.approx(1.0)
     assert standard.risk_budget_basis == "ALLOCATED_MARGIN"
-    assert strong.target_margin == pytest.approx(30.0)
+    assert strong.target_margin == pytest.approx(60.0)
     assert strong.max_risk_usdt == pytest.approx(1.8)
     assert strong.risk_budget_basis == "ALLOCATED_MARGIN"
     assert standard.estimated_loss_at_stop <= standard.max_risk_usdt
