@@ -166,11 +166,10 @@ def test_trade_geometry_rejects_inverted_stop_or_targets(side, entry, stop, tp1,
 def test_exact_50_and_60_percent_margin_math_at_20x():
     medium = calculate_position_size(
         classification="TREND", available_balance=10, entry_price=100,
-        stop_price=99.99, side="BUY", leverage=20,
-
+        stop_price=99.99, side="BUY", leverage=20)
     strong = calculate_position_size(
         classification="SNIPER", available_balance=10, entry_price=100,
-        stop_price=99.99, side="BUY", leverage=20,
+        stop_price=99.99, side="BUY", leverage=20)
 
     assert medium.target_margin == pytest.approx(5.0)
     assert medium.final_notional == pytest.approx(100.0)
