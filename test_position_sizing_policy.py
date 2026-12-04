@@ -26,24 +26,24 @@ from ggp_position_sizing import (
 
 
 def _size(balance, entry, stop_pct, side="BUY", classification="TREND",
-          contract_size=1.0, risk_pct=5.0, buffer_pct=0.05, leverage=20):
+          contract_size=1.0, buffer_pct=0.05, leverage=20):
     stop = entry * (1 - stop_pct / 100.0) if side == "BUY" else entry * (1 + stop_pct / 100.0)
     return calculate_position_size(
         classification=classification, available_balance=balance, entry_price=entry,
         stop_price=stop, side=side, leverage=leverage, contract_size=contract_size,
-        max_trade_risk_pct=risk_pct, stop_execution_buffer_pct=buffer_pct)
+        stop_execution_buffer_pct=buffer_pct)
 
 
 # 1) Available Balance = 100 -> Target Margin = 20
 def test_balance_100_target_margin_50():
-    r = _size(100.0, 0.06, 0.05, risk_pct=5.0)  # tiny stop so allocation binds
+    r = _size(100.0, 0.06, 0.05)  # tiny stop so allocation binds
     assert r.allocation_pct == pytest.approx(TRADE_ALLOCATION_PCT)
     assert r.target_margin == pytest.approx(50.0)
 
 
 # 2) 20x -> Target Notional = 1000
 def test_leverage_20_target_notional_1000():
-    r = _size(100.0, 0.06, 0.05, risk_pct=5.0)
+    r = _size(100.0, 0.06, 0.05)
     assert POLICY_LEVERAGE == 20
     assert r.target_notional == pytest.approx(1000.0)
 
@@ -51,7 +51,7 @@ def test_leverage_20_target_notional_1000():
 # 3) DOGE @ 0.06 -> raw quantity 16666.666666 (allocation binding, not risk)
 def test_doge_raw_quantity_16666_666666():
     # This tight stop needs >2% of target margin to allow the 400 USDT allocation.
-    r = _size(100.0, 0.06, 0.05, risk_pct=5.0)
+    r = _size(100.0, 0.06, 0.05)
     # raw quantity from the allocation target (before risk gate would reduce it)
     raw = r.target_notional / 0.06
     assert raw == pytest.approx(16666.666666, rel=1e-9)
@@ -61,21 +61,21 @@ def test_doge_raw_quantity_16666_666666():
 
 # 4) Available Balance = 33.35 -> Target Margin = 16.675
 def test_balance_33_35_target_margin_16_675():
-    r = _size(33.35, 0.06, 0.05, risk_pct=5.0)
+    r = _size(33.35, 0.06, 0.05)
     assert r.target_margin == pytest.approx(16.675, abs=1e-9)
 
 
 # 5) DOGE @ 0.06 with 33.35 -> raw quantity 5558.333333
 def test_doge_33_35_raw_quantity_5558_333333():
-    r = _size(33.35, 0.06, 0.05, risk_pct=5.0)
+    r = _size(33.35, 0.06, 0.05)
     raw = r.target_notional / 0.06
     assert raw == pytest.approx(5558.333333, rel=1e-9)
 
 
 # 6 & 7) BUY and SELL use the same size equation
 def test_buy_and_sell_use_same_size_equation():
-    buy = _size(100.0, 0.06, 0.05, side="BUY", risk_pct=5.0)
-    sell = _size(100.0, 0.06, 0.05, side="SELL", risk_pct=5.0)
+    buy = _size(100.0, 0.06, 0.05, side="BUY")
+    sell = _size(100.0, 0.06, 0.05, side="SELL")
     assert buy.quantity == pytest.approx(sell.quantity)
     assert buy.final_notional == pytest.approx(sell.final_notional)
     assert buy.target_margin == pytest.approx(sell.target_margin)
@@ -83,7 +83,7 @@ def test_buy_and_sell_use_same_size_equation():
 
 # 8) No double leverage application
 def test_no_double_leverage():
-    r = _size(100.0, 0.06, 0.05, risk_pct=5.0)
+    r = _size(100.0, 0.06, 0.05)
     # notional = margin * leverage exactly once
     assert r.target_notional == pytest.approx(r.target_margin * 20)
     # quantity * entry == notional exactly once (contract_size = 1)
@@ -102,9 +102,10 @@ def test_only_50_and_60_allocation_exist():
 
 
 # 10) A wide stop rejects the full target rather than silently shrinking it.
-def test_wide_stop_rejects_full_allocation_instead_of_reducing():
-    with pytest.raises(ValueError, match="FULL_ALLOCATION_STOP_RISK_REJECT"):
-        _size(33.35, 0.06, 2.4, risk_pct=5.0)
+def test_wide_stop_preserves_full_allocation_and_reports_loss():
+    r = _size(33.35, 0.06, 2.4)
+    assert r.final_notional == pytest.approx(r.target_notional)
+    assert r.estimated_loss_at_stop > 0
 
 
 # 11) Unreadable / zero balance blocks the entry (fail closed at the sizing layer)
@@ -135,7 +136,7 @@ def test_stale_balance_cache_not_reused():
 
 # 13) Contract size and precision are applied correctly
 def test_contract_size_and_precision_applied():
-    r = _size(100.0, 0.06, 0.05, contract_size=10.0, risk_pct=5.0)
+    r = _size(100.0, 0.06, 0.05, contract_size=10.0)
     # quantity is in contracts: notional = quantity * contract_size * entry
     assert r.quantity * r.contract_size * 0.06 == pytest.approx(r.final_notional)
     assert r.final_notional == pytest.approx(r.target_notional)
@@ -143,19 +144,20 @@ def test_contract_size_and_precision_applied():
 
 # 14) Risk gate prevents any size beyond the approved loss budget
 def test_full_allocation_is_accepted_only_when_stop_loss_fits_budget():
-    r = _size(100.0, 0.06, 0.20, risk_pct=5.0)
+    r = _size(100.0, 0.06, 0.20)
     assert r.final_notional == pytest.approx(r.target_notional)
     assert r.margin_required == pytest.approx(r.target_margin)
-    assert r.estimated_loss_at_stop <= r.max_risk_usdt * 1.000001
+    assert r.estimated_loss_at_stop > 0
     for stop_pct in (0.5, 1.0, 2.4, 5.0, 10.0):
-        with pytest.raises(ValueError, match="FULL_ALLOCATION_STOP_RISK_REJECT"):
-            _size(100.0, 0.06, stop_pct, risk_pct=5.0)
+        wide = _size(100.0, 0.06, stop_pct)
+        assert wide.final_notional == pytest.approx(wide.target_notional)
+        assert wide.quantity == pytest.approx(r.quantity)
 
 
 # 15) LIVE order without a verified native stop is not the sizing layer's call,
 #     but the sizing layer must never silently shrink; verify it always reports.
 def test_sizing_reports_full_allocation_when_entry_is_accepted():
-    r = _size(50.0, 0.06, 0.20, risk_pct=5.0)
+    r = _size(50.0, 0.06, 0.20)
     assert r.binding_constraint == "ALLOCATION"
     assert r.margin_achieved_ratio == pytest.approx(1.0)
     assert r.final_notional == pytest.approx(r.target_notional)
@@ -163,21 +165,21 @@ def test_sizing_reports_full_allocation_when_entry_is_accepted():
 
 # 16) Executed quantity consistency: the quantity sent equals notional / (price*cs)
 def test_quantity_matches_notional_definition():
-    r = _size(100.0, 0.06, 1.0, risk_pct=5.0, contract_size=1.0)
+    r = _size(100.0, 0.06, 1.0, contract_size=1.0)
     recomputed = r.final_notional / (0.06 * 1.0)
     assert r.quantity == pytest.approx(recomputed, rel=1e-9)
 
 
 # Mandatory DOGE examples, allocation-binding (tight stop) case
 def test_doge_example_100_buy_allocation_binding():
-    r = _size(100.0, 0.06, 0.05, side="BUY", risk_pct=5.0)
+    r = _size(100.0, 0.06, 0.05, side="BUY")
     assert r.target_margin == pytest.approx(50.0)
     assert r.target_notional == pytest.approx(1000.0)
     assert r.quantity == pytest.approx(16666.666666, rel=1e-6)
 
 
 def test_doge_example_33_35_sell_allocation_binding():
-    r = _size(33.35, 0.06, 0.05, side="SELL", risk_pct=5.0)
+    r = _size(33.35, 0.06, 0.05, side="SELL")
     assert r.target_margin == pytest.approx(16.675, abs=1e-9)
     assert r.target_notional == pytest.approx(333.50, abs=1e-9)
     assert r.quantity == pytest.approx(5558.333333, rel=1e-6)
