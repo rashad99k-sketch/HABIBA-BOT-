@@ -963,7 +963,7 @@ def test_risk_cap_is_authoritative_and_never_raised_for_margin():
         classification="SNIPER", available_balance=10.0, entry_price=100.0,
         stop_price=99.0, side="BUY", leverage=20, contract_size=1.0,
         max_trade_risk_pct=1.0, stop_execution_buffer_pct=0.0)
-    # Wide stop forces the size down below the 30% margin ceiling.
+    # Wide stop forces the size down below the 60% margin ceiling.
     assert result.margin_required < result.target_margin
     assert result.estimated_risk_pct <= 1.0 + 1e-9
     assert result.estimated_loss_at_stop <= result.max_risk_usdt + 1e-9
