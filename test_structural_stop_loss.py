@@ -7,6 +7,7 @@ from roro_institutional import (
     StructuralStopLossEngine,
     _include_causal_zone_boundary,
 )
+from macd_extreme_watchlist import validate_sweep_anchored_stop
 
 
 @pytest.mark.parametrize("side, extreme, expected", [
@@ -81,3 +82,42 @@ def test_invalid_tick_or_risk_constraints_fail_closed():
 
 def test_zone_helper_ignores_malformed_bounds_without_changing_anchor():
     assert _include_causal_zone_boundary("BUY", 98.0, (99.0, 98.0)) == pytest.approx(98.0)
+
+
+
+@pytest.mark.parametrize(
+    "side, stop, sweep_extreme, expected",
+    [
+        ("BUY", 97.70, 98.0, True),
+        ("SELL", 102.30, 102.0, True),
+        ("BUY", 97.90, 98.0, False),
+        ("SELL", 102.10, 102.0, False),
+    ],
+)
+def test_macd_stop_must_clear_actual_sweep_wick_with_atr_buffer(
+    side, stop, sweep_extreme, expected
+):
+    result = validate_sweep_anchored_stop(
+        side, stop, 100.0, sweep_extreme, 1_000_000, 1.0,
+        cross_timestamp=1_000_000, now_ms=1_900_000,
+        timeframe_ms=900_000,
+    )
+    assert result["valid"] is expected
+    assert result["reason"] == (
+        "stop_beyond_sweep_extreme" if expected else "stop_not_beyond_sweep_extreme"
+    )
+
+
+def test_macd_sweep_stop_rejects_unclosed_or_unrelated_sweep_candle():
+    unclosed = validate_sweep_anchored_stop(
+        "BUY", 97.70, 100.0, 98.0, 1_000_000, 1.0,
+        cross_timestamp=1_000_000, now_ms=1_899_999,
+        timeframe_ms=900_000,
+    )
+    unrelated = validate_sweep_anchored_stop(
+        "BUY", 97.70, 100.0, 98.0, 1_000_000, 1.0,
+        cross_timestamp=5_000_000, now_ms=1_900_000,
+        timeframe_ms=900_000,
+    )
+    assert unclosed == {"valid": False, "reason": "sweep_candle_not_closed"}
+    assert unrelated == {"valid": False, "reason": "sweep_outside_macd_event_window"}
