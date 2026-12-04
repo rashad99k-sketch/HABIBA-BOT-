@@ -914,8 +914,7 @@ def test_no_new_entry_when_position_status_unknown(monkeypatch):
 def test_medium_allocation_is_fifty_percent_of_available_balance():
     result = calculate_position_size(
         classification="TREND", available_balance=1000.0, entry_price=100.0,
-        stop_price=99.99, side="BUY", leverage=20, contract_size=1.0,
-
+        stop_price=99.99, side="BUY", leverage=20, contract_size=1.0)
     assert result.allocation_pct == pytest.approx(0.50)
     assert result.target_margin == pytest.approx(500.0)
     assert result.target_notional == pytest.approx(10000.0)
@@ -926,8 +925,7 @@ def test_medium_allocation_is_fifty_percent_of_available_balance():
 def test_strong_allocation_is_sixty_percent_only_with_authorization():
     result = calculate_position_size(
         classification="SNIPER", available_balance=1000.0, entry_price=100.0,
-        stop_price=99.99, side="BUY", leverage=20, contract_size=1.0,
-
+        stop_price=99.99, side="BUY", leverage=20, contract_size=1.0)
     assert result.allocation_pct == pytest.approx(0.60)
     assert result.target_margin == pytest.approx(600.0)
     assert result.margin_required == pytest.approx(600.0)
@@ -951,8 +949,7 @@ def test_strong_tier_requires_independent_evidence_not_label():
 def test_contract_size_and_precision_are_respected():
     result = calculate_position_size(
         classification="TREND", available_balance=1000.0, entry_price=100.0,
-        stop_price=100.01, side="SELL", leverage=20, contract_size=0.01,
-
+        stop_price=100.01, side="SELL", leverage=20, contract_size=0.01)
     assert result.quantity * result.contract_size * 100 == pytest.approx(result.final_notional)
     assert result.final_notional == pytest.approx(result.target_notional)
     assert result.margin_required == pytest.approx(result.target_margin)
@@ -961,8 +958,7 @@ def test_contract_size_and_precision_are_respected():
 def test_wide_stop_does_not_reduce_the_authorized_margin_allocation():
     result = calculate_position_size(
         classification="SNIPER", available_balance=10.0, entry_price=100.0,
-        stop_price=99.0, side="BUY", leverage=20, contract_size=1.0,
-
+        stop_price=99.0, side="BUY", leverage=20, contract_size=1.0)
     # A wide technical stop changes reported loss, never the approved position size.
     assert result.margin_required == pytest.approx(result.target_margin)
     assert result.final_notional == pytest.approx(result.target_notional)
