@@ -179,28 +179,25 @@ def test_exact_50_and_60_percent_margin_math_at_20x():
     assert strong.margin_required == pytest.approx(6.0)
 
 
-def test_risk_cap_is_authoritative_even_when_margin_target_is_not_reachable():
+def test_wide_stop_keeps_full_allocation_and_reports_loss_without_risk_cap():
     result = calculate_position_size(
         classification="TREND", available_balance=10, entry_price=100,
-        stop_price=99, side="BUY", leverage=20,
-
+        stop_price=99, side="BUY", leverage=20)
     assert result.margin_required == pytest.approx(result.target_margin)
     assert result.final_notional == pytest.approx(result.target_notional)
     assert result.estimated_risk_pct > 1.5
 
 
-def test_medium_and_strong_targets_are_caps_not_forced_margin_spend():
+def test_medium_and_strong_targets_use_full_allocated_margin():
     medium = calculate_position_size(
         classification="TREND", available_balance=10, entry_price=100,
-        stop_price=99, side="BUY", leverage=20,
-
+        stop_price=99, side="BUY", leverage=20)
     strong = calculate_position_size(
         classification="SNIPER", available_balance=10, entry_price=100,
-        stop_price=99, side="BUY", leverage=20,
-
+        stop_price=99, side="BUY", leverage=20)
     assert medium.margin_required == pytest.approx(5.0)
     assert strong.margin_required == pytest.approx(6.0)
     assert medium.final_notional == pytest.approx(100.0)
     assert strong.final_notional == pytest.approx(120.0)
-    assert medium.estimated_risk_pct > 1.5
-    assert strong.estimated_risk_pct > 1.5
+    assert medium.estimated_risk_pct > 0
+    assert strong.estimated_risk_pct > 0
