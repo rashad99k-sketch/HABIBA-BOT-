@@ -281,41 +281,41 @@ def test_execute_entry_buy_and_sell_same_quantity(monkeypatch):
     assert qty_b == pytest.approx(qty_s, rel=1e-9), "direction must not change the size"
 
 
-def test_execute_entry_sizes_down_to_trade_margin_risk_budget(monkeypatch):
-    # Wide structural stops reduce quantity; no arbitrary 70% fill floor.
+def test_execute_entry_keeps_full_allocation_with_wide_structural_stop(monkeypatch):
     ok, logs, state = _run_execute_entry(monkeypatch, side="BUY", balance=33.35, stop_pct=2.4)
     audit = [m for m in logs if "POSITION_SIZING_AUDIT" in m]
     assert audit
-    assert "Binding Constraint: RISK_GATE" in audit[-1]
-    assert "Final Status: PASS" in audit[-1]
+    assert "Binding Constraint: ALLOCATION" in audit[-1]
+    assert "Stop Loss Estimate:" in audit[-1]
     assert ok is True
     assert state.get("open") is True
-    assert state.get("risk_budget_basis") == "ALLOCATED_TRADE_MARGIN"
+    assert state.get("estimated_stop_loss_usdt", 0) > 0
 
 
-def test_risk_budget_is_five_percent_of_allocated_margin():
-    # $28 target: 5% of that allocated margin is the entire stop-risk budget.
-    result = calculate_position_size(
+def test_full_allocation_is_independent_of_stop_distance():
+    narrow = calculate_position_size(
         classification="TREND", available_balance=56.0,
         entry_price=100.0, stop_price=99.80, side="BUY", leverage=20,
-        max_trade_risk_pct=5.0, stop_execution_buffer_pct=0.0,
+        stop_execution_buffer_pct=0.0,
     )
-    assert result.target_margin == pytest.approx(28.0)
-    assert result.margin_required == pytest.approx(28.0)
-    assert result.margin_achieved_ratio == pytest.approx(1.0)
-    assert result.binding_constraint == "ALLOCATION"
-    assert result.max_risk_usdt == pytest.approx(result.target_margin * 0.05)
-    assert result.estimated_loss_at_stop <= result.max_risk_usdt * 1.000001
+    wide = calculate_position_size(
+        classification="TREND", available_balance=56.0,
+        entry_price=100.0, stop_price=95.0, side="BUY", leverage=20,
+        stop_execution_buffer_pct=0.0,
+    )
+    assert narrow.target_margin == pytest.approx(28.0)
+    assert wide.final_notional == pytest.approx(narrow.final_notional)
+    assert wide.estimated_loss_at_stop > narrow.estimated_loss_at_stop
 
 
-def test_full_allocation_mode_opens_only_when_stop_supports_target():
-    # A sufficiently tight structural stop allows the full 50% target.
+def test_full_allocation_mode_uses_full_margin_target():
     result = calculate_position_size(
         classification="TREND", available_balance=42.5018,
-        entry_price=100.0, stop_price=99.90, side="BUY", leverage=20,
-        max_trade_risk_pct=5.0, stop_execution_buffer_pct=0.0,
+        entry_price=100.0, stop_price=90.0, side="BUY", leverage=20,
+        stop_execution_buffer_pct=0.0,
     )
     assert result.target_margin == pytest.approx(21.2509)
     assert result.margin_required == pytest.approx(21.2509)
     assert result.binding_constraint == "ALLOCATION"
-    assert result.estimated_loss_at_stop <= result.max_risk_usdt * 1.000001
+    assert result.final_notional == pytest.approx(result.target_notional)
+
