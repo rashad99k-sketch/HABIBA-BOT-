@@ -165,7 +165,6 @@ def calculate_position_size(
         available_balance=balance,
         target_margin=target_margin,
         target_notional=target_notional,
-        estimated_loss_at_stop=estimated_loss,
         stop_distance=stop_distance,
         execution_buffer=execution_buffer,
         risk_limited_notional=risk_limited_notional,
@@ -207,9 +206,8 @@ def validate_execution_size(
 ) -> ExecutionSizeCheck:
     """Fail closed if the exchange-rounded order exceeds its approved limits.
 
-    This is deliberately separate from sizing: it never applies a percentage
-    allocation or risk percentage again. It checks the already-approved USDT
-    limits against the exact quantity, contract size and price about to be sent.
+    This re-check verifies exchange-rounded margin, stop direction, contract
+    size and leverage. It reports the stop loss but does not impose a risk cap.
     """
     direction = str(side or "").strip().upper()
     if direction not in {"BUY", "SELL"}:
