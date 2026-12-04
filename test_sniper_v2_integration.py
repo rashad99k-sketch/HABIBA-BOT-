@@ -428,11 +428,13 @@ def test_entry_capability_is_bound_to_thread_event_symbol_side_and_setup(monkeyp
         "macd_cross_side": "BUY",
         "macd_post_cross_rejection_confirmed": True,
         "macd_post_cross_retest_timestamp": cross_timestamp + int(ggpbot._MACD_EXTREME_TIMEFRAME_MS),
-        "sweep_stop_validation": {
-            "valid": True, "stop_price": 99.0,
-            "sweep_timestamp": cross_timestamp - int(ggpbot._MACD_EXTREME_TIMEFRAME_MS),
-            "sweep_extreme": 99.25,
-        },
+        "sweep_stop_validation": ggpbot.validate_sweep_anchored_stop(
+            "BUY", 99.0, 100.0, 99.25,
+            cross_timestamp - int(ggpbot._MACD_EXTREME_TIMEFRAME_MS),
+            1.0, cross_timestamp=cross_timestamp,
+            now_ms=int(ggpbot.time.time() * 1000),
+            timeframe_ms=ggpbot._MACD_EXTREME_TIMEFRAME_MS,
+        ),
         "structural_stop": 99.0,
         "macd_sweep_timestamp": cross_timestamp - int(ggpbot._MACD_EXTREME_TIMEFRAME_MS),
         "macd_sweep_extreme": 99.25,
