@@ -89,7 +89,6 @@ from ggp_market_intelligence import (
 from ggp_institutional_bridge import build_liquidity_pools
 from location_authority import validate_location_zone
 from liquidation_guard import liquidation_stop_is_safe
-from liquidity_sizing import assess_orderbook_capacity
 
 # Observational only: all routine trade-management decisions still come from
 # TradeManagementBoard / LiveTradeManager. This bounded feed never sends orders.
@@ -5957,55 +5956,66 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         if not math.isfinite(qty) or qty <= 0:
             raise ValueError("position quantity rounded to zero")
 
-        # Adaptive execution sizing: the approved allocation is an upper bound,
-        # not a mandate to sweep a thin book. Preserve the strategy's structural
-        # SL/TP and reduce only order quantity when depth/slippage cannot support it.
+        # Fresh execution-time liquidity gate. Scanner liquidity is advisory;
+        # reject if the live book cannot absorb this exact exchange-rounded size.
         if not PAPER_MODE:
             book = fetch_orderbook(sym, 20)
-            liquidity = assess_orderbook_capacity(
-                side=side,
-                bids=list((book or {}).get("bids") or []),
-                asks=list((book or {}).get("asks") or []),
-                requested_quantity=qty,
-                reference_price=reference_price,
-                contract_size=contract_size,
-                spread_limit_pct=float(dynamic_spread_tolerance(symbol)),
-                minimum_quantity=max(
-                    safe_float((((market.get("limits") or {}).get("amount") or {}).get("min")), 0.0),
-                    safe_float((((market.get("limits") or {}).get("cost") or {}).get("min")), 0.0)
-                    / max(reference_price * contract_size, 1e-12),
-                ),
-                depth_reserve_multiplier=1.25,
-                slippage_limit_multiplier=1.5,
+            bids = list((book or {}).get("bids") or [])
+            asks = list((book or {}).get("asks") or [])
+            if not bids or not asks:
+                raise ValueError("ENTRY_LIQUIDITY_UNAVAILABLE: fresh order book missing")
+            best_bid = safe_float(bids[0][0], 0.0)
+            best_ask = safe_float(asks[0][0], 0.0)
+            if best_bid <= 0 or best_ask <= best_bid:
+                raise ValueError("ENTRY_LIQUIDITY_INVALID: crossed or malformed order book")
+            mid_price = (best_bid + best_ask) / 2.0
+            spread_pct = (best_ask - best_bid) / mid_price * 100.0
+            spread_limit_pct = float(dynamic_spread_tolerance(symbol))
+            if not math.isfinite(spread_limit_pct) or spread_pct > spread_limit_pct:
+                raise ValueError(
+                    f"ENTRY_LIQUIDITY_SPREAD_REJECTED: spread={spread_pct:.5f}% "
+                    f"limit={spread_limit_pct:.5f}%"
+                )
+            executable_levels = asks if str(side).upper() == "BUY" else bids
+            remaining_contracts = qty
+            filled_contracts = 0.0
+            quote_depth_usdt = 0.0
+            quote_cost_usdt = 0.0
+            for level in executable_levels:
+                if not isinstance(level, (list, tuple)) or len(level) < 2:
+                    continue
+                level_price = safe_float(level[0], 0.0)
+                level_qty = safe_float(level[1], 0.0)
+                if level_price <= 0 or level_qty <= 0:
+                    continue
+                quote_depth_usdt += level_price * level_qty * contract_size
+                take = min(remaining_contracts, level_qty)
+                quote_cost_usdt += take * level_price * contract_size
+                filled_contracts += take
+                remaining_contracts -= take
+            required_notional = qty * contract_size * reference_price
+            if filled_contracts < qty * 0.999999:
+                raise ValueError(
+                    f"ENTRY_LIQUIDITY_INSUFFICIENT: executable_contracts={filled_contracts:.8f} "
+                    f"required={qty:.8f}"
+                )
+            if quote_depth_usdt < required_notional * 1.25:
+                raise ValueError(
+                    f"ENTRY_LIQUIDITY_DEPTH_REJECTED: depth={quote_depth_usdt:.4f} "
+                    f"required_depth={required_notional * 1.25:.4f} USDT"
+                )
+            simulated_vwap = quote_cost_usdt / (filled_contracts * contract_size)
+            slippage_pct = abs(simulated_vwap - mid_price) / mid_price * 100.0
+            if slippage_pct > spread_limit_pct * 1.5:
+                raise ValueError(
+                    f"ENTRY_LIQUIDITY_SLIPPAGE_REJECTED: estimated={slippage_pct:.5f}% "
+                    f"limit={spread_limit_pct * 1.5:.5f}%"
+                )
+            log_execution(
+                f"[ENTRY_LIQUIDITY_PASS] {sym} spread={spread_pct:.5f}% "
+                f"depth={quote_depth_usdt:.4f} USDT estimated_slippage={slippage_pct:.5f}%",
+                "INFO",
             )
-            if not liquidity.accepted:
-                raise ValueError(f"ENTRY_LIQUIDITY_REJECTED: {liquidity.reason}")
-            if liquidity.quantity + 1e-12 < qty:
-                original_qty = qty
-                qty = float(ex.amount_to_precision(sym, liquidity.quantity)) if market else liquidity.quantity
-                if not math.isfinite(qty) or qty <= 0:
-                    raise ValueError("ENTRY_LIQUIDITY_RESIZE_ROUNDED_TO_ZERO")
-                if qty > liquidity.quantity + max(1e-12, liquidity.quantity * 1e-9):
-                    raise ValueError("ENTRY_LIQUIDITY_ROUNDING_EXCEEDS_APPROVED_CAPACITY")
-                if qty + 1e-12 < liquidity.minimum_quantity:
-                    raise ValueError(
-                        f"ENTRY_LIQUIDITY_BELOW_MINIMUM: resized={qty:.10f} "
-                        f"minimum={liquidity.minimum_quantity:.10f}"
-                    )
-                log_execution(
-                    f"[ENTRY_LIQUIDITY_RESIZE] {sym} requested={original_qty:.10f} "
-                    f"approved={qty:.10f} reduction={(1.0 - qty / original_qty) * 100.0:.2f}% "
-                    f"spread={liquidity.spread_pct:.5f}% slippage={liquidity.slippage_pct:.5f}% "
-                    f"depth_reserve={liquidity.depth_reserve_multiplier:.2f}x; structural SL/TP unchanged",
-                    "WARN",
-                )
-            else:
-                log_execution(
-                    f"[ENTRY_LIQUIDITY_PASS] {sym} qty={qty:.10f} "
-                    f"spread={liquidity.spread_pct:.5f}% slippage={liquidity.slippage_pct:.5f}% "
-                    f"depth_capacity={liquidity.depth_capacity:.10f}",
-                    "INFO",
-                )
 
         actual_notional = qty * contract_size * reference_price
         margin = actual_notional / LEVERAGE
@@ -6033,16 +6043,10 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         margin_percent = sizing.allocation_pct
         notional = actual_notional
         trade_type_label = "STRONG" if margin_percent >= 0.60 else "STANDARD"
-        # Report target allocation separately from the actual margin after any
-        # liquidity-driven quantity reduction; never claim the target was reached
-        # when the exchange book forced a smaller executable order.
+        # Structured, auditable proof that the allocation reached the order:
+        # target (from the real available balance) vs the actual exchange quantity.
         min_notional = float(min_cost) if min_cost is not None else 0.0
         expected_margin = actual_notional / LEVERAGE
-        actual_achieved_ratio = expected_margin / sizing.target_margin if sizing.target_margin > 0 else 0.0
-        actual_binding_constraint = (
-            "LIQUIDITY" if qty + max(1e-12, sizing.quantity * 1e-9) < sizing.quantity
-            else sizing.binding_constraint
-        )
         log_execution(
             "[POSITION_SIZING_AUDIT]\n"
             f"  Symbol: {sym}\n"
@@ -6051,7 +6055,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             f"  Sizing Balance: {balance:.4f} USDT\n"
             f"  Balance Source: {balance_source}\n"
             f"  Balance Timestamp: {balance_ts:.3f}\n"
-            f"  Target Allocation Percentage: {margin_percent*100:.0f}%\n"
+            f"  Allocation Percentage: {margin_percent*100:.0f}%\n"
             f"  Target Margin: {sizing.target_margin:.4f} USDT\n"
             f"  Leverage: {LEVERAGE}x\n"
             f"  Target Notional: {sizing.target_notional:.4f} USDT\n"
@@ -6061,10 +6065,9 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             f"  Final Exchange Quantity: {qty:.10f}\n"
             f"  Expected Actual Notional: {actual_notional:.4f} USDT\n"
             f"  Expected Margin: {expected_margin:.4f} USDT\n"
-            f"  Actual Margin Allocation: {expected_margin / balance * 100.0:.2f}% of sizing balance\n"
             f"  Sizing Difference: margin_target_minus_actual={sizing.target_margin - expected_margin:+.4f} USDT "
-            f"(achieved={actual_achieved_ratio*100:.1f}% of target)\n"
-            f"  Binding Constraint: {actual_binding_constraint}\n"
+            f"(achieved={sizing.margin_achieved_ratio*100:.1f}%)\n"
+            f"  Binding Constraint: {sizing.binding_constraint}\n"
             f"  Minimum Notional: {min_notional:.4f}\n"
             f"  Contract Size: {contract_size:g}\n"
             f"  Stop Loss Estimate: {estimated_stop_loss:.4f} USDT "
