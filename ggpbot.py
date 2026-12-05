@@ -89,6 +89,7 @@ from ggp_market_intelligence import (
 from ggp_institutional_bridge import build_liquidity_pools
 from location_authority import validate_location_zone
 from liquidation_guard import liquidation_stop_is_safe
+from liquidity_sizing import assess_orderbook_capacity
 
 # Observational only: all routine trade-management decisions still come from
 # TradeManagementBoard / LiveTradeManager. This bounded feed never sends orders.
@@ -5969,6 +5970,11 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 reference_price=reference_price,
                 contract_size=contract_size,
                 spread_limit_pct=float(dynamic_spread_tolerance(symbol)),
+                minimum_quantity=max(
+                    safe_float((((market.get("limits") or {}).get("amount") or {}).get("min")), 0.0),
+                    safe_float((((market.get("limits") or {}).get("cost") or {}).get("min")), 0.0)
+                    / max(reference_price * contract_size, 1e-12),
+                ),
                 depth_reserve_multiplier=1.25,
                 slippage_limit_multiplier=1.5,
             )
