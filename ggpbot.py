@@ -6061,7 +6061,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             f"  Final Exchange Quantity: {qty:.10f}\n"
             f"  Expected Actual Notional: {actual_notional:.4f} USDT\n"
             f"  Expected Margin: {expected_margin:.4f} USDT\n"
-            f"  Actual Margin Allocation: {expected_margin / balance * 100.0:.2f}% of sizing balance\\n"
+            f"  Actual Margin Allocation: {expected_margin / balance * 100.0:.2f}% of sizing balance\n"
             f"  Sizing Difference: margin_target_minus_actual={sizing.target_margin - expected_margin:+.4f} USDT "
             f"(achieved={actual_achieved_ratio*100:.1f}% of target)\n"
             f"  Binding Constraint: {actual_binding_constraint}\n"
