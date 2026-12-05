@@ -70,7 +70,8 @@ def test_resized_quantity_below_exchange_minimum_is_rejected():
 
 def test_slippage_bound_limits_quantity_even_when_total_depth_is_large():
     result = assess(
-        asks=[[100.05, 1.0], [100.50, 1000.0]],
+        bids=[[99.99, 1000.0]],
+        asks=[[100.01, 1.0], [100.50, 1000.0]],
         requested_quantity=500.0,
         spread_limit_pct=0.05,
         slippage_limit_multiplier=1.0,
