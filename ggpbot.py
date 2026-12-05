@@ -6495,7 +6495,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 exchange_position.get("liquidationPrice") or position_info.get("liquidationPrice"), 0.0
             )
             if not math.isfinite(liquidation_price) or liquidation_price <= 0:
-                STATE.update({"recovery_hold": True, "execution_unresolved": True})
+                STATE.update({"recovery_hold": True})
                 globals()["RECOVERY_BLOCK_ENTRIES"] = True
                 MEMORY["recovery_status"] = "LIQUIDATION_PRICE_UNAVAILABLE"
                 log_execution(
@@ -6508,7 +6508,9 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 side=side, liquidation_price=liquidation_price, stop_price=float(sl)
             )
             if not stop_is_safer:
-                STATE.update({"recovery_hold": True, "execution_unresolved": True})
+                # Do not set execution_unresolved before the existing close path:
+                # that path correctly refuses to submit a second MARKET order when
+                # an earlier execution outcome is unresolved.
                 globals()["RECOVERY_BLOCK_ENTRIES"] = True
                 MEMORY["recovery_status"] = "LIQUIDATION_NOT_BEYOND_STOP"
                 log_execution(
