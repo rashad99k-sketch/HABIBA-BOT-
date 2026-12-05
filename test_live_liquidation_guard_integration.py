@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parent
 
 def test_live_liquidation_guard_is_after_native_stop_verification_and_before_manager():
     source = (ROOT / "ggpbot.py").read_text(encoding="utf-8")
-    live_entry = source[source.index("def execute_entry("):source.index("def dynamic_spread_tolerance(")]
+    live_entry = source[source.index("order = open_position("):source.index("def dynamic_spread_tolerance(")]
     native_verified = live_entry.index('if native_status != "VERIFIED":')
     liquidation_guard = live_entry.index("LIQUIDATION_GUARD")
     manager_start = live_entry.index("_live_manager.start_trade(symbol, side, price, qty, sl, tp1, tp2)")
@@ -18,7 +18,7 @@ def test_live_liquidation_guard_is_after_native_stop_verification_and_before_man
 
 def test_liquidation_guard_blocks_manager_when_exchange_price_is_unavailable():
     source = (ROOT / "ggpbot.py").read_text(encoding="utf-8")
-    live_entry = source[source.index("def execute_entry("):source.index("def dynamic_spread_tolerance(")]
+    live_entry = source[source.index("order = open_position("):source.index("def dynamic_spread_tolerance(")]
     unavailable = live_entry.index('MEMORY["recovery_status"] = "LIQUIDATION_PRICE_UNAVAILABLE"')
     manager_start = live_entry.index("_live_manager.start_trade(symbol, side, price, qty, sl, tp1, tp2)")
     assert unavailable < manager_start
@@ -28,7 +28,7 @@ def test_liquidation_guard_blocks_manager_when_exchange_price_is_unavailable():
 
 def test_unsafe_liquidation_geometry_uses_existing_verified_close_path():
     source = (ROOT / "ggpbot.py").read_text(encoding="utf-8")
-    live_entry = source[source.index("def execute_entry("):source.index("def dynamic_spread_tolerance(")]
+    live_entry = source[source.index("order = open_position("):source.index("def dynamic_spread_tolerance(")]
     unsafe = live_entry.index('MEMORY["recovery_status"] = "LIQUIDATION_NOT_BEYOND_STOP"')
     manager_start = live_entry.index("_live_manager.start_trade(symbol, side, price, qty, sl, tp1, tp2)")
     block = live_entry[unsafe:manager_start]
