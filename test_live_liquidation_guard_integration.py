@@ -24,7 +24,8 @@ def test_liquidation_guard_blocks_manager_when_exchange_price_is_unavailable():
     unavailable = live_entry.index('MEMORY["recovery_status"] = "LIQUIDATION_PRICE_UNAVAILABLE"')
     manager_start = live_entry.index("_live_manager.start_trade(symbol, side, price, qty, sl, tp1, tp2)")
     assert unavailable < manager_start
-    assert 'STATE.update({"recovery_hold": True, "execution_unresolved": True})' in live_entry[unavailable:manager_start]
+    assert 'STATE.update({"recovery_hold": True})' in live_entry[unavailable:manager_start]
+    assert '"execution_unresolved": True' not in live_entry[unavailable:manager_start]
     assert 'globals()["RECOVERY_BLOCK_ENTRIES"] = True' in live_entry[unavailable:manager_start]
 
 
@@ -34,6 +35,8 @@ def test_unsafe_liquidation_geometry_uses_existing_verified_close_path():
     unsafe = live_entry.index('MEMORY["recovery_status"] = "LIQUIDATION_NOT_BEYOND_STOP"')
     manager_start = live_entry.index("_live_manager.start_trade(symbol, side, price, qty, sl, tp1, tp2)")
     block = live_entry[unsafe:manager_start]
+    close_call = block.index('safe_close_position(symbol, close_reason="LIQUIDATION_BEFORE_NATIVE_SL")')
+    assert '"execution_unresolved": True' not in block[:close_call]
     assert 'safe_close_position(symbol, close_reason="LIQUIDATION_BEFORE_NATIVE_SL")' in block
     assert "if STATE.get(\"close_verified\"):" in block
     assert "finalize_trade_with_reality(" in block
