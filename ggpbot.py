@@ -6446,6 +6446,67 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "in_position": True, "symbol": symbol, "side": side, "entry": price, "qty": qty,
             "tp1_hit": False, "trail_on": False, "last_update_ts": time.time()
         })
+        # The unified manager must not start until BingX's actual liquidation
+        # price has been checked against the already-verified native stop.
+        # This is intentionally post-fill: the exchange is the authority for the
+        # actual position liquidation price, especially under Cross margin.
+        if not PAPER_MODE:
+            position_status, exchange_position = fetch_position_tri_state(symbol)
+            if position_status != "OPEN" or not isinstance(exchange_position, dict):
+                STATE.update({"recovery_hold": True, "execution_unresolved": True})
+                globals()["RECOVERY_BLOCK_ENTRIES"] = True
+                MEMORY["recovery_status"] = "LIQUIDATION_PRICE_POSITION_UNVERIFIED"
+                log_execution(
+                    f"[LIQUIDATION_GUARD] {symbol}: cannot verify live position before manager activation "
+                    f"(status={position_status}); native SL remains attached; recovery hold engaged",
+                    "CRITICAL",
+                )
+                return False
+            position_info = exchange_position.get("info") if isinstance(exchange_position.get("info"), dict) else {}
+            liquidation_price = safe_float(
+                exchange_position.get("liquidationPrice") or position_info.get("liquidationPrice"), 0.0
+            )
+            if not math.isfinite(liquidation_price) or liquidation_price <= 0:
+                STATE.update({"recovery_hold": True, "execution_unresolved": True})
+                globals()["RECOVERY_BLOCK_ENTRIES"] = True
+                MEMORY["recovery_status"] = "LIQUIDATION_PRICE_UNAVAILABLE"
+                log_execution(
+                    f"[LIQUIDATION_GUARD] {symbol}: BingX did not return a valid liquidationPrice; "
+                    f"native SL remains attached; manager activation blocked",
+                    "CRITICAL",
+                )
+                return False
+            stop_is_safer, guard_reason = liquidation_stop_is_safe(
+                side=side, liquidation_price=liquidation_price, stop_price=float(sl)
+            )
+            if not stop_is_safer:
+                STATE.update({"recovery_hold": True, "execution_unresolved": True})
+                globals()["RECOVERY_BLOCK_ENTRIES"] = True
+                MEMORY["recovery_status"] = "LIQUIDATION_NOT_BEYOND_STOP"
+                log_execution(
+                    f"[LIQUIDATION_GUARD] {symbol}: UNSAFE geometry ({guard_reason}); "
+                    f"side={side} liquidation={liquidation_price:.12g} native_SL={float(sl):.12g}; "
+                    f"requesting verified emergency close",
+                    "CRITICAL",
+                )
+                if safe_close_position(symbol, close_reason="LIQUIDATION_BEFORE_NATIVE_SL"):
+                    if STATE.get("close_verified"):
+                        finalize_trade_with_reality(symbol, close_reason="LIQUIDATION_BEFORE_NATIVE_SL")
+                        return False
+                STATE.update({"recovery_hold": True, "execution_unresolved": True})
+                globals()["RECOVERY_BLOCK_ENTRIES"] = True
+                MEMORY["recovery_status"] = "LIQUIDATION_GUARD_CLOSE_UNRESOLVED"
+                log_execution(
+                    f"[LIQUIDATION_GUARD] {symbol}: emergency close not verified; "
+                    f"position retained under RECOVERY_HOLD; inspect BingX immediately",
+                    "CRITICAL",
+                )
+                return False
+            log_execution(
+                f"[LIQUIDATION_GUARD] {symbol}: PASS side={side} liquidation={liquidation_price:.12g} "
+                f"native_SL={float(sl):.12g} ({guard_reason})",
+                "SUCCESS",
+            )
         _live_manager.start_trade(symbol, side, price, qty, sl, tp1, tp2)
         # TradeExecutionService already placed and read back the stop. Do not
         # perform a second API verification that can turn a verified stop into a
