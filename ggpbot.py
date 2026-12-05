@@ -5985,6 +5985,8 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 qty = float(ex.amount_to_precision(sym, liquidity.quantity)) if market else liquidity.quantity
                 if not math.isfinite(qty) or qty <= 0:
                     raise ValueError("ENTRY_LIQUIDITY_RESIZE_ROUNDED_TO_ZERO")
+                if qty > liquidity.quantity + max(1e-12, liquidity.quantity * 1e-9):
+                    raise ValueError("ENTRY_LIQUIDITY_ROUNDING_EXCEEDS_APPROVED_CAPACITY")
                 if qty + 1e-12 < liquidity.minimum_quantity:
                     raise ValueError(
                         f"ENTRY_LIQUIDITY_BELOW_MINIMUM: resized={qty:.10f} "
