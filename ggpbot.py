@@ -6033,10 +6033,16 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         margin_percent = sizing.allocation_pct
         notional = actual_notional
         trade_type_label = "STRONG" if margin_percent >= 0.60 else "STANDARD"
-        # Structured, auditable proof that the allocation reached the order:
-        # target (from the real available balance) vs the actual exchange quantity.
+        # Report target allocation separately from the actual margin after any
+        # liquidity-driven quantity reduction; never claim the target was reached
+        # when the exchange book forced a smaller executable order.
         min_notional = float(min_cost) if min_cost is not None else 0.0
         expected_margin = actual_notional / LEVERAGE
+        actual_achieved_ratio = expected_margin / sizing.target_margin if sizing.target_margin > 0 else 0.0
+        actual_binding_constraint = (
+            "LIQUIDITY" if qty + max(1e-12, sizing.quantity * 1e-9) < sizing.quantity
+            else sizing.binding_constraint
+        )
         log_execution(
             "[POSITION_SIZING_AUDIT]\n"
             f"  Symbol: {sym}\n"
