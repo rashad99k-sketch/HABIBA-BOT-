@@ -14,6 +14,8 @@ def test_live_liquidation_guard_is_after_native_stop_verification_and_before_man
     assert native_verified < liquidation_guard < manager_start
     assert "fetch_position_tri_state(symbol)" in live_entry
     assert "liquidation_stop_is_safe(" in live_entry
+    assert 'if not PAPER_MODE and native_status == "VERIFIED":' in live_entry
+    assert 'if PAPER_MODE or native_status == "VERIFIED":' in live_entry
 
 
 def test_liquidation_guard_blocks_manager_when_exchange_price_is_unavailable():
