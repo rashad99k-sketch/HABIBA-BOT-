@@ -88,6 +88,7 @@ from ggp_market_intelligence import (
 )
 from ggp_institutional_bridge import build_liquidity_pools
 from location_authority import validate_location_zone
+from liquidation_guard import liquidation_stop_is_safe
 
 # Observational only: all routine trade-management decisions still come from
 # TradeManagementBoard / LiveTradeManager. This bounded feed never sends orders.
@@ -6446,6 +6447,33 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "in_position": True, "symbol": symbol, "side": side, "entry": price, "qty": qty,
             "tp1_hit": False, "trail_on": False, "last_update_ts": time.time()
         })
+        # TradeExecutionService already placed and read back the stop. Do not
+        # perform a second API verification that can turn a verified stop into a
+        # transient false-negative. Re-query only when that service did not prove it.
+        if STATE.get("native_sl_verified") and STATE.get("native_sl_order_id"):
+            native_status, native_order_id = "VERIFIED", STATE.get("native_sl_order_id")
+        else:
+            native_status, native_order_id = verify_native_stop_loss(
+                symbol, side, sl, qty,
+                position_side=(STATE.get("position_side") or order.get("positionSide")))
+        STATE["native_sl_status"] = native_status
+        STATE["native_sl_original_price"] = float(sl)
+        if native_order_id:
+            STATE["native_sl_order_id"] = native_order_id
+        if native_status != "VERIFIED":
+            STATE["recovery_hold"] = True
+            STATE["execution_unresolved"] = True
+            globals()["RECOVERY_BLOCK_ENTRIES"] = True
+            MEMORY["recovery_status"] = f"NATIVE_SL_{native_status}"
+            log_execution(f"[LIVE_SAFETY] Native SL not verified ({native_status}) for {symbol}; new entries blocked. Validate in BingX immediately.", "ERROR")
+            tg_error(f"Native stop loss not verified for {symbol}; check BingX position protection", "NATIVE_SL")
+        else:
+            STATE["recovery_hold"] = False
+            STATE["execution_unresolved"] = False
+            STATE["native_sl_verified"] = True
+            globals()["RECOVERY_BLOCK_ENTRIES"] = False
+            MEMORY["recovery_status"] = "NATIVE_SL_VERIFIED"
+            log_execution(f"[LIVE_SAFETY] Native STOP_MARKET verified for {symbol} qty={qty}", "SUCCESS")
         # The unified manager must not start until BingX's actual liquidation
         # price has been checked against the already-verified native stop.
         # This is intentionally post-fill: the exchange is the authority for the
@@ -6508,33 +6536,6 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 "SUCCESS",
             )
         _live_manager.start_trade(symbol, side, price, qty, sl, tp1, tp2)
-        # TradeExecutionService already placed and read back the stop. Do not
-        # perform a second API verification that can turn a verified stop into a
-        # transient false-negative. Re-query only when that service did not prove it.
-        if STATE.get("native_sl_verified") and STATE.get("native_sl_order_id"):
-            native_status, native_order_id = "VERIFIED", STATE.get("native_sl_order_id")
-        else:
-            native_status, native_order_id = verify_native_stop_loss(
-                symbol, side, sl, qty,
-                position_side=(STATE.get("position_side") or order.get("positionSide")))
-        STATE["native_sl_status"] = native_status
-        STATE["native_sl_original_price"] = float(sl)
-        if native_order_id:
-            STATE["native_sl_order_id"] = native_order_id
-        if native_status != "VERIFIED":
-            STATE["recovery_hold"] = True
-            STATE["execution_unresolved"] = True
-            globals()["RECOVERY_BLOCK_ENTRIES"] = True
-            MEMORY["recovery_status"] = f"NATIVE_SL_{native_status}"
-            log_execution(f"[LIVE_SAFETY] Native SL not verified ({native_status}) for {symbol}; new entries blocked. Validate in BingX immediately.", "ERROR")
-            tg_error(f"Native stop loss not verified for {symbol}; check BingX position protection", "NATIVE_SL")
-        else:
-            STATE["recovery_hold"] = False
-            STATE["execution_unresolved"] = False
-            STATE["native_sl_verified"] = True
-            globals()["RECOVERY_BLOCK_ENTRIES"] = False
-            MEMORY["recovery_status"] = "NATIVE_SL_VERIFIED"
-            log_execution(f"[LIVE_SAFETY] Native STOP_MARKET verified for {symbol} qty={qty}", "SUCCESS")
         _persist_trade_journal_start(setup_type=trade_type)
         _persist_trade_journal_snapshot(force=True)
         update_position_dashboard(symbol, side, price, qty)
