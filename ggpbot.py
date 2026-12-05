@@ -6478,7 +6478,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         # price has been checked against the already-verified native stop.
         # This is intentionally post-fill: the exchange is the authority for the
         # actual position liquidation price, especially under Cross margin.
-        if not PAPER_MODE:
+        if not PAPER_MODE and native_status == "VERIFIED":
             position_status, exchange_position = fetch_position_tri_state(symbol)
             if position_status != "OPEN" or not isinstance(exchange_position, dict):
                 STATE.update({"recovery_hold": True, "execution_unresolved": True})
@@ -6535,7 +6535,8 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 f"native_SL={float(sl):.12g} ({guard_reason})",
                 "SUCCESS",
             )
-        _live_manager.start_trade(symbol, side, price, qty, sl, tp1, tp2)
+        if PAPER_MODE or native_status == "VERIFIED":
+            _live_manager.start_trade(symbol, side, price, qty, sl, tp1, tp2)
         _persist_trade_journal_start(setup_type=trade_type)
         _persist_trade_journal_snapshot(force=True)
         update_position_dashboard(symbol, side, price, qty)
