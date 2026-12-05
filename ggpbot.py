@@ -6508,10 +6508,9 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 side=side, liquidation_price=liquidation_price, stop_price=float(sl)
             )
             if not stop_is_safer:
-                # Do not set execution_unresolved before the existing close path:
-                # that path correctly refuses to submit a second MARKET order when
-                # an earlier execution outcome is unresolved.
-                globals()["RECOVERY_BLOCK_ENTRIES"] = True
+                # Do not set recovery/unresolved gates before attempting the
+                # verified close: finalization must be able to release them when
+                # BingX confirms the position is flat.
                 MEMORY["recovery_status"] = "LIQUIDATION_NOT_BEYOND_STOP"
                 log_execution(
                     f"[LIQUIDATION_GUARD] {symbol}: UNSAFE geometry ({guard_reason}); "
