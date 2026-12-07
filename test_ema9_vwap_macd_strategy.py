@@ -119,7 +119,7 @@ def test_profitable_opposing_transition_requests_protection(monkeypatch):
     assert result["opposing_confirmed"] is True
 
 
-def test_unknown_or_negative_net_pnl_never_requests_profit_protection(monkeypatch):
+def test_unknown_or_negative_net_pnl_still_requests_risk_exit_on_confirmed_cross(monkeypatch):
     x = frame([100.0] * 40)
     line = pd.Series([0.0] * 38 + [0.2, 0.05])
     signal = pd.Series([0.1] * 40)
@@ -128,8 +128,22 @@ def test_unknown_or_negative_net_pnl_never_requests_profit_protection(monkeypatc
                                            timeframe_seconds=900, now_ms=10**15)
     negative = strategy.evaluate_management(x, "BUY", 100.0, 102.0, position_pnl_usdt=-0.01,
                                             timeframe_seconds=900, now_ms=10**15)
-    assert unknown["state"] != "PROFIT_PROTECTION"
-    assert negative["state"] != "PROFIT_PROTECTION"
+    assert unknown["state"] == "RISK_EXIT"
+    assert negative["state"] == "RISK_EXIT"
+    assert unknown["opposing_confirmed"] is True
+    assert negative["opposing_confirmed"] is True
+
+
+def test_macd_convergence_without_opposite_cross_never_requests_exit(monkeypatch):
+    x = frame([100.0] * 40)
+    line = pd.Series([0.20] * 38 + [0.16, 0.13])
+    signal = pd.Series([0.10] * 40)
+    monkeypatch.setattr(strategy, "_macd", lambda df: (line, signal, line - signal))
+    result = strategy.evaluate_management(x, "BUY", 100.0, 102.0, position_pnl_usdt=-0.01,
+                                          timeframe_seconds=900, now_ms=10**15)
+    assert result["state"] in {"CAUTION", "MACD_TOUCH"}
+    assert result["opposing_confirmed"] is False
+    assert result["close_requested"] is False
 
 
 def test_macd_touch_is_non_closing_observation(monkeypatch):
