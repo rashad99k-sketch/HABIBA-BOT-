@@ -190,7 +190,9 @@ def evaluate_management(df: pd.DataFrame, side: str, entry_price: float, current
     side = str(side or "").upper()
     no = {"state": "NO_DATA", "reason": "insufficient_closed_macd_data",
           "profitable": False, "close_requested": False, "dominance": "UNKNOWN",
-          "momentum": "UNKNOWN", "position_alignment": "UNKNOWN"}
+          "momentum": "UNKNOWN", "position_alignment": "UNKNOWN",
+          "line_direction": "UNKNOWN", "signal_direction": "UNKNOWN",
+          "histogram_direction": "UNKNOWN"}
     if side not in {"BUY", "SELL"} or not validate_ohlcv(df):
         return no
     closed = closed_candles(df, timeframe_seconds, now_ms=now_ms)
@@ -210,6 +212,16 @@ def evaluate_management(df: pd.DataFrame, side: str, entry_price: float, current
     bullish_cross = pl <= ps and l > s and h > 0
     bearish_cross = pl >= ps and l < s and h < 0
     histogram_delta = h - ph
+    line_delta = l - pl
+    signal_delta = s - ps
+    line_direction = "RISING" if line_delta > 0 else "FALLING" if line_delta < 0 else "FLAT"
+    signal_direction = "RISING" if signal_delta > 0 else "FALLING" if signal_delta < 0 else "FLAT"
+    if h > 0:
+        histogram_direction = "EXPANDING_BULLISH" if histogram_delta > 0 else "CONTRACTING_BULLISH" if histogram_delta < 0 else "FLAT_BULLISH"
+    elif h < 0:
+        histogram_direction = "EXPANDING_BEARISH" if histogram_delta < 0 else "CONTRACTING_BEARISH" if histogram_delta > 0 else "FLAT_BEARISH"
+    else:
+        histogram_direction = "ZERO"
     if bullish:
         dominance = "BULLISH"
         momentum = "ACCELERATING" if histogram_delta > 0 else "WEAKENING"
@@ -254,6 +266,8 @@ def evaluate_management(df: pd.DataFrame, side: str, entry_price: float, current
         "position_pnl_known": bool(pnl_valid),
         "position_pnl_usdt": pnl if pnl_valid else None,
         "dominance": dominance, "momentum": momentum,
+        "line_direction": line_direction, "signal_direction": signal_direction,
+        "histogram_direction": histogram_direction,
         "position_alignment": "ALIGNED" if aligned else "OPPOSING" if opposite else "NEUTRAL",
         "bullish_cross": bool(bullish_cross), "bearish_cross": bool(bearish_cross),
         "opposing_confirmed": opposing_confirmed,
