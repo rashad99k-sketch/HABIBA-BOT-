@@ -88,6 +88,7 @@ from ggp_market_intelligence import (
 )
 from ggp_institutional_bridge import build_liquidity_pools
 from location_authority import validate_location_zone
+from macd_anti_chase import evaluate_macd_anti_chase
 
 # Observational only: all routine trade-management decisions still come from
 # TradeManagementBoard / LiveTradeManager. This bounded feed never sends orders.
@@ -5856,6 +5857,21 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         return False
     trade_id = uuid.uuid4().hex
     institutional_entry_ctx = _get_institutional_entry_context()
+    # Final execution-boundary anti-chase revalidation. This is a veto-only
+    # filter on the exact authorized closed-candle frame; it cannot create entries.
+    authorized_frame = institutional_entry_ctx.get("closed_candle_frame")
+    if authorized_frame is not None:
+        macd_guard = evaluate_macd_anti_chase(
+            authorized_frame, side, execution_price=safe_float(price, 0.0),
+        )
+        institutional_entry_ctx["macd_anti_chase"] = macd_guard
+        if macd_guard.get("decision") != "PASS":
+            log_execution(
+                f"[MACD_ANTI_CHASE] {symbol} {side} blocked at execution boundary: "
+                f"{macd_guard.get('decision')}:{macd_guard.get('reason')}",
+                "WARN",
+            )
+            return False
     entry_spread_pct = safe_float(institutional_entry_ctx.get("spread_pct"), 0.0) or 0.0
     entry_liquidity_quality = str(institutional_entry_ctx.get("liquidity_quality") or "UNKNOWN")
     entry_orderbook_depth = safe_float(institutional_entry_ctx.get("orderbook_depth_usdt"), 0.0) or 0.0
@@ -10081,6 +10097,59 @@ def daily_loss_cooldown_active():
 def _integration_fetch_frame(symbol):
     return _get_scanner_frame(roro_exchange_symbol(symbol), 150)
 
+
+_MACD_ANTI_CHASE_VETO_STATE_KEY = "macd_anti_chase_veto_events_v1"
+_MACD_ANTI_CHASE_VETO_LOCK = threading.RLock()
+_MACD_ANTI_CHASE_VETO_LOADED = False
+
+
+def _macd_anti_chase_event_vetoed(event_id, reason=None):
+    """Persist a veto for this exact institutional event without consuming trade authority."""
+    global _MACD_ANTI_CHASE_VETO_LOADED
+    key = str(event_id or "").strip()
+    if not key:
+        return False
+    with _MACD_ANTI_CHASE_VETO_LOCK:
+        vetoes = MEMORY.setdefault("_macd_anti_chase_veto_events", {})
+        journal = globals().get("INSTITUTIONAL_TRADE_JOURNAL")
+        if not _MACD_ANTI_CHASE_VETO_LOADED:
+            if journal is not None:
+                try:
+                    saved = journal.get_runtime_state(_MACD_ANTI_CHASE_VETO_STATE_KEY, {})
+                    if isinstance(saved, dict):
+                        vetoes.update({str(k): v for k, v in saved.items() if isinstance(v, dict)})
+                except Exception as exc:
+                    log_execution(
+                        f"[MACD_ANTI_CHASE] persisted veto ledger unavailable: {type(exc).__name__}: {exc}",
+                        "WARN",
+                    )
+            _MACD_ANTI_CHASE_VETO_LOADED = True
+        now = time.time()
+        # The veto belongs to one event, not to the symbol. Keep it bounded and
+        # expire old event identities after 48 hours.
+        vetoes = {
+            k: v for k, v in vetoes.items()
+            if isinstance(v, dict) and now - float(v.get("timestamp", 0) or 0) <= 48 * 3600
+        }
+        MEMORY["_macd_anti_chase_veto_events"] = vetoes
+        if reason is None:
+            return key in vetoes
+        vetoes[key] = {"timestamp": now, "reason": str(reason)[:180]}
+        if len(vetoes) > 1000:
+            oldest = sorted(vetoes, key=lambda k: float(vetoes[k].get("timestamp", 0) or 0))
+            for old_key in oldest[:len(vetoes) - 1000]:
+                vetoes.pop(old_key, None)
+        if journal is not None:
+            try:
+                journal.set_runtime_state(_MACD_ANTI_CHASE_VETO_STATE_KEY, dict(vetoes))
+            except Exception as exc:
+                log_execution(
+                    f"[MACD_ANTI_CHASE] veto persistence failed; in-memory veto retained: {type(exc).__name__}: {exc}",
+                    "ERROR",
+                )
+        return True
+
+
 # Per-symbol stateful trend/context engines. Keeping these instances separate avoids
 # one asset's trend state leaking into another asset's Watchlist decision.
 _WATCHLIST_TREND_ENGINES = {}
@@ -10397,6 +10466,11 @@ def smart_opportunity_selection():
                 item["decision_state"] = "REJECTED"
                 item["rejection_reason"] = "missing_event_id"
                 continue
+            if _macd_anti_chase_event_vetoed(event_id):
+                item["decision_state"] = "NO_CHASE"
+                item["entry_status"] = "BLOCKED_MACD_ANTI_CHASE_EVENT_ALREADY_VETOED"
+                item["rejection_reason"] = "macd_anti_chase_event_veto_persisted"
+                continue
             if INSTITUTIONAL_TRADE_JOURNAL and INSTITUTIONAL_TRADE_JOURNAL.is_event_consumed(event_id):
                 item["decision_state"] = "REJECTED"
                 item["rejection_reason"] = "duplicate_event_persisted"
@@ -10408,6 +10482,35 @@ def smart_opportunity_selection():
                 continue
             live_price = get_ticker_safe(exchange_sym)
             price = float(live_price if live_price and live_price > 0 else closed_df["close"].iloc[-1])
+
+            # MACD is an anti-chase filter only: it can PASS, WAIT, or invalidate
+            # this exact candidate. It never supplies a side or creates an event.
+            macd_guard = evaluate_macd_anti_chase(
+                closed_df, side, execution_price=price
+            )
+            item["macd_anti_chase"] = macd_guard
+            if macd_guard.get("decision") == "BLOCK":
+                veto_reason = str(macd_guard.get("reason") or "macd_mature_cycle_reversal")
+                _macd_anti_chase_event_vetoed(event_id, veto_reason)
+                item["decision_state"] = "NO_CHASE"
+                item["rejection_reason"] = veto_reason
+                item["entry_status"] = "BLOCKED_MACD_ANTI_CHASE"
+                log_execution(
+                    f"[MACD_ANTI_CHASE] {exchange_sym} {side} candidate invalidated: "
+                    f"{macd_guard.get('reason')} cross_age={macd_guard.get('cross_age_bars')}",
+                    "WARN",
+                )
+                continue
+            if macd_guard.get("decision") == "WAIT":
+                item["decision_state"] = "WAITING_FOR_CONFIRMATION"
+                item["rejection_reason"] = str(macd_guard.get("reason") or "macd_exhaustion_wait")
+                item["entry_status"] = "WAITING_MACD_ANTI_CHASE"
+                log_execution(
+                    f"[MACD_ANTI_CHASE] {exchange_sym} {side} waiting: "
+                    f"{macd_guard.get('reason')}",
+                    "INFO",
+                )
+                continue
 
             # Final no-chase check uses the latest execution reference price.
             # The exact same authority used by RORO analysis validates the zone again.
