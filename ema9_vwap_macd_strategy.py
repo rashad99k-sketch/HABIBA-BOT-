@@ -157,8 +157,14 @@ def evaluate_entry(df: pd.DataFrame, side: str, *, timeframe_seconds: int = 900,
                    max_retest_atr: float = 0.75, max_retest_age: int = 3,
                    min_rejection_wick_ratio: float = 0.45,
                    min_rejection_body_atr: float = 0.08,
+                   min_volume_ratio: float = 0.80,
                    max_macd_cross_age: int = 12) -> Dict[str, Any]:
-    """Closed-candle EMA9/VWAP cross -> retest/rejection -> MACD zero-zone cross."""
+    """Closed-candle EMA9/Session-VWAP cross -> retest/rejection + volume validation.
+
+    ADX >= 18 is enforced by the shared execution entry gate in ggpbot.py.
+    LIVE liquidity/spread/depth is validated against the fresh order book there.
+    This pure strategy gate validates relative volume using closed candles only.
+    """
     side = str(side or "").upper()
     if side not in {"BUY", "SELL"} or not validate_ohlcv(df):
         return _bad(side, "DATA_UNAVAILABLE", "invalid_side_or_ohlcv")
@@ -216,6 +222,19 @@ def evaluate_entry(df: pd.DataFrame, side: str, *, timeframe_seconds: int = 900,
         return _bad(side, "NO_CHASE", "retest_too_far_from_session_vwap",
                     cross_timestamp=int(closed.timestamp.iloc[cross]), retest_timestamp=int(closed.timestamp.iloc[retest]),
                     ema9=float(ema9.iloc[-1]), vwap=level, atr=atr, candle_timestamp=int(closed.timestamp.iloc[-1]))
+    # Reject thin-volume confirmation. Compare the latest CLOSED candle with
+    # the preceding 20 CLOSED candles; never use the in-progress candle.
+    volume_values = pd.to_numeric(closed["volume"], errors="coerce")
+    volume_baseline = float(volume_values.iloc[-21:-1].mean()) if len(volume_values) >= 21 else 0.0
+    current_volume = float(volume_values.iloc[-1])
+    volume_ratio = current_volume / volume_baseline if volume_baseline > 0 else float("nan")
+    if not math.isfinite(volume_ratio) or volume_ratio < max(0.0, float(min_volume_ratio)):
+        return _bad(side, "LOW_VOLUME", "closed_retest_volume_below_minimum",
+                    cross_timestamp=int(closed.timestamp.iloc[cross]), retest_timestamp=int(closed.timestamp.iloc[retest]),
+                    ema9=float(ema9.iloc[-1]), vwap=level, atr=atr,
+                    candle_timestamp=int(closed.timestamp.iloc[-1]),
+                    volume_ratio=volume_ratio if math.isfinite(volume_ratio) else None,
+                    minimum_volume_ratio=float(min_volume_ratio))
     # MACD is advisory at entry. The entry thesis is the closed-candle EMA9/
     # Session-VWAP cross followed by a fresh VWAP retest and rejection; requiring
     # a second MACD crossover here delays valid setups and duplicates entry gates.
