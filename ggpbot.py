@@ -2540,6 +2540,23 @@ class TradeManagementBoard:
         # per closed-candle event; convergence alone never closes.
         macd_state = str(ctx.get("macd_management_state") or "").upper()
         macd_event_id = str(ctx.get("macd_crossover_event_id") or "")
+        macd_guidance = str(ctx.get("macd_trade_guidance") or "").upper()
+        # A late-entry warning may protect an already profitable position,
+        # but it is never allowed to force a loss-making close.
+        if (
+            macd_guidance == "LATE_ENTRY_WARNING"
+            and bool(ctx.get("macd_late_entry_risk"))
+            and bool(ctx.get("macd_position_profitable"))
+            and safe_float(ctx.get("macd_unrealized_pnl_usdt"), 0.0) > 0.0
+        ):
+            return decision(
+                TradeDecisionType.FULL_CLOSE,
+                "macd_late_entry_profit_protection",
+                close_reason="MACD_EARLY_PROFIT_PROTECTION",
+                macd_crossover_event_id=macd_event_id,
+                macd_late_entry_risk=True,
+                macd_unrealized_pnl_usdt=ctx.get("macd_unrealized_pnl_usdt"),
+            )
         if macd_state in {"EARLY_PROFIT_PROTECTION", "PROFIT_PROTECTION", "RISK_EXIT"}:
             profitable = bool(ctx.get("macd_position_profitable"))
             close_reason = macd_close_reason_for_state(macd_state, profitable)
