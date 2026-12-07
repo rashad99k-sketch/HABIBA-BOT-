@@ -10552,7 +10552,13 @@ def smart_opportunity_selection():
                     debounce_sec=30,
                 )
                 continue
-            item["ema9_vwap_macd_event_id"] = strategy_gate.get("event_id")
+            strategy_event_id = str(strategy_gate.get("event_id") or "")
+            consumed_strategy_events = MEMORY.setdefault("ema9_vwap_macd_consumed_events", {})
+            if strategy_event_id and strategy_event_id in consumed_strategy_events:
+                item["decision_state"] = "REJECTED"
+                item["rejection_reason"] = "ema9_vwap_macd_cross_event_already_consumed"
+                continue
+            item["ema9_vwap_macd_event_id"] = strategy_event_id
             item["evidence"] = list(item.get("evidence") or []) + [
                 "EMA9_SESSION_VWAP_CLOSED_CROSS",
                 "SESSION_VWAP_RETEST_REJECTION_CONFIRMED",
@@ -10726,6 +10732,11 @@ def smart_opportunity_selection():
                 trade_id = str(STATE.get("trade_id") or "")
                 if INSTITUTIONAL_TRADE_JOURNAL and trade_id:
                     INSTITUTIONAL_TRADE_JOURNAL.consume_event(event_id, trade_id)
+                if strategy_event_id:
+                    consumed_strategy_events[strategy_event_id] = time.time()
+                    if len(consumed_strategy_events) > 500:
+                        for _old_event in sorted(consumed_strategy_events, key=consumed_strategy_events.get)[:-400]:
+                            consumed_strategy_events.pop(_old_event, None)
                 RORO_ENTRY_AUTHORITY.consume(event_id)
                 log_execution(f"[INSTITUTIONAL_ENTRY] {setup} {side} {exchange_sym} event={event_id}", "SUCCESS")
                 return True
@@ -10738,6 +10749,8 @@ def smart_opportunity_selection():
                 MEMORY["position_status"] = "UNKNOWN"
                 globals()["RECOVERY_BLOCK_ENTRIES"] = True
             else:
+                if strategy_event_id:
+                    consumed_strategy_events[strategy_event_id] = time.time()
                 RORO_ENTRY_AUTHORITY.consume(event_id)
                 item["decision_state"] = "REJECTED"
                 item["entry_status"] = "FAILED_CONSUMED"
