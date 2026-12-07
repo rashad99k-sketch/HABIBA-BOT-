@@ -24,6 +24,9 @@ def frame(closes=None):
 def patch_indicators(monkeypatch, macd_valid=True):
     monkeypatch.setattr(strategy, "compute_session_vwap", lambda df, timeframe_seconds, now_ms=None: pd.Series(100.0, index=df.index))
     monkeypatch.setattr(strategy, "_atr", lambda df: pd.Series(1.0, index=df.index))
+    # Keep baseline entry fixtures in neutral RSI territory; dedicated tests
+    # below explicitly inject overbought/oversold values.
+    monkeypatch.setattr(strategy, "_rsi", lambda close, period=14: pd.Series(50.0, index=close.index))
     monkeypatch.setattr(strategy, "_macd_entry_status", lambda df, side, atr: (
         {"valid": True, "state": "SUPPORTING_BULLISH" if side == "BUY" else "SUPPORTING_BEARISH",
          "reason": "macd_supports_direction", "line": 0.2 if side == "BUY" else -0.2,
@@ -183,10 +186,10 @@ def test_entry_waits_when_bearish_macd_histogram_is_weakening(monkeypatch):
 
 def test_sell_blocked_when_cross_or_confirmation_is_oversold(monkeypatch):
     patch_indicators(monkeypatch)
-    x = frame([100.0 + i * 0.8 for i in range(38)] + [130.0, 120.0])
-    x.loc[x.index[-1], "open"] = 120.3
-    x.loc[x.index[-1], "high"] = 130.12
-    x.loc[x.index[-1], "low"] = 119.9
+    x = frame([100.0] * 38 + [95.0, 99.5])
+    x.loc[x.index[-1], "open"] = 99.65
+    x.loc[x.index[-1], "high"] = 100.12
+    x.loc[x.index[-1], "low"] = 99.10
     monkeypatch.setattr(strategy, "_rsi", lambda close, period=14: pd.Series(20.0, index=close.index))
     result = strategy.evaluate_entry(x, "SELL", now_ms=10**15)
     assert result["valid"] is False
