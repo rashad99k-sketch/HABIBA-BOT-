@@ -357,5 +357,5 @@ def evaluate_management(df: pd.DataFrame, side: str, entry_price: float, current
         "crossover_direction": ("BEARISH" if side == "BUY" else "BULLISH") if opposing_confirmed else None,
         "line": l, "signal": s, "hist": h, "histogram_delta": histogram_delta,
         "converging": converging, "touch": touch, "supports": aligned,
-        "close_requested": False, "candle_timestamp": int(closed.timestamp.iloc[-1]),
+        "close_requested": bool(opposing_confirmed or early_profit_protection), "candle_timestamp": int(closed.timestamp.iloc[-1]),
     }
