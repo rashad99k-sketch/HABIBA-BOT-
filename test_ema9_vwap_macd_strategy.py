@@ -39,7 +39,7 @@ def test_buy_valid_cross_retest_and_macd(monkeypatch):
     result = strategy.evaluate_entry(frame(), "BUY", now_ms=10**15)
     assert result["valid"] is True
     assert result["state"] == "ENTRY_READY"
-    assert result["event_id"].startswith("EMA9VWAPMACD:BUY:")
+    assert result["event_id"].startswith("EMA9VWAPRETEST:BUY:")
 
 
 def test_sell_valid_cross_retest_and_macd(monkeypatch):
