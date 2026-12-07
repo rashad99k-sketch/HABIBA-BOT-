@@ -70,11 +70,12 @@ def test_distant_retest_is_rejected(monkeypatch):
     assert result["state"] == "NO_CHASE"
 
 
-def test_macd_must_support_direction(monkeypatch):
+def test_macd_is_advisory_and_does_not_veto_valid_ema_vwap_retest(monkeypatch):
     patch_indicators(monkeypatch, macd_valid=False)
     result = strategy.evaluate_entry(frame(), "BUY", now_ms=10**15)
-    assert not result["valid"]
-    assert result["state"] == "WAITING_FOR_MACD"
+    assert result["valid"] is True
+    assert result["state"] == "ENTRY_READY"
+    assert result["reason"] == "ema9_vwap_closed_cross_retest_rejection_confirmed"
 
 
 def test_missing_or_stale_data_fails_closed(monkeypatch):
@@ -257,22 +258,18 @@ def test_macd_cross_must_be_recent_and_closed(monkeypatch):
 
 
 
-def test_entry_gate_rejects_buy_when_macd_cross_is_above_zero(monkeypatch):
-    original = strategy._macd_entry_status
+def test_entry_does_not_require_macd_zero_zone_cross_for_buy(monkeypatch):
     patch_indicators(monkeypatch)
-    monkeypatch.setattr(strategy, "_macd_entry_status", original)
     line = pd.Series([0.40] * 39 + [0.60])
     signal = pd.Series([0.50] * 40)
     monkeypatch.setattr(strategy, "_macd", lambda df: (line, signal, line - signal))
     result = strategy.evaluate_entry(frame(), "BUY", now_ms=10**15)
-    assert result["valid"] is False
-    assert result["macd_state"] == "MACD_ZERO_ZONE_REJECTED"
+    assert result["valid"] is True
+    assert result["macd_state"] == "SUPPORTING"
 
 
-def test_entry_gate_rejects_sell_when_macd_cross_is_below_zero(monkeypatch):
-    original = strategy._macd_entry_status
+def test_entry_does_not_require_macd_zero_zone_cross_for_sell(monkeypatch):
     patch_indicators(monkeypatch)
-    monkeypatch.setattr(strategy, "_macd_entry_status", original)
     x = frame([100.0] * 38 + [95.0, 99.5])
     x.loc[x.index[-1], "open"] = 99.65
     x.loc[x.index[-1], "high"] = 100.12
@@ -281,8 +278,8 @@ def test_entry_gate_rejects_sell_when_macd_cross_is_below_zero(monkeypatch):
     signal = pd.Series([-0.50] * 40)
     monkeypatch.setattr(strategy, "_macd", lambda df: (line, signal, line - signal))
     result = strategy.evaluate_entry(x, "SELL", now_ms=10**15)
-    assert result["valid"] is False
-    assert result["macd_state"] == "MACD_ZERO_ZONE_REJECTED"
+    assert result["valid"] is True
+    assert result["macd_state"] == "OPPOSING_OR_WEAK"
 
 
 
@@ -323,3 +320,54 @@ def test_trade_management_board_does_not_close_on_macd_convergence_only():
         "macd_position_profitable": True,
     })
     assert decision.action != bot.TradeDecisionType.FULL_CLOSE
+
+
+
+def test_pre_cross_macd_dominance_shift_protects_profitable_buy(monkeypatch):
+    x = frame([110.0] * 37 + [100.0, 99.0, 98.0])
+    line = pd.Series([0.30] * 37 + [0.20, 0.18, 0.15])
+    signal = pd.Series([0.10] * 40)
+    monkeypatch.setattr(strategy, "_macd", lambda df: (line, signal, line - signal))
+    result = strategy.evaluate_management(x, "BUY", 95.0, 98.0, position_pnl_usdt=0.5,
+                                          timeframe_seconds=900, now_ms=10**15)
+    assert result["state"] == "EARLY_PROFIT_PROTECTION"
+    assert result["early_profit_protection"] is True
+    assert result["opposing_confirmed"] is False
+    assert result["close_requested"] is True
+
+
+def test_pre_cross_macd_dominance_shift_protects_profitable_sell(monkeypatch):
+    x = frame([90.0] * 37 + [100.0, 101.0, 102.0])
+    line = pd.Series([-0.30] * 37 + [-0.20, -0.18, -0.15])
+    signal = pd.Series([-0.10] * 40)
+    monkeypatch.setattr(strategy, "_macd", lambda df: (line, signal, line - signal))
+    result = strategy.evaluate_management(x, "SELL", 105.0, 102.0, position_pnl_usdt=0.5,
+                                          timeframe_seconds=900, now_ms=10**15)
+    assert result["state"] == "EARLY_PROFIT_PROTECTION"
+    assert result["early_profit_protection"] is True
+    assert result["opposing_confirmed"] is False
+    assert result["close_requested"] is True
+
+
+def test_pre_cross_macd_shift_without_positive_exchange_pnl_is_warning_only(monkeypatch):
+    x = frame([110.0] * 37 + [100.0, 99.0, 98.0])
+    line = pd.Series([0.30] * 37 + [0.20, 0.18, 0.15])
+    signal = pd.Series([0.10] * 40)
+    monkeypatch.setattr(strategy, "_macd", lambda df: (line, signal, line - signal))
+    result = strategy.evaluate_management(x, "BUY", 95.0, 98.0, position_pnl_usdt=-0.1,
+                                          timeframe_seconds=900, now_ms=10**15)
+    assert result["state"] != "EARLY_PROFIT_PROTECTION"
+    assert result["close_requested"] is False
+
+
+def test_trade_management_board_routes_early_macd_protection_to_verified_full_close():
+    board = bot.TradeManagementBoard()
+    decision = board.evaluate({
+        "symbol": "BTC/USDT:USDT", "side": "BUY", "entry": 100.0,
+        "current_price": 102.0, "roe": 2.0, "remaining_qty": 1.0,
+        "initial_qty": 1.0, "macd_management_state": "EARLY_PROFIT_PROTECTION",
+        "macd_position_profitable": True,
+        "macd_crossover_event_id": "MACD:BTC/USDT:USDT:1700000000000",
+    })
+    assert decision.action == bot.TradeDecisionType.FULL_CLOSE
+    assert decision.params["close_reason"] == "MACD_EARLY_PROFIT_PROTECTION"
