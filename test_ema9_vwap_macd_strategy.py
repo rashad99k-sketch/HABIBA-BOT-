@@ -148,7 +148,7 @@ def test_open_candle_is_excluded_from_management(monkeypatch):
         return line, signal, line - signal
     monkeypatch.setattr(strategy, "_macd", macd)
     result = strategy.evaluate_management(x, "BUY", 100.0, 101.0, position_pnl_usdt=0.5,
-                                          timeframe_seconds=900, now_ms=int(x.timestamp.iloc[-1] + 900_000))
+                                          timeframe_seconds=900, now_ms=int(x.timestamp.iloc[-1] + 900_000 - 1))
     assert called["last_ts"] == int(x.timestamp.iloc[-2])
     assert result["state"] in ("NO_DATA", "SUPPORTING", "SUPPORTING_STRONG", "CAUTION")
 
