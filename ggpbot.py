@@ -10097,6 +10097,59 @@ def daily_loss_cooldown_active():
 def _integration_fetch_frame(symbol):
     return _get_scanner_frame(roro_exchange_symbol(symbol), 150)
 
+
+_MACD_ANTI_CHASE_VETO_STATE_KEY = "macd_anti_chase_veto_events_v1"
+_MACD_ANTI_CHASE_VETO_LOCK = threading.RLock()
+_MACD_ANTI_CHASE_VETO_LOADED = False
+
+
+def _macd_anti_chase_event_vetoed(event_id, reason=None):
+    """Persist a veto for this exact institutional event without consuming trade authority."""
+    global _MACD_ANTI_CHASE_VETO_LOADED
+    key = str(event_id or "").strip()
+    if not key:
+        return False
+    with _MACD_ANTI_CHASE_VETO_LOCK:
+        vetoes = MEMORY.setdefault("_macd_anti_chase_veto_events", {})
+        journal = globals().get("INSTITUTIONAL_TRADE_JOURNAL")
+        if not _MACD_ANTI_CHASE_VETO_LOADED:
+            if journal is not None:
+                try:
+                    saved = journal.get_runtime_state(_MACD_ANTI_CHASE_VETO_STATE_KEY, {})
+                    if isinstance(saved, dict):
+                        vetoes.update({str(k): v for k, v in saved.items() if isinstance(v, dict)})
+                except Exception as exc:
+                    log_execution(
+                        f"[MACD_ANTI_CHASE] persisted veto ledger unavailable: {type(exc).__name__}: {exc}",
+                        "WARN",
+                    )
+            _MACD_ANTI_CHASE_VETO_LOADED = True
+        now = time.time()
+        # The veto belongs to one event, not to the symbol. Keep it bounded and
+        # expire old event identities after 48 hours.
+        vetoes = {
+            k: v for k, v in vetoes.items()
+            if isinstance(v, dict) and now - float(v.get("timestamp", 0) or 0) <= 48 * 3600
+        }
+        MEMORY["_macd_anti_chase_veto_events"] = vetoes
+        if reason is None:
+            return key in vetoes
+        vetoes[key] = {"timestamp": now, "reason": str(reason)[:180]}
+        if len(vetoes) > 1000:
+            oldest = sorted(vetoes, key=lambda k: float(vetoes[k].get("timestamp", 0) or 0))
+            for old_key in oldest[:len(vetoes) - 1000]:
+                vetoes.pop(old_key, None)
+        if journal is not None:
+            try:
+                journal.set_runtime_state(_MACD_ANTI_CHASE_VETO_STATE_KEY, dict(vetoes))
+            except Exception as exc:
+                log_execution(
+                    f"[MACD_ANTI_CHASE] veto persistence failed; in-memory veto retained: {type(exc).__name__}: {exc}",
+                    "ERROR",
+                )
+        return True
+
+
 # Per-symbol stateful trend/context engines. Keeping these instances separate avoids
 # one asset's trend state leaking into another asset's Watchlist decision.
 _WATCHLIST_TREND_ENGINES = {}
@@ -10413,6 +10466,11 @@ def smart_opportunity_selection():
                 item["decision_state"] = "REJECTED"
                 item["rejection_reason"] = "missing_event_id"
                 continue
+            if _macd_anti_chase_event_vetoed(event_id):
+                item["decision_state"] = "NO_CHASE"
+                item["entry_status"] = "BLOCKED_MACD_ANTI_CHASE_EVENT_ALREADY_VETOED"
+                item["rejection_reason"] = "macd_anti_chase_event_veto_persisted"
+                continue
             if INSTITUTIONAL_TRADE_JOURNAL and INSTITUTIONAL_TRADE_JOURNAL.is_event_consumed(event_id):
                 item["decision_state"] = "REJECTED"
                 item["rejection_reason"] = "duplicate_event_persisted"
@@ -10432,9 +10490,10 @@ def smart_opportunity_selection():
             )
             item["macd_anti_chase"] = macd_guard
             if macd_guard.get("decision") == "BLOCK":
-                RORO_ENTRY_AUTHORITY.consume(event_id)
+                veto_reason = str(macd_guard.get("reason") or "macd_mature_cycle_reversal")
+                _macd_anti_chase_event_vetoed(event_id, veto_reason)
                 item["decision_state"] = "NO_CHASE"
-                item["rejection_reason"] = str(macd_guard.get("reason") or "macd_mature_cycle_reversal")
+                item["rejection_reason"] = veto_reason
                 item["entry_status"] = "BLOCKED_MACD_ANTI_CHASE"
                 log_execution(
                     f"[MACD_ANTI_CHASE] {exchange_sym} {side} candidate invalidated: "
