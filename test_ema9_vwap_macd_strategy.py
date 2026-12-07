@@ -98,7 +98,7 @@ def test_management_convergence_is_caution(monkeypatch):
     line = pd.Series([0.2] * 38 + [0.15, 0.12])
     signal = pd.Series([0.1] * 38 + [0.10, 0.10])
     monkeypatch.setattr(strategy, "_macd", lambda df: (line, signal, line - signal))
-    result = strategy.evaluate_management(x, "BUY", 100.0, 101.0, net_pnl_usdt=0.5,
+    result = strategy.evaluate_management(x, "BUY", 100.0, 101.0, position_pnl_usdt=0.5,
                                           timeframe_seconds=900, now_ms=10**15)
     assert result["state"] == "CAUTION"
 
@@ -108,7 +108,7 @@ def test_profitable_opposing_transition_requests_protection(monkeypatch):
     line = pd.Series([0.0] * 38 + [0.2, 0.05])
     signal = pd.Series([0.1] * 38 + [0.1, 0.1])
     monkeypatch.setattr(strategy, "_macd", lambda df: (line, signal, line - signal))
-    result = strategy.evaluate_management(x, "BUY", 100.0, 101.0, net_pnl_usdt=0.5,
+    result = strategy.evaluate_management(x, "BUY", 100.0, 101.0, position_pnl_usdt=0.5,
                                           timeframe_seconds=900, now_ms=10**15)
     assert result["state"] == "PROFIT_PROTECTION"
     assert result["opposing_confirmed"] is True
@@ -119,9 +119,9 @@ def test_unknown_or_negative_net_pnl_never_requests_profit_protection(monkeypatc
     line = pd.Series([0.0] * 38 + [0.2, 0.05])
     signal = pd.Series([0.1] * 40)
     monkeypatch.setattr(strategy, "_macd", lambda df: (line, signal, line - signal))
-    unknown = strategy.evaluate_management(x, "BUY", 100.0, 102.0, net_pnl_usdt=None,
+    unknown = strategy.evaluate_management(x, "BUY", 100.0, 102.0, position_pnl_usdt=None,
                                            timeframe_seconds=900, now_ms=10**15)
-    negative = strategy.evaluate_management(x, "BUY", 100.0, 102.0, net_pnl_usdt=-0.01,
+    negative = strategy.evaluate_management(x, "BUY", 100.0, 102.0, position_pnl_usdt=-0.01,
                                             timeframe_seconds=900, now_ms=10**15)
     assert unknown["state"] != "PROFIT_PROTECTION"
     assert negative["state"] != "PROFIT_PROTECTION"
@@ -132,7 +132,7 @@ def test_macd_touch_is_non_closing_observation(monkeypatch):
     line = pd.Series([0.2] * 39 + [0.1001])
     signal = pd.Series([0.1] * 40)
     monkeypatch.setattr(strategy, "_macd", lambda df: (line, signal, line - signal))
-    result = strategy.evaluate_management(x, "BUY", 100.0, 101.0, net_pnl_usdt=1.0,
+    result = strategy.evaluate_management(x, "BUY", 100.0, 101.0, position_pnl_usdt=1.0,
                                           timeframe_seconds=900, now_ms=10**15)
     assert result["state"] == "MACD_TOUCH"
     assert result["close_requested"] is False
@@ -147,7 +147,7 @@ def test_open_candle_is_excluded_from_management(monkeypatch):
         signal = pd.Series([0.1] * len(closed))
         return line, signal, line - signal
     monkeypatch.setattr(strategy, "_macd", macd)
-    result = strategy.evaluate_management(x, "BUY", 100.0, 101.0, net_pnl_usdt=0.5,
+    result = strategy.evaluate_management(x, "BUY", 100.0, 101.0, position_pnl_usdt=0.5,
                                           timeframe_seconds=900, now_ms=int(x.timestamp.iloc[-1] + 900_000))
     assert called["last_ts"] == int(x.timestamp.iloc[-2])
     assert result["state"] == "NO_DATA" or result["state"] == "SUPPORTING"
