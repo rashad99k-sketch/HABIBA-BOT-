@@ -350,6 +350,32 @@ def test_pre_cross_macd_dominance_shift_protects_profitable_sell(monkeypatch):
     assert result["close_requested"] is True
 
 
+def test_extended_macd_fading_without_profit_is_late_entry_warning_only(monkeypatch):
+    x = frame([110.0] * 37 + [100.0, 99.0, 98.0])
+    line = pd.Series([4.5] * 37 + [4.0, 3.5, 3.0])
+    signal = pd.Series([1.0] * 40)
+    monkeypatch.setattr(strategy, "_macd", lambda df: (line, signal, line - signal))
+    result = strategy.evaluate_management(x, "BUY", 97.0, 98.0, position_pnl_usdt=-0.1,
+                                          timeframe_seconds=900, now_ms=10**15)
+    assert result["late_entry_risk"] is True
+    assert result["trade_guidance"] == "LATE_ENTRY_WARNING"
+    assert result["state"] == "LATE_ENTRY_WARNING"
+    assert result["close_requested"] is False
+
+
+def test_extended_macd_fading_with_profit_requests_protection(monkeypatch):
+    x = frame([110.0] * 37 + [100.0, 99.0, 98.0])
+    line = pd.Series([4.5] * 37 + [4.0, 3.5, 3.0])
+    signal = pd.Series([1.0] * 40)
+    monkeypatch.setattr(strategy, "_macd", lambda df: (line, signal, line - signal))
+    result = strategy.evaluate_management(x, "BUY", 97.0, 98.0, position_pnl_usdt=0.25,
+                                          timeframe_seconds=900, now_ms=10**15)
+    assert result["late_entry_risk"] is True
+    assert result["trade_guidance"] == "PROTECT_PROFIT_LATE_ENTRY"
+    assert result["state"] == "EARLY_PROFIT_PROTECTION"
+    assert result["close_requested"] is True
+
+
 def test_pre_cross_macd_shift_without_positive_exchange_pnl_is_warning_only(monkeypatch):
     x = frame([110.0] * 37 + [100.0, 99.0, 98.0])
     line = pd.Series([0.30] * 37 + [0.20, 0.18, 0.15])
