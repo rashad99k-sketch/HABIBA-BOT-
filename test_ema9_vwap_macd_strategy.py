@@ -151,3 +151,25 @@ def test_open_candle_is_excluded_from_management(monkeypatch):
                                           timeframe_seconds=900, now_ms=int(x.timestamp.iloc[-1] + 900_000))
     assert called["last_ts"] == int(x.timestamp.iloc[-2])
     assert result["state"] in ("NO_DATA", "SUPPORTING", "SUPPORTING_STRONG", "CAUTION")
+
+
+def test_entry_waits_when_bullish_macd_histogram_is_weakening(monkeypatch):
+    x = frame([100.0] * 40)
+    line = pd.Series([0.2] * 39 + [0.15])
+    signal = pd.Series([0.1] * 40)
+    hist = line - signal
+    monkeypatch.setattr(strategy, "_macd", lambda df: (line, signal, hist))
+    result = strategy._macd_entry_status(x, "BUY", 1.0)
+    assert result["valid"] is False
+    assert result["state"] == "WAITING_FOR_MOMENTUM"
+
+
+def test_entry_waits_when_bearish_macd_histogram_is_weakening(monkeypatch):
+    x = frame([100.0] * 40)
+    line = pd.Series([-0.2] * 39 + [-0.15])
+    signal = pd.Series([-0.1] * 40)
+    hist = line - signal
+    monkeypatch.setattr(strategy, "_macd", lambda df: (line, signal, hist))
+    result = strategy._macd_entry_status(x, "SELL", 1.0)
+    assert result["valid"] is False
+    assert result["state"] == "WAITING_FOR_MOMENTUM"
