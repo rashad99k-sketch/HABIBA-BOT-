@@ -24,9 +24,6 @@ def frame(closes=None):
 def patch_indicators(monkeypatch, macd_valid=True):
     monkeypatch.setattr(strategy, "compute_session_vwap", lambda df, timeframe_seconds, now_ms=None: pd.Series(100.0, index=df.index))
     monkeypatch.setattr(strategy, "_atr", lambda df: pd.Series(1.0, index=df.index))
-    # Keep baseline entry fixtures in neutral RSI territory; dedicated tests
-    # below explicitly inject overbought/oversold values.
-    monkeypatch.setattr(strategy, "_rsi", lambda close, period=14: pd.Series(50.0, index=close.index))
     monkeypatch.setattr(strategy, "_macd_entry_status", lambda df, side, atr: (
         {"valid": True, "state": "SUPPORTING_BULLISH" if side == "BUY" else "SUPPORTING_BEARISH",
          "reason": "macd_supports_direction", "line": 0.2 if side == "BUY" else -0.2,
@@ -184,47 +181,61 @@ def test_entry_waits_when_bearish_macd_histogram_is_weakening(monkeypatch):
 
 
 
-def test_sell_blocked_when_cross_or_confirmation_is_oversold(monkeypatch):
-    patch_indicators(monkeypatch)
-    x = frame([100.0] * 38 + [95.0, 99.5])
-    x.loc[x.index[-1], "open"] = 99.65
-    x.loc[x.index[-1], "high"] = 100.12
-    x.loc[x.index[-1], "low"] = 99.10
-    monkeypatch.setattr(strategy, "_rsi", lambda close, period=14: pd.Series(20.0, index=close.index))
-    result = strategy.evaluate_entry(x, "SELL", now_ms=10**15)
-    assert result["valid"] is False
-    assert result["state"] == "OVERSOLD_BLOCK"
+def _macd_series(line_values, signal_values):
+    line = pd.Series(line_values, dtype=float)
+    signal = pd.Series(signal_values, dtype=float)
+    return line, signal, line - signal
 
 
-def test_buy_blocked_when_cross_or_confirmation_is_overbought(monkeypatch):
-    patch_indicators(monkeypatch)
-    monkeypatch.setattr(strategy, "_rsi", lambda close, period=14: pd.Series(80.0, index=close.index))
-    result = strategy.evaluate_entry(frame(), "BUY", now_ms=10**15)
-    assert result["valid"] is False
-    assert result["state"] == "OVERBOUGHT_BLOCK"
-
-
-def test_buy_allowed_when_rsi_is_not_overbought(monkeypatch):
-    patch_indicators(monkeypatch)
-    monkeypatch.setattr(strategy, "_rsi", lambda close, period=14: pd.Series(65.0, index=close.index))
-    result = strategy.evaluate_entry(frame(), "BUY", now_ms=10**15)
+def test_buy_macd_bullish_cross_below_zero_is_accepted(monkeypatch):
+    x = frame([100.0] * 40)
+    line = [-0.60] * 39 + [-0.40]
+    signal = [-0.50] * 40
+    monkeypatch.setattr(strategy, "_macd", lambda df: _macd_series(line, signal))
+    result = strategy._macd_entry_status(x, "BUY", 1.0, max_cross_age=3)
     assert result["valid"] is True
+    assert result["state"] == "SUPPORTING_BULLISH_ACCELERATING"
+    assert result["macd_cross_line"] < 0
+    assert result["macd_cross_signal"] < 0
 
 
-def test_sell_allowed_when_rsi_is_not_oversold(monkeypatch):
-    patch_indicators(monkeypatch)
-    x = frame([100.0] * 38 + [95.0, 99.5])
-    x.loc[x.index[-1], "open"] = 99.65
-    x.loc[x.index[-1], "high"] = 100.12
-    x.loc[x.index[-1], "low"] = 99.10
-    monkeypatch.setattr(strategy, "_rsi", lambda close, period=14: pd.Series(35.0, index=close.index))
-    result = strategy.evaluate_entry(x, "SELL", now_ms=10**15)
-    assert result["valid"] is True
-
-
-def test_invalid_rsi_threshold_configuration_fails_closed(monkeypatch):
-    patch_indicators(monkeypatch)
-    result = strategy.evaluate_entry(frame(), "BUY", now_ms=10**15,
-                                     rsi_overbought=25.0, rsi_oversold=30.0)
+def test_buy_macd_bullish_cross_above_zero_is_rejected(monkeypatch):
+    x = frame([100.0] * 40)
+    line = [0.40] * 39 + [0.60]
+    signal = [0.50] * 40
+    monkeypatch.setattr(strategy, "_macd", lambda df: _macd_series(line, signal))
+    result = strategy._macd_entry_status(x, "BUY", 1.0, max_cross_age=3)
     assert result["valid"] is False
-    assert result["state"] == "CONFIG_INVALID"
+    assert result["state"] == "MACD_ZERO_ZONE_REJECTED"
+
+
+def test_sell_macd_bearish_cross_above_zero_is_accepted(monkeypatch):
+    x = frame([100.0] * 40)
+    line = [0.60] * 39 + [0.40]
+    signal = [0.50] * 40
+    monkeypatch.setattr(strategy, "_macd", lambda df: _macd_series(line, signal))
+    result = strategy._macd_entry_status(x, "SELL", 1.0, max_cross_age=3)
+    assert result["valid"] is True
+    assert result["state"] == "SUPPORTING_BEARISH_ACCELERATING"
+    assert result["macd_cross_line"] > 0
+    assert result["macd_cross_signal"] > 0
+
+
+def test_sell_macd_bearish_cross_below_zero_is_rejected(monkeypatch):
+    x = frame([100.0] * 40)
+    line = [-0.40] * 39 + [-0.60]
+    signal = [-0.50] * 40
+    monkeypatch.setattr(strategy, "_macd", lambda df: _macd_series(line, signal))
+    result = strategy._macd_entry_status(x, "SELL", 1.0, max_cross_age=3)
+    assert result["valid"] is False
+    assert result["state"] == "MACD_ZERO_ZONE_REJECTED"
+
+
+def test_macd_cross_must_be_recent_and_closed(monkeypatch):
+    x = frame([100.0] * 40)
+    line = [-0.60] * 40
+    signal = [-0.50] * 40
+    monkeypatch.setattr(strategy, "_macd", lambda df: _macd_series(line, signal))
+    result = strategy._macd_entry_status(x, "BUY", 1.0, max_cross_age=3)
+    assert result["valid"] is False
+    assert result["state"] == "WAITING_FOR_MACD_CROSS"
