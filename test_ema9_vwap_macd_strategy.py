@@ -371,3 +371,44 @@ def test_trade_management_board_routes_early_macd_protection_to_verified_full_cl
     })
     assert decision.action == bot.TradeDecisionType.FULL_CLOSE
     assert decision.params["close_reason"] == "MACD_EARLY_PROFIT_PROTECTION"
+
+
+@pytest.mark.parametrize("reason", [
+    "MACD_EARLY_PROFIT_PROTECTION",
+    "MACD_PROFIT_PROTECTION",
+    "MACD_RISK_EXIT",
+])
+def test_all_macd_close_reasons_share_lifecycle_handling(reason):
+    assert reason in bot.MACD_EXIT_CLOSE_REASONS
+
+
+def test_macd_early_protection_reason_mapping():
+    assert bot.macd_close_reason_for_state("EARLY_PROFIT_PROTECTION", True) == "MACD_EARLY_PROFIT_PROTECTION"
+    assert bot.macd_close_reason_for_state("EARLY_PROFIT_PROTECTION", False) == "MACD_RISK_EXIT"
+
+
+def test_macd_pending_event_clears_only_after_verified_close():
+    state = {
+        "macd_close_pending_event_id": "MACD:BTC:BUY:123",
+        "macd_close_pending_timestamp": 123,
+        "macd_close_pending_profitable": True,
+        "macd_close_requested_event_id": "MACD:BTC:BUY:123",
+    }
+    assert bot.clear_macd_close_pending_after_verified_close(state, close_verified=False) is False
+    assert state["macd_close_pending_event_id"] == "MACD:BTC:BUY:123"
+    assert state["macd_close_requested_event_id"] == "MACD:BTC:BUY:123"
+    assert bot.clear_macd_close_pending_after_verified_close(state, close_verified=True) is True
+    assert state["macd_close_pending_event_id"] is None
+    assert state["macd_close_pending_timestamp"] is None
+    assert state["macd_close_pending_profitable"] is None
+    assert "macd_close_requested_event_id" not in state
+
+
+def test_macd_exit_failure_retry_scope_includes_early_protection():
+    assert {
+        reason for reason in bot.MACD_EXIT_CLOSE_REASONS
+    } == {
+        "MACD_EARLY_PROFIT_PROTECTION",
+        "MACD_PROFIT_PROTECTION",
+        "MACD_RISK_EXIT",
+    }
