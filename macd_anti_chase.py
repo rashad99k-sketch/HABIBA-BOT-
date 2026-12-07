@@ -52,7 +52,7 @@ def _macd_series(close: pd.Series, profile: Dict[str, Any]):
 
 def _find_recent_opposing_cross(line, signal, histogram, side: str, profile_name: str):
     """Return a confirmed opposing signal-line cross on the last two closed bars."""
-    start = max(1, len(line) - OPPOSING_CROSS_MAX_AGE)
+    start = max(1, len(line) - OPPOSING_CROSS_MAX_AGE - 1)
     latest = None
     for index in range(start, len(line)):
         previous = float(line.iloc[index - 1] - signal.iloc[index - 1])
