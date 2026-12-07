@@ -2416,6 +2416,36 @@ from ggp_profit_brain import (classify_profit_mode, advance_profit_mode, range_t
                               adaptive_trail_multiplier, ema_trend_context, adaptive_range_target_price,
                               RANGE_MODE, TREND_MODE, STANDARD_MODE)
 
+MACD_EXIT_CLOSE_REASONS = frozenset({
+    "MACD_EARLY_PROFIT_PROTECTION",
+    "MACD_PROFIT_PROTECTION",
+    "MACD_RISK_EXIT",
+})
+
+
+def macd_close_reason_for_state(state, profitable):
+    """Map a MACD management state to the canonical strict-close reason."""
+    state = str(state or "").upper()
+    if state == "EARLY_PROFIT_PROTECTION" and profitable:
+        return "MACD_EARLY_PROFIT_PROTECTION"
+    if state in {"EARLY_PROFIT_PROTECTION", "RISK_EXIT"}:
+        return "MACD_RISK_EXIT"
+    if state == "PROFIT_PROTECTION":
+        return "MACD_PROFIT_PROTECTION" if profitable else "MACD_RISK_EXIT"
+    return None
+
+
+def clear_macd_close_pending_after_verified_close(state, *, close_verified):
+    """Clear MACD pending lifecycle state only after venue-confirmed FLAT."""
+    if not close_verified:
+        return False
+    state["macd_close_pending_event_id"] = None
+    state["macd_close_pending_timestamp"] = None
+    state["macd_close_pending_profitable"] = None
+    state.pop("macd_close_requested_event_id", None)
+    return True
+
+
 class TradeDecisionType(PyEnum):
     NO_ACTION = "NO_ACTION"
     HOLD = "HOLD"
@@ -2472,6 +2502,9 @@ class TradeManagementBoard:
                 "entry_mode": str(ctx.get("entry_mode") or "UNCLASSIFIED"),
                 "entry_behavior": str(ctx.get("entry_behavior") or "WAIT_FOR_STRUCTURE"),
                 "entry_mode_confidence": safe_float(ctx.get("entry_mode_confidence"), 0.0),
+                "macd_trade_guidance": str(ctx.get("macd_trade_guidance") or "NO_DATA"),
+                "macd_late_entry_risk": bool(ctx.get("macd_late_entry_risk", False)),
+                "macd_extension_atr": safe_float(ctx.get("macd_extension_atr"), 0.0),
                 "market_regime": str(ctx.get("regime") or "UNKNOWN"),
                 "tp1_hit": bool(ctx.get("tp1_hit")),
                 "tp2_hit": bool(ctx.get("tp2_hit")),
@@ -2507,17 +2540,54 @@ class TradeManagementBoard:
         # per closed-candle event; convergence alone never closes.
         macd_state = str(ctx.get("macd_management_state") or "").upper()
         macd_event_id = str(ctx.get("macd_crossover_event_id") or "")
-        if macd_state in {"PROFIT_PROTECTION", "RISK_EXIT"}:
+        macd_guidance = str(ctx.get("macd_trade_guidance") or "").upper()
+        # A late-entry warning may protect an already profitable position,
+        # but it is never allowed to force a loss-making close.
+        if (
+            macd_guidance == "LATE_ENTRY_WARNING"
+            and bool(ctx.get("macd_late_entry_risk"))
+            and bool(ctx.get("macd_position_profitable"))
+            and safe_float(ctx.get("macd_unrealized_pnl_usdt"), 0.0) > 0.0
+        ):
+            if not macd_event_id:
+                exit_ts = ctx.get("macd_exit_signal_timestamp") or ctx.get("macd_candle_timestamp")
+                if exit_ts is not None:
+                    macd_event_id = f"MACD_LATE_ENTRY:{ctx.get('symbol') or STATE.get('current_symbol') or 'UNKNOWN'}:{side}:{exit_ts}"
+            # Use the same event-pending and retry lifecycle as all other strict
+            # MACD closes. A request is retained across ambiguous execution and
+            # cleared only after venue-confirmed FLAT.
+            if macd_event_id:
+                if STATE.get("macd_close_requested_event_id") == macd_event_id:
+                    return decision(TradeDecisionType.HOLD, "macd_late_entry_close_already_pending",
+                                    macd_crossover_event_id=macd_event_id)
+                STATE["macd_close_pending_event_id"] = macd_event_id
+                STATE["macd_close_pending_timestamp"] = (
+                    ctx.get("macd_exit_signal_timestamp") or ctx.get("macd_candle_timestamp")
+                )
+                STATE["macd_close_pending_profitable"] = True
+                STATE["macd_close_requested_event_id"] = macd_event_id
+            return decision(
+                TradeDecisionType.FULL_CLOSE,
+                "macd_late_entry_profit_protection",
+                close_reason="MACD_EARLY_PROFIT_PROTECTION",
+                macd_crossover_event_id=macd_event_id,
+                macd_late_entry_risk=True,
+                macd_unrealized_pnl_usdt=ctx.get("macd_unrealized_pnl_usdt"),
+            )
+        if macd_state in {"EARLY_PROFIT_PROTECTION", "PROFIT_PROTECTION", "RISK_EXIT"}:
             profitable = bool(ctx.get("macd_position_profitable"))
-            close_reason = "MACD_PROFIT_PROTECTION" if profitable else "MACD_RISK_EXIT"
+            close_reason = macd_close_reason_for_state(macd_state, profitable)
             if macd_event_id:
                 STATE["macd_close_pending_event_id"] = macd_event_id
-                STATE["macd_close_pending_timestamp"] = ctx.get("macd_crossover_timestamp")
+                STATE["macd_close_pending_timestamp"] = (
+                    ctx.get("macd_exit_signal_timestamp") or ctx.get("macd_crossover_timestamp")
+                )
                 STATE["macd_close_pending_profitable"] = profitable
                 STATE["macd_close_requested_event_id"] = macd_event_id
             return decision(
                 TradeDecisionType.FULL_CLOSE,
-                "macd_confirmed_opposing_transition_profit_protection" if profitable
+                "macd_pre_cross_dominance_shift_profit_protection" if macd_state == "EARLY_PROFIT_PROTECTION" and profitable
+                else "macd_confirmed_opposing_transition_profit_protection" if profitable
                 else "macd_confirmed_opposing_transition_risk_exit",
                 close_reason=close_reason,
                 macd_crossover_event_id=macd_event_id,
@@ -3388,12 +3458,16 @@ class LiveTradeManager:
                 "close_requested": False,
             }
         crossover_ts = macd_management.get("crossover_timestamp")
+        exit_signal_ts = macd_management.get("exit_signal_timestamp") or crossover_ts
         opposing_confirmed = bool(macd_management.get("opposing_confirmed"))
+        early_profit_protection = bool(macd_management.get("early_profit_protection"))
+        macd_exit_triggered = bool(opposing_confirmed or early_profit_protection)
         STATE["macd_crossover_timestamp"] = crossover_ts
+        STATE["macd_exit_signal_timestamp"] = exit_signal_ts
         STATE["macd_crossover_direction"] = macd_management.get("crossover_direction")
         STATE["macd_crossover_event_id"] = (
-            f"MACD:{symbol}:{side}:{crossover_ts}"
-            if opposing_confirmed and crossover_ts is not None else None
+            f"MACD:{symbol}:{side}:{exit_signal_ts}"
+            if macd_exit_triggered and exit_signal_ts is not None else None
         )
         # Keep a confirmed exit pending until the strict close path verifies FLAT.
         # If a submission is ambiguous, recovery guards pause this manager; once
@@ -3402,10 +3476,12 @@ class LiveTradeManager:
         if pending_macd_exit and STATE.get("open") and not STATE.get("execution_unresolved") and not STATE.get("close_reconciliation_required"):
             STATE["macd_crossover_event_id"] = pending_macd_exit
             macd_management["state"] = "PROFIT_PROTECTION" if STATE.get("macd_close_pending_profitable") else "RISK_EXIT"
-            macd_management["reason"] = "confirmed_opposing_macd_cross_close_retry_pending"
+            macd_management["reason"] = "verified_macd_exit_close_retry_pending"
             macd_management["opposing_confirmed"] = True
             macd_management["profitable"] = bool(STATE.get("macd_close_pending_profitable"))
             macd_management["crossover_timestamp"] = STATE.get("macd_close_pending_timestamp")
+            macd_management["exit_signal_timestamp"] = STATE.get("macd_close_pending_timestamp")
+            macd_management["close_requested"] = True
         STATE["macd_management_state"] = str(macd_management.get("state") or "NO_DATA")
         STATE["macd_management_reason"] = str(macd_management.get("reason") or "")
         STATE["macd_dominance"] = str(macd_management.get("dominance") or "UNKNOWN")
@@ -3414,9 +3490,13 @@ class LiveTradeManager:
         STATE["macd_line_direction"] = str(macd_management.get("line_direction") or "UNKNOWN")
         STATE["macd_signal_direction"] = str(macd_management.get("signal_direction") or "UNKNOWN")
         STATE["macd_histogram_direction"] = str(macd_management.get("histogram_direction") or "UNKNOWN")
+        STATE["macd_trade_guidance"] = str(macd_management.get("trade_guidance") or "NO_DATA")
+        STATE["macd_late_entry_risk"] = bool(macd_management.get("late_entry_risk", False))
+        STATE["macd_extension_atr"] = safe_float(macd_management.get("macd_extension_atr"), 0.0)
         STATE["macd_line"] = safe_float(macd_management.get("line"), 0.0)
         STATE["macd_signal"] = safe_float(macd_management.get("signal"), 0.0)
         STATE["macd_histogram"] = safe_float(macd_management.get("hist"), 0.0)
+        STATE["macd_candle_timestamp"] = macd_management.get("candle_timestamp")
         record_trade_management_event(
             "MACD_DOMINANCE_STATUS", str(macd_management.get("state") or "NO_DATA"),
             symbol=symbol, side=side, price=mark_price,
@@ -3432,10 +3512,15 @@ class LiveTradeManager:
             dedupe_key=f"macd_status:{symbol}:{macd_management.get('candle_timestamp')}",
             dedupe_seconds=60,
         )
-        if macd_management.get("state") in {"PROFIT_PROTECTION", "RISK_EXIT"}:
+        if macd_management.get("state") in {"EARLY_PROFIT_PROTECTION", "PROFIT_PROTECTION", "RISK_EXIT"}:
             is_profitable = bool(macd_management.get("profitable"))
+            event_type = (
+                "MACD_EARLY_PROFIT_PROTECTION"
+                if macd_management.get("state") == "EARLY_PROFIT_PROTECTION"
+                else "MACD_PROFIT_PROTECTION" if is_profitable else "MACD_RISK_EXIT"
+            )
             record_trade_management_event(
-                "MACD_PROFIT_PROTECTION" if is_profitable else "MACD_RISK_EXIT",
+                event_type,
                 "REQUESTED", symbol=symbol, side=side,
                 reason=macd_management.get("reason"), price=mark_price, roe_pct=roe,
                 event_id=STATE.get("macd_crossover_event_id"),
@@ -3894,9 +3979,14 @@ class LiveTradeManager:
             "emergency_reason": STATE.get("emergency_reason", ""),
             "macd_management_state": STATE.get("macd_management_state", "NO_DATA"),
             "macd_management_reason": STATE.get("macd_management_reason", ""),
+            "macd_trade_guidance": STATE.get("macd_trade_guidance", "NO_DATA"),
+            "macd_late_entry_risk": bool(STATE.get("macd_late_entry_risk", False)),
+            "macd_extension_atr": safe_float(STATE.get("macd_extension_atr"), 0.0),
             "macd_position_profitable": bool(macd_management.get("profitable", False)),
             "macd_unrealized_pnl_usdt": macd_management.get("position_pnl_usdt", STATE.get("unrealized_pnl_usdt")),
             "macd_crossover_timestamp": macd_management.get("crossover_timestamp"),
+            "macd_exit_signal_timestamp": macd_management.get("exit_signal_timestamp"),
+            "macd_candle_timestamp": macd_management.get("candle_timestamp"),
             "macd_crossover_direction": macd_management.get("crossover_direction"),
             "macd_crossover_event_id": STATE.get("macd_crossover_event_id"),
             "macd_dominance": STATE.get("macd_dominance", "UNKNOWN"),
@@ -4149,18 +4239,17 @@ class LiveTradeManager:
             before_qty = safe_float(STATE.get("remaining_qty"), safe_float(STATE.get("qty")))
             close_ok = safe_close_position(symbol, close_reason=close_reason)
             macd_event_id = str(params.get("macd_crossover_event_id") or STATE.get("macd_close_requested_event_id") or "")
-            if (not close_ok and close_reason in {"MACD_PROFIT_PROTECTION", "MACD_RISK_EXIT"}
+            is_macd_close = close_reason in MACD_EXIT_CLOSE_REASONS
+            if (not close_ok and is_macd_close
                     and not STATE.get("execution_unresolved")
                     and not STATE.get("close_reconciliation_required")):
-                # A verified pre-submit failure may be retried on the next manager
-                # cycle; ambiguous submissions stay locked by reconciliation.
+                # Only a definitive pre-submit failure releases the request token.
+                # Ambiguous submissions remain locked for exchange reconciliation.
                 if STATE.get("macd_close_requested_event_id") == macd_event_id:
                     STATE.pop("macd_close_requested_event_id", None)
             if close_ok and STATE.get("close_verified"):
-                if close_reason in {"MACD_PROFIT_PROTECTION", "MACD_RISK_EXIT"}:
-                    STATE.pop("macd_close_pending_event_id", None)
-                    STATE.pop("macd_close_pending_timestamp", None)
-                    STATE.pop("macd_close_pending_profitable", None)
+                if is_macd_close:
+                    clear_macd_close_pending_after_verified_close(STATE, close_verified=True)
                 filled = safe_float(STATE.get("last_close_filled_qty"), before_qty)
                 fill_price = safe_float(STATE.get("last_close_fill_price")) or None
                 order_id = STATE.get("last_close_order_id")
@@ -4193,7 +4282,7 @@ class LiveTradeManager:
                     record_trade_management_event("STRICT_EXIT_VERIFIED", "PAPER_SIMULATED" if PAPER_MODE else "EXCHANGE_VERIFIED",
                                                    log_level="SUCCESS", **common, close_reason=close_reason,
                                                    qty_closed=filled, remaining_qty=0.0, fill_price=fill_price, order_id=order_id)
-                if close_reason in {"MACD_PROFIT_PROTECTION", "MACD_RISK_EXIT"}:
+                if is_macd_close:
                     record_trade_management_event(
                         "MACD_CLOSE_VERIFIED", "PAPER_SIMULATED" if PAPER_MODE else "EXCHANGE_VERIFIED",
                         log_level="SUCCESS", **common, close_reason=close_reason,
@@ -4218,7 +4307,7 @@ class LiveTradeManager:
                                                **common, close_reason=close_reason,
                                                order_id=STATE.get("pending_close_order_id"),
                                                remaining_qty=safe_float(STATE.get("remaining_qty")))
-                if close_reason in {"MACD_PROFIT_PROTECTION", "MACD_RISK_EXIT"}:
+                if is_macd_close:
                     record_trade_management_event(
                         "MACD_CLOSE_UNRESOLVED", "UNRESOLVED", log_level="ERROR", **common,
                         close_reason=close_reason, crossover_event_id=macd_event_id,

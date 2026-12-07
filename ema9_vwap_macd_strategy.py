@@ -33,6 +33,8 @@ class StrategyDecision:
     macd_signal: Optional[float] = None
     macd_histogram: Optional[float] = None
     macd_state: str = "UNKNOWN"
+    volume_ratio: Optional[float] = None
+    minimum_volume_ratio: Optional[float] = None
     event_id: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
@@ -157,8 +159,14 @@ def evaluate_entry(df: pd.DataFrame, side: str, *, timeframe_seconds: int = 900,
                    max_retest_atr: float = 0.75, max_retest_age: int = 3,
                    min_rejection_wick_ratio: float = 0.45,
                    min_rejection_body_atr: float = 0.08,
+                   min_volume_ratio: float = 0.80,
                    max_macd_cross_age: int = 12) -> Dict[str, Any]:
-    """Closed-candle EMA9/VWAP cross -> retest/rejection -> MACD zero-zone cross."""
+    """Closed-candle EMA9/Session-VWAP cross -> retest/rejection + volume validation.
+
+    ADX >= 18 is enforced by the shared execution entry gate in ggpbot.py.
+    LIVE liquidity/spread/depth is validated against the fresh order book there.
+    This pure strategy gate validates relative volume using closed candles only.
+    """
     side = str(side or "").upper()
     if side not in {"BUY", "SELL"} or not validate_ohlcv(df):
         return _bad(side, "DATA_UNAVAILABLE", "invalid_side_or_ohlcv")
@@ -216,22 +224,44 @@ def evaluate_entry(df: pd.DataFrame, side: str, *, timeframe_seconds: int = 900,
         return _bad(side, "NO_CHASE", "retest_too_far_from_session_vwap",
                     cross_timestamp=int(closed.timestamp.iloc[cross]), retest_timestamp=int(closed.timestamp.iloc[retest]),
                     ema9=float(ema9.iloc[-1]), vwap=level, atr=atr, candle_timestamp=int(closed.timestamp.iloc[-1]))
-    macd = _macd_entry_status(closed, side, atr, max_cross_age=max_macd_cross_age)
-    common = dict(cross_timestamp=int(closed.timestamp.iloc[cross]), retest_timestamp=int(closed.timestamp.iloc[retest]),
-                  candle_timestamp=int(closed.timestamp.iloc[-1]), ema9=float(ema9.iloc[-1]), vwap=level,
-                  atr=atr, macd_line=macd.get("line"), macd_signal=macd.get("signal"),
-                  macd_histogram=macd.get("hist"), macd_state=macd.get("state"))
-    if not macd.get("valid"):
-        return _bad(side, "WAITING_FOR_MACD", str(macd.get("reason")), **common)
+    # Reject thin-volume confirmation. Compare the latest CLOSED candle with
+    # the preceding 20 CLOSED candles; never use the in-progress candle.
+    volume_values = pd.to_numeric(closed["volume"], errors="coerce")
+    volume_baseline = float(volume_values.iloc[-21:-1].mean()) if len(volume_values) >= 21 else 0.0
+    current_volume = float(volume_values.iloc[-1])
+    volume_ratio = current_volume / volume_baseline if volume_baseline > 0 else float("nan")
+    if not math.isfinite(volume_ratio) or volume_ratio < max(0.0, float(min_volume_ratio)):
+        return _bad(side, "LOW_VOLUME", "closed_retest_volume_below_minimum",
+                    cross_timestamp=int(closed.timestamp.iloc[cross]), retest_timestamp=int(closed.timestamp.iloc[retest]),
+                    ema9=float(ema9.iloc[-1]), vwap=level, atr=atr,
+                    candle_timestamp=int(closed.timestamp.iloc[-1]),
+                    volume_ratio=volume_ratio if math.isfinite(volume_ratio) else None,
+                    minimum_volume_ratio=float(min_volume_ratio))
+    # MACD is advisory at entry. The entry thesis is the closed-candle EMA9/
+    # Session-VWAP cross followed by a fresh VWAP retest and rejection; requiring
+    # a second MACD crossover here delays valid setups and duplicates entry gates.
+    line, signal, hist = _macd(closed)
+    macd_line = float(line.iloc[-1]) if len(line) and pd.notna(line.iloc[-1]) else None
+    macd_signal = float(signal.iloc[-1]) if len(signal) and pd.notna(signal.iloc[-1]) else None
+    macd_hist = float(hist.iloc[-1]) if len(hist) and pd.notna(hist.iloc[-1]) else None
+    if macd_line is None or macd_signal is None or macd_hist is None:
+        macd_state = "UNKNOWN_ADVISORY"
+    elif side == "BUY":
+        macd_state = "SUPPORTING" if macd_line > macd_signal and macd_hist > 0 else "OPPOSING_OR_WEAK"
+    else:
+        macd_state = "SUPPORTING" if macd_line < macd_signal and macd_hist < 0 else "OPPOSING_OR_WEAK"
     cross_ts = int(closed.timestamp.iloc[cross])
     retest_ts = int(closed.timestamp.iloc[retest])
-    event_id = f"EMA9VWAPMACD:{side}:{cross_ts}:{retest_ts}"
-    return StrategyDecision(True, side, "ENTRY_READY", "ema9_vwap_retest_and_macd_confirmed",
+    event_id = f"EMA9VWAPRETEST:{side}:{cross_ts}:{retest_ts}"
+    return StrategyDecision(True, side, "ENTRY_READY", "ema9_vwap_closed_cross_retest_rejection_confirmed",
                             cross_timestamp=cross_ts, retest_timestamp=retest_ts,
                             candle_timestamp=int(closed.timestamp.iloc[-1]), ema9=float(ema9.iloc[-1]),
-                            vwap=level, atr=atr, macd_line=macd.get("line"),
-                            macd_signal=macd.get("signal"), macd_histogram=macd.get("hist"),
-                            macd_state=macd.get("state"), event_id=event_id).to_dict()
+                            vwap=level, atr=atr, macd_line=macd_line,
+                            macd_signal=macd_signal, macd_histogram=macd_hist,
+                            macd_state=macd_state, event_id=event_id,
+                            volume_ratio=volume_ratio,
+                            minimum_volume_ratio=float(min_volume_ratio)).to_dict()
+
 
 
 def evaluate_management(df: pd.DataFrame, side: str, entry_price: float, current_price: float,
@@ -259,19 +289,14 @@ def evaluate_management(df: pd.DataFrame, side: str, entry_price: float, current
     line, signal, hist = _macd(closed)
     l, s, h = map(float, (line.iloc[-1], signal.iloc[-1], hist.iloc[-1]))
     pl, ps, ph = map(float, (line.iloc[-2], signal.iloc[-2], hist.iloc[-2]))
-    if not all(math.isfinite(x) for x in (l, s, h, pl, ps, ph)):
+    if not all(math.isfinite(x) for x in (l, s, h, pl, ps, ph)) or len(closed) < 3:
         return no
-    atr_s = _atr(closed)
-    atr = float(atr_s.iloc[-1]) if pd.notna(atr_s.iloc[-1]) else 0.0
-    diff = abs(l - s)
-    touch = atr > 0 and diff / atr <= max(0.0, float(touch_atr_tolerance))
-    bullish = l > s and h > 0
-    bearish = l < s and h < 0
-    bullish_cross = pl <= ps and l > s and h > 0
-    bearish_cross = pl >= ps and l < s and h < 0
-    histogram_delta = h - ph
+    ppl, pps, pph = map(float, (line.iloc[-3], signal.iloc[-3], hist.iloc[-3]))
+    if not all(math.isfinite(x) for x in (ppl, pps, pph)):
+        return no
     line_delta = l - pl
     signal_delta = s - ps
+    histogram_delta = h - ph
     line_direction = "RISING" if line_delta > 0 else "FALLING" if line_delta < 0 else "FLAT"
     signal_direction = "RISING" if signal_delta > 0 else "FALLING" if signal_delta < 0 else "FLAT"
     if h > 0:
@@ -280,6 +305,20 @@ def evaluate_management(df: pd.DataFrame, side: str, entry_price: float, current
         histogram_direction = "EXPANDING_BEARISH" if histogram_delta < 0 else "CONTRACTING_BEARISH" if histogram_delta > 0 else "FLAT_BEARISH"
     else:
         histogram_direction = "ZERO"
+
+    # Derive directional state and crossover from the latest two CLOSED candles.
+    # A directional MACD state requires both line/signal ordering and histogram
+    # sign; a line touch is observational only and never an exit by itself.
+    bullish = bool(l > s and h > 0.0)
+    bearish = bool(l < s and h < 0.0)
+    bullish_cross = bool(pl <= ps and l > s)
+    bearish_cross = bool(pl >= ps and l < s)
+
+    atr_series = _atr(closed)
+    management_atr = float(atr_series.iloc[-1]) if len(atr_series) and pd.notna(atr_series.iloc[-1]) else 0.0
+    touch_threshold = max(abs(management_atr) * max(0.0, float(touch_atr_tolerance)), 1e-12)
+    touch = bool(abs(l - s) <= touch_threshold)
+
     if bullish:
         dominance = "BULLISH"
         momentum = "ACCELERATING" if histogram_delta > 0 else "WEAKENING"
@@ -305,14 +344,43 @@ def evaluate_management(df: pd.DataFrame, side: str, entry_price: float, current
     # histogram sign and line/signal relationship agree in the new direction.
     opposing_confirmed = bool(opposing_cross and opposite)
     converging = abs(h) < abs(ph) and ((side == "BUY" and h > 0) or (side == "SELL" and h < 0))
-    # A confirmed opposite crossover is a thesis invalidation signal, not
-    # a profit-only feature. Unknown/negative PnL is classified as risk exit.
-    # Mere convergence/touch remains observational and never closes a trade.
+    # Pre-cross profit protection requires two-step contraction in line gap and
+    # histogram magnitude, adverse MACD slope, two adverse closed closes, and
+    # positive exchange-reported PnL. Convergence alone never exits.
+    gap_now, gap_prev, gap_prev2 = abs(l - s), abs(pl - ps), abs(ppl - pps)
+    gap_contracting = gap_now < gap_prev < gap_prev2
+    hist_contracting = abs(h) < abs(ph) < abs(pph)
+    line_turning_against = (line_delta < 0) if side == "BUY" else (line_delta > 0)
+    closes = pd.to_numeric(closed["close"], errors="coerce")
+    price_weakness = ((float(closes.iloc[-1]) < float(closes.iloc[-2]) < float(closes.iloc[-3]))
+                      if side == "BUY" else
+                      (float(closes.iloc[-1]) > float(closes.iloc[-2]) > float(closes.iloc[-3])))
+    still_aligned = aligned and ((h > 0) if side == "BUY" else (h < 0))
+    macd_extension_atr = abs(l) / max(abs(management_atr), 1e-12)
+    # A late-entry warning requires stretched MACD relative to its own recent
+    # range, plus confirmed contraction, adverse MACD slope and adverse closes.
+    # It is guidance only; it cannot force a losing close.
+    recent_macd_range = max((float(line.iloc[-10:].abs().max()) if len(line) >= 10 else abs(l)),
+                            (float(signal.iloc[-10:].abs().max()) if len(signal) >= 10 else abs(s)),
+                            1e-12)
+    macd_stretch_ratio = abs(l) / recent_macd_range
+    late_entry_risk = bool(
+        still_aligned and not opposing_confirmed and macd_stretch_ratio >= 0.65
+        and gap_contracting and hist_contracting and line_turning_against and price_weakness
+    )
+    early_profit_protection = bool(
+        profitable and still_aligned and not opposing_confirmed
+        and gap_contracting and hist_contracting and line_turning_against and price_weakness
+    )
     if opposing_confirmed:
         if profitable:
             state, reason = "PROFIT_PROTECTION", "confirmed_opposing_macd_cross_with_positive_exchange_unrealized_pnl"
         else:
             state, reason = "RISK_EXIT", "confirmed_opposing_macd_cross_requires_risk_exit"
+    elif early_profit_protection:
+        state, reason = "EARLY_PROFIT_PROTECTION", "pre_cross_macd_dominance_shift_with_two_bar_price_weakness_and_positive_pnl"
+    elif late_entry_risk:
+        state, reason = "LATE_ENTRY_WARNING", "extended_macd_with_confirmed_momentum_fade_and_two_bar_price_weakness"
     elif touch:
         state, reason = "MACD_TOUCH", "macd_lines_touch_or_nearly_touch_wait_for_closed_confirmation"
     elif opposite:
@@ -335,9 +403,23 @@ def evaluate_management(df: pd.DataFrame, side: str, entry_price: float, current
         "position_alignment": "ALIGNED" if aligned else "OPPOSING" if opposite else "NEUTRAL",
         "bullish_cross": bool(bullish_cross), "bearish_cross": bool(bearish_cross),
         "opposing_confirmed": opposing_confirmed,
+        "early_profit_protection": early_profit_protection,
+        "exit_signal_timestamp": int(closed.timestamp.iloc[-1]) if (opposing_confirmed or early_profit_protection) else None,
         "crossover_timestamp": int(closed.timestamp.iloc[-1]) if opposing_confirmed else None,
         "crossover_direction": ("BEARISH" if side == "BUY" else "BULLISH") if opposing_confirmed else None,
         "line": l, "signal": s, "hist": h, "histogram_delta": histogram_delta,
         "converging": converging, "touch": touch, "supports": aligned,
-        "close_requested": False, "candle_timestamp": int(closed.timestamp.iloc[-1]),
+        "macd_extension_atr": macd_extension_atr,
+        "macd_stretch_ratio": macd_stretch_ratio,
+        "late_entry_risk": late_entry_risk,
+        "trade_guidance": (
+            "REVERSAL_CONFIRMED" if opposing_confirmed else
+            "PROTECT_PROFIT_LATE_ENTRY" if early_profit_protection and late_entry_risk else
+            "PROTECT_PROFIT_TREND_WEAKENING" if early_profit_protection else
+            "LATE_ENTRY_WARNING" if late_entry_risk else
+            "TREND" if aligned and momentum == "ACCELERATING" else
+            "TREND_WEAKENING" if aligned and momentum == "WEAKENING" else
+            "SCALP" if not aligned or dominance == "NEUTRAL" else "SCALP"
+        ),
+        "close_requested": bool(opposing_confirmed or early_profit_protection), "candle_timestamp": int(closed.timestamp.iloc[-1]),
     }
