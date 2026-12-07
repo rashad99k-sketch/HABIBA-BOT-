@@ -91,6 +91,9 @@ def test_management_supports_position(monkeypatch):
                                           timeframe_seconds=900, now_ms=10**15)
     assert result["state"] in ("SUPPORTING", "SUPPORTING_STRONG")
     assert result["profitable"] is True
+    assert result["dominance"] == "BULLISH"
+    assert result["line_direction"] == "RISING"
+    assert result["histogram_direction"] == "EXPANDING_BULLISH"
 
 
 def test_management_convergence_is_caution(monkeypatch):
@@ -101,6 +104,8 @@ def test_management_convergence_is_caution(monkeypatch):
     result = strategy.evaluate_management(x, "BUY", 100.0, 101.0, position_pnl_usdt=0.5,
                                           timeframe_seconds=900, now_ms=10**15)
     assert result["state"] == "CAUTION"
+    assert result["dominance"] == "BULLISH"
+    assert result["histogram_direction"] == "CONTRACTING_BULLISH"
 
 
 def test_profitable_opposing_transition_requests_protection(monkeypatch):
