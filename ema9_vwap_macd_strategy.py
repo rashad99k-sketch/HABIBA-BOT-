@@ -63,33 +63,33 @@ def _macd_entry_status(df: pd.DataFrame, side: str, atr: float) -> Dict[str, Any
     if len(df) < 35 or not all(np.isfinite(float(x)) for x in (line.iloc[-1], signal.iloc[-1], hist.iloc[-1])):
         return {"valid": False, "state": "NO_DATA", "reason": "insufficient_macd_data"}
     l, s, h = float(line.iloc[-1]), float(signal.iloc[-1]), float(hist.iloc[-1])
-    ph = float(hist.iloc[-2])
-    recent_bearish = any(float(line.iloc[i - 1]) >= float(signal.iloc[i - 1]) > float(line.iloc[i])
-                         for i in range(max(1, len(df) - 2), len(df)))
-    recent_bullish = any(float(line.iloc[i - 1]) <= float(signal.iloc[i - 1]) < float(line.iloc[i])
-                         for i in range(max(1, len(df) - 2), len(df)))
+    pl, ps, ph = float(line.iloc[-2]), float(signal.iloc[-2]), float(hist.iloc[-2])
+    bullish_cross = pl <= ps and l > s and h > 0
+    bearish_cross = pl >= ps and l < s and h < 0
     scale = max(float(atr), 1e-12)
     extension = abs(l) / scale
+    histogram_accelerating = (h > ph) if side == "BUY" else (h < ph)
     if side == "BUY":
-        if recent_bearish:
-            return {"valid": False, "state": "OPPOSING_CROSS", "reason": "recent_confirmed_bearish_macd_cross", "line": l, "signal": s, "hist": h}
+        if bearish_cross:
+            return {"valid": False, "state": "OPPOSING_CROSS", "reason": "fresh_bearish_macd_cross", "line": l, "signal": s, "hist": h}
         if l <= s or h <= 0:
             return {"valid": False, "state": "UNSUPPORTED", "reason": "macd_not_bullish_at_entry", "line": l, "signal": s, "hist": h}
-        if extension > 2.5 or (h < ph and h > 0 and abs(h) / scale > 0.75):
+        if extension > 2.5 or (h < ph and abs(h) / scale > 0.75):
             return {"valid": False, "state": "EXTENDED", "reason": "macd_bullish_move_excessively_extended", "line": l, "signal": s, "hist": h}
-        if l < -0.75 * scale and not (h > ph and l > float(line.iloc[-2])):
+        if l < -0.75 * scale and not (h > ph and l > pl):
             return {"valid": False, "state": "RECOVERY_REQUIRED", "reason": "deep_negative_macd_without_confirmed_recovery", "line": l, "signal": s, "hist": h}
-        return {"valid": True, "state": "SUPPORTING_BULLISH", "reason": "macd_supports_buy", "line": l, "signal": s, "hist": h}
-    if recent_bullish:
-        return {"valid": False, "state": "OPPOSING_CROSS", "reason": "recent_confirmed_bullish_macd_cross", "line": l, "signal": s, "hist": h}
+        state = "SUPPORTING_BULLISH_ACCELERATING" if histogram_accelerating else "SUPPORTING_BULLISH_WEAKENING"
+        return {"valid": True, "state": state, "reason": "macd_bullish_dominance_confirmed", "line": l, "signal": s, "hist": h}
+    if bullish_cross:
+        return {"valid": False, "state": "OPPOSING_CROSS", "reason": "fresh_bullish_macd_cross", "line": l, "signal": s, "hist": h}
     if l >= s or h >= 0:
         return {"valid": False, "state": "UNSUPPORTED", "reason": "macd_not_bearish_at_entry", "line": l, "signal": s, "hist": h}
-    if extension > 2.5 or (h > ph and h < 0 and abs(h) / scale > 0.75):
+    if extension > 2.5 or (h > ph and abs(h) / scale > 0.75):
         return {"valid": False, "state": "EXTENDED", "reason": "macd_bearish_move_excessively_extended", "line": l, "signal": s, "hist": h}
-    if l > 0.75 * scale and not (h < ph and l < float(line.iloc[-2])):
+    if l > 0.75 * scale and not (h < ph and l < pl):
         return {"valid": False, "state": "RECOVERY_REQUIRED", "reason": "deep_positive_macd_without_confirmed_bearish_recovery", "line": l, "signal": s, "hist": h}
-    return {"valid": True, "state": "SUPPORTING_BEARISH", "reason": "macd_supports_sell", "line": l, "signal": s, "hist": h}
-
+    state = "SUPPORTING_BEARISH_ACCELERATING" if histogram_accelerating else "SUPPORTING_BEARISH_WEAKENING"
+    return {"valid": True, "state": state, "reason": "macd_bearish_dominance_confirmed", "line": l, "signal": s, "hist": h}
 
 def evaluate_entry(df: pd.DataFrame, side: str, *, timeframe_seconds: int = 900,
                    now_ms: Optional[int] = None, max_cross_age: int = 12,
@@ -173,18 +173,20 @@ def evaluate_entry(df: pd.DataFrame, side: str, *, timeframe_seconds: int = 900,
 
 
 def evaluate_management(df: pd.DataFrame, side: str, entry_price: float, current_price: float,
-                        *, net_pnl_usdt: Optional[float] = None,
+                        *, position_pnl_usdt: Optional[float] = None,
                         timeframe_seconds: int = 900,
                         now_ms: Optional[int] = None,
                         touch_atr_tolerance: float = 0.02) -> Dict[str, Any]:
-    """Classify MACD management state from completed candles only.
+    """Classify MACD dominance for the open position using closed candles only.
 
-    Profit protection requires an explicitly supplied positive net PnL. Price
-    movement versus entry is intentionally not accepted as a profitability proxy.
+    position_pnl_usdt is the exchange-reported unrealized PnL, not a claim that
+    fees/funding have been fully netted. Profit protection is only eligible when
+    that reported PnL is explicitly positive.
     """
     side = str(side or "").upper()
     no = {"state": "NO_DATA", "reason": "insufficient_closed_macd_data",
-          "profitable": False, "close_requested": False}
+          "profitable": False, "close_requested": False, "dominance": "UNKNOWN",
+          "momentum": "UNKNOWN", "position_alignment": "UNKNOWN"}
     if side not in {"BUY", "SELL"} or not validate_ohlcv(df):
         return no
     closed = closed_candles(df, timeframe_seconds, now_ms=now_ms)
@@ -195,27 +197,63 @@ def evaluate_management(df: pd.DataFrame, side: str, entry_price: float, current
     pl, ps, ph = map(float, (line.iloc[-2], signal.iloc[-2], hist.iloc[-2]))
     if not all(math.isfinite(x) for x in (l, s, h, pl, ps, ph)):
         return no
-    diff = abs(l - s)
     atr_s = _atr(closed)
     atr = float(atr_s.iloc[-1]) if pd.notna(atr_s.iloc[-1]) else 0.0
+    diff = abs(l - s)
     touch = atr > 0 and diff / atr <= max(0.0, float(touch_atr_tolerance))
-    opposing = ((side == "BUY" and pl >= ps and l < s) or (side == "SELL" and pl <= ps and l > s))
-    net_known = net_pnl_usdt is not None
-    profitable = bool(net_known and math.isfinite(float(net_pnl_usdt)) and float(net_pnl_usdt) > 0.0)
-    converging = abs(h) < abs(ph) and ((side == "BUY" and h > 0) or (side == "SELL" and h < 0))
-    supports = (l > s and h > 0) if side == "BUY" else (l < s and h < 0)
-    if opposing and profitable:
-        state, reason = "PROFIT_PROTECTION", "confirmed_opposing_macd_transition_with_positive_net_pnl"
-    elif touch:
-        state, reason = "MACD_TOUCH", "macd_and_signal_lines_touch_or_nearly_touch"
-    elif converging:
-        state, reason = "CAUTION", "macd_lines_converging_momentum_weakening"
-    elif supports:
-        state, reason = "SUPPORTING", "macd_supports_open_position"
+    bullish = l > s and h > 0
+    bearish = l < s and h < 0
+    bullish_cross = pl <= ps and l > s and h > 0
+    bearish_cross = pl >= ps and l < s and h < 0
+    histogram_delta = h - ph
+    if bullish:
+        dominance = "BULLISH"
+        momentum = "ACCELERATING" if histogram_delta > 0 else "WEAKENING"
+    elif bearish:
+        dominance = "BEARISH"
+        momentum = "ACCELERATING" if histogram_delta < 0 else "WEAKENING"
     else:
-        state, reason = "NEUTRAL", "macd_not_confirmed_opposing_or_supporting"
-    return {"state": state, "reason": reason, "profitable": profitable,
-            "net_pnl_known": net_known, "net_pnl_usdt": net_pnl_usdt,
-            "line": l, "signal": s, "hist": h, "opposing_confirmed": opposing,
-            "converging": converging, "touch": touch, "supports": supports,
-            "close_requested": False, "candle_timestamp": int(closed.timestamp.iloc[-1])}
+        dominance = "NEUTRAL"
+        momentum = "MIXED"
+    position_direction = "BULLISH" if side == "BUY" else "BEARISH"
+    opposing_direction = "BEARISH" if side == "BUY" else "BULLISH"
+    aligned = dominance == position_direction
+    opposite = dominance == opposing_direction
+    net_known = position_pnl_usdt is not None
+    try:
+        pnl = float(position_pnl_usdt) if net_known else float("nan")
+        pnl_valid = net_known and math.isfinite(pnl)
+    except (TypeError, ValueError):
+        pnl, pnl_valid = float("nan"), False
+    profitable = bool(pnl_valid and pnl > 0.0)
+    opposing_cross = bearish_cross if side == "BUY" else bullish_cross
+    # A cross is considered confirmed only on a completed candle and only when
+    # histogram sign and line/signal relationship agree in the new direction.
+    opposing_confirmed = bool(opposing_cross and opposite)
+    converging = abs(h) < abs(ph) and ((side == "BUY" and h > 0) or (side == "SELL" and h < 0))
+    if opposing_confirmed and profitable:
+        state, reason = "PROFIT_PROTECTION", "confirmed_opposing_macd_cross_with_positive_exchange_unrealized_pnl"
+    elif touch:
+        state, reason = "MACD_TOUCH", "macd_lines_touch_or_nearly_touch_wait_for_closed_confirmation"
+    elif opposite or opposing_confirmed:
+        state, reason = "OPPOSING_PRESSURE", "macd_dominance_opposes_open_position"
+    elif converging or (aligned and momentum == "WEAKENING"):
+        state, reason = "CAUTION", "macd_momentum_weakening_without_confirmed_opposite_cross"
+    elif aligned and momentum == "ACCELERATING":
+        state, reason = "SUPPORTING_STRONG", "macd_dominance_and_histogram_support_open_position"
+    elif aligned:
+        state, reason = "SUPPORTING", "macd_dominance_supports_open_position"
+    else:
+        state, reason = "NEUTRAL", "macd_has_no_clear_directional_dominance"
+    return {
+        "state": state, "reason": reason, "profitable": profitable,
+        "position_pnl_known": bool(pnl_valid),
+        "position_pnl_usdt": pnl if pnl_valid else None,
+        "dominance": dominance, "momentum": momentum,
+        "position_alignment": "ALIGNED" if aligned else "OPPOSING" if opposite else "NEUTRAL",
+        "bullish_cross": bool(bullish_cross), "bearish_cross": bool(bearish_cross),
+        "opposing_confirmed": opposing_confirmed,
+        "line": l, "signal": s, "hist": h, "histogram_delta": histogram_delta,
+        "converging": converging, "touch": touch, "supports": aligned,
+        "close_requested": False, "candle_timestamp": int(closed.timestamp.iloc[-1]),
+    }
