@@ -198,4 +198,5 @@ def evaluate_macd_anti_chase(
         histogram_contracting=bool(contraction), range_position=round(range_position, 4),
         ema9_extension_atr=round(extension_atr, 4),
         cross_direction=cross_direction, cross_age_bars=cross_age,
+        macd_values={"macd_line": line_now, "signal_line": signal_now, "histogram": hist_now},
     )
