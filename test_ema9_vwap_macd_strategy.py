@@ -24,7 +24,7 @@ def frame(closes=None):
 def patch_indicators(monkeypatch, macd_valid=True):
     monkeypatch.setattr(strategy, "compute_session_vwap", lambda df, timeframe_seconds, now_ms=None: pd.Series(100.0, index=df.index))
     monkeypatch.setattr(strategy, "_atr", lambda df: pd.Series(1.0, index=df.index))
-    monkeypatch.setattr(strategy, "_macd_entry_status", lambda df, side, atr: (
+    monkeypatch.setattr(strategy, "_macd_entry_status", lambda df, side, atr, max_cross_age=12: (
         {"valid": True, "state": "SUPPORTING_BULLISH" if side == "BUY" else "SUPPORTING_BEARISH",
          "reason": "macd_supports_direction", "line": 0.2 if side == "BUY" else -0.2,
          "signal": 0.1 if side == "BUY" else -0.1, "hist": 0.1 if side == "BUY" else -0.1}
@@ -160,8 +160,8 @@ def test_open_candle_is_excluded_from_management(monkeypatch):
 
 def test_entry_waits_when_bullish_macd_histogram_is_weakening(monkeypatch):
     x = frame([100.0] * 40)
-    line = pd.Series([0.2] * 39 + [0.15])
-    signal = pd.Series([0.1] * 40)
+    line = pd.Series([-0.6] * 38 + [-0.2, -0.3])
+    signal = pd.Series([-0.4] * 40)
     hist = line - signal
     monkeypatch.setattr(strategy, "_macd", lambda df: (line, signal, hist))
     result = strategy._macd_entry_status(x, "BUY", 1.0)
@@ -171,8 +171,8 @@ def test_entry_waits_when_bullish_macd_histogram_is_weakening(monkeypatch):
 
 def test_entry_waits_when_bearish_macd_histogram_is_weakening(monkeypatch):
     x = frame([100.0] * 40)
-    line = pd.Series([-0.2] * 39 + [-0.15])
-    signal = pd.Series([-0.1] * 40)
+    line = pd.Series([0.6] * 38 + [0.2, 0.3])
+    signal = pd.Series([0.4] * 40)
     hist = line - signal
     monkeypatch.setattr(strategy, "_macd", lambda df: (line, signal, hist))
     result = strategy._macd_entry_status(x, "SELL", 1.0)
