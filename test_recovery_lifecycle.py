@@ -638,6 +638,95 @@ def test_close_reconciliation_rejects_missing_authoritative_fill_quantity(monkey
     assert ggpbot.STATE["execution_unresolved"] is True
 
 
+def test_close_partial_quantizes_to_nearest_contract_step_and_verifies(monkeypatch):
+    class AaveStepExchange(MockExchange):
+        precisionMode = ggpbot.ccxt.TICK_SIZE
+
+        def __init__(self):
+            super().__init__(position={
+                "symbol": "AAVE/USDT:USDT", "side": "long", "contracts": 2.5,
+                "entryPrice": 80.0, "markPrice": 83.2,
+                "info": {"positionSide": "LONG", "positionAmt": "2.5"},
+            })
+            self.close_order = None
+
+        def market(self, symbol):
+            return {
+                "id": "AAVE-USDT", "contractSize": 1.0,
+                "precision": {"amount": 0.1},
+                "limits": {"amount": {"min": 0.1}, "cost": {"min": 1.0}},
+            }
+
+        def amount_to_precision(self, symbol, amount):
+            if amount < 0.1:
+                raise ggpbot.ccxt.InvalidOrder(
+                    "bingx amount of AAVE/USDT:USDT must be greater than minimum amount precision of 0.1"
+                )
+            return f"{round(float(amount) * 10) / 10:.1f}"
+
+        def create_order(self, symbol, kind, side, amount, price=None, params=None):
+            self.create_calls.append((symbol, kind, side, amount, params or {}))
+            self.position["contracts"] = 2.4
+            self.position["info"]["positionAmt"] = "2.4"
+            self.close_order = {"id": "aave-close-1", "status": "closed",
+                                "filled": amount, "average": 83.2}
+            return self.close_order
+
+        def fetch_order(self, order_id, symbol=None, params=None):
+            return self.close_order
+
+    ex = AaveStepExchange()
+    monkeypatch.setattr(ggpbot, "ex", ex)
+    _fresh_state()
+    ggpbot.STATE.update({
+        "open": True, "side": "BUY", "current_symbol": "AAVE/USDT:USDT",
+        "entry": 80.0, "qty": 4.9, "initial_qty": 4.9, "remaining_qty": 2.5,
+        "trade_id": "AAVE-STEP", "position_side": "LONG",
+    })
+    # The ideal partial amount is 0.05 contracts; the nearest valid 0.1 lot
+    # leaves 2.4 contracts, within half a lot step of the 2.45 target remainder.
+    assert ggpbot.safe_close_partial(
+        "AAVE/USDT:USDT", 0.02, close_reason="TP1", target_remaining_qty=2.45
+    ) is True
+    market_calls = [call for call in ex.create_calls if call[1] == "market"]
+    assert len(market_calls) == 1
+    assert market_calls[0][3] == 0.1
+    assert ggpbot.STATE["remaining_qty"] == 2.4
+    assert ggpbot.STATE["execution_unresolved"] is False
+
+
+def test_local_close_precision_rejection_is_not_marked_ambiguous(monkeypatch):
+    class TooSmallCloseExchange(MockExchange):
+        def market(self, symbol):
+            return {
+                "id": "AAVE-USDT", "contractSize": 1.0,
+                "precision": {"amount": 0.1},
+                "limits": {"amount": {"min": 0.1}},
+            }
+
+        def amount_to_precision(self, symbol, amount):
+            raise ggpbot.ccxt.InvalidOrder(
+                "bingx amount of AAVE/USDT:USDT must be greater than minimum amount precision of 0.1"
+            )
+
+    ex = TooSmallCloseExchange(position={
+        "symbol": "AAVE/USDT:USDT", "side": "long", "contracts": 2.5,
+        "entryPrice": 80.0, "markPrice": 83.2,
+        "info": {"positionSide": "LONG", "positionAmt": "2.5"},
+    })
+    monkeypatch.setattr(ggpbot, "ex", ex)
+    _fresh_state()
+    ggpbot.STATE.update({
+        "open": True, "side": "BUY", "current_symbol": "AAVE/USDT:USDT",
+        "entry": 80.0, "qty": 4.9, "initial_qty": 4.9, "remaining_qty": 2.5,
+        "trade_id": "AAVE-STEP-REJECT", "position_side": "LONG",
+    })
+    assert ggpbot.safe_close_position("AAVE/USDT:USDT", close_reason="TP2") is False
+    assert ex.create_calls == []
+    assert ggpbot.STATE["execution_unresolved"] is False
+    assert ggpbot.STATE["close_reconciliation_required"] is False
+
+
 def test_rejected_close_without_position_delta_releases_execution_gate(monkeypatch):
     class RejectedLookup(MockExchange):
         def fetch_order(self, order_id, symbol=None, params=None):
