@@ -17,7 +17,7 @@ class OHLCVRequestCoordinator:
         self._lock = threading.RLock()
         self._inflight: Dict[str, Dict[str, Any]] = {}
         self._counts = defaultdict(lambda: {
-            "network_requests": 0, "coalesced_waiters": 0,
+            "network_requests": 0, "api_attempts": 0, "coalesced_waiters": 0,
             "successful_requests": 0, "failed_requests": 0,
         })
 
@@ -63,6 +63,11 @@ class OHLCVRequestCoordinator:
             with self._lock:
                 self._inflight.pop(key, None)
                 flight["event"].set()
+
+    def record_api_attempt(self, key: str) -> None:
+        """Count an actual exchange API invocation, including retries."""
+        with self._lock:
+            self._counts[str(key)]["api_attempts"] += 1
 
     def snapshot(self) -> Dict[str, Dict[str, int]]:
         with self._lock:
