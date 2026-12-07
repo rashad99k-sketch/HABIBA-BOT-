@@ -239,3 +239,32 @@ def test_macd_cross_must_be_recent_and_closed(monkeypatch):
     result = strategy._macd_entry_status(x, "BUY", 1.0, max_cross_age=3)
     assert result["valid"] is False
     assert result["state"] == "WAITING_FOR_MACD_CROSS"
+
+
+
+def test_entry_gate_rejects_buy_when_macd_cross_is_above_zero(monkeypatch):
+    original = strategy._macd_entry_status
+    patch_indicators(monkeypatch)
+    monkeypatch.setattr(strategy, "_macd_entry_status", original)
+    line = pd.Series([0.40] * 39 + [0.60])
+    signal = pd.Series([0.50] * 40)
+    monkeypatch.setattr(strategy, "_macd", lambda df: (line, signal, line - signal))
+    result = strategy.evaluate_entry(frame(), "BUY", now_ms=10**15)
+    assert result["valid"] is False
+    assert result["macd_state"] == "MACD_ZERO_ZONE_REJECTED"
+
+
+def test_entry_gate_rejects_sell_when_macd_cross_is_below_zero(monkeypatch):
+    original = strategy._macd_entry_status
+    patch_indicators(monkeypatch)
+    monkeypatch.setattr(strategy, "_macd_entry_status", original)
+    x = frame([100.0] * 38 + [95.0, 99.5])
+    x.loc[x.index[-1], "open"] = 99.65
+    x.loc[x.index[-1], "high"] = 100.12
+    x.loc[x.index[-1], "low"] = 99.10
+    line = pd.Series([-0.40] * 39 + [-0.60])
+    signal = pd.Series([-0.50] * 40)
+    monkeypatch.setattr(strategy, "_macd", lambda df: (line, signal, line - signal))
+    result = strategy.evaluate_entry(x, "SELL", now_ms=10**15)
+    assert result["valid"] is False
+    assert result["macd_state"] == "MACD_ZERO_ZONE_REJECTED"
