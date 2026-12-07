@@ -110,3 +110,14 @@ def test_exception_reaches_waiters_and_does_not_leave_stuck_flight():
 
     assert errors == ["exchange unavailable", "exchange unavailable"]
     assert coordinator.fetch("XRP|15m|120", lambda: "ok") == "ok"
+
+
+
+def test_api_attempt_counter_records_retries_separately():
+    coordinator = OHLCVRequestCoordinator()
+    key = "ADA/USDT:USDT|15m|150"
+    coordinator.record_api_attempt(key)
+    coordinator.record_api_attempt(key)
+    stats = coordinator.snapshot()[key]
+    assert stats["api_attempts"] == 2
+    assert stats["network_requests"] == 0
