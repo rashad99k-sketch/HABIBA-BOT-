@@ -3378,19 +3378,24 @@ class LiveTradeManager:
         STATE["macd_line"] = safe_float(macd_management.get("line"), 0.0)
         STATE["macd_signal"] = safe_float(macd_management.get("signal"), 0.0)
         STATE["macd_histogram"] = safe_float(macd_management.get("hist"), 0.0)
-        if macd_management.get("state") in ("CAUTION", "MACD_TOUCH", "OPPOSING_PRESSURE"):
-            record_trade_management_event(
-                "MACD_DIRECTIONAL_CAUTION", "OBSERVED", symbol=symbol, side=side,
-                reason=macd_management.get("reason"), price=mark_price,
-                dedupe_key=f"macd_caution:{symbol}:{macd_management.get('candle_timestamp')}",
-                dedupe_seconds=0,
-            )
-        elif macd_management.get("state") == "PROFIT_PROTECTION":
+        record_trade_management_event(
+            "MACD_DOMINANCE_STATUS", str(macd_management.get("state") or "NO_DATA"),
+            symbol=symbol, side=side, price=mark_price,
+            reason=(
+                f"{macd_management.get('reason')}; "
+                f"dominance={macd_management.get('dominance')}; "
+                f"momentum={macd_management.get('momentum')}; "
+                f"alignment={macd_management.get('position_alignment')}"
+            ),
+            dedupe_key=f"macd_status:{symbol}:{macd_management.get('candle_timestamp')}",
+            dedupe_seconds=60,
+        )
+        if macd_management.get("state") == "PROFIT_PROTECTION":
             record_trade_management_event(
                 "MACD_PROFIT_PROTECTION", "REQUESTED", symbol=symbol, side=side,
                 reason=macd_management.get("reason"), price=mark_price, roe_pct=roe,
                 dedupe_key=f"macd_protection:{symbol}:{macd_management.get('candle_timestamp')}",
-                dedupe_seconds=0,
+                dedupe_seconds=60,
             )
         peak_roe = max(safe_float(STATE.get("peak_roe"), 0.0), roe)
         STATE["peak_roe"] = peak_roe
