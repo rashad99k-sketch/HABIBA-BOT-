@@ -74,6 +74,8 @@ def _macd_entry_status(df: pd.DataFrame, side: str, atr: float) -> Dict[str, Any
             return {"valid": False, "state": "OPPOSING_CROSS", "reason": "fresh_bearish_macd_cross", "line": l, "signal": s, "hist": h}
         if l <= s or h <= 0:
             return {"valid": False, "state": "UNSUPPORTED", "reason": "macd_not_bullish_at_entry", "line": l, "signal": s, "hist": h}
+        if not histogram_accelerating:
+            return {"valid": False, "state": "WAITING_FOR_MOMENTUM", "reason": "bullish_macd_histogram_not_expanding", "line": l, "signal": s, "hist": h}
         if extension > 2.5 or (h < ph and abs(h) / scale > 0.75):
             return {"valid": False, "state": "EXTENDED", "reason": "macd_bullish_move_excessively_extended", "line": l, "signal": s, "hist": h}
         if l < -0.75 * scale and not (h > ph and l > pl):
@@ -84,6 +86,8 @@ def _macd_entry_status(df: pd.DataFrame, side: str, atr: float) -> Dict[str, Any
         return {"valid": False, "state": "OPPOSING_CROSS", "reason": "fresh_bullish_macd_cross", "line": l, "signal": s, "hist": h}
     if l >= s or h >= 0:
         return {"valid": False, "state": "UNSUPPORTED", "reason": "macd_not_bearish_at_entry", "line": l, "signal": s, "hist": h}
+    if not histogram_accelerating:
+        return {"valid": False, "state": "WAITING_FOR_MOMENTUM", "reason": "bearish_macd_histogram_not_expanding", "line": l, "signal": s, "hist": h}
     if extension > 2.5 or (h > ph and abs(h) / scale > 0.75):
         return {"valid": False, "state": "EXTENDED", "reason": "macd_bearish_move_excessively_extended", "line": l, "signal": s, "hist": h}
     if l > 0.75 * scale and not (h < ph and l < pl):
