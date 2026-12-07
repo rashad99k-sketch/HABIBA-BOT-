@@ -307,6 +307,31 @@ def test_trade_management_board_routes_losing_macd_cross_to_verified_full_close(
     assert decision.params["macd_crossover_event_id"] == "MACD:BTC/USDT:USDT:1700000000000"
 
 
+def test_trade_management_board_protects_profitable_late_entry_warning():
+    board = bot.TradeManagementBoard()
+    decision = board.evaluate({
+        "symbol": "BTC/USDT:USDT", "side": "BUY", "entry": 100.0,
+        "current_price": 102.0, "roe": 2.0, "remaining_qty": 1.0,
+        "initial_qty": 1.0, "macd_trade_guidance": "LATE_ENTRY_WARNING",
+        "macd_late_entry_risk": True, "macd_position_profitable": True,
+        "macd_unrealized_pnl_usdt": 0.25,
+    })
+    assert decision.action == bot.TradeDecisionType.FULL_CLOSE
+    assert decision.params["close_reason"] == "MACD_EARLY_PROFIT_PROTECTION"
+
+
+def test_trade_management_board_does_not_force_losing_late_entry_close():
+    board = bot.TradeManagementBoard()
+    decision = board.evaluate({
+        "symbol": "BTC/USDT:USDT", "side": "BUY", "entry": 100.0,
+        "current_price": 99.0, "roe": -1.0, "remaining_qty": 1.0,
+        "initial_qty": 1.0, "macd_trade_guidance": "LATE_ENTRY_WARNING",
+        "macd_late_entry_risk": True, "macd_position_profitable": False,
+        "macd_unrealized_pnl_usdt": -0.10,
+    })
+    assert decision.action != bot.TradeDecisionType.FULL_CLOSE
+
+
 def test_trade_management_board_does_not_close_on_macd_convergence_only():
     board = bot.TradeManagementBoard()
     decision = board.evaluate({
