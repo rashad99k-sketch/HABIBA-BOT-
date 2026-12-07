@@ -1,5 +1,6 @@
 import numpy as np
 import pandas as pd
+import pytest
 
 import ema9_vwap_macd_strategy as strategy
 import ggpbot as bot
