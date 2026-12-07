@@ -2508,11 +2508,12 @@ class TradeManagementBoard:
         macd_state = str(ctx.get("macd_management_state") or "").upper()
         macd_event_id = str(ctx.get("macd_crossover_event_id") or "")
         if macd_state in {"PROFIT_PROTECTION", "RISK_EXIT"}:
-            if macd_event_id and STATE.get("macd_close_requested_event_id") == macd_event_id:
-                return decision(TradeDecisionType.HOLD, "macd_close_already_requested_for_crossover")
             profitable = bool(ctx.get("macd_position_profitable"))
             close_reason = "MACD_PROFIT_PROTECTION" if profitable else "MACD_RISK_EXIT"
             if macd_event_id:
+                STATE["macd_close_pending_event_id"] = macd_event_id
+                STATE["macd_close_pending_timestamp"] = ctx.get("macd_crossover_timestamp")
+                STATE["macd_close_pending_profitable"] = profitable
                 STATE["macd_close_requested_event_id"] = macd_event_id
             return decision(
                 TradeDecisionType.FULL_CLOSE,
@@ -3394,6 +3395,17 @@ class LiveTradeManager:
             f"MACD:{symbol}:{side}:{crossover_ts}"
             if opposing_confirmed and crossover_ts is not None else None
         )
+        # Keep a confirmed exit pending until the strict close path verifies FLAT.
+        # If a submission is ambiguous, recovery guards pause this manager; once
+        # reconciliation proves the position is still OPEN, the same event retries.
+        pending_macd_exit = str(STATE.get("macd_close_pending_event_id") or "")
+        if pending_macd_exit and STATE.get("open") and not STATE.get("execution_unresolved") and not STATE.get("close_reconciliation_required"):
+            STATE["macd_crossover_event_id"] = pending_macd_exit
+            macd_management["state"] = "PROFIT_PROTECTION" if STATE.get("macd_close_pending_profitable") else "RISK_EXIT"
+            macd_management["reason"] = "confirmed_opposing_macd_cross_close_retry_pending"
+            macd_management["opposing_confirmed"] = True
+            macd_management["profitable"] = bool(STATE.get("macd_close_pending_profitable"))
+            macd_management["crossover_timestamp"] = STATE.get("macd_close_pending_timestamp")
         STATE["macd_management_state"] = str(macd_management.get("state") or "NO_DATA")
         STATE["macd_management_reason"] = str(macd_management.get("reason") or "")
         STATE["macd_dominance"] = str(macd_management.get("dominance") or "UNKNOWN")
@@ -3426,6 +3438,7 @@ class LiveTradeManager:
                 "MACD_PROFIT_PROTECTION" if is_profitable else "MACD_RISK_EXIT",
                 "REQUESTED", symbol=symbol, side=side,
                 reason=macd_management.get("reason"), price=mark_price, roe_pct=roe,
+                event_id=STATE.get("macd_crossover_event_id"),
                 dedupe_key=f"macd_exit:{symbol}:{macd_management.get('candle_timestamp')}",
                 dedupe_seconds=60,
             )
@@ -4144,6 +4157,10 @@ class LiveTradeManager:
                 if STATE.get("macd_close_requested_event_id") == macd_event_id:
                     STATE.pop("macd_close_requested_event_id", None)
             if close_ok and STATE.get("close_verified"):
+                if close_reason in {"MACD_PROFIT_PROTECTION", "MACD_RISK_EXIT"}:
+                    STATE.pop("macd_close_pending_event_id", None)
+                    STATE.pop("macd_close_pending_timestamp", None)
+                    STATE.pop("macd_close_pending_profitable", None)
                 filled = safe_float(STATE.get("last_close_filled_qty"), before_qty)
                 fill_price = safe_float(STATE.get("last_close_fill_price")) or None
                 order_id = STATE.get("last_close_order_id")
@@ -4188,6 +4205,9 @@ class LiveTradeManager:
                 self.lifecycle_state = TradeLifecycleState.CLOSED
                 DASHBOARD_STATE["live_trade_mode"] = False
             elif not STATE.get("open") and MEMORY.get("position_status") == "FLAT":
+                STATE.pop("macd_close_pending_event_id", None)
+                STATE.pop("macd_close_pending_timestamp", None)
+                STATE.pop("macd_close_pending_profitable", None)
                 record_trade_management_event("EXTERNAL_CLOSE", "EXCHANGE_FLAT_CONFIRMED", log_level="WARN",
                                                **common, close_reason=STATE.get("last_close_reason", "EXTERNAL_CLOSE_UNKNOWN"),
                                                diagnostic=STATE.get("last_close_diagnostic"))
