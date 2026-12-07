@@ -134,4 +134,17 @@ def test_opposing_cross_only_mode_does_not_apply_soft_exhaustion_wait():
         opposing_cross_only=True, ignore_zero_line=True,
     )
     assert result["decision"] == "PASS"
-    assert result["reason"] == "NO_RECENT_OPPOSING_MACD_CROSS"
+    assert result["reason"] == "NO_ACTIVE_OPPOSING_MACD_CROSS"
+
+
+def test_opposing_macd_state_remains_blocked_after_cross_is_older_than_two_bars():
+    x = np.arange(200, dtype=float)
+    close = 120.0 - 0.02 * x + 0.10 * np.sin(2.0 * np.pi * x / 8.0)
+    close[-8:] = close[-9] + np.array([0.90, 0.80, 0.65, 0.45, 0.20, -0.10, -0.45, -0.80])
+    close = np.concatenate([close, close[-1] + np.array([-0.2, -0.4, -0.6, -0.8])])
+    result = evaluate_macd_anti_chase(
+        frame_from_close(close), "BUY",
+        opposing_cross_only=True, ignore_zero_line=True,
+    )
+    assert result["decision"] == "BLOCK"
+    assert result["reason"] == "MACD_OPPOSING_STATE_ACTIVE"
