@@ -279,7 +279,7 @@ def test_entry_does_not_require_macd_zero_zone_cross_for_sell(monkeypatch):
     monkeypatch.setattr(strategy, "_macd", lambda df: (line, signal, line - signal))
     result = strategy.evaluate_entry(x, "SELL", now_ms=10**15)
     assert result["valid"] is True
-    assert result["macd_state"] == "OPPOSING_OR_WEAK"
+    assert result["macd_state"] == "SUPPORTING"
 
 
 
