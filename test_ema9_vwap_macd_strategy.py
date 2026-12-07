@@ -13,7 +13,7 @@ def frame(closes=None):
     low = close - 0.4
     # Default final BUY rejection: bullish close, long lower wick, meaningful body.
     open_[-1] = close[-1] - 0.15
-    low[-1] = close[-1] - 0.60
+    low[-1] = close[-1] - 0.62
     high[-1] = close[-1] + 0.40
     return pd.DataFrame({
         "timestamp": ts, "open": open_, "high": high,
@@ -45,7 +45,7 @@ def test_sell_valid_cross_retest_and_macd(monkeypatch):
     patch_indicators(monkeypatch)
     x = frame([100.0] * 38 + [95.0, 99.5])
     x.loc[x.index[-1], "open"] = 99.65
-    x.loc[x.index[-1], "high"] = 100.10
+    x.loc[x.index[-1], "high"] = 100.12
     x.loc[x.index[-1], "low"] = 99.10
     result = strategy.evaluate_entry(x, "SELL", now_ms=10**15)
     assert result["valid"] is True
