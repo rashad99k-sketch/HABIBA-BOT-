@@ -704,10 +704,14 @@ def test_local_close_precision_rejection_is_not_marked_ambiguous(monkeypatch):
                 "limits": {"amount": {"min": 0.1}},
             }
 
+        precisionMode = ggpbot.ccxt.TICK_SIZE
+
         def amount_to_precision(self, symbol, amount):
-            raise ggpbot.ccxt.InvalidOrder(
-                "bingx amount of AAVE/USDT:USDT must be greater than minimum amount precision of 0.1"
-            )
+            if amount < 0.1:
+                raise ggpbot.ccxt.InvalidOrder(
+                    "bingx amount of AAVE/USDT:USDT must be greater than minimum amount precision of 0.1"
+                )
+            return f"{round(float(amount) * 10) / 10:.1f}"
 
     ex = TooSmallCloseExchange(position={
         "symbol": "AAVE/USDT:USDT", "side": "long", "contracts": 2.5,
@@ -721,7 +725,9 @@ def test_local_close_precision_rejection_is_not_marked_ambiguous(monkeypatch):
         "entry": 80.0, "qty": 4.9, "initial_qty": 4.9, "remaining_qty": 2.5,
         "trade_id": "AAVE-STEP-REJECT", "position_side": "LONG",
     })
-    assert ggpbot.safe_close_position("AAVE/USDT:USDT", close_reason="TP2") is False
+    assert ggpbot.safe_close_partial(
+        "AAVE/USDT:USDT", 0.008, close_reason="TP1", target_remaining_qty=2.48
+    ) is False
     assert ex.create_calls == []
     assert ggpbot.STATE["execution_unresolved"] is False
     assert ggpbot.STATE["close_reconciliation_required"] is False
