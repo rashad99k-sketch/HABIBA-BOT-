@@ -1,7 +1,7 @@
-"""Closed-candle MACD anti-chase guard.
+"""Closed-candle MACD opposing-cross veto and anti-chase filter.
 
-This module is a veto/wait filter only. It never creates a trade direction,
-never opens/closes positions, and does not alter sizing or SL/TP.
+Both chart configurations observed in the user's TradingView screenshots are
+checked. This module is veto-only: it never creates direction or manages trades.
 """
 from __future__ import annotations
 
@@ -12,9 +12,14 @@ import numpy as np
 import pandas as pd
 
 
-MACD_FAST = 9
+# TradingView standard MACD plus the custom profile visible on the AAVE chart.
+MACD_PROFILES = (
+    {"name": "TV_STANDARD", "fast": 12, "slow": 26, "signal": 9},
+    {"name": "CUSTOM_9_26_12", "fast": 9, "slow": 26, "signal": 12},
+)
+MACD_FAST = 12
 MACD_SLOW = 26
-MACD_SIGNAL = 12
+MACD_SIGNAL = 9
 ATR_PERIOD = 14
 MIN_CLOSED_BARS = 60
 OPPOSING_CROSS_MAX_AGE = 2
@@ -32,8 +37,54 @@ def _result(decision: str, reason: str, **fields: Any) -> Dict[str, Any]:
         "reason": reason,
         "role": "ANTI_CHASE_ONLY_NOT_ENTRY_SIGNAL",
         "macd_settings": {"fast": MACD_FAST, "slow": MACD_SLOW, "signal": MACD_SIGNAL},
+        "macd_profiles": [dict(profile) for profile in MACD_PROFILES],
         **fields,
     }
+
+
+def _macd_series(close: pd.Series, profile: Dict[str, Any]):
+    fast = close.ewm(span=profile["fast"], adjust=False, min_periods=profile["fast"]).mean()
+    slow = close.ewm(span=profile["slow"], adjust=False, min_periods=profile["slow"]).mean()
+    line = fast - slow
+    signal = line.ewm(span=profile["signal"], adjust=False, min_periods=profile["signal"]).mean()
+    return line, signal, line - signal
+
+
+def _find_recent_opposing_cross(line, signal, histogram, side: str, profile_name: str):
+    """Return a confirmed opposing signal-line cross on the last two closed bars."""
+    start = max(1, len(line) - OPPOSING_CROSS_MAX_AGE - 1)
+    latest = None
+    for index in range(start, len(line)):
+        previous = float(line.iloc[index - 1] - signal.iloc[index - 1])
+        current = float(line.iloc[index] - signal.iloc[index])
+        if not (math.isfinite(previous) and math.isfinite(current)):
+            continue
+        if side == "BUY":
+            crossed = previous >= 0.0 and current < 0.0
+            direction = "BEARISH"
+        else:
+            crossed = previous <= 0.0 and current > 0.0
+            direction = "BULLISH"
+        if crossed:
+            latest = {
+                "profile": profile_name,
+                "cross_direction": direction,
+                "cross_age_bars": int(len(line) - 1 - index),
+                "cross_line_at_event": float(line.iloc[index]),
+                "cross_signal_at_event": float(signal.iloc[index]),
+                "macd_line": float(line.iloc[-1]),
+                "signal_line": float(signal.iloc[-1]),
+                "histogram": float(histogram.iloc[-1]),
+            }
+    if latest is None:
+        return None
+
+    # A cross must still be active on the latest closed candle; a recross cancels it.
+    if side == "BUY":
+        remains_opposed = latest["macd_line"] < latest["signal_line"] and latest["histogram"] < 0.0
+    else:
+        remains_opposed = latest["macd_line"] > latest["signal_line"] and latest["histogram"] > 0.0
+    return latest if remains_opposed else None
 
 
 def evaluate_macd_anti_chase(
@@ -41,18 +92,13 @@ def evaluate_macd_anti_chase(
     side: str,
     execution_price: float | None = None,
 ) -> Dict[str, Any]:
-    """Classify a candidate as PASS, WAIT, or BLOCK from validated closed candles.
+    """PASS, WAIT, or BLOCK from validated closed candles.
 
-    Hard BLOCK:
-      BUY: a recent bearish MACD/signal cross occurred above zero and remains
-           bearish on the latest closed candle.
-      SELL: symmetric bullish cross below zero that remains bullish.
-
-    Soft WAIT:
-      MACD is historically extended, histogram contracts for three closed bars,
-      and price is at the extreme of its recent range or stretched from EMA(9).
-
-    Missing/insufficient indicator data returns WAIT, never a false PASS.
+    BLOCK: either configured MACD has a fresh opposing crossover (last 2 closed
+    candles) and remains on the opposing side of its signal line. The zero-line
+    location does not exempt an opposing crossover.
+    WAIT: mature directional momentum is extended, contracting, and at a price
+    extreme. No in-progress candle is used.
     """
     direction = str(side or "").strip().upper()
     if direction not in {"BUY", "SELL"}:
@@ -75,12 +121,42 @@ def evaluate_macd_anti_chase(
         return _result("WAIT", "MACD_INVALID_CANDLE_RANGE")
 
     close = data["close"]
-    fast = close.ewm(span=MACD_FAST, adjust=False, min_periods=MACD_FAST).mean()
-    slow = close.ewm(span=MACD_SLOW, adjust=False, min_periods=MACD_SLOW).mean()
-    macd = fast - slow
-    signal = macd.ewm(span=MACD_SIGNAL, adjust=False, min_periods=MACD_SIGNAL).mean()
-    hist = macd - signal
+    profiles = {}
+    opposing_crosses = []
+    for profile in MACD_PROFILES:
+        line, signal, histogram = _macd_series(close, profile)
+        if not all(np.isfinite(series.iloc[-1]) for series in (line, signal, histogram)):
+            return _result("WAIT", "MACD_WARMUP_OR_INDICATOR_UNAVAILABLE",
+                           profile=profile["name"])
+        profiles[profile["name"]] = (line, signal, histogram)
+        cross = _find_recent_opposing_cross(line, signal, histogram, direction, profile["name"])
+        if cross is not None:
+            opposing_crosses.append(cross)
 
+    if opposing_crosses:
+        # Either observed chart configuration is sufficient to veto this entry.
+        cross = min(opposing_crosses, key=lambda item: item["cross_age_bars"])
+        return _result(
+            "BLOCK", "OPPOSING_MACD_CROSS_CONFIRMED",
+            side=direction,
+            opposing_crosses=opposing_crosses,
+            triggered_profile=cross["profile"],
+            cross_direction=cross["cross_direction"],
+            cross_age_bars=cross["cross_age_bars"],
+            cross_line_at_event=cross["cross_line_at_event"],
+            cross_signal_at_event=cross["cross_signal_at_event"],
+            macd_line=cross["macd_line"],
+            signal_line=cross["signal_line"],
+            histogram=cross["histogram"],
+            zero_line_location_at_cross=(
+                "ABOVE_ZERO" if cross["cross_line_at_event"] > 0.0
+                else "BELOW_ZERO" if cross["cross_line_at_event"] < 0.0
+                else "AT_ZERO"
+            ),
+        )
+
+    # Keep the existing anti-chase WAIT behavior, using TradingView standard 12/26/9.
+    macd, signal, hist = profiles["TV_STANDARD"]
     previous_close = close.shift(1)
     true_range = pd.concat(
         [
@@ -91,9 +167,8 @@ def evaluate_macd_anti_chase(
         axis=1,
     ).max(axis=1)
     atr = true_range.rolling(ATR_PERIOD, min_periods=ATR_PERIOD).mean()
-
-    if not all(np.isfinite(series.iloc[-1]) for series in (macd, signal, hist, atr)):
-        return _result("WAIT", "MACD_WARMUP_OR_ATR_UNAVAILABLE")
+    if not np.isfinite(atr.iloc[-1]):
+        return _result("WAIT", "MACD_ATR_UNAVAILABLE")
 
     line_now = float(macd.iloc[-1])
     signal_now = float(signal.iloc[-1])
@@ -102,53 +177,6 @@ def evaluate_macd_anti_chase(
     if atr_now <= 0 or not all(math.isfinite(x) for x in (line_now, signal_now, hist_now, atr_now)):
         return _result("WAIT", "MACD_INVALID_NORMALIZATION")
 
-    # Find the most recent directional crossover on closed candles only.
-    last_cross = None
-    scan_start = max(1, len(data) - OPPOSING_CROSS_MAX_AGE - 2)
-    for index in range(scan_start, len(data)):
-        prev_line = float(macd.iloc[index - 1] - signal.iloc[index - 1])
-        curr_line = float(macd.iloc[index] - signal.iloc[index])
-        if not (math.isfinite(prev_line) and math.isfinite(curr_line)):
-            continue
-        if prev_line >= 0.0 and curr_line < 0.0:
-            last_cross = (index, "BEARISH", float(macd.iloc[index]))
-        elif prev_line <= 0.0 and curr_line > 0.0:
-            last_cross = (index, "BULLISH", float(macd.iloc[index]))
-
-    cross_direction = last_cross[1] if last_cross else None
-    cross_age = len(data) - 1 - last_cross[0] if last_cross else None
-    cross_line = last_cross[2] if last_cross else None
-
-    # An opposing cross on the mature side of zero is a hard end-of-cycle warning.
-    if direction == "BUY":
-        opposing = (
-            cross_direction == "BEARISH"
-            and cross_line is not None and cross_line > 0.0
-            and cross_age is not None and cross_age <= OPPOSING_CROSS_MAX_AGE
-            and line_now < signal_now
-        )
-        cross_reason = "MATURE_BULL_CYCLE_BEARISH_CROSS"
-    else:
-        opposing = (
-            cross_direction == "BULLISH"
-            and cross_line is not None and cross_line < 0.0
-            and cross_age is not None and cross_age <= OPPOSING_CROSS_MAX_AGE
-            and line_now > signal_now
-        )
-        cross_reason = "MATURE_BEAR_CYCLE_BULLISH_CROSS"
-
-    if opposing:
-        return _result(
-            "BLOCK", cross_reason,
-            side=direction, macd_line=line_now, signal_line=signal_now,
-            histogram=hist_now, cross_direction=cross_direction,
-            cross_age_bars=int(cross_age), cross_line_at_event=cross_line,
-            zero_line_location_at_cross="ABOVE_ZERO" if cross_line > 0 else "BELOW_ZERO",
-        )
-
-    # Soft exhaustion detection: do not veto a healthy trend just because MACD is
-    # positive/negative. Require extension + sustained histogram contraction +
-    # price location/extension confluence.
     normalized = (macd / atr.replace(0.0, np.nan)).replace([np.inf, -np.inf], np.nan)
     history = normalized.iloc[-EXTREME_LOOKBACK:].dropna()
     normalized_now = float(normalized.iloc[-1]) if pd.notna(normalized.iloc[-1]) else float("nan")
@@ -187,16 +215,14 @@ def evaluate_macd_anti_chase(
             histogram_contracting=True, range_position=round(range_position, 4),
             ema9_extension_atr=round(extension_atr, 4),
             price_at_extreme=bool(price_at_extreme), price_stretched=bool(price_stretched),
-            cross_direction=cross_direction, cross_age_bars=cross_age,
         )
 
     return _result(
-        "PASS", "NO_CONFIRMED_MACD_CHASE_PATTERN",
+        "PASS", "NO_CONFIRMED_MACD_OPPOSING_CROSS",
         side=direction, macd_line=line_now, signal_line=signal_now,
         histogram=hist_now, normalized_macd=normalized_now,
         normalized_macd_percentile=round(percentile, 2) if percentile is not None else None,
         histogram_contracting=bool(contraction), range_position=round(range_position, 4),
         ema9_extension_atr=round(extension_atr, 4),
-        cross_direction=cross_direction, cross_age_bars=cross_age,
         macd_values={"macd_line": line_now, "signal_line": signal_now, "histogram": hist_now},
     )

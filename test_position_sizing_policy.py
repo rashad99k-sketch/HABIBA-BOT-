@@ -216,6 +216,12 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
         "low": base * 0.996, "close": base, "volume": np.full(n, 1000.0),
     })
     monkeypatch.setattr(ggpbot, "get_ohlcv_safe", lambda *a, **k: frame)
+    # Keep this sizing integration test isolated from the final candle-fetch retry.
+    # The MACD gate still evaluates this explicit closed-candle fixture.
+    monkeypatch.setattr(
+        ggpbot, "resolve_entry_closed_candles",
+        lambda *a, **k: (frame.copy(), {"source": "POSITION_SIZING_TEST_FIXTURE"}),
+    )
     monkeypatch.setattr(ggpbot, "get_ticker_safe", lambda *a, **k: price)
     monkeypatch.setattr(ggpbot, "update_position_dashboard", lambda *a, **k: None)
     monkeypatch.setattr(ggpbot, "tg_entry", lambda *a, **k: None)

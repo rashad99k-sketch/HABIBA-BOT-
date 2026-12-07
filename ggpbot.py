@@ -5857,21 +5857,33 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         return False
     trade_id = uuid.uuid4().hex
     institutional_entry_ctx = _get_institutional_entry_context()
-    # Final execution-boundary anti-chase revalidation. This is a veto-only
-    # filter on the exact authorized closed-candle frame; it cannot create entries.
+    # Final execution-boundary MACD veto. Reuse the authorized closed frame;
+    # if it is absent, make one bounded validation attempt. Never bypass the veto.
     authorized_frame = institutional_entry_ctx.get("closed_candle_frame")
-    if authorized_frame is not None:
-        macd_guard = evaluate_macd_anti_chase(
-            authorized_frame, side, execution_price=safe_float(price, 0.0),
+    if authorized_frame is None:
+        authorized_frame, candle_diag = resolve_entry_closed_candles(
+            institutional_entry_ctx.get("exchange_symbol") or symbol,
+            institutional_entry_ctx,
         )
-        institutional_entry_ctx["macd_anti_chase"] = macd_guard
-        if macd_guard.get("decision") != "PASS":
-            log_execution(
-                f"[MACD_ANTI_CHASE] {symbol} {side} blocked at execution boundary: "
-                f"{macd_guard.get('decision')}:{macd_guard.get('reason')}",
-                "WARN",
+        if authorized_frame is None:
+            record_entry_data_rejection(
+                symbol, side, candle_diag, stage="FINAL_MACD_EXECUTION_GATE",
             )
             return False
+        institutional_entry_ctx["closed_candle_frame"] = authorized_frame.copy()
+        institutional_entry_ctx["closed_candle_source"] = candle_diag.get("source", "FINAL_ENTRY_VALIDATION")
+    macd_guard = evaluate_macd_anti_chase(
+        authorized_frame, side, execution_price=safe_float(price, 0.0),
+    )
+    institutional_entry_ctx["macd_anti_chase"] = macd_guard
+    if macd_guard.get("decision") != "PASS":
+        log_execution(
+            f"[MACD_ANTI_CHASE] {symbol} {side} blocked at execution boundary: "
+            f"{macd_guard.get('decision')}:{macd_guard.get('reason')} "
+            f"profiles={macd_guard.get('opposing_crosses', [])}",
+            "WARN",
+        )
+        return False
     entry_spread_pct = safe_float(institutional_entry_ctx.get("spread_pct"), 0.0) or 0.0
     entry_liquidity_quality = str(institutional_entry_ctx.get("liquidity_quality") or "UNKNOWN")
     entry_orderbook_depth = safe_float(institutional_entry_ctx.get("orderbook_depth_usdt"), 0.0) or 0.0
