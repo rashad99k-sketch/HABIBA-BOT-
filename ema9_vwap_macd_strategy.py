@@ -334,11 +334,15 @@ def evaluate_management(df: pd.DataFrame, side: str, entry_price: float, current
                       (float(closes.iloc[-1]) > float(closes.iloc[-2]) > float(closes.iloc[-3])))
     still_aligned = aligned and ((h > 0) if side == "BUY" else (h < 0))
     macd_extension_atr = abs(l) / max(abs(management_atr), 1e-12)
-    # A late-entry warning requires an already extended MACD plus confirmed
-    # momentum contraction, adverse MACD slope and two adverse closed prices.
-    # It is evidence for management, never an exit on its own while PnL is not positive.
+    # A late-entry warning requires stretched MACD relative to its own recent
+    # range, plus confirmed contraction, adverse MACD slope and adverse closes.
+    # It is guidance only; it cannot force a losing close.
+    recent_macd_range = max((float(line.iloc[-10:].abs().max()) if len(line) >= 10 else abs(l)),
+                            (float(signal.iloc[-10:].abs().max()) if len(signal) >= 10 else abs(s)),
+                            1e-12)
+    macd_stretch_ratio = abs(l) / recent_macd_range
     late_entry_risk = bool(
-        still_aligned and not opposing_confirmed and macd_extension_atr >= 2.5
+        still_aligned and not opposing_confirmed and macd_stretch_ratio >= 0.65
         and gap_contracting and hist_contracting and line_turning_against and price_weakness
     )
     early_profit_protection = bool(
@@ -383,6 +387,7 @@ def evaluate_management(df: pd.DataFrame, side: str, entry_price: float, current
         "line": l, "signal": s, "hist": h, "histogram_delta": histogram_delta,
         "converging": converging, "touch": touch, "supports": aligned,
         "macd_extension_atr": macd_extension_atr,
+        "macd_stretch_ratio": macd_stretch_ratio,
         "late_entry_risk": late_entry_risk,
         "trade_guidance": (
             "REVERSAL_CONFIRMED" if opposing_confirmed else
