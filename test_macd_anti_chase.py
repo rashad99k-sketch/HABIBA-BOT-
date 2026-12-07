@@ -1,5 +1,6 @@
 import numpy as np
 import pandas as pd
+import pytest
 
 from macd_anti_chase import evaluate_macd_anti_chase
 
@@ -40,11 +41,9 @@ def test_healthy_bullish_expansion_is_not_blocked():
 def test_recent_bearish_cross_above_zero_blocks_late_buy():
     # Build a mature positive MACD cycle, then force a clean closed-candle
     # bearish MACD/signal crossover while MACD itself remains above zero.
-    x = np.arange(180, dtype=float)
-    close = 100.0 + 0.055 * x + 0.45 * np.sin(x / 8.0)
-    close[-8:] = np.array([close[-9] + 0.65, close[-9] + 0.55, close[-9] + 0.38,
-                           close[-9] + 0.18, close[-9] - 0.02, close[-9] - 0.25,
-                           close[-9] - 0.48, close[-9] - 0.70])
+    x = np.arange(200, dtype=float)
+    close = 100.0 + 0.02 * x + 0.10 * np.sin(2.0 * np.pi * x / 8.0)
+    close[-8:] = close[-9] + np.array([0.90, 0.80, 0.65, 0.45, 0.20, -0.10, -0.45, -0.80])
     result = evaluate_macd_anti_chase(frame_from_close(close), "BUY")
     assert result["decision"] == "BLOCK"
     assert result["reason"] == "MATURE_BULL_CYCLE_BEARISH_CROSS"
@@ -54,11 +53,9 @@ def test_recent_bearish_cross_above_zero_blocks_late_buy():
 
 def test_recent_bullish_cross_below_zero_blocks_late_sell():
     # Symmetric mature negative MACD cycle and bullish crossover below zero.
-    x = np.arange(180, dtype=float)
-    close = 120.0 - 0.055 * x + 0.45 * np.sin(x / 8.0)
-    close[-8:] = np.array([close[-9] - 0.65, close[-9] - 0.55, close[-9] - 0.38,
-                           close[-9] - 0.18, close[-9] + 0.02, close[-9] + 0.25,
-                           close[-9] + 0.48, close[-9] + 0.70])
+    x = np.arange(200, dtype=float)
+    close = 120.0 - 0.02 * x + 0.10 * np.sin(2.0 * np.pi * x / 8.0)
+    close[-8:] = close[-9] - np.array([0.90, 0.80, 0.65, 0.45, 0.20, -0.10, -0.45, -0.80])
     result = evaluate_macd_anti_chase(frame_from_close(close), "SELL")
     assert result["decision"] == "BLOCK"
     assert result["reason"] == "MATURE_BEAR_CYCLE_BULLISH_CROSS"
@@ -85,3 +82,21 @@ def test_invalid_side_waits():
     result = evaluate_macd_anti_chase(frame_from_close(rising_market()), "LONG")
     assert result["decision"] == "WAIT"
     assert result["reason"] == "INVALID_SIDE"
+
+
+
+def test_macd_matches_tv_9_26_12_ema_calculation():
+    close = pd.Series(rising_market())
+    expected_line = close.ewm(span=9, adjust=False).mean() - close.ewm(span=26, adjust=False).mean()
+    expected_signal = expected_line.ewm(span=12, adjust=False).mean()
+    result = evaluate_macd_anti_chase(frame_from_close(close.to_numpy()), "BUY")
+    assert result["macd_settings"] == {"fast": 9, "slow": 26, "signal": 12}
+    assert result["macd_line"] == pytest.approx(expected_line.iloc[-1])
+    assert result["signal_line"] == pytest.approx(expected_signal.iloc[-1])
+
+
+def test_guard_uses_only_closed_frame_and_never_mutates_input():
+    frame = frame_from_close(rising_market())
+    before = frame.copy(deep=True)
+    evaluate_macd_anti_chase(frame, "BUY")
+    pd.testing.assert_frame_equal(frame, before)
