@@ -2,6 +2,7 @@ import numpy as np
 import pandas as pd
 
 import ema9_vwap_macd_strategy as strategy
+import ggpbot as bot
 
 
 def frame(closes=None):
@@ -282,3 +283,40 @@ def test_entry_gate_rejects_sell_when_macd_cross_is_below_zero(monkeypatch):
     result = strategy.evaluate_entry(x, "SELL", now_ms=10**15)
     assert result["valid"] is False
     assert result["macd_state"] == "MACD_ZERO_ZONE_REJECTED"
+
+
+
+def test_trade_management_board_routes_losing_macd_cross_to_verified_full_close():
+    board = bot.TradeManagementBoard()
+    decision = board.evaluate({
+        "symbol": "BTC/USDT:USDT",
+        "side": "BUY",
+        "entry": 100.0,
+        "current_price": 99.0,
+        "roe": -3.0,
+        "remaining_qty": 1.0,
+        "initial_qty": 1.0,
+        "macd_management_state": "RISK_EXIT",
+        "macd_position_profitable": False,
+        "macd_crossover_event_id": "MACD:BTC/USDT:USDT:1700000000000",
+        "macd_unrealized_pnl_usdt": -0.25,
+    })
+    assert decision.action == bot.TradeDecisionType.FULL_CLOSE
+    assert decision.params["close_reason"] == "MACD_RISK_EXIT"
+    assert decision.params["macd_crossover_event_id"] == "MACD:BTC/USDT:USDT:1700000000000"
+
+
+def test_trade_management_board_does_not_close_on_macd_convergence_only():
+    board = bot.TradeManagementBoard()
+    decision = board.evaluate({
+        "symbol": "BTC/USDT:USDT",
+        "side": "BUY",
+        "entry": 100.0,
+        "current_price": 101.0,
+        "roe": 1.0,
+        "remaining_qty": 1.0,
+        "initial_qty": 1.0,
+        "macd_management_state": "CAUTION",
+        "macd_position_profitable": True,
+    })
+    assert decision.action != bot.TradeDecisionType.FULL_CLOSE
