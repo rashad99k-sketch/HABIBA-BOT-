@@ -2502,6 +2502,9 @@ class TradeManagementBoard:
                 "entry_mode": str(ctx.get("entry_mode") or "UNCLASSIFIED"),
                 "entry_behavior": str(ctx.get("entry_behavior") or "WAIT_FOR_STRUCTURE"),
                 "entry_mode_confidence": safe_float(ctx.get("entry_mode_confidence"), 0.0),
+                "macd_trade_guidance": str(ctx.get("macd_trade_guidance") or "NO_DATA"),
+                "macd_late_entry_risk": bool(ctx.get("macd_late_entry_risk", False)),
+                "macd_extension_atr": safe_float(ctx.get("macd_extension_atr"), 0.0),
                 "market_regime": str(ctx.get("regime") or "UNKNOWN"),
                 "tp1_hit": bool(ctx.get("tp1_hit")),
                 "tp2_hit": bool(ctx.get("tp2_hit")),
@@ -3453,6 +3456,9 @@ class LiveTradeManager:
         STATE["macd_line_direction"] = str(macd_management.get("line_direction") or "UNKNOWN")
         STATE["macd_signal_direction"] = str(macd_management.get("signal_direction") or "UNKNOWN")
         STATE["macd_histogram_direction"] = str(macd_management.get("histogram_direction") or "UNKNOWN")
+        STATE["macd_trade_guidance"] = str(macd_management.get("trade_guidance") or "NO_DATA")
+        STATE["macd_late_entry_risk"] = bool(macd_management.get("late_entry_risk", False))
+        STATE["macd_extension_atr"] = safe_float(macd_management.get("macd_extension_atr"), 0.0)
         STATE["macd_line"] = safe_float(macd_management.get("line"), 0.0)
         STATE["macd_signal"] = safe_float(macd_management.get("signal"), 0.0)
         STATE["macd_histogram"] = safe_float(macd_management.get("hist"), 0.0)
@@ -3938,6 +3944,9 @@ class LiveTradeManager:
             "emergency_reason": STATE.get("emergency_reason", ""),
             "macd_management_state": STATE.get("macd_management_state", "NO_DATA"),
             "macd_management_reason": STATE.get("macd_management_reason", ""),
+            "macd_trade_guidance": STATE.get("macd_trade_guidance", "NO_DATA"),
+            "macd_late_entry_risk": bool(STATE.get("macd_late_entry_risk", False)),
+            "macd_extension_atr": safe_float(STATE.get("macd_extension_atr"), 0.0),
             "macd_position_profitable": bool(macd_management.get("profitable", False)),
             "macd_unrealized_pnl_usdt": macd_management.get("position_pnl_usdt", STATE.get("unrealized_pnl_usdt")),
             "macd_crossover_timestamp": macd_management.get("crossover_timestamp"),
