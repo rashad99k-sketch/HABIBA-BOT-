@@ -2744,14 +2744,74 @@ def _verified_market_reduce_impl(symbol, qty=None, *, ratio=None, target_remaini
         return False
 
     sym = normalize_symbol(symbol)
+    # Validate/quantize the amount before creating a pending-order identity. On
+    # contract markets CCXT expects contracts, not base-asset quantity.
+    raw_requested = requested
     try:
+        market = ex.market(sym)
+        precision = (market.get("precision") or {}).get("amount")
+        precision_mode = getattr(ex, "precisionMode", None)
+        amount_step = 0.0
+        if precision is not None:
+            precision_value = float(precision)
+            if precision_value > 0 and precision_mode == getattr(ccxt, "TICK_SIZE", object()):
+                amount_step = precision_value
+            elif precision_value >= 0 and precision_mode == getattr(ccxt, "DECIMAL_PLACES", object()):
+                amount_step = 10.0 ** (-int(precision_value))
+            elif precision_value > 0 and precision_mode == getattr(ccxt, "SIGNIFICANT_DIGITS", object()):
+                magnitude = math.floor(math.log10(abs(raw_requested))) if raw_requested > 0 else 0
+                amount_step = 10.0 ** (magnitude - int(precision_value) + 1)
+        limits = market.get("limits") if isinstance(market.get("limits"), dict) else {}
+        amount_limits = limits.get("amount") if isinstance(limits.get("amount"), dict) else {}
+        min_amount = safe_float(amount_limits.get("min"), 0.0)
+        if amount_step > 0:
+            # Partial targets are quantized to the nearest exchange-valid lot so
+            # 50/50 targets are not rejected for an untradeable half-step remainder.
+            # Full closes are floored: never request more contracts than BingX holds.
+            if target_remaining_qty is not None:
+                requested = math.floor(raw_requested / amount_step + 0.5) * amount_step
+            else:
+                requested = math.floor(raw_requested / amount_step + 1e-10) * amount_step
         requested = float(ex.amount_to_precision(sym, requested))
         if requested <= 0:
-            return _close_failure("close quantity rounded to zero", unresolved=False)
+            return _close_failure(
+                f"close amount preflight rejected: raw={raw_requested:.12g}, "
+                f"normalized={requested:.12g}, step={amount_step:.12g}, min={min_amount:.12g}",
+                unresolved=False,
+            )
+        if min_amount > 0 and requested + 1e-12 < min_amount:
+            return _close_failure(
+                f"close amount below exchange minimum: raw={raw_requested:.12g}, "
+                f"normalized={requested:.12g}, min={min_amount:.12g}, step={amount_step:.12g}",
+                unresolved=False,
+            )
+        if requested > before + max(before * 1e-10, 1e-12):
+            return _close_failure(
+                f"normalized close amount exceeds exchange position: requested={requested:.12g}, "
+                f"position={before:.12g}", unresolved=False,
+            )
+        log_execution(
+            f"[CLOSE_AMOUNT_PREFLIGHT] {sym} raw={raw_requested:.12g} normalized={requested:.12g} "
+            f"position_contracts={before:.12g} contract_size={safe_float(market.get('contractSize'), 0.0):.12g} "
+            f"amount_step={amount_step:.12g} min_amount={min_amount:.12g} "
+            f"target_remaining={safe_float(target_remaining_qty, -1.0):.12g}",
+            "INFO",
+        )
+    except Exception as exc:
+        # No order has been submitted yet. A local CCXT precision rejection is
+        # deterministic and must not poison execution reconciliation.
+        return _close_failure(
+            f"close amount preflight rejected before submission: {type(exc).__name__}: {exc}",
+            unresolved=False,
+        )
+
+    submission_started = False
+    close_client_order_id = None
+    try:
         close_side = "sell" if side == "BUY" else "buy"
         mode_result = BingXPositionModeAdapter(ex).read(sym)
         if mode_result.mode is PositionMode.UNKNOWN:
-            return _close_failure(f"position mode UNKNOWN; close blocked: {mode_result.reason}", unresolved=True)
+            return _close_failure(f"position mode UNKNOWN; close blocked: {mode_result.reason}", unresolved=False)
         close_params = build_position_order_params(
             mode_result.mode, close_side.upper(), opening=False, closing=True,
             reduce_only_required=(mode_result.mode is PositionMode.ONE_WAY),
@@ -2775,6 +2835,7 @@ def _verified_market_reduce_impl(symbol, qty=None, *, ratio=None, target_remaini
         })
         _persist_trade_journal_snapshot(force=True) if "_persist_trade_journal_snapshot" in globals() else None
         # Do not wrap create_order in safe_api_call: an ambiguous MARKET order must not be retried.
+        submission_started = True
         order = ex.create_order(sym, "market", close_side, requested,
                                 params=close_params)
         if not isinstance(order, dict):
@@ -2796,6 +2857,18 @@ def _verified_market_reduce_impl(symbol, qty=None, *, ratio=None, target_remaini
                 del bot_ids[:-50]
         _persist_trade_journal_snapshot(force=True) if "_persist_trade_journal_snapshot" in globals() else None
     except Exception as exc:
+        if not submission_started or isinstance(exc, getattr(ccxt, "InvalidOrder", ())):
+            STATE.update({
+                "pending_close_order_id": None, "pending_close_client_order_id": None,
+                "pending_close_reason": None, "pending_close_before_qty": 0.0,
+                "pending_close_requested_qty": 0.0, "pending_close_target_remaining_qty": None,
+                "pending_close_started_at": 0.0,
+            })
+            _persist_trade_journal_snapshot(force=True) if "_persist_trade_journal_snapshot" in globals() else None
+            return _close_failure(
+                f"close rejected before an accepted order: {type(exc).__name__}: {exc}",
+                unresolved=False,
+            )
         return _close_failure(f"market close submission ambiguous: {type(exc).__name__}: {exc}")
 
     post_status, post_position, order_state = "UNKNOWN", None, order
