@@ -5857,21 +5857,28 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         return False
     trade_id = uuid.uuid4().hex
     institutional_entry_ctx = _get_institutional_entry_context()
-    # Final execution-boundary anti-chase revalidation. This is a veto-only
-    # filter on the exact authorized closed-candle frame; it cannot create entries.
-    authorized_frame = institutional_entry_ctx.get("closed_candle_frame")
-    if authorized_frame is not None:
-        macd_guard = evaluate_macd_anti_chase(
-            authorized_frame, side, execution_price=safe_float(price, 0.0),
+    # Final strategy gate: a fresh closed-candle EMA9/Session-VWAP cross,
+    # followed by a VWAP retest/rejection, then an opposing-MACD-cross veto.
+    # This gate cannot create candidates or alter position/risk management.
+    ema_vwap_gate = _evaluate_ema9_vwap_retest_entry(
+        symbol, side, safe_float(price, 0.0), institutional_entry_ctx,
+    )
+    institutional_entry_ctx["ema9_vwap_entry_gate"] = ema_vwap_gate
+    if not ema_vwap_gate.get("valid"):
+        log_execution(
+            f"[EMA9_VWAP_ENTRY_REJECT] {symbol} {side}: "
+            f"{ema_vwap_gate.get('reason', 'EMA9_VWAP_RETEST_NOT_CONFIRMED')}",
+            "WARN",
         )
-        institutional_entry_ctx["macd_anti_chase"] = macd_guard
-        if macd_guard.get("decision") != "PASS":
-            log_execution(
-                f"[MACD_ANTI_CHASE] {symbol} {side} blocked at execution boundary: "
-                f"{macd_guard.get('decision')}:{macd_guard.get('reason')}",
-                "WARN",
-            )
-            return False
+        return False
+    macd_guard = institutional_entry_ctx.get("macd_opposing_cross_guard", {})
+    if macd_guard.get("decision") != "PASS":
+        log_execution(
+            f"[MACD_OPPOSING_CROSS_REJECT] {symbol} {side}: "
+            f"{macd_guard.get('decision')}:{macd_guard.get('reason')}",
+            "WARN",
+        )
+        return False
     entry_spread_pct = safe_float(institutional_entry_ctx.get("spread_pct"), 0.0) or 0.0
     entry_liquidity_quality = str(institutional_entry_ctx.get("liquidity_quality") or "UNKNOWN")
     entry_orderbook_depth = safe_float(institutional_entry_ctx.get("orderbook_depth_usdt"), 0.0) or 0.0
@@ -9956,7 +9963,11 @@ from ggp_institutional_bridge import (
     merge_candidates as roro_merge_candidates, AUTHORITY as RORO_ENTRY_AUTHORITY,
 )
 from ggp_discovery_scanner import professional_lightweight_scan as _professional_lightweight_scan
-from roro_confluence import ema9_vwap_proximity as _roro_ema9_vwap_proximity, timeframe_seconds as _roro_timeframe_seconds
+from roro_confluence import (
+    ema9_vwap_proximity as _roro_ema9_vwap_proximity,
+    timeframe_seconds as _roro_timeframe_seconds,
+    EMA9VWAPConfluenceEngine,
+)
 try:
     from roro_resource_manager import ResourceManager
     from roro_trade_journal import TradeJournal
@@ -9966,6 +9977,85 @@ except Exception as _integration_init_error:
     INSTITUTIONAL_RESOURCE_MANAGER = None
     INSTITUTIONAL_TRADE_JOURNAL = None
     log_execution(f"[INTEGRATION] optional persistence unavailable: {_integration_init_error}", "WARN")
+
+
+# The existing RORO institutional analysis remains the setup authority. This
+# strategy gate only validates the requested EMA9/Session-VWAP cross + retest.
+# It is deliberately strategy_only: no parallel zone, liquidity, or order engine.
+_EMA9_VWAP_ENTRY_ENGINE = EMA9VWAPConfluenceEngine(
+    fetch_ohlcv=lambda symbol, timeframe, limit: fetch_ohlcv(symbol, limit),
+    ema_fn=ema,
+    atr_fn=compute_atr,
+    zones_fn=lambda *args, **kwargs: {},
+    orderbook_fn=lambda *args, **kwargs: {},
+    pools_fn=lambda *args, **kwargs: [],
+    execution_tf=str(INTERVAL),
+    ema_len=9,
+    cross_lookback_candles=8,
+)
+
+
+def _evaluate_ema9_vwap_retest_entry(symbol, side, price, context=None):
+    """Fail-closed closed-candle EMA9/VWAP cross + retest + MACD opposite-cross gate."""
+    ctx = context if isinstance(context, dict) else {}
+    exchange_symbol = str(ctx.get("exchange_symbol") or symbol)
+    try:
+        frame, diagnostic = resolve_entry_closed_candles(exchange_symbol, ctx)
+    except Exception as exc:
+        return {"valid": False, "reason": f"CLOSED_CANDLE_VALIDATION_ERROR:{type(exc).__name__}"}
+    if not isinstance(frame, pd.DataFrame) or frame.empty:
+        reason = str((diagnostic or {}).get("reason") or "CLOSED_CANDLE_FRAME_UNAVAILABLE")
+        return {"valid": False, "reason": reason, "diagnostic": diagnostic}
+
+    # Keep the exact validated frame for all final entry checks; no forming candle.
+    ctx["closed_candle_frame"] = frame.copy()
+    ctx["closed_candle_source"] = str((diagnostic or {}).get("source") or "VALIDATED_ENTRY_FRAME")
+    try:
+        gate = _EMA9_VWAP_ENTRY_ENGINE.analyze(
+            symbol=exchange_symbol,
+            side=str(side).upper(),
+            price=float(price),
+            df_strategy=frame,
+            strategy_only=True,
+        )
+    except Exception as exc:
+        return {"valid": False, "reason": f"EMA9_VWAP_GATE_ERROR:{type(exc).__name__}"}
+
+    gate_result = {
+        "valid": bool(getattr(gate, "valid", False)),
+        "cross": getattr(gate, "cross", None),
+        "cross_candle_timestamp": getattr(gate, "cross_candle_timestamp", None),
+        "candle_timestamp": getattr(gate, "candle_timestamp", None),
+        "rejection": str(getattr(gate, "rejection", "") or ""),
+        "reasons": list(getattr(gate, "reasons", []) or []),
+        "role": "ENTRY_CONFIRMATION_ONLY",
+    }
+    if not gate_result["valid"]:
+        gate_result["reason"] = gate_result["rejection"] or "EMA9_VWAP_CROSS_RETEST_NOT_CONFIRMED"
+        return gate_result
+
+    # Only the opposing MACD cross is a veto here. Healthy positive/negative
+    # MACD and the separate anti-chase extension heuristic do not veto this setup.
+    macd_guard = evaluate_macd_anti_chase(
+        frame,
+        str(side).upper(),
+        execution_price=safe_float(price, 0.0),
+        opposing_cross_only=True,
+        ignore_zero_line=True,
+    )
+    ctx["macd_opposing_cross_guard"] = macd_guard
+    gate_result["macd_opposing_cross_guard"] = macd_guard
+    if macd_guard.get("decision") != "PASS":
+        gate_result["valid"] = False
+        gate_result["reason"] = (
+            f"MACD_OPPOSING_CROSS:{macd_guard.get('decision')}:"
+            f"{macd_guard.get('reason')}"
+        )
+        return gate_result
+
+    gate_result["reason"] = "EMA9_VWAP_CROSS_RETEST_CONFIRMED_MACD_ALIGNED"
+    return gate_result
+
 
 # Daily drawdown pause: separate from trade lifecycle and persisted independently.
 LOSS_COOLDOWN_SECONDS = _env_int_range("LOSS_COOLDOWN_SECONDS", 600, 60, 3600)
