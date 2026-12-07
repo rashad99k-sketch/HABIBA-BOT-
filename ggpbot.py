@@ -6470,6 +6470,21 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "tp1_hit": False, "trail_on": False, "last_update_ts": time.time()
         })
         _live_manager.start_trade(symbol, side, price, qty, sl, tp1, tp2)
+        # Consume this exact cross only after the entry order has been accepted
+        # and the position lifecycle has been initialized. A rejected/failed
+        # entry leaves the setup eligible for a later valid retest attempt.
+        try:
+            _cross_ts = (institutional_entry_ctx.get("ema9_vwap_entry_gate") or {}).get(
+                "cross_candle_timestamp"
+            )
+            if _cross_ts is not None:
+                _EMA9_VWAP_ENTRY_ENGINE.consume(symbol, side, _cross_ts)
+        except Exception as _cross_consume_exc:
+            log_execution(
+                f"[EMA9_VWAP_EVENT] could not mark consumed cross for {symbol}: "
+                f"{type(_cross_consume_exc).__name__}",
+                "WARN",
+            )
         # TradeExecutionService already placed and read back the stop. Do not
         # perform a second API verification that can turn a verified stop into a
         # transient false-negative. Re-query only when that service did not prove it.
