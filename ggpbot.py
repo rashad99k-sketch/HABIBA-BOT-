@@ -9951,6 +9951,70 @@ except Exception as _integration_init_error:
     INSTITUTIONAL_TRADE_JOURNAL = None
     log_execution(f"[INTEGRATION] optional persistence unavailable: {_integration_init_error}", "WARN")
 
+from ggp_watchlist_persistence import (
+    load_watchlist_snapshot as _load_watchlist_snapshot,
+    save_watchlist_snapshot as _save_watchlist_snapshot,
+)
+
+try:
+    WATCHLIST_PERSISTENCE_TTL_SEC = max(
+        300, min(86400, int(os.getenv("INSTITUTIONAL_WATCHLIST_TTL_SEC", "21600")))
+    )
+except (TypeError, ValueError, OverflowError):
+    WATCHLIST_PERSISTENCE_TTL_SEC = 21600
+
+
+def _restore_institutional_watchlist():
+    """Restore candidate metadata only; every restored READY candidate is revalidated."""
+    journal = globals().get("INSTITUTIONAL_TRADE_JOURNAL")
+    if journal is None:
+        return 0
+    try:
+        restored = _load_watchlist_snapshot(
+            journal, now=time.time(), ttl_sec=WATCHLIST_PERSISTENCE_TTL_SEC,
+            max_items=INSTITUTIONAL_WATCHLIST_MAX_SYMBOLS,
+        )
+        target = MEMORY.setdefault("watchlist", {})
+        for key, row in restored.items():
+            target.setdefault(key, row)
+        if restored:
+            log_execution(
+                f"[WATCHLIST_PERSISTENCE] restored={len(restored)} candidates; "
+                "fresh exchange-candle revalidation is mandatory before entry",
+                "INFO",
+            )
+        return len(restored)
+    except Exception as exc:
+        log_execution(
+            f"[WATCHLIST_PERSISTENCE] restore unavailable: {type(exc).__name__}: {exc}",
+            "WARN",
+        )
+        return 0
+
+
+_RESTORED_WATCHLIST_COUNT = _restore_institutional_watchlist()
+
+_WATCHLIST_LAST_PERSIST_TS = 0.0
+WATCHLIST_PERSIST_INTERVAL_SEC = _env_int_range(
+    "INSTITUTIONAL_WATCHLIST_PERSIST_INTERVAL_SEC", 60, 15, 600
+)
+
+
+def _persist_institutional_watchlist(now=None):
+    """Persist at a bounded cadence; candidate state is not an execution journal."""
+    global _WATCHLIST_LAST_PERSIST_TS
+    journal = globals().get("INSTITUTIONAL_TRADE_JOURNAL")
+    timestamp = float(time.time() if now is None else now)
+    if journal is None or timestamp - _WATCHLIST_LAST_PERSIST_TS < WATCHLIST_PERSIST_INTERVAL_SEC:
+        return False
+    _save_watchlist_snapshot(
+        journal, MEMORY.get("watchlist", {}), now=timestamp,
+        max_items=INSTITUTIONAL_WATCHLIST_MAX_SYMBOLS,
+    )
+    _WATCHLIST_LAST_PERSIST_TS = timestamp
+    return True
+
+
 # Daily drawdown pause: separate from trade lifecycle and persisted independently.
 LOSS_COOLDOWN_SECONDS = _env_int_range("LOSS_COOLDOWN_SECONDS", 600, 60, 3600)
 _LOSS_COOLDOWN_LOCK = threading.RLock()
@@ -10209,6 +10273,17 @@ def refresh_unified_institutional_watchlist(force=False):
             "refresh_seconds": INSTITUTIONAL_WATCHLIST_REFRESH_SECONDS,
             "closed_candles_only": True,
         })
+        # Persist only bounded candidate metadata through the existing SQLite journal.
+        # A 60-second default cadence avoids turning each Watchlist refresh into a DB write.
+        # Persistence failure is observable but never changes entry/execution authority.
+        try:
+            _persist_institutional_watchlist(now)
+        except Exception as persistence_exc:
+            log_execution(
+                f"[WATCHLIST_PERSISTENCE] save unavailable: {type(persistence_exc).__name__}: {persistence_exc}",
+                "WARN",
+            )
+
         _last_unified_watchlist_refresh = now
         MEMORY["_unified_watchlist_refresh_ok"] = True
         if INSTITUTIONAL_RESOURCE_MANAGER:
@@ -10303,7 +10378,10 @@ def smart_opportunity_selection():
 
     watchlist = MEMORY.get("watchlist", {})
     ready = [(sym, item) for sym, item in watchlist.items()
-             if isinstance(item, dict) and item.get("decision_state") == "ENTRY_READY"]
+             if isinstance(item, dict) and (
+                 item.get("decision_state") == "ENTRY_READY"
+                 or item.get("fresh_revalidation_required")
+             )]
     def _location_first_rank(pair):
         _, candidate = pair
         side_value = str(candidate.get("side") or "").upper()
@@ -10355,7 +10433,15 @@ def smart_opportunity_selection():
         # Location proximity and quality lead; score is only the final tie-breaker.
         return (location_distance <= 1.5, -location_distance, location_quality, score)
 
-    ready.sort(key=_location_first_rank, reverse=True)
+    # Restored rows are revalidated first so a large persisted Watchlist cannot
+    # leave older candidates waiting behind already-fresh ENTRY_READY rows.
+    ready.sort(
+        key=lambda pair: (
+            bool(pair[1].get("fresh_revalidation_required")),
+            *_location_first_rank(pair),
+        ),
+        reverse=True,
+    )
     # Bound entry revalidation work per loop; the rotating Watchlist analyzes the rest.
     for canonical, item in ready[:8]:
         try:
@@ -10384,6 +10470,10 @@ def smart_opportunity_selection():
             )
             fresh.update(_enrich_with_existing_gpp_engines(closed_df, fresh.get("side"), fresh))
             item.update(fresh)
+            # A restored candidate becomes ordinary Watchlist state only after this
+            # fresh closed-candle institutional re-analysis succeeds.
+            item["fresh_revalidation_required"] = False
+            item.pop("restored_from_persistence", None)
             item["source"] = item.get("source") or "unified_watchlist"
             if item.get("decision_state") != "ENTRY_READY":
                 continue
