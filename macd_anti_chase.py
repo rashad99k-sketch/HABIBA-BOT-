@@ -47,9 +47,9 @@ def evaluate_macd_anti_chase(
     """Classify a candidate as PASS, WAIT, or BLOCK from validated closed candles.
 
     Hard BLOCK:
-      BUY: a recent bearish MACD/signal cross occurred above zero and remains
-           bearish on the latest closed candle.
-      SELL: symmetric bullish cross below zero that remains bullish.
+      Default mode: the existing mature-cycle opposing cross rule.
+      opposing_cross_only=True: any recent opposing MACD/signal cross that
+      remains active, independent of the zero line.
 
     Soft WAIT:
       MACD is historically extended, histogram contracts for three closed bars,
@@ -130,7 +130,7 @@ def evaluate_macd_anti_chase(
             and cross_age is not None and cross_age <= OPPOSING_CROSS_MAX_AGE
             and line_now < signal_now
         )
-        cross_reason = "MATURE_BULL_CYCLE_BEARISH_CROSS"
+        cross_reason = "RECENT_OPPOSING_MACD_CROSS" if ignore_zero_line else "MATURE_BULL_CYCLE_BEARISH_CROSS"
     else:
         opposing = (
             cross_direction == "BULLISH"
@@ -138,7 +138,7 @@ def evaluate_macd_anti_chase(
             and cross_age is not None and cross_age <= OPPOSING_CROSS_MAX_AGE
             and line_now > signal_now
         )
-        cross_reason = "MATURE_BEAR_CYCLE_BULLISH_CROSS"
+        cross_reason = "RECENT_OPPOSING_MACD_CROSS" if ignore_zero_line else "MATURE_BEAR_CYCLE_BULLISH_CROSS"
 
     if opposing:
         return _result(
