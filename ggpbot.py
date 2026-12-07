@@ -6478,7 +6478,9 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 "cross_candle_timestamp"
             )
             if _cross_ts is not None:
-                _EMA9_VWAP_ENTRY_ENGINE.consume(symbol, side, _cross_ts)
+                _EMA9_VWAP_ENTRY_ENGINE.consume(
+                    str(institutional_entry_ctx.get("exchange_symbol") or symbol), side, _cross_ts
+                )
         except Exception as _cross_consume_exc:
             log_execution(
                 f"[EMA9_VWAP_EVENT] could not mark consumed cross for {symbol}: "
