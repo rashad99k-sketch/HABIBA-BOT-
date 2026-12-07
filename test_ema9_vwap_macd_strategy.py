@@ -8,9 +8,16 @@ def frame(closes=None):
     closes = list(closes or ([100.0] * 38 + [105.0, 100.5]))
     ts = np.arange(len(closes), dtype=np.int64) * 900_000
     close = np.asarray(closes, dtype=float)
+    open_ = close.copy()
+    high = close + 0.4
+    low = close - 0.4
+    # Default final BUY rejection: bullish close, long lower wick, meaningful body.
+    open_[-1] = close[-1] - 0.15
+    low[-1] = close[-1] - 0.60
+    high[-1] = close[-1] + 0.40
     return pd.DataFrame({
-        "timestamp": ts, "open": close, "high": close + 0.4,
-        "low": close - 0.4, "close": close, "volume": np.ones(len(close)) * 100,
+        "timestamp": ts, "open": open_, "high": high,
+        "low": low, "close": close, "volume": np.ones(len(close)) * 100,
     })
 
 
@@ -36,7 +43,11 @@ def test_buy_valid_cross_retest_and_macd(monkeypatch):
 
 def test_sell_valid_cross_retest_and_macd(monkeypatch):
     patch_indicators(monkeypatch)
-    result = strategy.evaluate_entry(frame([100.0] * 38 + [95.0, 99.5]), "SELL", now_ms=10**15)
+    x = frame([100.0] * 38 + [95.0, 99.5])
+    x.loc[x.index[-1], "open"] = 99.65
+    x.loc[x.index[-1], "high"] = 100.10
+    x.loc[x.index[-1], "low"] = 99.10
+    result = strategy.evaluate_entry(x, "SELL", now_ms=10**15)
     assert result["valid"] is True
     assert result["side"] == "SELL"
 
@@ -76,7 +87,7 @@ def test_management_supports_position(monkeypatch):
     line = pd.Series([0.2] * 40)
     signal = pd.Series([0.1] * 40)
     monkeypatch.setattr(strategy, "_macd", lambda df: (line, signal, line - signal))
-    result = strategy.evaluate_management(x, "BUY", 100.0, 101.0, net_pnl_usdt=0.5,
+    result = strategy.evaluate_management(x, "BUY", 100.0, 101.0, position_pnl_usdt=0.5,
                                           timeframe_seconds=900, now_ms=10**15)
     assert result["state"] == "SUPPORTING"
     assert result["profitable"] is True
