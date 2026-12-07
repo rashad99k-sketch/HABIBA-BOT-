@@ -88,6 +88,7 @@ from ggp_market_intelligence import (
 )
 from ggp_institutional_bridge import build_liquidity_pools
 from location_authority import validate_location_zone
+from macd_anti_chase import evaluate_macd_anti_chase
 
 # Observational only: all routine trade-management decisions still come from
 # TradeManagementBoard / LiveTradeManager. This bounded feed never sends orders.
@@ -5856,6 +5857,21 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         return False
     trade_id = uuid.uuid4().hex
     institutional_entry_ctx = _get_institutional_entry_context()
+    # Final execution-boundary anti-chase revalidation. This is a veto-only
+    # filter on the exact authorized closed-candle frame; it cannot create entries.
+    macd_guard = evaluate_macd_anti_chase(
+        institutional_entry_ctx.get("closed_candle_frame"),
+        side,
+        execution_price=safe_float(price, 0.0),
+    )
+    institutional_entry_ctx["macd_anti_chase"] = macd_guard
+    if macd_guard.get("decision") != "PASS":
+        log_execution(
+            f"[MACD_ANTI_CHASE] {symbol} {side} blocked at execution boundary: "
+            f"{macd_guard.get('decision')}:{macd_guard.get('reason')}",
+            "WARN",
+        )
+        return False
     entry_spread_pct = safe_float(institutional_entry_ctx.get("spread_pct"), 0.0) or 0.0
     entry_liquidity_quality = str(institutional_entry_ctx.get("liquidity_quality") or "UNKNOWN")
     entry_orderbook_depth = safe_float(institutional_entry_ctx.get("orderbook_depth_usdt"), 0.0) or 0.0
@@ -10408,6 +10424,34 @@ def smart_opportunity_selection():
                 continue
             live_price = get_ticker_safe(exchange_sym)
             price = float(live_price if live_price and live_price > 0 else closed_df["close"].iloc[-1])
+
+            # MACD is an anti-chase filter only: it can PASS, WAIT, or invalidate
+            # this exact candidate. It never supplies a side or creates an event.
+            macd_guard = evaluate_macd_anti_chase(
+                closed_df, side, execution_price=price
+            )
+            item["macd_anti_chase"] = macd_guard
+            if macd_guard.get("decision") == "BLOCK":
+                RORO_ENTRY_AUTHORITY.consume(event_id)
+                item["decision_state"] = "NO_CHASE"
+                item["rejection_reason"] = str(macd_guard.get("reason") or "macd_mature_cycle_reversal")
+                item["entry_status"] = "BLOCKED_MACD_ANTI_CHASE"
+                log_execution(
+                    f"[MACD_ANTI_CHASE] {exchange_sym} {side} candidate invalidated: "
+                    f"{macd_guard.get('reason')} cross_age={macd_guard.get('cross_age_bars')}",
+                    "WARN",
+                )
+                continue
+            if macd_guard.get("decision") == "WAIT":
+                item["decision_state"] = "WAITING_FOR_CONFIRMATION"
+                item["rejection_reason"] = str(macd_guard.get("reason") or "macd_exhaustion_wait")
+                item["entry_status"] = "WAITING_MACD_ANTI_CHASE"
+                log_execution(
+                    f"[MACD_ANTI_CHASE] {exchange_sym} {side} waiting: "
+                    f"{macd_guard.get('reason')}",
+                    "INFO",
+                )
+                continue
 
             # Final no-chase check uses the latest execution reference price.
             # The exact same authority used by RORO analysis validates the zone again.
