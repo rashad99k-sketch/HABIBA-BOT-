@@ -1,0 +1,325 @@
+import numpy as np
+import pandas as pd
+
+import ema9_vwap_macd_strategy as strategy
+import ggpbot as bot
+
+
+def frame(closes=None):
+    closes = list(closes or ([100.0] * 38 + [105.0, 100.5]))
+    ts = np.arange(len(closes), dtype=np.int64) * 900_000
+    close = np.asarray(closes, dtype=float)
+    open_ = close.copy()
+    high = close + 0.4
+    low = close - 0.4
+    # Default final BUY rejection: bullish close, long lower wick, meaningful body.
+    open_[-1] = close[-1] - 0.15
+    low[-1] = close[-1] - 0.62
+    high[-1] = close[-1] + 0.40
+    return pd.DataFrame({
+        "timestamp": ts, "open": open_, "high": high,
+        "low": low, "close": close, "volume": np.ones(len(close)) * 100,
+    })
+
+
+def patch_indicators(monkeypatch, macd_valid=True):
+    monkeypatch.setattr(strategy, "compute_session_vwap", lambda df, timeframe_seconds, now_ms=None: pd.Series(100.0, index=df.index))
+    monkeypatch.setattr(strategy, "_atr", lambda df: pd.Series(1.0, index=df.index))
+    monkeypatch.setattr(strategy, "_macd_entry_status", lambda df, side, atr, max_cross_age=12: (
+        {"valid": True, "state": "SUPPORTING_BULLISH" if side == "BUY" else "SUPPORTING_BEARISH",
+         "reason": "macd_supports_direction", "line": 0.2 if side == "BUY" else -0.2,
+         "signal": 0.1 if side == "BUY" else -0.1, "hist": 0.1 if side == "BUY" else -0.1}
+        if macd_valid else
+        {"valid": False, "state": "UNSUPPORTED", "reason": "macd_not_supporting_direction", "line": 0.0, "signal": 0.1, "hist": -0.1}
+    ))
+
+
+def test_buy_valid_cross_retest_and_macd(monkeypatch):
+    patch_indicators(monkeypatch)
+    result = strategy.evaluate_entry(frame(), "BUY", now_ms=10**15)
+    assert result["valid"] is True
+    assert result["state"] == "ENTRY_READY"
+    assert result["event_id"].startswith("EMA9VWAPMACD:BUY:")
+
+
+def test_sell_valid_cross_retest_and_macd(monkeypatch):
+    patch_indicators(monkeypatch)
+    x = frame([100.0] * 38 + [95.0, 99.5])
+    x.loc[x.index[-1], "open"] = 99.65
+    x.loc[x.index[-1], "high"] = 100.12
+    x.loc[x.index[-1], "low"] = 99.10
+    result = strategy.evaluate_entry(x, "SELL", now_ms=10**15)
+    assert result["valid"] is True
+    assert result["side"] == "SELL"
+
+
+def test_cross_without_retest_is_rejected(monkeypatch):
+    patch_indicators(monkeypatch)
+    x = frame([100.0] * 38 + [105.0, 105.5])
+    result = strategy.evaluate_entry(x, "BUY", now_ms=10**15)
+    assert not result["valid"]
+    assert result["state"] == "WAITING_FOR_RETEST"
+
+
+def test_distant_retest_is_rejected(monkeypatch):
+    patch_indicators(monkeypatch)
+    x = frame([100.0] * 38 + [105.0, 103.0])
+    x.loc[x.index[-1], "low"] = 99.0
+    result = strategy.evaluate_entry(x, "BUY", now_ms=10**15)
+    assert not result["valid"]
+    assert result["state"] == "NO_CHASE"
+
+
+def test_macd_must_support_direction(monkeypatch):
+    patch_indicators(monkeypatch, macd_valid=False)
+    result = strategy.evaluate_entry(frame(), "BUY", now_ms=10**15)
+    assert not result["valid"]
+    assert result["state"] == "WAITING_FOR_MACD"
+
+
+def test_missing_or_stale_data_fails_closed(monkeypatch):
+    result = strategy.evaluate_entry(pd.DataFrame(), "BUY", now_ms=10**15)
+    assert not result["valid"]
+    assert result["state"] == "DATA_UNAVAILABLE"
+
+
+def test_management_supports_position(monkeypatch):
+    x = frame([100.0] * 40)
+    line = pd.Series([0.2] * 39 + [0.25])
+    signal = pd.Series([0.1] * 40)
+    monkeypatch.setattr(strategy, "_macd", lambda df: (line, signal, line - signal))
+    result = strategy.evaluate_management(x, "BUY", 100.0, 101.0, position_pnl_usdt=0.5,
+                                          timeframe_seconds=900, now_ms=10**15)
+    assert result["state"] in ("SUPPORTING", "SUPPORTING_STRONG")
+    assert result["profitable"] is True
+    assert result["dominance"] == "BULLISH"
+    assert result["line_direction"] == "RISING"
+    assert result["histogram_direction"] == "EXPANDING_BULLISH"
+
+
+def test_management_convergence_is_caution(monkeypatch):
+    x = frame([100.0] * 40)
+    line = pd.Series([0.2] * 38 + [0.15, 0.12])
+    signal = pd.Series([0.1] * 38 + [0.10, 0.10])
+    monkeypatch.setattr(strategy, "_macd", lambda df: (line, signal, line - signal))
+    result = strategy.evaluate_management(x, "BUY", 100.0, 101.0, position_pnl_usdt=0.5,
+                                          timeframe_seconds=900, now_ms=10**15)
+    assert result["state"] == "CAUTION"
+    assert result["dominance"] == "BULLISH"
+    assert result["histogram_direction"] == "CONTRACTING_BULLISH"
+
+
+def test_profitable_opposing_transition_requests_protection(monkeypatch):
+    x = frame([100.0] * 40)
+    line = pd.Series([0.0] * 38 + [0.2, 0.05])
+    signal = pd.Series([0.1] * 38 + [0.1, 0.1])
+    monkeypatch.setattr(strategy, "_macd", lambda df: (line, signal, line - signal))
+    result = strategy.evaluate_management(x, "BUY", 100.0, 101.0, position_pnl_usdt=0.5,
+                                          timeframe_seconds=900, now_ms=10**15)
+    assert result["state"] == "PROFIT_PROTECTION"
+    assert result["opposing_confirmed"] is True
+
+
+def test_unknown_or_negative_net_pnl_still_requests_risk_exit_on_confirmed_cross(monkeypatch):
+    x = frame([100.0] * 40)
+    line = pd.Series([0.0] * 38 + [0.2, 0.05])
+    signal = pd.Series([0.1] * 40)
+    monkeypatch.setattr(strategy, "_macd", lambda df: (line, signal, line - signal))
+    unknown = strategy.evaluate_management(x, "BUY", 100.0, 102.0, position_pnl_usdt=None,
+                                           timeframe_seconds=900, now_ms=10**15)
+    negative = strategy.evaluate_management(x, "BUY", 100.0, 102.0, position_pnl_usdt=-0.01,
+                                            timeframe_seconds=900, now_ms=10**15)
+    assert unknown["state"] == "RISK_EXIT"
+    assert negative["state"] == "RISK_EXIT"
+    assert unknown["opposing_confirmed"] is True
+    assert negative["opposing_confirmed"] is True
+
+
+def test_macd_convergence_without_opposite_cross_never_requests_exit(monkeypatch):
+    x = frame([100.0] * 40)
+    line = pd.Series([0.20] * 38 + [0.16, 0.13])
+    signal = pd.Series([0.10] * 40)
+    monkeypatch.setattr(strategy, "_macd", lambda df: (line, signal, line - signal))
+    result = strategy.evaluate_management(x, "BUY", 100.0, 102.0, position_pnl_usdt=-0.01,
+                                          timeframe_seconds=900, now_ms=10**15)
+    assert result["state"] in {"CAUTION", "MACD_TOUCH"}
+    assert result["opposing_confirmed"] is False
+    assert result["close_requested"] is False
+
+
+def test_macd_touch_is_non_closing_observation(monkeypatch):
+    x = frame([100.0] * 40)
+    line = pd.Series([0.2] * 39 + [0.1001])
+    signal = pd.Series([0.1] * 40)
+    monkeypatch.setattr(strategy, "_macd", lambda df: (line, signal, line - signal))
+    result = strategy.evaluate_management(x, "BUY", 100.0, 101.0, position_pnl_usdt=1.0,
+                                          timeframe_seconds=900, now_ms=10**15)
+    assert result["state"] == "MACD_TOUCH"
+    assert result["close_requested"] is False
+
+
+def test_open_candle_is_excluded_from_management(monkeypatch):
+    x = frame([100.0] * 40)
+    called = {}
+    def macd(closed):
+        called["last_ts"] = int(closed.timestamp.iloc[-1])
+        line = pd.Series([0.2] * len(closed))
+        signal = pd.Series([0.1] * len(closed))
+        return line, signal, line - signal
+    monkeypatch.setattr(strategy, "_macd", macd)
+    result = strategy.evaluate_management(x, "BUY", 100.0, 101.0, position_pnl_usdt=0.5,
+                                          timeframe_seconds=900, now_ms=int(x.timestamp.iloc[-1] + 900_000 - 1))
+    assert called["last_ts"] == int(x.timestamp.iloc[-2])
+    assert result["state"] in ("NO_DATA", "SUPPORTING", "SUPPORTING_STRONG", "CAUTION")
+
+
+def test_entry_waits_when_bullish_macd_histogram_is_weakening(monkeypatch):
+    x = frame([100.0] * 40)
+    line = pd.Series([-0.6] * 38 + [-0.2, -0.3])
+    signal = pd.Series([-0.4] * 40)
+    hist = line - signal
+    monkeypatch.setattr(strategy, "_macd", lambda df: (line, signal, hist))
+    result = strategy._macd_entry_status(x, "BUY", 1.0)
+    assert result["valid"] is False
+    assert result["state"] == "WAITING_FOR_MOMENTUM"
+
+
+def test_entry_waits_when_bearish_macd_histogram_is_weakening(monkeypatch):
+    x = frame([100.0] * 40)
+    line = pd.Series([0.6] * 38 + [0.2, 0.3])
+    signal = pd.Series([0.4] * 40)
+    hist = line - signal
+    monkeypatch.setattr(strategy, "_macd", lambda df: (line, signal, hist))
+    result = strategy._macd_entry_status(x, "SELL", 1.0)
+    assert result["valid"] is False
+    assert result["state"] == "WAITING_FOR_MOMENTUM"
+
+
+
+def _macd_series(line_values, signal_values):
+    line = pd.Series(line_values, dtype=float)
+    signal = pd.Series(signal_values, dtype=float)
+    return line, signal, line - signal
+
+
+def test_buy_macd_bullish_cross_below_zero_is_accepted(monkeypatch):
+    x = frame([100.0] * 40)
+    line = [-0.60] * 39 + [-0.40]
+    signal = [-0.50] * 40
+    monkeypatch.setattr(strategy, "_macd", lambda df: _macd_series(line, signal))
+    result = strategy._macd_entry_status(x, "BUY", 1.0, max_cross_age=3)
+    assert result["valid"] is True
+    assert result["state"] == "SUPPORTING_BULLISH_ACCELERATING"
+    assert result["macd_cross_line"] < 0
+    assert result["macd_cross_signal"] < 0
+
+
+def test_buy_macd_bullish_cross_above_zero_is_rejected(monkeypatch):
+    x = frame([100.0] * 40)
+    line = [0.40] * 39 + [0.60]
+    signal = [0.50] * 40
+    monkeypatch.setattr(strategy, "_macd", lambda df: _macd_series(line, signal))
+    result = strategy._macd_entry_status(x, "BUY", 1.0, max_cross_age=3)
+    assert result["valid"] is False
+    assert result["state"] == "MACD_ZERO_ZONE_REJECTED"
+
+
+def test_sell_macd_bearish_cross_above_zero_is_accepted(monkeypatch):
+    x = frame([100.0] * 40)
+    line = [0.60] * 39 + [0.40]
+    signal = [0.50] * 40
+    monkeypatch.setattr(strategy, "_macd", lambda df: _macd_series(line, signal))
+    result = strategy._macd_entry_status(x, "SELL", 1.0, max_cross_age=3)
+    assert result["valid"] is True
+    assert result["state"] == "SUPPORTING_BEARISH_ACCELERATING"
+    assert result["macd_cross_line"] > 0
+    assert result["macd_cross_signal"] > 0
+
+
+def test_sell_macd_bearish_cross_below_zero_is_rejected(monkeypatch):
+    x = frame([100.0] * 40)
+    line = [-0.40] * 39 + [-0.60]
+    signal = [-0.50] * 40
+    monkeypatch.setattr(strategy, "_macd", lambda df: _macd_series(line, signal))
+    result = strategy._macd_entry_status(x, "SELL", 1.0, max_cross_age=3)
+    assert result["valid"] is False
+    assert result["state"] == "MACD_ZERO_ZONE_REJECTED"
+
+
+def test_macd_cross_must_be_recent_and_closed(monkeypatch):
+    x = frame([100.0] * 40)
+    line = [-0.60] * 40
+    signal = [-0.50] * 40
+    monkeypatch.setattr(strategy, "_macd", lambda df: _macd_series(line, signal))
+    result = strategy._macd_entry_status(x, "BUY", 1.0, max_cross_age=3)
+    assert result["valid"] is False
+    assert result["state"] == "WAITING_FOR_MACD_CROSS"
+
+
+
+def test_entry_gate_rejects_buy_when_macd_cross_is_above_zero(monkeypatch):
+    original = strategy._macd_entry_status
+    patch_indicators(monkeypatch)
+    monkeypatch.setattr(strategy, "_macd_entry_status", original)
+    line = pd.Series([0.40] * 39 + [0.60])
+    signal = pd.Series([0.50] * 40)
+    monkeypatch.setattr(strategy, "_macd", lambda df: (line, signal, line - signal))
+    result = strategy.evaluate_entry(frame(), "BUY", now_ms=10**15)
+    assert result["valid"] is False
+    assert result["macd_state"] == "MACD_ZERO_ZONE_REJECTED"
+
+
+def test_entry_gate_rejects_sell_when_macd_cross_is_below_zero(monkeypatch):
+    original = strategy._macd_entry_status
+    patch_indicators(monkeypatch)
+    monkeypatch.setattr(strategy, "_macd_entry_status", original)
+    x = frame([100.0] * 38 + [95.0, 99.5])
+    x.loc[x.index[-1], "open"] = 99.65
+    x.loc[x.index[-1], "high"] = 100.12
+    x.loc[x.index[-1], "low"] = 99.10
+    line = pd.Series([-0.40] * 39 + [-0.60])
+    signal = pd.Series([-0.50] * 40)
+    monkeypatch.setattr(strategy, "_macd", lambda df: (line, signal, line - signal))
+    result = strategy.evaluate_entry(x, "SELL", now_ms=10**15)
+    assert result["valid"] is False
+    assert result["macd_state"] == "MACD_ZERO_ZONE_REJECTED"
+
+
+
+def test_trade_management_board_routes_losing_macd_cross_to_verified_full_close(monkeypatch):
+    for key in ("macd_close_pending_event_id", "macd_close_pending_timestamp",
+                "macd_close_pending_profitable", "macd_close_requested_event_id"):
+        monkeypatch.setitem(bot.STATE, key, None)
+    board = bot.TradeManagementBoard()
+    decision = board.evaluate({
+        "symbol": "BTC/USDT:USDT",
+        "side": "BUY",
+        "entry": 100.0,
+        "current_price": 99.0,
+        "roe": -3.0,
+        "remaining_qty": 1.0,
+        "initial_qty": 1.0,
+        "macd_management_state": "RISK_EXIT",
+        "macd_position_profitable": False,
+        "macd_crossover_event_id": "MACD:BTC/USDT:USDT:1700000000000",
+        "macd_unrealized_pnl_usdt": -0.25,
+    })
+    assert decision.action == bot.TradeDecisionType.FULL_CLOSE
+    assert decision.params["close_reason"] == "MACD_RISK_EXIT"
+    assert decision.params["macd_crossover_event_id"] == "MACD:BTC/USDT:USDT:1700000000000"
+
+
+def test_trade_management_board_does_not_close_on_macd_convergence_only():
+    board = bot.TradeManagementBoard()
+    decision = board.evaluate({
+        "symbol": "BTC/USDT:USDT",
+        "side": "BUY",
+        "entry": 100.0,
+        "current_price": 101.0,
+        "roe": 1.0,
+        "remaining_qty": 1.0,
+        "initial_qty": 1.0,
+        "macd_management_state": "CAUTION",
+        "macd_position_profitable": True,
+    })
+    assert decision.action != bot.TradeDecisionType.FULL_CLOSE
