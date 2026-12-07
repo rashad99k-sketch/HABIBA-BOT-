@@ -100,3 +100,38 @@ def test_guard_uses_only_closed_frame_and_never_mutates_input():
     before = frame.copy(deep=True)
     evaluate_macd_anti_chase(frame, "BUY")
     pd.testing.assert_frame_equal(frame, before)
+
+
+def test_opposing_cross_veto_blocks_buy_even_when_cross_is_below_zero():
+    x = np.arange(200, dtype=float)
+    close = 120.0 - 0.02 * x + 0.10 * np.sin(2.0 * np.pi * x / 8.0)
+    close[-8:] = close[-9] + np.array([0.90, 0.80, 0.65, 0.45, 0.20, -0.10, -0.45, -0.80])
+    result = evaluate_macd_anti_chase(
+        frame_from_close(close), "BUY",
+        opposing_cross_only=True, ignore_zero_line=True,
+    )
+    assert result["decision"] == "BLOCK"
+    assert result["cross_direction"] == "BEARISH"
+    assert result["zero_line_location_at_cross"] == "BELOW_ZERO"
+
+
+def test_opposing_cross_veto_blocks_sell_even_when_cross_is_above_zero():
+    x = np.arange(200, dtype=float)
+    close = 100.0 + 0.02 * x + 0.10 * np.sin(2.0 * np.pi * x / 8.0)
+    close[-8:] = close[-9] - np.array([0.90, 0.80, 0.65, 0.45, 0.20, -0.10, -0.45, -0.80])
+    result = evaluate_macd_anti_chase(
+        frame_from_close(close), "SELL",
+        opposing_cross_only=True, ignore_zero_line=True,
+    )
+    assert result["decision"] == "BLOCK"
+    assert result["cross_direction"] == "BULLISH"
+    assert result["zero_line_location_at_cross"] == "ABOVE_ZERO"
+
+
+def test_opposing_cross_only_mode_does_not_apply_soft_exhaustion_wait():
+    result = evaluate_macd_anti_chase(
+        frame_from_close(rising_market()), "BUY",
+        opposing_cross_only=True, ignore_zero_line=True,
+    )
+    assert result["decision"] == "PASS"
+    assert result["reason"] == "NO_RECENT_OPPOSING_MACD_CROSS"
