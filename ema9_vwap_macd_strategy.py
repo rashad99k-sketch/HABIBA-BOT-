@@ -58,69 +58,98 @@ def _atr(df: pd.DataFrame, period: int = 14) -> pd.Series:
     return tr.rolling(period, min_periods=period).mean()
 
 
-def _macd_entry_status(df: pd.DataFrame, side: str, atr: float) -> Dict[str, Any]:
+def _macd_entry_status(df: pd.DataFrame, side: str, atr: float,
+                        max_cross_age: int = 12) -> Dict[str, Any]:
+    """Require the latest MACD crossover to occur on the correct side of zero.
+
+    BUY requires a bullish MACD line/signal crossover with BOTH values below
+    zero. SELL requires a bearish crossover with BOTH values above zero.
+    The latest crossover must be recent and must match the requested direction.
+    """
     line, signal, hist = _macd(df)
-    if len(df) < 35 or not all(np.isfinite(float(x)) for x in (line.iloc[-1], signal.iloc[-1], hist.iloc[-1])):
+    if len(df) < 35 or not all(np.isfinite(float(x)) for x in
+                               (line.iloc[-1], signal.iloc[-1], hist.iloc[-1])):
         return {"valid": False, "state": "NO_DATA", "reason": "insufficient_macd_data"}
-    l, s, h = float(line.iloc[-1]), float(signal.iloc[-1]), float(hist.iloc[-1])
+    side = str(side).upper()
+    if side not in {"BUY", "SELL"}:
+        return {"valid": False, "state": "INVALID_SIDE", "reason": "invalid_macd_side"}
+
+    l, sig, h = float(line.iloc[-1]), float(signal.iloc[-1]), float(hist.iloc[-1])
     pl, ps, ph = float(line.iloc[-2]), float(signal.iloc[-2]), float(hist.iloc[-2])
-    bullish_cross = pl <= ps and l > s and h > 0
-    bearish_cross = pl >= ps and l < s and h < 0
+    bullish_cross = pl <= ps and l > sig
+    bearish_cross = pl >= ps and l < sig
+
+    # Find the newest crossover of either direction. A stale favourable cross
+    # must not override a newer crossover in the wrong direction or zone.
+    first = max(1, len(df) - max(1, int(max_cross_age)))
+    latest_cross = None
+    latest_cross_side = None
+    for i in range(len(df) - 1, first - 1, -1):
+        prev_line, prev_signal = float(line.iloc[i - 1]), float(signal.iloc[i - 1])
+        curr_line, curr_signal = float(line.iloc[i]), float(signal.iloc[i])
+        if prev_line <= prev_signal and curr_line > curr_signal:
+            latest_cross, latest_cross_side = i, "BUY"
+            break
+        if prev_line >= prev_signal and curr_line < curr_signal:
+            latest_cross, latest_cross_side = i, "SELL"
+            break
+
+    if latest_cross is None:
+        return {"valid": False, "state": "WAITING_FOR_MACD_CROSS",
+                "reason": "no_recent_closed_macd_crossover",
+                "line": l, "signal": sig, "hist": h}
+    if latest_cross_side != side:
+        return {"valid": False, "state": "OPPOSING_CROSS",
+                "reason": "latest_macd_crossover_opposes_entry_side",
+                "line": l, "signal": sig, "hist": h,
+                "macd_cross_timestamp": int(df.timestamp.iloc[latest_cross])}
+
+    cross_line = float(line.iloc[latest_cross])
+    cross_signal = float(signal.iloc[latest_cross])
+    if side == "BUY" and not (cross_line < 0.0 and cross_signal < 0.0):
+        return {"valid": False, "state": "MACD_ZERO_ZONE_REJECTED",
+                "reason": "bullish_macd_cross_must_occur_below_zero",
+                "line": l, "signal": sig, "hist": h,
+                "macd_cross_timestamp": int(df.timestamp.iloc[latest_cross]),
+                "macd_cross_line": cross_line, "macd_cross_signal": cross_signal}
+    if side == "SELL" and not (cross_line > 0.0 and cross_signal > 0.0):
+        return {"valid": False, "state": "MACD_ZERO_ZONE_REJECTED",
+                "reason": "bearish_macd_cross_must_occur_above_zero",
+                "line": l, "signal": sig, "hist": h,
+                "macd_cross_timestamp": int(df.timestamp.iloc[latest_cross]),
+                "macd_cross_line": cross_line, "macd_cross_signal": cross_signal}
+
     scale = max(float(atr), 1e-12)
     extension = abs(l) / scale
     histogram_accelerating = (h > ph) if side == "BUY" else (h < ph)
     if side == "BUY":
-        if bearish_cross:
-            return {"valid": False, "state": "OPPOSING_CROSS", "reason": "fresh_bearish_macd_cross", "line": l, "signal": s, "hist": h}
-        if l <= s or h <= 0:
-            return {"valid": False, "state": "UNSUPPORTED", "reason": "macd_not_bullish_at_entry", "line": l, "signal": s, "hist": h}
+        if l <= sig or h <= 0:
+            return {"valid": False, "state": "UNSUPPORTED", "reason": "macd_not_bullish_at_entry", "line": l, "signal": sig, "hist": h}
         if not histogram_accelerating:
-            return {"valid": False, "state": "WAITING_FOR_MOMENTUM", "reason": "bullish_macd_histogram_not_expanding", "line": l, "signal": s, "hist": h}
+            return {"valid": False, "state": "WAITING_FOR_MOMENTUM", "reason": "bullish_macd_histogram_not_expanding", "line": l, "signal": sig, "hist": h}
         if extension > 2.5 or (h < ph and abs(h) / scale > 0.75):
-            return {"valid": False, "state": "EXTENDED", "reason": "macd_bullish_move_excessively_extended", "line": l, "signal": s, "hist": h}
+            return {"valid": False, "state": "EXTENDED", "reason": "macd_bullish_move_excessively_extended", "line": l, "signal": sig, "hist": h}
         if l < -0.75 * scale and not (h > ph and l > pl):
-            return {"valid": False, "state": "RECOVERY_REQUIRED", "reason": "deep_negative_macd_without_confirmed_recovery", "line": l, "signal": s, "hist": h}
-        state = "SUPPORTING_BULLISH_ACCELERATING" if histogram_accelerating else "SUPPORTING_BULLISH_WEAKENING"
-        return {"valid": True, "state": state, "reason": "macd_bullish_dominance_confirmed", "line": l, "signal": s, "hist": h}
-    if bullish_cross:
-        return {"valid": False, "state": "OPPOSING_CROSS", "reason": "fresh_bullish_macd_cross", "line": l, "signal": s, "hist": h}
-    if l >= s or h >= 0:
-        return {"valid": False, "state": "UNSUPPORTED", "reason": "macd_not_bearish_at_entry", "line": l, "signal": s, "hist": h}
+            return {"valid": False, "state": "RECOVERY_REQUIRED", "reason": "deep_negative_macd_without_confirmed_recovery", "line": l, "signal": sig, "hist": h}
+        return {"valid": True, "state": "SUPPORTING_BULLISH_ACCELERATING",
+                "reason": "bullish_macd_cross_below_zero_and_momentum_confirmed",
+                "line": l, "signal": sig, "hist": h,
+                "macd_cross_timestamp": int(df.timestamp.iloc[latest_cross]),
+                "macd_cross_line": cross_line, "macd_cross_signal": cross_signal}
+
+    if l >= sig or h >= 0:
+        return {"valid": False, "state": "UNSUPPORTED", "reason": "macd_not_bearish_at_entry", "line": l, "signal": sig, "hist": h}
     if not histogram_accelerating:
-        return {"valid": False, "state": "WAITING_FOR_MOMENTUM", "reason": "bearish_macd_histogram_not_expanding", "line": l, "signal": s, "hist": h}
+        return {"valid": False, "state": "WAITING_FOR_MOMENTUM", "reason": "bearish_macd_histogram_not_expanding", "line": l, "signal": sig, "hist": h}
     if extension > 2.5 or (h > ph and abs(h) / scale > 0.75):
-        return {"valid": False, "state": "EXTENDED", "reason": "macd_bearish_move_excessively_extended", "line": l, "signal": s, "hist": h}
+        return {"valid": False, "state": "EXTENDED", "reason": "macd_bearish_move_excessively_extended", "line": l, "signal": sig, "hist": h}
     if l > 0.75 * scale and not (h < ph and l < pl):
-        return {"valid": False, "state": "RECOVERY_REQUIRED", "reason": "deep_positive_macd_without_confirmed_bearish_recovery", "line": l, "signal": s, "hist": h}
-    state = "SUPPORTING_BEARISH_ACCELERATING" if histogram_accelerating else "SUPPORTING_BEARISH_WEAKENING"
-    return {"valid": True, "state": state, "reason": "macd_bearish_dominance_confirmed", "line": l, "signal": s, "hist": h}
-
-
-def _rsi(close: pd.Series, period: int = 14) -> pd.Series:
-    """Wilder RSI; input must contain closed-candle closes only."""
-    delta = pd.to_numeric(close, errors="coerce").diff()
-    gain = delta.clip(lower=0.0)
-    loss = -delta.clip(upper=0.0)
-    avg_gain = gain.ewm(alpha=1.0 / period, adjust=False, min_periods=period).mean()
-    avg_loss = loss.ewm(alpha=1.0 / period, adjust=False, min_periods=period).mean()
-    rs = avg_gain / avg_loss.replace(0.0, np.nan)
-    out = 100.0 - (100.0 / (1.0 + rs))
-    out = out.mask((avg_loss == 0.0) & (avg_gain > 0.0), 100.0)
-    out = out.mask((avg_gain == 0.0) & (avg_loss > 0.0), 0.0)
-    out = out.mask((avg_gain == 0.0) & (avg_loss == 0.0), 50.0)
-    return out
-
-
-def _overbought_oversold_block(rsi_value: float, side: str,
-                                overbought: float, oversold: float) -> Optional[Dict[str, Any]]:
-    """Reject chasing BUYs into overbought and SELLs into oversold conditions."""
-    if not math.isfinite(float(rsi_value)):
-        return {"state": "NO_DATA", "reason": "rsi_unavailable"}
-    if side == "BUY" and rsi_value >= overbought:
-        return {"state": "OVERBOUGHT_BLOCK", "reason": "buy_blocked_in_overbought_zone"}
-    if side == "SELL" and rsi_value <= oversold:
-        return {"state": "OVERSOLD_BLOCK", "reason": "sell_blocked_in_oversold_zone"}
-    return None
+        return {"valid": False, "state": "RECOVERY_REQUIRED", "reason": "deep_positive_macd_without_confirmed_bearish_recovery", "line": l, "signal": sig, "hist": h}
+    return {"valid": True, "state": "SUPPORTING_BEARISH_ACCELERATING",
+            "reason": "bearish_macd_cross_above_zero_and_momentum_confirmed",
+            "line": l, "signal": sig, "hist": h,
+            "macd_cross_timestamp": int(df.timestamp.iloc[latest_cross]),
+            "macd_cross_line": cross_line, "macd_cross_signal": cross_signal}
 
 
 def evaluate_entry(df: pd.DataFrame, side: str, *, timeframe_seconds: int = 900,
@@ -128,11 +157,8 @@ def evaluate_entry(df: pd.DataFrame, side: str, *, timeframe_seconds: int = 900,
                    max_retest_atr: float = 0.75, max_retest_age: int = 3,
                    min_rejection_wick_ratio: float = 0.45,
                    min_rejection_body_atr: float = 0.08,
-                   rsi_period: int = 14, rsi_overbought: float = 70.0,
-                   rsi_oversold: float = 30.0) -> Dict[str, Any]:
-    """Closed-candle cross -> retest/rejection -> RSI exhaustion guard -> MACD."""
-    if not (0.0 < float(rsi_oversold) < float(rsi_overbought) < 100.0):
-        return _bad(side, "CONFIG_INVALID", "invalid_rsi_exhaustion_thresholds")
+                   max_macd_cross_age: int = 12) -> Dict[str, Any]:
+    """Closed-candle EMA9/VWAP cross -> retest/rejection -> MACD zero-zone cross."""
     side = str(side or "").upper()
     if side not in {"BUY", "SELL"} or not validate_ohlcv(df):
         return _bad(side, "DATA_UNAVAILABLE", "invalid_side_or_ohlcv")
@@ -160,24 +186,6 @@ def evaluate_entry(df: pd.DataFrame, side: str, *, timeframe_seconds: int = 900,
         return _bad(side, "WAITING_FOR_CROSS", "no_fresh_confirmed_ema9_vwap_cross",
                     ema9=float(ema9.iloc[-1]), vwap=float(vw.iloc[-1]), atr=atr,
                     candle_timestamp=int(closed.timestamp.iloc[-1]))
-    # Exhaustion is a hard entry veto, not an alternative signal. Check both
-    # the cross candle and the latest closed confirmation candle to prevent
-    # late entries after an exhausted move.
-    rsi = _rsi(closed["close"], period=max(2, int(rsi_period)))
-    cross_rsi = float(rsi.iloc[cross]) if pd.notna(rsi.iloc[cross]) else float("nan")
-    latest_rsi = float(rsi.iloc[-1]) if pd.notna(rsi.iloc[-1]) else float("nan")
-    for rsi_value, label in ((cross_rsi, "cross"), (latest_rsi, "confirmation")):
-        exhaustion = _overbought_oversold_block(
-            rsi_value, side, float(rsi_overbought), float(rsi_oversold)
-        )
-        if exhaustion:
-            return _bad(
-                side, exhaustion["state"], f"{exhaustion['reason']}:{label}_candle",
-                cross_timestamp=int(closed.timestamp.iloc[cross]),
-                ema9=float(ema9.iloc[-1]), vwap=float(vw.iloc[-1]), atr=atr,
-                candle_timestamp=int(closed.timestamp.iloc[-1]),
-            )
-
     latest_idx = len(closed) - 1
     retest = None
     for j in range(cross + 1, latest_idx + 1):
@@ -208,7 +216,7 @@ def evaluate_entry(df: pd.DataFrame, side: str, *, timeframe_seconds: int = 900,
         return _bad(side, "NO_CHASE", "retest_too_far_from_session_vwap",
                     cross_timestamp=int(closed.timestamp.iloc[cross]), retest_timestamp=int(closed.timestamp.iloc[retest]),
                     ema9=float(ema9.iloc[-1]), vwap=level, atr=atr, candle_timestamp=int(closed.timestamp.iloc[-1]))
-    macd = _macd_entry_status(closed, side, atr)
+    macd = _macd_entry_status(closed, side, atr, max_cross_age=max_macd_cross_age)
     common = dict(cross_timestamp=int(closed.timestamp.iloc[cross]), retest_timestamp=int(closed.timestamp.iloc[retest]),
                   candle_timestamp=int(closed.timestamp.iloc[-1]), ema9=float(ema9.iloc[-1]), vwap=level,
                   atr=atr, macd_line=macd.get("line"), macd_signal=macd.get("signal"),
