@@ -282,6 +282,20 @@ def evaluate_management(df: pd.DataFrame, side: str, entry_price: float, current
         histogram_direction = "EXPANDING_BEARISH" if histogram_delta < 0 else "CONTRACTING_BEARISH" if histogram_delta > 0 else "FLAT_BEARISH"
     else:
         histogram_direction = "ZERO"
+
+    # Derive directional state and crossover from the latest two CLOSED candles.
+    # A directional MACD state requires both line/signal ordering and histogram
+    # sign; a line touch is observational only and never an exit by itself.
+    bullish = bool(l > s and h > 0.0)
+    bearish = bool(l < s and h < 0.0)
+    bullish_cross = bool(pl <= ps and l > s)
+    bearish_cross = bool(pl >= ps and l < s)
+
+    atr_series = _atr(closed)
+    management_atr = float(atr_series.iloc[-1]) if len(atr_series) and pd.notna(atr_series.iloc[-1]) else 0.0
+    touch_threshold = max(abs(management_atr) * max(0.0, float(touch_atr_tolerance)), 1e-12)
+    touch = bool(abs(l - s) <= touch_threshold)
+
     if bullish:
         dominance = "BULLISH"
         momentum = "ACCELERATING" if histogram_delta > 0 else "WEAKENING"
