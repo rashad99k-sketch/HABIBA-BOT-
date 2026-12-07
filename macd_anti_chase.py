@@ -106,13 +106,13 @@ def evaluate_macd_anti_chase(
     last_cross = None
     scan_start = max(1, len(data) - OPPOSING_CROSS_MAX_AGE - 2)
     for index in range(scan_start, len(data)):
-        prev_hist = float(hist.iloc[index - 1])
-        curr_hist = float(hist.iloc[index])
-        if not (math.isfinite(prev_hist) and math.isfinite(curr_hist)):
+        prev_line = float(macd.iloc[index - 1] - signal.iloc[index - 1])
+        curr_line = float(macd.iloc[index] - signal.iloc[index])
+        if not (math.isfinite(prev_line) and math.isfinite(curr_line)):
             continue
-        if prev_hist >= 0.0 and curr_hist < 0.0:
+        if prev_line >= 0.0 and curr_line < 0.0:
             last_cross = (index, "BEARISH", float(macd.iloc[index]))
-        elif prev_hist <= 0.0 and curr_hist > 0.0:
+        elif prev_line <= 0.0 and curr_line > 0.0:
             last_cross = (index, "BULLISH", float(macd.iloc[index]))
 
     cross_direction = last_cross[1] if last_cross else None
@@ -125,7 +125,7 @@ def evaluate_macd_anti_chase(
             cross_direction == "BEARISH"
             and cross_line is not None and cross_line > 0.0
             and cross_age is not None and cross_age <= OPPOSING_CROSS_MAX_AGE
-            and hist_now < 0.0
+            and line_now < signal_now
         )
         cross_reason = "MATURE_BULL_CYCLE_BEARISH_CROSS"
     else:
@@ -133,7 +133,7 @@ def evaluate_macd_anti_chase(
             cross_direction == "BULLISH"
             and cross_line is not None and cross_line < 0.0
             and cross_age is not None and cross_age <= OPPOSING_CROSS_MAX_AGE
-            and hist_now > 0.0
+            and line_now > signal_now
         )
         cross_reason = "MATURE_BEAR_CYCLE_BULLISH_CROSS"
 
