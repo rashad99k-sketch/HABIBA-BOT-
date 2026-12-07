@@ -333,6 +333,14 @@ def evaluate_management(df: pd.DataFrame, side: str, entry_price: float, current
                       if side == "BUY" else
                       (float(closes.iloc[-1]) > float(closes.iloc[-2]) > float(closes.iloc[-3])))
     still_aligned = aligned and ((h > 0) if side == "BUY" else (h < 0))
+    macd_extension_atr = abs(l) / max(abs(management_atr), 1e-12)
+    # A late-entry warning requires an already extended MACD plus confirmed
+    # momentum contraction, adverse MACD slope and two adverse closed prices.
+    # It is evidence for management, never an exit on its own while PnL is not positive.
+    late_entry_risk = bool(
+        still_aligned and not opposing_confirmed and macd_extension_atr >= 2.5
+        and gap_contracting and hist_contracting and line_turning_against and price_weakness
+    )
     early_profit_protection = bool(
         profitable and still_aligned and not opposing_confirmed
         and gap_contracting and hist_contracting and line_turning_against and price_weakness
@@ -344,6 +352,8 @@ def evaluate_management(df: pd.DataFrame, side: str, entry_price: float, current
             state, reason = "RISK_EXIT", "confirmed_opposing_macd_cross_requires_risk_exit"
     elif early_profit_protection:
         state, reason = "EARLY_PROFIT_PROTECTION", "pre_cross_macd_dominance_shift_with_two_bar_price_weakness_and_positive_pnl"
+    elif late_entry_risk:
+        state, reason = "LATE_ENTRY_WARNING", "extended_macd_with_confirmed_momentum_fade_and_two_bar_price_weakness"
     elif touch:
         state, reason = "MACD_TOUCH", "macd_lines_touch_or_nearly_touch_wait_for_closed_confirmation"
     elif opposite:
@@ -372,5 +382,16 @@ def evaluate_management(df: pd.DataFrame, side: str, entry_price: float, current
         "crossover_direction": ("BEARISH" if side == "BUY" else "BULLISH") if opposing_confirmed else None,
         "line": l, "signal": s, "hist": h, "histogram_delta": histogram_delta,
         "converging": converging, "touch": touch, "supports": aligned,
+        "macd_extension_atr": macd_extension_atr,
+        "late_entry_risk": late_entry_risk,
+        "trade_guidance": (
+            "REVERSAL_CONFIRMED" if opposing_confirmed else
+            "PROTECT_PROFIT_LATE_ENTRY" if early_profit_protection and late_entry_risk else
+            "PROTECT_PROFIT_TREND_WEAKENING" if early_profit_protection else
+            "LATE_ENTRY_WARNING" if late_entry_risk else
+            "TREND" if aligned and momentum == "ACCELERATING" else
+            "TREND_WEAKENING" if aligned and momentum == "WEAKENING" else
+            "SCALP" if not aligned or dominance == "NEUTRAL" else "SCALP"
+        ),
         "close_requested": bool(opposing_confirmed or early_profit_protection), "candle_timestamp": int(closed.timestamp.iloc[-1]),
     }
