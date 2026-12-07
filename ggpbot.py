@@ -2515,7 +2515,9 @@ class TradeManagementBoard:
             )
             if macd_event_id:
                 STATE["macd_close_pending_event_id"] = macd_event_id
-                STATE["macd_close_pending_timestamp"] = ctx.get("macd_crossover_timestamp")
+                STATE["macd_close_pending_timestamp"] = (
+                    ctx.get("macd_exit_signal_timestamp") or ctx.get("macd_crossover_timestamp")
+                )
                 STATE["macd_close_pending_profitable"] = profitable
                 STATE["macd_close_requested_event_id"] = macd_event_id
             return decision(
@@ -3907,6 +3909,7 @@ class LiveTradeManager:
             "macd_position_profitable": bool(macd_management.get("profitable", False)),
             "macd_unrealized_pnl_usdt": macd_management.get("position_pnl_usdt", STATE.get("unrealized_pnl_usdt")),
             "macd_crossover_timestamp": macd_management.get("crossover_timestamp"),
+            "macd_exit_signal_timestamp": macd_management.get("exit_signal_timestamp"),
             "macd_crossover_direction": macd_management.get("crossover_direction"),
             "macd_crossover_event_id": STATE.get("macd_crossover_event_id"),
             "macd_dominance": STATE.get("macd_dominance", "UNKNOWN"),
