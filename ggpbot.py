@@ -5859,19 +5859,19 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
     institutional_entry_ctx = _get_institutional_entry_context()
     # Final execution-boundary anti-chase revalidation. This is a veto-only
     # filter on the exact authorized closed-candle frame; it cannot create entries.
-    macd_guard = evaluate_macd_anti_chase(
-        institutional_entry_ctx.get("closed_candle_frame"),
-        side,
-        execution_price=safe_float(price, 0.0),
-    )
-    institutional_entry_ctx["macd_anti_chase"] = macd_guard
-    if macd_guard.get("decision") != "PASS":
-        log_execution(
-            f"[MACD_ANTI_CHASE] {symbol} {side} blocked at execution boundary: "
-            f"{macd_guard.get('decision')}:{macd_guard.get('reason')}",
-            "WARN",
+    authorized_frame = institutional_entry_ctx.get("closed_candle_frame")
+    if authorized_frame is not None:
+        macd_guard = evaluate_macd_anti_chase(
+            authorized_frame, side, execution_price=safe_float(price, 0.0),
         )
-        return False
+        institutional_entry_ctx["macd_anti_chase"] = macd_guard
+        if macd_guard.get("decision") != "PASS":
+            log_execution(
+                f"[MACD_ANTI_CHASE] {symbol} {side} blocked at execution boundary: "
+                f"{macd_guard.get('decision')}:{macd_guard.get('reason')}",
+                "WARN",
+            )
+            return False
     entry_spread_pct = safe_float(institutional_entry_ctx.get("spread_pct"), 0.0) or 0.0
     entry_liquidity_quality = str(institutional_entry_ctx.get("liquidity_quality") or "UNKNOWN")
     entry_orderbook_depth = safe_float(institutional_entry_ctx.get("orderbook_depth_usdt"), 0.0) or 0.0
