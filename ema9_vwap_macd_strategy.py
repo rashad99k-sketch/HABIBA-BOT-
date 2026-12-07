@@ -95,12 +95,44 @@ def _macd_entry_status(df: pd.DataFrame, side: str, atr: float) -> Dict[str, Any
     state = "SUPPORTING_BEARISH_ACCELERATING" if histogram_accelerating else "SUPPORTING_BEARISH_WEAKENING"
     return {"valid": True, "state": state, "reason": "macd_bearish_dominance_confirmed", "line": l, "signal": s, "hist": h}
 
+
+def _rsi(close: pd.Series, period: int = 14) -> pd.Series:
+    """Wilder RSI; input must contain closed-candle closes only."""
+    delta = pd.to_numeric(close, errors="coerce").diff()
+    gain = delta.clip(lower=0.0)
+    loss = -delta.clip(upper=0.0)
+    avg_gain = gain.ewm(alpha=1.0 / period, adjust=False, min_periods=period).mean()
+    avg_loss = loss.ewm(alpha=1.0 / period, adjust=False, min_periods=period).mean()
+    rs = avg_gain / avg_loss.replace(0.0, np.nan)
+    out = 100.0 - (100.0 / (1.0 + rs))
+    out = out.mask((avg_loss == 0.0) & (avg_gain > 0.0), 100.0)
+    out = out.mask((avg_gain == 0.0) & (avg_loss > 0.0), 0.0)
+    out = out.mask((avg_gain == 0.0) & (avg_loss == 0.0), 50.0)
+    return out
+
+
+def _overbought_oversold_block(rsi_value: float, side: str,
+                                overbought: float, oversold: float) -> Optional[Dict[str, Any]]:
+    """Reject chasing BUYs into overbought and SELLs into oversold conditions."""
+    if not math.isfinite(float(rsi_value)):
+        return {"state": "NO_DATA", "reason": "rsi_unavailable"}
+    if side == "BUY" and rsi_value >= overbought:
+        return {"state": "OVERBOUGHT_BLOCK", "reason": "buy_blocked_in_overbought_zone"}
+    if side == "SELL" and rsi_value <= oversold:
+        return {"state": "OVERSOLD_BLOCK", "reason": "sell_blocked_in_oversold_zone"}
+    return None
+
+
 def evaluate_entry(df: pd.DataFrame, side: str, *, timeframe_seconds: int = 900,
                    now_ms: Optional[int] = None, max_cross_age: int = 12,
                    max_retest_atr: float = 0.75, max_retest_age: int = 3,
                    min_rejection_wick_ratio: float = 0.45,
-                   min_rejection_body_atr: float = 0.08) -> Dict[str, Any]:
-    """Closed-candle cross -> fresh VWAP retest/rejection -> MACD support."""
+                   min_rejection_body_atr: float = 0.08,
+                   rsi_period: int = 14, rsi_overbought: float = 70.0,
+                   rsi_oversold: float = 30.0) -> Dict[str, Any]:
+    """Closed-candle cross -> retest/rejection -> RSI exhaustion guard -> MACD."""
+    if not (0.0 < float(rsi_oversold) < float(rsi_overbought) < 100.0):
+        return _bad(side, "CONFIG_INVALID", "invalid_rsi_exhaustion_thresholds")
     side = str(side or "").upper()
     if side not in {"BUY", "SELL"} or not validate_ohlcv(df):
         return _bad(side, "DATA_UNAVAILABLE", "invalid_side_or_ohlcv")
@@ -128,6 +160,24 @@ def evaluate_entry(df: pd.DataFrame, side: str, *, timeframe_seconds: int = 900,
         return _bad(side, "WAITING_FOR_CROSS", "no_fresh_confirmed_ema9_vwap_cross",
                     ema9=float(ema9.iloc[-1]), vwap=float(vw.iloc[-1]), atr=atr,
                     candle_timestamp=int(closed.timestamp.iloc[-1]))
+    # Exhaustion is a hard entry veto, not an alternative signal. Check both
+    # the cross candle and the latest closed confirmation candle to prevent
+    # late entries after an exhausted move.
+    rsi = _rsi(closed["close"], period=max(2, int(rsi_period)))
+    cross_rsi = float(rsi.iloc[cross]) if pd.notna(rsi.iloc[cross]) else float("nan")
+    latest_rsi = float(rsi.iloc[-1]) if pd.notna(rsi.iloc[-1]) else float("nan")
+    for rsi_value, label in ((cross_rsi, "cross"), (latest_rsi, "confirmation")):
+        exhaustion = _overbought_oversold_block(
+            rsi_value, side, float(rsi_overbought), float(rsi_oversold)
+        )
+        if exhaustion:
+            return _bad(
+                side, exhaustion["state"], f"{exhaustion['reason']}:{label}_candle",
+                cross_timestamp=int(closed.timestamp.iloc[cross]),
+                ema9=float(ema9.iloc[-1]), vwap=float(vw.iloc[-1]), atr=atr,
+                candle_timestamp=int(closed.timestamp.iloc[-1]),
+            )
+
     latest_idx = len(closed) - 1
     retest = None
     for j in range(cross + 1, latest_idx + 1):
