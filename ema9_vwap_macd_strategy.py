@@ -216,22 +216,29 @@ def evaluate_entry(df: pd.DataFrame, side: str, *, timeframe_seconds: int = 900,
         return _bad(side, "NO_CHASE", "retest_too_far_from_session_vwap",
                     cross_timestamp=int(closed.timestamp.iloc[cross]), retest_timestamp=int(closed.timestamp.iloc[retest]),
                     ema9=float(ema9.iloc[-1]), vwap=level, atr=atr, candle_timestamp=int(closed.timestamp.iloc[-1]))
-    macd = _macd_entry_status(closed, side, atr, max_cross_age=max_macd_cross_age)
-    common = dict(cross_timestamp=int(closed.timestamp.iloc[cross]), retest_timestamp=int(closed.timestamp.iloc[retest]),
-                  candle_timestamp=int(closed.timestamp.iloc[-1]), ema9=float(ema9.iloc[-1]), vwap=level,
-                  atr=atr, macd_line=macd.get("line"), macd_signal=macd.get("signal"),
-                  macd_histogram=macd.get("hist"), macd_state=macd.get("state"))
-    if not macd.get("valid"):
-        return _bad(side, "WAITING_FOR_MACD", str(macd.get("reason")), **common)
+    # MACD is advisory at entry. The entry thesis is the closed-candle EMA9/
+    # Session-VWAP cross followed by a fresh VWAP retest and rejection; requiring
+    # a second MACD crossover here delays valid setups and duplicates entry gates.
+    line, signal, hist = _macd(closed)
+    macd_line = float(line.iloc[-1]) if len(line) and pd.notna(line.iloc[-1]) else None
+    macd_signal = float(signal.iloc[-1]) if len(signal) and pd.notna(signal.iloc[-1]) else None
+    macd_hist = float(hist.iloc[-1]) if len(hist) and pd.notna(hist.iloc[-1]) else None
+    if macd_line is None or macd_signal is None or macd_hist is None:
+        macd_state = "UNKNOWN_ADVISORY"
+    elif side == "BUY":
+        macd_state = "SUPPORTING" if macd_line > macd_signal and macd_hist > 0 else "OPPOSING_OR_WEAK"
+    else:
+        macd_state = "SUPPORTING" if macd_line < macd_signal and macd_hist < 0 else "OPPOSING_OR_WEAK"
     cross_ts = int(closed.timestamp.iloc[cross])
     retest_ts = int(closed.timestamp.iloc[retest])
-    event_id = f"EMA9VWAPMACD:{side}:{cross_ts}:{retest_ts}"
-    return StrategyDecision(True, side, "ENTRY_READY", "ema9_vwap_retest_and_macd_confirmed",
+    event_id = f"EMA9VWAPRETEST:{side}:{cross_ts}:{retest_ts}"
+    return StrategyDecision(True, side, "ENTRY_READY", "ema9_vwap_closed_cross_retest_rejection_confirmed",
                             cross_timestamp=cross_ts, retest_timestamp=retest_ts,
                             candle_timestamp=int(closed.timestamp.iloc[-1]), ema9=float(ema9.iloc[-1]),
-                            vwap=level, atr=atr, macd_line=macd.get("line"),
-                            macd_signal=macd.get("signal"), macd_histogram=macd.get("hist"),
-                            macd_state=macd.get("state"), event_id=event_id).to_dict()
+                            vwap=level, atr=atr, macd_line=macd_line,
+                            macd_signal=macd_signal, macd_histogram=macd_hist,
+                            macd_state=macd_state, event_id=event_id).to_dict()
+
 
 
 def evaluate_management(df: pd.DataFrame, side: str, entry_price: float, current_price: float,
@@ -259,17 +266,11 @@ def evaluate_management(df: pd.DataFrame, side: str, entry_price: float, current
     line, signal, hist = _macd(closed)
     l, s, h = map(float, (line.iloc[-1], signal.iloc[-1], hist.iloc[-1]))
     pl, ps, ph = map(float, (line.iloc[-2], signal.iloc[-2], hist.iloc[-2]))
-    if not all(math.isfinite(x) for x in (l, s, h, pl, ps, ph)):
+    if not all(math.isfinite(x) for x in (l, s, h, pl, ps, ph)) or len(closed) < 3:
         return no
-    atr_s = _atr(closed)
-    atr = float(atr_s.iloc[-1]) if pd.notna(atr_s.iloc[-1]) else 0.0
-    diff = abs(l - s)
-    touch = atr > 0 and diff / atr <= max(0.0, float(touch_atr_tolerance))
-    bullish = l > s and h > 0
-    bearish = l < s and h < 0
-    bullish_cross = pl <= ps and l > s and h > 0
-    bearish_cross = pl >= ps and l < s and h < 0
-    histogram_delta = h - ph
+    ppl, pps, pph = map(float, (line.iloc[-3], signal.iloc[-3], hist.iloc[-3]))
+    if not all(math.isfinite(x) for x in (ppl, pps, pph)):
+        return no
     line_delta = l - pl
     signal_delta = s - ps
     line_direction = "RISING" if line_delta > 0 else "FALLING" if line_delta < 0 else "FLAT"
@@ -305,14 +306,29 @@ def evaluate_management(df: pd.DataFrame, side: str, entry_price: float, current
     # histogram sign and line/signal relationship agree in the new direction.
     opposing_confirmed = bool(opposing_cross and opposite)
     converging = abs(h) < abs(ph) and ((side == "BUY" and h > 0) or (side == "SELL" and h < 0))
-    # A confirmed opposite crossover is a thesis invalidation signal, not
-    # a profit-only feature. Unknown/negative PnL is classified as risk exit.
-    # Mere convergence/touch remains observational and never closes a trade.
+    # Pre-cross profit protection requires two-step contraction in line gap and
+    # histogram magnitude, adverse MACD slope, two adverse closed closes, and
+    # positive exchange-reported PnL. Convergence alone never exits.
+    gap_now, gap_prev, gap_prev2 = abs(l - s), abs(pl - ps), abs(ppl - pps)
+    gap_contracting = gap_now < gap_prev < gap_prev2
+    hist_contracting = abs(h) < abs(ph) < abs(pph)
+    line_turning_against = (line_delta < 0) if side == "BUY" else (line_delta > 0)
+    closes = pd.to_numeric(closed["close"], errors="coerce")
+    price_weakness = ((float(closes.iloc[-1]) < float(closes.iloc[-2]) < float(closes.iloc[-3]))
+                      if side == "BUY" else
+                      (float(closes.iloc[-1]) > float(closes.iloc[-2]) > float(closes.iloc[-3])))
+    still_aligned = aligned and ((h > 0) if side == "BUY" else (h < 0))
+    early_profit_protection = bool(
+        profitable and still_aligned and not opposing_confirmed
+        and gap_contracting and hist_contracting and line_turning_against and price_weakness
+    )
     if opposing_confirmed:
         if profitable:
             state, reason = "PROFIT_PROTECTION", "confirmed_opposing_macd_cross_with_positive_exchange_unrealized_pnl"
         else:
             state, reason = "RISK_EXIT", "confirmed_opposing_macd_cross_requires_risk_exit"
+    elif early_profit_protection:
+        state, reason = "EARLY_PROFIT_PROTECTION", "pre_cross_macd_dominance_shift_with_two_bar_price_weakness_and_positive_pnl"
     elif touch:
         state, reason = "MACD_TOUCH", "macd_lines_touch_or_nearly_touch_wait_for_closed_confirmation"
     elif opposite:
@@ -335,6 +351,8 @@ def evaluate_management(df: pd.DataFrame, side: str, entry_price: float, current
         "position_alignment": "ALIGNED" if aligned else "OPPOSING" if opposite else "NEUTRAL",
         "bullish_cross": bool(bullish_cross), "bearish_cross": bool(bearish_cross),
         "opposing_confirmed": opposing_confirmed,
+        "early_profit_protection": early_profit_protection,
+        "exit_signal_timestamp": int(closed.timestamp.iloc[-1]) if (opposing_confirmed or early_profit_protection) else None,
         "crossover_timestamp": int(closed.timestamp.iloc[-1]) if opposing_confirmed else None,
         "crossover_direction": ("BEARISH" if side == "BUY" else "BULLISH") if opposing_confirmed else None,
         "line": l, "signal": s, "hist": h, "histogram_delta": histogram_delta,
