@@ -630,6 +630,9 @@ def safe_api_call(func, *args, **kwargs):
     for attempt in range(3):
         try:
             rate_limit(func)
+            if getattr(func, "__name__", "") == "fetch_ohlcv" and len(args) >= 2:
+                _ohlcv_key = f"{args[0]}|{args[1]}|{int(kwargs.get('limit', 150))}"
+                OHLCV_REQUEST_COORDINATOR.record_api_attempt(_ohlcv_key)
             return func(*args, **kwargs)
         except Exception as e:
             if "rate limit" in str(e).lower() or "100410" in str(e):
