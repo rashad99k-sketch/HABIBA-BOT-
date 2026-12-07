@@ -33,6 +33,8 @@ class StrategyDecision:
     macd_signal: Optional[float] = None
     macd_histogram: Optional[float] = None
     macd_state: str = "UNKNOWN"
+    volume_ratio: Optional[float] = None
+    minimum_volume_ratio: Optional[float] = None
     event_id: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
