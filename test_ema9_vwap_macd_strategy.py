@@ -286,7 +286,10 @@ def test_entry_gate_rejects_sell_when_macd_cross_is_below_zero(monkeypatch):
 
 
 
-def test_trade_management_board_routes_losing_macd_cross_to_verified_full_close():
+def test_trade_management_board_routes_losing_macd_cross_to_verified_full_close(monkeypatch):
+    for key in ("macd_close_pending_event_id", "macd_close_pending_timestamp",
+                "macd_close_pending_profitable", "macd_close_requested_event_id"):
+        monkeypatch.setitem(bot.STATE, key, None)
     board = bot.TradeManagementBoard()
     decision = board.evaluate({
         "symbol": "BTC/USDT:USDT",
