@@ -40,7 +40,7 @@ BUY and SELL crossover logic is symmetric. Convergence alone is never treated as
 
 ## Validation
 
-- Current PR head: `76c616e1b1e6229b01a053b40c8480bc5b974265`.
+- Validated code revision before the documentation-only commit: `76c616e1b1e6229b01a053b40c8480bc5b974265`.
 - GitHub Actions Sniper V2 integration CI: passed.
 - GitHub Actions NAISO Position Sizing and Execution Regression: passed with its hard 120-second test limit unchanged.
 - Full pytest suite: **555 passed, 1 warning** (82.74–83.84 seconds across the two workflow runs).
