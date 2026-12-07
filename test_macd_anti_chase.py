@@ -129,8 +129,9 @@ def test_opposing_cross_veto_blocks_sell_even_when_cross_is_above_zero():
 
 
 def test_opposing_cross_only_mode_does_not_apply_soft_exhaustion_wait():
+    aligned_rise = np.linspace(100.0, 120.0, 100)
     result = evaluate_macd_anti_chase(
-        frame_from_close(rising_market()), "BUY",
+        frame_from_close(aligned_rise), "BUY",
         opposing_cross_only=True, ignore_zero_line=True,
     )
     assert result["decision"] == "PASS"
