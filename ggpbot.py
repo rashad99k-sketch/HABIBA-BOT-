@@ -3444,10 +3444,15 @@ class LiveTradeManager:
             dedupe_key=f"macd_status:{symbol}:{macd_management.get('candle_timestamp')}",
             dedupe_seconds=60,
         )
-        if macd_management.get("state") in {"PROFIT_PROTECTION", "RISK_EXIT"}:
+        if macd_management.get("state") in {"EARLY_PROFIT_PROTECTION", "PROFIT_PROTECTION", "RISK_EXIT"}:
             is_profitable = bool(macd_management.get("profitable"))
+            event_type = (
+                "MACD_EARLY_PROFIT_PROTECTION"
+                if macd_management.get("state") == "EARLY_PROFIT_PROTECTION"
+                else "MACD_PROFIT_PROTECTION" if is_profitable else "MACD_RISK_EXIT"
+            )
             record_trade_management_event(
-                "MACD_PROFIT_PROTECTION" if is_profitable else "MACD_RISK_EXIT",
+                event_type,
                 "REQUESTED", symbol=symbol, side=side,
                 reason=macd_management.get("reason"), price=mark_price, roe_pct=roe,
                 event_id=STATE.get("macd_crossover_event_id"),
