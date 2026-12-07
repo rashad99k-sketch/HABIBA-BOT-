@@ -3375,6 +3375,9 @@ class LiveTradeManager:
         STATE["macd_dominance"] = str(macd_management.get("dominance") or "UNKNOWN")
         STATE["macd_momentum"] = str(macd_management.get("momentum") or "UNKNOWN")
         STATE["macd_position_alignment"] = str(macd_management.get("position_alignment") or "UNKNOWN")
+        STATE["macd_line_direction"] = str(macd_management.get("line_direction") or "UNKNOWN")
+        STATE["macd_signal_direction"] = str(macd_management.get("signal_direction") or "UNKNOWN")
+        STATE["macd_histogram_direction"] = str(macd_management.get("histogram_direction") or "UNKNOWN")
         STATE["macd_line"] = safe_float(macd_management.get("line"), 0.0)
         STATE["macd_signal"] = safe_float(macd_management.get("signal"), 0.0)
         STATE["macd_histogram"] = safe_float(macd_management.get("hist"), 0.0)
@@ -3385,6 +3388,9 @@ class LiveTradeManager:
                 f"{macd_management.get('reason')}; "
                 f"dominance={macd_management.get('dominance')}; "
                 f"momentum={macd_management.get('momentum')}; "
+                f"line={macd_management.get('line_direction')}; "
+                f"signal={macd_management.get('signal_direction')}; "
+                f"histogram={macd_management.get('histogram_direction')}; "
                 f"alignment={macd_management.get('position_alignment')}"
             ),
             dedupe_key=f"macd_status:{symbol}:{macd_management.get('candle_timestamp')}",
@@ -3853,6 +3859,9 @@ class LiveTradeManager:
             "macd_dominance": STATE.get("macd_dominance", "UNKNOWN"),
             "macd_momentum": STATE.get("macd_momentum", "UNKNOWN"),
             "macd_position_alignment": STATE.get("macd_position_alignment", "UNKNOWN"),
+            "macd_line_direction": STATE.get("macd_line_direction", "UNKNOWN"),
+            "macd_signal_direction": STATE.get("macd_signal_direction", "UNKNOWN"),
+            "macd_histogram_direction": STATE.get("macd_histogram_direction", "UNKNOWN"),
             "macd_line": STATE.get("macd_line", 0.0),
             "macd_signal": STATE.get("macd_signal", 0.0),
             "macd_histogram": STATE.get("macd_histogram", 0.0),
