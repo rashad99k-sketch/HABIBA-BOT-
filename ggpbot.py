@@ -2921,7 +2921,7 @@ def _verified_market_reduce_impl(symbol, qty=None, *, ratio=None, target_remaini
         return _close_failure(f"order {order_id} is not terminal ({order_status}); waiting for reconciliation")
 
     filled = max(0.0, before-after)
-    tolerance = max(before*0.002, 1e-10)
+    tolerance = max(before*0.002, amount_step*0.51, 1e-10)
     if filled <= tolerance:
         if order_status in {"REJECTED", "CANCELED", "CANCELLED", "EXPIRED"} and post_status == "OPEN":
             STATE.update({"pending_close_order_id": None, "pending_close_client_order_id": None, "pending_close_reason": None,
