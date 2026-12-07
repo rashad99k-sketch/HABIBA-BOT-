@@ -138,6 +138,11 @@ def evaluate_macd_anti_chase(
                 side=direction, macd_line=line_now, signal_line=signal_now,
                 histogram=hist_now, cross_direction=cross_direction or active_direction,
                 cross_age_bars=cross_age, cross_line_at_event=cross_line,
+                zero_line_location_at_cross=(
+                    "ABOVE_ZERO" if cross_line is not None and cross_line > 0.0
+                    else "BELOW_ZERO" if cross_line is not None and cross_line < 0.0
+                    else None
+                ),
             )
         return _result(
             "PASS", "NO_ACTIVE_OPPOSING_MACD_CROSS",
