@@ -38,8 +38,13 @@ def test_healthy_bullish_expansion_is_not_blocked():
 
 
 def test_recent_bearish_cross_above_zero_blocks_late_buy():
-    close = rising_market()
-    close[-5:] = close[-6] - np.arange(1, 6, dtype=float) * 0.35
+    # Build a mature positive MACD cycle, then force a clean closed-candle
+    # bearish MACD/signal crossover while MACD itself remains above zero.
+    x = np.arange(180, dtype=float)
+    close = 100.0 + 0.055 * x + 0.45 * np.sin(x / 8.0)
+    close[-8:] = np.array([close[-9] + 0.65, close[-9] + 0.55, close[-9] + 0.38,
+                           close[-9] + 0.18, close[-9] - 0.02, close[-9] - 0.25,
+                           close[-9] - 0.48, close[-9] - 0.70])
     result = evaluate_macd_anti_chase(frame_from_close(close), "BUY")
     assert result["decision"] == "BLOCK"
     assert result["reason"] == "MATURE_BULL_CYCLE_BEARISH_CROSS"
@@ -48,8 +53,12 @@ def test_recent_bearish_cross_above_zero_blocks_late_buy():
 
 
 def test_recent_bullish_cross_below_zero_blocks_late_sell():
-    close = falling_market()
-    close[-5:] = close[-6] + np.arange(1, 6, dtype=float) * 0.35
+    # Symmetric mature negative MACD cycle and bullish crossover below zero.
+    x = np.arange(180, dtype=float)
+    close = 120.0 - 0.055 * x + 0.45 * np.sin(x / 8.0)
+    close[-8:] = np.array([close[-9] - 0.65, close[-9] - 0.55, close[-9] - 0.38,
+                           close[-9] - 0.18, close[-9] + 0.02, close[-9] + 0.25,
+                           close[-9] + 0.48, close[-9] + 0.70])
     result = evaluate_macd_anti_chase(frame_from_close(close), "SELL")
     assert result["decision"] == "BLOCK"
     assert result["reason"] == "MATURE_BEAR_CYCLE_BULLISH_CROSS"
