@@ -305,11 +305,17 @@ def evaluate_management(df: pd.DataFrame, side: str, entry_price: float, current
     # histogram sign and line/signal relationship agree in the new direction.
     opposing_confirmed = bool(opposing_cross and opposite)
     converging = abs(h) < abs(ph) and ((side == "BUY" and h > 0) or (side == "SELL" and h < 0))
-    if opposing_confirmed and profitable:
-        state, reason = "PROFIT_PROTECTION", "confirmed_opposing_macd_cross_with_positive_exchange_unrealized_pnl"
+    # A confirmed opposite crossover is a thesis invalidation signal, not
+    # a profit-only feature. Unknown/negative PnL is classified as risk exit.
+    # Mere convergence/touch remains observational and never closes a trade.
+    if opposing_confirmed:
+        if profitable:
+            state, reason = "PROFIT_PROTECTION", "confirmed_opposing_macd_cross_with_positive_exchange_unrealized_pnl"
+        else:
+            state, reason = "RISK_EXIT", "confirmed_opposing_macd_cross_requires_risk_exit"
     elif touch:
         state, reason = "MACD_TOUCH", "macd_lines_touch_or_nearly_touch_wait_for_closed_confirmation"
-    elif opposite or opposing_confirmed:
+    elif opposite:
         state, reason = "OPPOSING_PRESSURE", "macd_dominance_opposes_open_position"
     elif converging or (aligned and momentum == "WEAKENING"):
         state, reason = "CAUTION", "macd_momentum_weakening_without_confirmed_opposite_cross"
