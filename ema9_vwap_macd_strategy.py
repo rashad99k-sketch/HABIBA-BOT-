@@ -1,0 +1,221 @@
+"""EMA9 + Session VWAP retest strategy with MACD confirmation.
+
+Pure decision helpers. No order placement or direct trade-state mutation lives
+here; callers must use the existing GGP entry/management and verified execution
+paths. All signal calculations use completed candles only.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, asdict
+from typing import Any, Dict, Optional
+import math
+import time
+
+import numpy as np
+import pandas as pd
+
+from roro_confluence import compute_session_vwap, closed_candles, validate_ohlcv
+
+
+@dataclass(frozen=True)
+class StrategyDecision:
+    valid: bool
+    side: str
+    state: str
+    reason: str
+    cross_timestamp: Optional[int] = None
+    retest_timestamp: Optional[int] = None
+    candle_timestamp: Optional[int] = None
+    ema9: Optional[float] = None
+    vwap: Optional[float] = None
+    atr: Optional[float] = None
+    macd_line: Optional[float] = None
+    macd_signal: Optional[float] = None
+    macd_histogram: Optional[float] = None
+    macd_state: str = "UNKNOWN"
+    event_id: Optional[str] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+def _bad(side: str, state: str, reason: str, **kwargs: Any) -> Dict[str, Any]:
+    return StrategyDecision(False, str(side).upper(), state, reason, **kwargs).to_dict()
+
+
+def _macd(df: pd.DataFrame):
+    close = pd.to_numeric(df["close"], errors="coerce")
+    line = close.ewm(span=12, adjust=False).mean() - close.ewm(span=26, adjust=False).mean()
+    signal = line.ewm(span=9, adjust=False).mean()
+    return line, signal, line - signal
+
+
+def _atr(df: pd.DataFrame, period: int = 14) -> pd.Series:
+    prev = df["close"].shift(1)
+    tr = pd.concat([(df["high"] - df["low"]),
+                    (df["high"] - prev).abs(),
+                    (df["low"] - prev).abs()], axis=1).max(axis=1)
+    return tr.rolling(period, min_periods=period).mean()
+
+
+def _macd_entry_status(df: pd.DataFrame, side: str, atr: float) -> Dict[str, Any]:
+    line, signal, hist = _macd(df)
+    if len(df) < 35 or not all(np.isfinite(float(x)) for x in (line.iloc[-1], signal.iloc[-1], hist.iloc[-1])):
+        return {"valid": False, "state": "NO_DATA", "reason": "insufficient_macd_data"}
+    l, s, h = float(line.iloc[-1]), float(signal.iloc[-1]), float(hist.iloc[-1])
+    ph = float(hist.iloc[-2])
+    recent_bearish = any(float(line.iloc[i - 1]) >= float(signal.iloc[i - 1]) > float(line.iloc[i])
+                         for i in range(max(1, len(df) - 2), len(df)))
+    recent_bullish = any(float(line.iloc[i - 1]) <= float(signal.iloc[i - 1]) < float(line.iloc[i])
+                         for i in range(max(1, len(df) - 2), len(df)))
+    scale = max(float(atr), 1e-12)
+    extension = abs(l) / scale
+    if side == "BUY":
+        if recent_bearish:
+            return {"valid": False, "state": "OPPOSING_CROSS", "reason": "recent_confirmed_bearish_macd_cross", "line": l, "signal": s, "hist": h}
+        if l <= s or h <= 0:
+            return {"valid": False, "state": "UNSUPPORTED", "reason": "macd_not_bullish_at_entry", "line": l, "signal": s, "hist": h}
+        if extension > 2.5 or (h < ph and h > 0 and abs(h) / scale > 0.75):
+            return {"valid": False, "state": "EXTENDED", "reason": "macd_bullish_move_excessively_extended", "line": l, "signal": s, "hist": h}
+        if l < -0.75 * scale and not (h > ph and l > float(line.iloc[-2])):
+            return {"valid": False, "state": "RECOVERY_REQUIRED", "reason": "deep_negative_macd_without_confirmed_recovery", "line": l, "signal": s, "hist": h}
+        return {"valid": True, "state": "SUPPORTING_BULLISH", "reason": "macd_supports_buy", "line": l, "signal": s, "hist": h}
+    if recent_bullish:
+        return {"valid": False, "state": "OPPOSING_CROSS", "reason": "recent_confirmed_bullish_macd_cross", "line": l, "signal": s, "hist": h}
+    if l >= s or h >= 0:
+        return {"valid": False, "state": "UNSUPPORTED", "reason": "macd_not_bearish_at_entry", "line": l, "signal": s, "hist": h}
+    if extension > 2.5 or (h > ph and h < 0 and abs(h) / scale > 0.75):
+        return {"valid": False, "state": "EXTENDED", "reason": "macd_bearish_move_excessively_extended", "line": l, "signal": s, "hist": h}
+    if l > 0.75 * scale and not (h < ph and l < float(line.iloc[-2])):
+        return {"valid": False, "state": "RECOVERY_REQUIRED", "reason": "deep_positive_macd_without_confirmed_bearish_recovery", "line": l, "signal": s, "hist": h}
+    return {"valid": True, "state": "SUPPORTING_BEARISH", "reason": "macd_supports_sell", "line": l, "signal": s, "hist": h}
+
+
+def evaluate_entry(df: pd.DataFrame, side: str, *, timeframe_seconds: int = 900,
+                   now_ms: Optional[int] = None, max_cross_age: int = 12,
+                   max_retest_atr: float = 0.75, max_retest_age: int = 3,
+                   min_rejection_wick_ratio: float = 0.45,
+                   min_rejection_body_atr: float = 0.08) -> Dict[str, Any]:
+    """Closed-candle cross -> fresh VWAP retest/rejection -> MACD support."""
+    side = str(side or "").upper()
+    if side not in {"BUY", "SELL"} or not validate_ohlcv(df):
+        return _bad(side, "DATA_UNAVAILABLE", "invalid_side_or_ohlcv")
+    closed = closed_candles(df, timeframe_seconds, now_ms=now_ms)
+    if len(closed) < 40:
+        return _bad(side, "DATA_UNAVAILABLE", "insufficient_closed_candles")
+    vw = compute_session_vwap(closed, timeframe_seconds, now_ms=now_ms)
+    if vw is None or vw.isna().all():
+        return _bad(side, "DATA_UNAVAILABLE", "session_vwap_unavailable")
+    ema9 = closed["close"].ewm(span=9, adjust=False).mean()
+    atr_s = _atr(closed)
+    atr = float(atr_s.iloc[-1]) if pd.notna(atr_s.iloc[-1]) else 0.0
+    if not math.isfinite(atr) or atr <= 0:
+        return _bad(side, "DATA_UNAVAILABLE", "atr_unavailable")
+    bullish = side == "BUY"
+    cross = None
+    first = max(1, len(closed) - max(2, int(max_cross_age)))
+    for i in range(len(closed) - 2, first - 1, -1):
+        before = float(ema9.iloc[i - 1] - vw.iloc[i - 1])
+        after = float(ema9.iloc[i] - vw.iloc[i])
+        if (bullish and before <= 0 < after) or ((not bullish) and before >= 0 > after):
+            cross = i
+            break
+    if cross is None:
+        return _bad(side, "WAITING_FOR_CROSS", "no_fresh_confirmed_ema9_vwap_cross",
+                    ema9=float(ema9.iloc[-1]), vwap=float(vw.iloc[-1]), atr=atr,
+                    candle_timestamp=int(closed.timestamp.iloc[-1]))
+    latest_idx = len(closed) - 1
+    retest = None
+    for j in range(cross + 1, latest_idx + 1):
+        c, level = closed.iloc[j], float(vw.iloc[j])
+        candle_range = max(float(c.high) - float(c.low), 1e-12)
+        body = abs(float(c.close) - float(c.open))
+        wick = ((min(float(c.open), float(c.close)) - float(c.low)) if bullish
+                else (float(c.high) - max(float(c.open), float(c.close))))
+        near = (float(c.low) <= level + max_retest_atr * atr if bullish
+                else float(c.high) >= level - max_retest_atr * atr)
+        close_back = float(c.close) > level if bullish else float(c.close) < level
+        strong_wick = wick / candle_range >= min_rejection_wick_ratio and body / atr >= min_rejection_body_atr
+        directional_close = (float(c.close) > float(c.open) if bullish else float(c.close) < float(c.open))
+        if near and close_back and strong_wick and directional_close:
+            retest = j
+    if retest is None:
+        return _bad(side, "WAITING_FOR_RETEST", "cross_without_strong_closed_vwap_rejection",
+                    cross_timestamp=int(closed.timestamp.iloc[cross]), ema9=float(ema9.iloc[-1]),
+                    vwap=float(vw.iloc[-1]), atr=atr, candle_timestamp=int(closed.timestamp.iloc[-1]))
+    if latest_idx - retest > max(0, int(max_retest_age)):
+        return _bad(side, "EXPIRED_RETEST", "retest_confirmation_too_old",
+                    cross_timestamp=int(closed.timestamp.iloc[cross]), retest_timestamp=int(closed.timestamp.iloc[retest]),
+                    ema9=float(ema9.iloc[-1]), vwap=float(vw.iloc[retest]), atr=atr,
+                    candle_timestamp=int(closed.timestamp.iloc[-1]))
+    level = float(vw.iloc[retest])
+    distance = abs(float(closed.close.iloc[-1]) - level) / atr
+    if distance > max_retest_atr:
+        return _bad(side, "NO_CHASE", "retest_too_far_from_session_vwap",
+                    cross_timestamp=int(closed.timestamp.iloc[cross]), retest_timestamp=int(closed.timestamp.iloc[retest]),
+                    ema9=float(ema9.iloc[-1]), vwap=level, atr=atr, candle_timestamp=int(closed.timestamp.iloc[-1]))
+    macd = _macd_entry_status(closed, side, atr)
+    common = dict(cross_timestamp=int(closed.timestamp.iloc[cross]), retest_timestamp=int(closed.timestamp.iloc[retest]),
+                  candle_timestamp=int(closed.timestamp.iloc[-1]), ema9=float(ema9.iloc[-1]), vwap=level,
+                  atr=atr, macd_line=macd.get("line"), macd_signal=macd.get("signal"),
+                  macd_histogram=macd.get("hist"), macd_state=macd.get("state"))
+    if not macd.get("valid"):
+        return _bad(side, "WAITING_FOR_MACD", str(macd.get("reason")), **common)
+    cross_ts = int(closed.timestamp.iloc[cross])
+    retest_ts = int(closed.timestamp.iloc[retest])
+    event_id = f"EMA9VWAPMACD:{side}:{cross_ts}:{retest_ts}"
+    return StrategyDecision(True, side, "ENTRY_READY", "ema9_vwap_retest_and_macd_confirmed",
+                            cross_timestamp=cross_ts, retest_timestamp=retest_ts,
+                            candle_timestamp=int(closed.timestamp.iloc[-1]), ema9=float(ema9.iloc[-1]),
+                            vwap=level, atr=atr, macd_line=macd.get("line"),
+                            macd_signal=macd.get("signal"), macd_histogram=macd.get("hist"),
+                            macd_state=macd.get("state"), event_id=event_id).to_dict()
+
+
+def evaluate_management(df: pd.DataFrame, side: str, entry_price: float, current_price: float,
+                        *, net_pnl_usdt: Optional[float] = None,
+                        timeframe_seconds: int = 900,
+                        now_ms: Optional[int] = None,
+                        touch_atr_tolerance: float = 0.02) -> Dict[str, Any]:
+    """Classify MACD management state from completed candles only.
+
+    Profit protection requires an explicitly supplied positive net PnL. Price
+    movement versus entry is intentionally not accepted as a profitability proxy.
+    """
+    side = str(side or "").upper()
+    no = {"state": "NO_DATA", "reason": "insufficient_closed_macd_data",
+          "profitable": False, "close_requested": False}
+    if side not in {"BUY", "SELL"} or not validate_ohlcv(df):
+        return no
+    closed = closed_candles(df, timeframe_seconds, now_ms=now_ms)
+    if len(closed) < 35:
+        return no
+    line, signal, hist = _macd(closed)
+    l, s, h = map(float, (line.iloc[-1], signal.iloc[-1], hist.iloc[-1]))
+    pl, ps, ph = map(float, (line.iloc[-2], signal.iloc[-2], hist.iloc[-2]))
+    if not all(math.isfinite(x) for x in (l, s, h, pl, ps, ph)):
+        return no
+    diff = abs(l - s)
+    atr_s = _atr(closed)
+    atr = float(atr_s.iloc[-1]) if pd.notna(atr_s.iloc[-1]) else 0.0
+    touch = atr > 0 and diff / atr <= max(0.0, float(touch_atr_tolerance))
+    opposing = ((side == "BUY" and pl >= ps and l < s) or (side == "SELL" and pl <= ps and l > s))
+    net_known = net_pnl_usdt is not None
+    profitable = bool(net_known and math.isfinite(float(net_pnl_usdt)) and float(net_pnl_usdt) > 0.0)
+    converging = abs(h) < abs(ph) and ((side == "BUY" and h > 0) or (side == "SELL" and h < 0))
+    supports = (l > s and h > 0) if side == "BUY" else (l < s and h < 0)
+    if opposing and profitable:
+        state, reason = "PROFIT_PROTECTION", "confirmed_opposing_macd_transition_with_positive_net_pnl"
+    elif touch:
+        state, reason = "MACD_TOUCH", "macd_and_signal_lines_touch_or_nearly_touch"
+    elif converging:
+        state, reason = "CAUTION", "macd_lines_converging_momentum_weakening"
+    elif supports:
+        state, reason = "SUPPORTING", "macd_supports_open_position"
+    else:
+        state, reason = "NEUTRAL", "macd_not_confirmed_opposing_or_supporting"
+    return {"state": state, "reason": reason, "profitable": profitable,
+            "net_pnl_known": net_known, "net_pnl_usdt": net_pnl_usdt,
+            "line": l, "signal": s, "hist": h, "opposing_confirmed": opposing,
+            "converging": converging, "touch": touch, "supports": supports,
+            "close_requested": False, "candle_timestamp": int(closed.timestamp.iloc[-1])}
