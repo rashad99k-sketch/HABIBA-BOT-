@@ -320,6 +320,42 @@ def test_trade_management_board_protects_profitable_late_entry_warning():
     assert decision.params["close_reason"] == "MACD_EARLY_PROFIT_PROTECTION"
 
 
+def test_late_entry_profit_protection_registers_pending_close_event(monkeypatch):
+    for key in ("macd_close_pending_event_id", "macd_close_pending_timestamp",
+                "macd_close_pending_profitable", "macd_close_requested_event_id"):
+        monkeypatch.setitem(bot.STATE, key, None)
+    board = bot.TradeManagementBoard()
+    decision = board.evaluate({
+        "symbol": "BTC/USDT:USDT", "side": "BUY", "entry": 100.0,
+        "current_price": 102.0, "roe": 2.0, "remaining_qty": 1.0,
+        "initial_qty": 1.0, "macd_trade_guidance": "LATE_ENTRY_WARNING",
+        "macd_late_entry_risk": True, "macd_position_profitable": True,
+        "macd_unrealized_pnl_usdt": 0.25, "macd_candle_timestamp": 1700000000000,
+    })
+    event_id = "MACD_LATE_ENTRY:BTC/USDT:USDT:BUY:1700000000000"
+    assert decision.action == bot.TradeDecisionType.FULL_CLOSE
+    assert decision.params["macd_crossover_event_id"] == event_id
+    assert bot.STATE["macd_close_pending_event_id"] == event_id
+    assert bot.STATE["macd_close_requested_event_id"] == event_id
+    assert bot.STATE["macd_close_pending_profitable"] is True
+
+
+def test_late_entry_profit_protection_deduplicates_pending_event(monkeypatch):
+    event_id = "MACD_LATE_ENTRY:BTC/USDT:USDT:BUY:1700000000000"
+    monkeypatch.setitem(bot.STATE, "macd_close_pending_event_id", event_id)
+    monkeypatch.setitem(bot.STATE, "macd_close_requested_event_id", event_id)
+    board = bot.TradeManagementBoard()
+    decision = board.evaluate({
+        "symbol": "BTC/USDT:USDT", "side": "BUY", "entry": 100.0,
+        "current_price": 102.0, "roe": 2.0, "remaining_qty": 1.0,
+        "initial_qty": 1.0, "macd_trade_guidance": "LATE_ENTRY_WARNING",
+        "macd_late_entry_risk": True, "macd_position_profitable": True,
+        "macd_unrealized_pnl_usdt": 0.25, "macd_candle_timestamp": 1700000000000,
+    })
+    assert decision.action == bot.TradeDecisionType.HOLD
+    assert decision.reason == "macd_late_entry_close_already_pending"
+
+
 def test_trade_management_board_does_not_force_losing_late_entry_close():
     board = bot.TradeManagementBoard()
     decision = board.evaluate({
