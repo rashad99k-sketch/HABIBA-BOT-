@@ -258,7 +258,9 @@ def evaluate_entry(df: pd.DataFrame, side: str, *, timeframe_seconds: int = 900,
                             candle_timestamp=int(closed.timestamp.iloc[-1]), ema9=float(ema9.iloc[-1]),
                             vwap=level, atr=atr, macd_line=macd_line,
                             macd_signal=macd_signal, macd_histogram=macd_hist,
-                            macd_state=macd_state, event_id=event_id).to_dict()
+                            macd_state=macd_state, event_id=event_id,
+                            volume_ratio=volume_ratio,
+                            minimum_volume_ratio=float(min_volume_ratio)).to_dict()
 
 
 
