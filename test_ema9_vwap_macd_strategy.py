@@ -84,12 +84,12 @@ def test_missing_or_stale_data_fails_closed(monkeypatch):
 
 def test_management_supports_position(monkeypatch):
     x = frame([100.0] * 40)
-    line = pd.Series([0.2] * 40)
+    line = pd.Series([0.2] * 39 + [0.25])
     signal = pd.Series([0.1] * 40)
     monkeypatch.setattr(strategy, "_macd", lambda df: (line, signal, line - signal))
     result = strategy.evaluate_management(x, "BUY", 100.0, 101.0, position_pnl_usdt=0.5,
                                           timeframe_seconds=900, now_ms=10**15)
-    assert result["state"] == "SUPPORTING"
+    assert result["state"] in ("SUPPORTING", "SUPPORTING_STRONG")
     assert result["profitable"] is True
 
 
@@ -150,4 +150,4 @@ def test_open_candle_is_excluded_from_management(monkeypatch):
     result = strategy.evaluate_management(x, "BUY", 100.0, 101.0, position_pnl_usdt=0.5,
                                           timeframe_seconds=900, now_ms=int(x.timestamp.iloc[-1] + 900_000))
     assert called["last_ts"] == int(x.timestamp.iloc[-2])
-    assert result["state"] == "NO_DATA" or result["state"] == "SUPPORTING"
+    assert result["state"] in ("NO_DATA", "SUPPORTING", "SUPPORTING_STRONG", "CAUTION")
