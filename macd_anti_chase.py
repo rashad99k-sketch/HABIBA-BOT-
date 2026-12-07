@@ -40,6 +40,9 @@ def evaluate_macd_anti_chase(
     frame: Any,
     side: str,
     execution_price: float | None = None,
+    *,
+    opposing_cross_only: bool = False,
+    ignore_zero_line: bool = False,
 ) -> Dict[str, Any]:
     """Classify a candidate as PASS, WAIT, or BLOCK from validated closed candles.
 
@@ -123,7 +126,7 @@ def evaluate_macd_anti_chase(
     if direction == "BUY":
         opposing = (
             cross_direction == "BEARISH"
-            and cross_line is not None and cross_line > 0.0
+            and cross_line is not None and (ignore_zero_line or cross_line > 0.0)
             and cross_age is not None and cross_age <= OPPOSING_CROSS_MAX_AGE
             and line_now < signal_now
         )
@@ -131,7 +134,7 @@ def evaluate_macd_anti_chase(
     else:
         opposing = (
             cross_direction == "BULLISH"
-            and cross_line is not None and cross_line < 0.0
+            and cross_line is not None and (ignore_zero_line or cross_line < 0.0)
             and cross_age is not None and cross_age <= OPPOSING_CROSS_MAX_AGE
             and line_now > signal_now
         )
@@ -144,6 +147,16 @@ def evaluate_macd_anti_chase(
             histogram=hist_now, cross_direction=cross_direction,
             cross_age_bars=int(cross_age), cross_line_at_event=cross_line,
             zero_line_location_at_cross="ABOVE_ZERO" if cross_line > 0 else "BELOW_ZERO",
+        )
+
+    # Entry-strategy mode: only veto a recent opposing MACD cross. Do not
+    # apply the separate anti-chase exhaustion WAIT rule to this strategy.
+    if opposing_cross_only:
+        return _result(
+            "PASS", "NO_RECENT_OPPOSING_MACD_CROSS",
+            side=direction, macd_line=line_now, signal_line=signal_now,
+            histogram=hist_now, cross_direction=cross_direction,
+            cross_age_bars=cross_age, cross_line_at_event=cross_line,
         )
 
     # Soft exhaustion detection: do not veto a healthy trend just because MACD is
