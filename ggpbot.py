@@ -3496,6 +3496,7 @@ class LiveTradeManager:
         STATE["macd_line"] = safe_float(macd_management.get("line"), 0.0)
         STATE["macd_signal"] = safe_float(macd_management.get("signal"), 0.0)
         STATE["macd_histogram"] = safe_float(macd_management.get("hist"), 0.0)
+        STATE["macd_candle_timestamp"] = macd_management.get("candle_timestamp")
         record_trade_management_event(
             "MACD_DOMINANCE_STATUS", str(macd_management.get("state") or "NO_DATA"),
             symbol=symbol, side=side, price=mark_price,
@@ -3985,6 +3986,7 @@ class LiveTradeManager:
             "macd_unrealized_pnl_usdt": macd_management.get("position_pnl_usdt", STATE.get("unrealized_pnl_usdt")),
             "macd_crossover_timestamp": macd_management.get("crossover_timestamp"),
             "macd_exit_signal_timestamp": macd_management.get("exit_signal_timestamp"),
+            "macd_candle_timestamp": macd_management.get("candle_timestamp"),
             "macd_crossover_direction": macd_management.get("crossover_direction"),
             "macd_crossover_event_id": STATE.get("macd_crossover_event_id"),
             "macd_dominance": STATE.get("macd_dominance", "UNKNOWN"),
