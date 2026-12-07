@@ -2503,17 +2503,24 @@ class TradeManagementBoard:
         if ctx.get("emergency_exit"):
             return decision(TradeDecisionType.EMERGENCY_EXIT, str(ctx.get("emergency_reason") or "emergency_exit"))
         # MACD is advisory while it supports the position or momentum merely
-        # weakens. A confirmed opposite crossover requests a verified full close
-        # whether PnL is positive or negative; convergence alone never closes.
+        # weakens. A confirmed opposite crossover requests one verified full close
+        # per closed-candle event; convergence alone never closes.
         macd_state = str(ctx.get("macd_management_state") or "").upper()
+        macd_event_id = str(ctx.get("macd_crossover_event_id") or "")
         if macd_state in {"PROFIT_PROTECTION", "RISK_EXIT"}:
+            if macd_event_id and STATE.get("macd_close_requested_event_id") == macd_event_id:
+                return decision(TradeDecisionType.HOLD, "macd_close_already_requested_for_crossover")
             profitable = bool(ctx.get("macd_position_profitable"))
             close_reason = "MACD_PROFIT_PROTECTION" if profitable else "MACD_RISK_EXIT"
+            if macd_event_id:
+                STATE["macd_close_requested_event_id"] = macd_event_id
             return decision(
                 TradeDecisionType.FULL_CLOSE,
                 "macd_confirmed_opposing_transition_profit_protection" if profitable
                 else "macd_confirmed_opposing_transition_risk_exit",
                 close_reason=close_reason,
+                macd_crossover_event_id=macd_event_id,
+                macd_exchange_pnl=ctx.get("macd_unrealized_pnl_usdt"),
             )
 
         # A failed breakout is supporting thesis evidence, not an independent
@@ -3373,6 +3380,20 @@ class LiveTradeManager:
             timeframe_seconds=_timeframe_seconds(INTERVAL),
             now_ms=int(time.time() * 1000),
         )
+        if data_freshness == "STALE":
+            macd_management = {
+                "state": "NO_DATA", "reason": "stale_closed_candle_data",
+                "profitable": False, "opposing_confirmed": False,
+                "close_requested": False,
+            }
+        crossover_ts = macd_management.get("crossover_timestamp")
+        opposing_confirmed = bool(macd_management.get("opposing_confirmed"))
+        STATE["macd_crossover_timestamp"] = crossover_ts
+        STATE["macd_crossover_direction"] = macd_management.get("crossover_direction")
+        STATE["macd_crossover_event_id"] = (
+            f"MACD:{symbol}:{side}:{crossover_ts}"
+            if opposing_confirmed and crossover_ts is not None else None
+        )
         STATE["macd_management_state"] = str(macd_management.get("state") or "NO_DATA")
         STATE["macd_management_reason"] = str(macd_management.get("reason") or "")
         STATE["macd_dominance"] = str(macd_management.get("dominance") or "UNKNOWN")
@@ -3861,6 +3882,10 @@ class LiveTradeManager:
             "macd_management_state": STATE.get("macd_management_state", "NO_DATA"),
             "macd_management_reason": STATE.get("macd_management_reason", ""),
             "macd_position_profitable": bool(macd_management.get("profitable", False)),
+            "macd_unrealized_pnl_usdt": macd_management.get("position_pnl_usdt", STATE.get("unrealized_pnl_usdt")),
+            "macd_crossover_timestamp": macd_management.get("crossover_timestamp"),
+            "macd_crossover_direction": macd_management.get("crossover_direction"),
+            "macd_crossover_event_id": STATE.get("macd_crossover_event_id"),
             "macd_dominance": STATE.get("macd_dominance", "UNKNOWN"),
             "macd_momentum": STATE.get("macd_momentum", "UNKNOWN"),
             "macd_position_alignment": STATE.get("macd_position_alignment", "UNKNOWN"),
@@ -4110,6 +4135,14 @@ class LiveTradeManager:
             close_reason = str(params.get("close_reason") or decision.reason or action.value)
             before_qty = safe_float(STATE.get("remaining_qty"), safe_float(STATE.get("qty")))
             close_ok = safe_close_position(symbol, close_reason=close_reason)
+            macd_event_id = str(params.get("macd_crossover_event_id") or STATE.get("macd_close_requested_event_id") or "")
+            if (not close_ok and close_reason in {"MACD_PROFIT_PROTECTION", "MACD_RISK_EXIT"}
+                    and not STATE.get("execution_unresolved")
+                    and not STATE.get("close_reconciliation_required")):
+                # A verified pre-submit failure may be retried on the next manager
+                # cycle; ambiguous submissions stay locked by reconciliation.
+                if STATE.get("macd_close_requested_event_id") == macd_event_id:
+                    STATE.pop("macd_close_requested_event_id", None)
             if close_ok and STATE.get("close_verified"):
                 filled = safe_float(STATE.get("last_close_filled_qty"), before_qty)
                 fill_price = safe_float(STATE.get("last_close_fill_price")) or None
@@ -4143,6 +4176,14 @@ class LiveTradeManager:
                     record_trade_management_event("STRICT_EXIT_VERIFIED", "PAPER_SIMULATED" if PAPER_MODE else "EXCHANGE_VERIFIED",
                                                    log_level="SUCCESS", **common, close_reason=close_reason,
                                                    qty_closed=filled, remaining_qty=0.0, fill_price=fill_price, order_id=order_id)
+                if close_reason in {"MACD_PROFIT_PROTECTION", "MACD_RISK_EXIT"}:
+                    record_trade_management_event(
+                        "MACD_CLOSE_VERIFIED", "PAPER_SIMULATED" if PAPER_MODE else "EXCHANGE_VERIFIED",
+                        log_level="SUCCESS", **common, close_reason=close_reason,
+                        crossover_event_id=macd_event_id, qty_closed=filled,
+                        remaining_qty=0.0, fill_price=fill_price, order_id=order_id,
+                        exchange_pnl=STATE.get("unrealized_pnl_usdt"),
+                    )
                 finalize_trade_with_reality(symbol, close_reason=close_reason)
                 self.lifecycle_state = TradeLifecycleState.CLOSED
                 DASHBOARD_STATE["live_trade_mode"] = False
@@ -4157,6 +4198,13 @@ class LiveTradeManager:
                                                **common, close_reason=close_reason,
                                                order_id=STATE.get("pending_close_order_id"),
                                                remaining_qty=safe_float(STATE.get("remaining_qty")))
+                if close_reason in {"MACD_PROFIT_PROTECTION", "MACD_RISK_EXIT"}:
+                    record_trade_management_event(
+                        "MACD_CLOSE_UNRESOLVED", "UNRESOLVED", log_level="ERROR", **common,
+                        close_reason=close_reason, crossover_event_id=macd_event_id,
+                        order_id=STATE.get("pending_close_order_id"),
+                        remaining_qty=safe_float(STATE.get("remaining_qty")),
+                    )
             return
 
 class ExchangeReconciliationSupervisor:
