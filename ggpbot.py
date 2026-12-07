@@ -2503,14 +2503,17 @@ class TradeManagementBoard:
         if ctx.get("emergency_exit"):
             return decision(TradeDecisionType.EMERGENCY_EXIT, str(ctx.get("emergency_reason") or "emergency_exit"))
         # MACD is advisory while it supports the position or momentum merely
-        # weakens. Only a fresh opposite crossover plus positive exchange-
-        # reported unrealized PnL can request a close through this board.
-        if (str(ctx.get("macd_management_state") or "").upper() == "PROFIT_PROTECTION"
-                and bool(ctx.get("macd_position_profitable"))):
+        # weakens. A confirmed opposite crossover requests a verified full close
+        # whether PnL is positive or negative; convergence alone never closes.
+        macd_state = str(ctx.get("macd_management_state") or "").upper()
+        if macd_state in {"PROFIT_PROTECTION", "RISK_EXIT"}:
+            profitable = bool(ctx.get("macd_position_profitable"))
+            close_reason = "MACD_PROFIT_PROTECTION" if profitable else "MACD_RISK_EXIT"
             return decision(
                 TradeDecisionType.FULL_CLOSE,
-                "macd_confirmed_opposing_transition_profit_protection",
-                close_reason="MACD_PROFIT_PROTECTION",
+                "macd_confirmed_opposing_transition_profit_protection" if profitable
+                else "macd_confirmed_opposing_transition_risk_exit",
+                close_reason=close_reason,
             )
 
         # A failed breakout is supporting thesis evidence, not an independent
@@ -3396,11 +3399,13 @@ class LiveTradeManager:
             dedupe_key=f"macd_status:{symbol}:{macd_management.get('candle_timestamp')}",
             dedupe_seconds=60,
         )
-        if macd_management.get("state") == "PROFIT_PROTECTION":
+        if macd_management.get("state") in {"PROFIT_PROTECTION", "RISK_EXIT"}:
+            is_profitable = bool(macd_management.get("profitable"))
             record_trade_management_event(
-                "MACD_PROFIT_PROTECTION", "REQUESTED", symbol=symbol, side=side,
+                "MACD_PROFIT_PROTECTION" if is_profitable else "MACD_RISK_EXIT",
+                "REQUESTED", symbol=symbol, side=side,
                 reason=macd_management.get("reason"), price=mark_price, roe_pct=roe,
-                dedupe_key=f"macd_protection:{symbol}:{macd_management.get('candle_timestamp')}",
+                dedupe_key=f"macd_exit:{symbol}:{macd_management.get('candle_timestamp')}",
                 dedupe_seconds=60,
             )
         peak_roe = max(safe_float(STATE.get("peak_roe"), 0.0), roe)
