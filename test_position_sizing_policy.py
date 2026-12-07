@@ -195,6 +195,17 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
     import pandas as pd
     import ggpbot
 
+    # These are sizing-policy tests, not strategy-signal tests. Keep the new
+    # final entry gate active in production while isolating its signal decision
+    # behind a deterministic approved fixture here.
+    def approved_strategy_gate(symbol, side, price, context):
+        context["macd_opposing_cross_guard"] = {
+            "decision": "PASS", "reason": "TEST_FIXTURE_NO_OPPOSING_CROSS",
+        }
+        return {"valid": True, "reason": "TEST_FIXTURE_STRATEGY_APPROVED"}
+
+    monkeypatch.setattr(ggpbot, "_evaluate_ema9_vwap_retest_entry", approved_strategy_gate)
+
     logs = []
     monkeypatch.setattr(ggpbot, "PAPER_MODE", True)
     monkeypatch.setattr(ggpbot, "MODE_LIVE", False)
@@ -443,6 +454,17 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
     import numpy as np
     import pandas as pd
     import ggpbot
+
+    # These are sizing-policy tests, not strategy-signal tests. Keep the new
+    # final entry gate active in production while isolating its signal decision
+    # behind a deterministic approved fixture here.
+    def approved_strategy_gate(symbol, side, price, context):
+        context["macd_opposing_cross_guard"] = {
+            "decision": "PASS", "reason": "TEST_FIXTURE_NO_OPPOSING_CROSS",
+        }
+        return {"valid": True, "reason": "TEST_FIXTURE_STRATEGY_APPROVED"}
+
+    monkeypatch.setattr(ggpbot, "_evaluate_ema9_vwap_retest_entry", approved_strategy_gate)
 
     logs = []
     monkeypatch.setattr(ggpbot, "PAPER_MODE", True)

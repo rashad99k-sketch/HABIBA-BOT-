@@ -40,13 +40,16 @@ def evaluate_macd_anti_chase(
     frame: Any,
     side: str,
     execution_price: float | None = None,
+    *,
+    opposing_cross_only: bool = False,
+    ignore_zero_line: bool = False,
 ) -> Dict[str, Any]:
     """Classify a candidate as PASS, WAIT, or BLOCK from validated closed candles.
 
     Hard BLOCK:
-      BUY: a recent bearish MACD/signal cross occurred above zero and remains
-           bearish on the latest closed candle.
-      SELL: symmetric bullish cross below zero that remains bullish.
+      Default mode: the existing mature-cycle opposing cross rule.
+      opposing_cross_only=True: any recent opposing MACD/signal cross that
+      remains active, independent of the zero line.
 
     Soft WAIT:
       MACD is historically extended, histogram contracts for three closed bars,
@@ -119,23 +122,52 @@ def evaluate_macd_anti_chase(
     cross_age = len(data) - 1 - last_cross[0] if last_cross else None
     cross_line = last_cross[2] if last_cross else None
 
+    # Strategy-entry mode is stricter than the general anti-chase heuristic:
+    # while MACD remains on the opposing side of its signal line, do not enter.
+    # This also catches a valid opposing cross older than the short diagnostic
+    # window, provided that the opposing state has not been reversed.
+    if opposing_cross_only:
+        active_opposing = (
+            line_now < signal_now if direction == "BUY"
+            else line_now > signal_now
+        )
+        if active_opposing:
+            active_direction = "BEARISH" if direction == "BUY" else "BULLISH"
+            return _result(
+                "BLOCK", "MACD_OPPOSING_STATE_ACTIVE",
+                side=direction, macd_line=line_now, signal_line=signal_now,
+                histogram=hist_now, cross_direction=cross_direction or active_direction,
+                cross_age_bars=cross_age, cross_line_at_event=cross_line,
+                zero_line_location_at_cross=(
+                    "ABOVE_ZERO" if cross_line is not None and cross_line > 0.0
+                    else "BELOW_ZERO" if cross_line is not None and cross_line < 0.0
+                    else None
+                ),
+            )
+        return _result(
+            "PASS", "NO_ACTIVE_OPPOSING_MACD_CROSS",
+            side=direction, macd_line=line_now, signal_line=signal_now,
+            histogram=hist_now, cross_direction=cross_direction,
+            cross_age_bars=cross_age, cross_line_at_event=cross_line,
+        )
+
     # An opposing cross on the mature side of zero is a hard end-of-cycle warning.
     if direction == "BUY":
         opposing = (
             cross_direction == "BEARISH"
-            and cross_line is not None and cross_line > 0.0
+            and cross_line is not None and (ignore_zero_line or cross_line > 0.0)
             and cross_age is not None and cross_age <= OPPOSING_CROSS_MAX_AGE
             and line_now < signal_now
         )
-        cross_reason = "MATURE_BULL_CYCLE_BEARISH_CROSS"
+        cross_reason = "RECENT_OPPOSING_MACD_CROSS" if ignore_zero_line else "MATURE_BULL_CYCLE_BEARISH_CROSS"
     else:
         opposing = (
             cross_direction == "BULLISH"
-            and cross_line is not None and cross_line < 0.0
+            and cross_line is not None and (ignore_zero_line or cross_line < 0.0)
             and cross_age is not None and cross_age <= OPPOSING_CROSS_MAX_AGE
             and line_now > signal_now
         )
-        cross_reason = "MATURE_BEAR_CYCLE_BULLISH_CROSS"
+        cross_reason = "RECENT_OPPOSING_MACD_CROSS" if ignore_zero_line else "MATURE_BEAR_CYCLE_BULLISH_CROSS"
 
     if opposing:
         return _result(

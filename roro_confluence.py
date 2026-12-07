@@ -440,7 +440,10 @@ class EMA9VWAPConfluenceEngine:
         self.min_order_block_strength = float(min_order_block_strength)
         self.require_order_block = bool(require_order_block)
         self.require_actionable_liquidity = bool(require_actionable_liquidity)
-        self.cross_lookback_candles = max(1, min(3, int(cross_lookback_candles)))
+        # Keep a confirmed cross actionable long enough for a real pullback,
+        # while the retest/rejection itself must still be on one of the latest
+        # two closed candles. This avoids forcing an immediate chase entry.
+        self.cross_lookback_candles = max(1, min(8, int(cross_lookback_candles)))
         self._lock = threading.RLock()
         self._cache: Dict[str, Tuple[float, pd.DataFrame]] = {}
         self._consumed: Dict[Tuple[str, str], int] = {}
