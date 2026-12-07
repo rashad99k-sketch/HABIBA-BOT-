@@ -273,6 +273,7 @@ def evaluate_management(df: pd.DataFrame, side: str, entry_price: float, current
         return no
     line_delta = l - pl
     signal_delta = s - ps
+    histogram_delta = h - ph
     line_direction = "RISING" if line_delta > 0 else "FALLING" if line_delta < 0 else "FLAT"
     signal_direction = "RISING" if signal_delta > 0 else "FALLING" if signal_delta < 0 else "FLAT"
     if h > 0:
