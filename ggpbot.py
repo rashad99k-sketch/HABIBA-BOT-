@@ -88,6 +88,8 @@ from ggp_market_intelligence import (
 )
 from ggp_institutional_bridge import build_liquidity_pools
 from location_authority import validate_location_zone
+from ema9_vwap_macd_strategy import evaluate_entry as evaluate_ema9_vwap_macd_entry
+from ema9_vwap_macd_strategy import evaluate_management as evaluate_macd_management
 from macd_anti_chase import evaluate_macd_anti_chase
 
 # Observational only: all routine trade-management decisions still come from
@@ -2500,6 +2502,16 @@ class TradeManagementBoard:
             return decision(TradeDecisionType.HOLD, "exchange_execution_or_recovery_unresolved")
         if ctx.get("emergency_exit"):
             return decision(TradeDecisionType.EMERGENCY_EXIT, str(ctx.get("emergency_reason") or "emergency_exit"))
+        # MACD is advisory while it supports the position or momentum merely
+        # weakens. Only a fresh opposite crossover plus positive exchange-
+        # reported unrealized PnL can request a close through this board.
+        if (str(ctx.get("macd_management_state") or "").upper() == "PROFIT_PROTECTION"
+                and bool(ctx.get("macd_position_profitable"))):
+            return decision(
+                TradeDecisionType.FULL_CLOSE,
+                "macd_confirmed_opposing_transition_profit_protection",
+                close_reason="MACD_PROFIT_PROTECTION",
+            )
 
         # A failed breakout is supporting thesis evidence, not an independent
         # exit signal. Require a fresh same-side event and two adjacent closed
@@ -3350,6 +3362,36 @@ class LiveTradeManager:
         side = STATE["side"]
         entry = STATE["entry"]
         roe = safe_float(STATE.get("roe_pct"), 0.0)
+        # MACD is evaluated on completed candles and remains an input to the
+        # single TradeManagementBoard. It never submits an order by itself.
+        macd_management = evaluate_macd_management(
+            df_live, side, entry, mark_price,
+            position_pnl_usdt=STATE.get("unrealized_pnl_usdt"),
+            timeframe_seconds=_timeframe_seconds(INTERVAL),
+            now_ms=int(time.time() * 1000),
+        )
+        STATE["macd_management_state"] = str(macd_management.get("state") or "NO_DATA")
+        STATE["macd_management_reason"] = str(macd_management.get("reason") or "")
+        STATE["macd_dominance"] = str(macd_management.get("dominance") or "UNKNOWN")
+        STATE["macd_momentum"] = str(macd_management.get("momentum") or "UNKNOWN")
+        STATE["macd_position_alignment"] = str(macd_management.get("position_alignment") or "UNKNOWN")
+        STATE["macd_line"] = safe_float(macd_management.get("line"), 0.0)
+        STATE["macd_signal"] = safe_float(macd_management.get("signal"), 0.0)
+        STATE["macd_histogram"] = safe_float(macd_management.get("hist"), 0.0)
+        if macd_management.get("state") in ("CAUTION", "MACD_TOUCH", "OPPOSING_PRESSURE"):
+            record_trade_management_event(
+                "MACD_DIRECTIONAL_CAUTION", "OBSERVED", symbol=symbol, side=side,
+                reason=macd_management.get("reason"), price=mark_price,
+                dedupe_key=f"macd_caution:{symbol}:{macd_management.get('candle_timestamp')}",
+                dedupe_seconds=0,
+            )
+        elif macd_management.get("state") == "PROFIT_PROTECTION":
+            record_trade_management_event(
+                "MACD_PROFIT_PROTECTION", "REQUESTED", symbol=symbol, side=side,
+                reason=macd_management.get("reason"), price=mark_price, roe_pct=roe,
+                dedupe_key=f"macd_protection:{symbol}:{macd_management.get('candle_timestamp')}",
+                dedupe_seconds=0,
+            )
         peak_roe = max(safe_float(STATE.get("peak_roe"), 0.0), roe)
         STATE["peak_roe"] = peak_roe
         STATE["peak_drawdown_roe"] = max(0.0, peak_roe - roe) if peak_roe > 0 else 0.0
@@ -3800,6 +3842,15 @@ class LiveTradeManager:
             "ema_state": str(ema_context_live.get("state", "INSUFFICIENT_DATA")),
             "emergency_exit": bool(STATE.get("emergency_exit", False)),
             "emergency_reason": STATE.get("emergency_reason", ""),
+            "macd_management_state": STATE.get("macd_management_state", "NO_DATA"),
+            "macd_management_reason": STATE.get("macd_management_reason", ""),
+            "macd_position_profitable": bool(macd_management.get("profitable", False)),
+            "macd_dominance": STATE.get("macd_dominance", "UNKNOWN"),
+            "macd_momentum": STATE.get("macd_momentum", "UNKNOWN"),
+            "macd_position_alignment": STATE.get("macd_position_alignment", "UNKNOWN"),
+            "macd_line": STATE.get("macd_line", 0.0),
+            "macd_signal": STATE.get("macd_signal", 0.0),
+            "macd_histogram": STATE.get("macd_histogram", 0.0),
         }
 
         # Closed-candle zone lifecycle; context only, no order side effects.
@@ -10475,6 +10526,47 @@ def smart_opportunity_selection():
                 item["decision_state"] = "REJECTED"
                 item["rejection_reason"] = "duplicate_event_persisted"
                 continue
+
+            # Exclusive closed-candle gate: institutional analysis selects the
+            # candidate, but EMA9/Session-VWAP retest rejection + directional
+            # MACD dominance must independently confirm before execution.
+            strategy_gate = evaluate_ema9_vwap_macd_entry(
+                closed_df, side,
+                timeframe_seconds=_roro_timeframe_seconds(INTERVAL),
+                now_ms=int(time.time() * 1000),
+            )
+            item["ema9_vwap_macd_strategy"] = strategy_gate
+            if not strategy_gate.get("valid"):
+                item["decision_state"] = "WAITING_FOR_CONFIRMATION"
+                item["rejection_reason"] = (
+                    f"ema9_vwap_macd_gate:{strategy_gate.get('state', 'REJECTED')}:"
+                    f"{strategy_gate.get('reason', 'confirmation_missing')}"
+                )
+                log_execution(
+                    f"[EMA9_VWAP_MACD_GATE] {exchange_sym} {side} WAIT | "
+                    f"state={strategy_gate.get('state')} | "
+                    f"dominance={strategy_gate.get('macd_state')} | "
+                    f"reason={strategy_gate.get('reason')}",
+                    "INFO",
+                    debounce_key=f"ema9_vwap_macd_gate:{exchange_sym}:{side}",
+                    debounce_sec=30,
+                )
+                continue
+            item["ema9_vwap_macd_event_id"] = strategy_gate.get("event_id")
+            item["evidence"] = list(item.get("evidence") or []) + [
+                "EMA9_SESSION_VWAP_CLOSED_CROSS",
+                "SESSION_VWAP_RETEST_REJECTION_CONFIRMED",
+                f"MACD_{strategy_gate.get('macd_state', 'UNKNOWN')}",
+            ]
+            log_execution(
+                f"[EMA9_VWAP_MACD_GATE] {exchange_sym} {side} READY | "
+                f"MACD={strategy_gate.get('macd_state')} | "
+                f"cross={strategy_gate.get('cross_timestamp')} | "
+                f"retest={strategy_gate.get('retest_timestamp')}",
+                "INFO",
+                debounce_key=f"ema9_vwap_macd_ready:{exchange_sym}:{side}",
+                debounce_sec=30,
+            )
             atr_value = compute_atr(closed_df).iloc[-1]
             if not np.isfinite(atr_value) or atr_value <= 0:
                 item["decision_state"] = "REJECTED"
@@ -10602,6 +10694,8 @@ def smart_opportunity_selection():
                 "closed_candle_frame": closed_df.copy(),
                 "closed_candle_source": "UNIFIED_WATCHLIST_AUTHORIZED_FRAME",
                 "closed_candle_timestamp": int(closed_df["timestamp"].iloc[-1]),
+                "ema9_vwap_macd_event_id": str(item.get("ema9_vwap_macd_event_id") or ""),
+                "ema9_vwap_macd_entry_state": str((item.get("ema9_vwap_macd_strategy") or {}).get("macd_state") or "UNKNOWN"),
             }
             _INSTITUTIONAL_ENTRY_CONTEXT.update({
                 "entry_authority": "UNIFIED_WATCHLIST",
