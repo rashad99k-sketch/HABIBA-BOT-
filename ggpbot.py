@@ -2549,6 +2549,23 @@ class TradeManagementBoard:
             and bool(ctx.get("macd_position_profitable"))
             and safe_float(ctx.get("macd_unrealized_pnl_usdt"), 0.0) > 0.0
         ):
+            if not macd_event_id:
+                exit_ts = ctx.get("macd_exit_signal_timestamp") or ctx.get("macd_candle_timestamp")
+                if exit_ts is not None:
+                    macd_event_id = f"MACD_LATE_ENTRY:{ctx.get('symbol') or STATE.get('current_symbol') or 'UNKNOWN'}:{side}:{exit_ts}"
+            # Use the same event-pending and retry lifecycle as all other strict
+            # MACD closes. A request is retained across ambiguous execution and
+            # cleared only after venue-confirmed FLAT.
+            if macd_event_id:
+                if STATE.get("macd_close_requested_event_id") == macd_event_id:
+                    return decision(TradeDecisionType.HOLD, "macd_late_entry_close_already_pending",
+                                    macd_crossover_event_id=macd_event_id)
+                STATE["macd_close_pending_event_id"] = macd_event_id
+                STATE["macd_close_pending_timestamp"] = (
+                    ctx.get("macd_exit_signal_timestamp") or ctx.get("macd_candle_timestamp")
+                )
+                STATE["macd_close_pending_profitable"] = True
+                STATE["macd_close_requested_event_id"] = macd_event_id
             return decision(
                 TradeDecisionType.FULL_CLOSE,
                 "macd_late_entry_profit_protection",
