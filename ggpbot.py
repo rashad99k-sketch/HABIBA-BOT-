@@ -2507,9 +2507,12 @@ class TradeManagementBoard:
         # per closed-candle event; convergence alone never closes.
         macd_state = str(ctx.get("macd_management_state") or "").upper()
         macd_event_id = str(ctx.get("macd_crossover_event_id") or "")
-        if macd_state in {"PROFIT_PROTECTION", "RISK_EXIT"}:
+        if macd_state in {"EARLY_PROFIT_PROTECTION", "PROFIT_PROTECTION", "RISK_EXIT"}:
             profitable = bool(ctx.get("macd_position_profitable"))
-            close_reason = "MACD_PROFIT_PROTECTION" if profitable else "MACD_RISK_EXIT"
+            close_reason = (
+                "MACD_EARLY_PROFIT_PROTECTION" if macd_state == "EARLY_PROFIT_PROTECTION" and profitable
+                else "MACD_PROFIT_PROTECTION" if profitable else "MACD_RISK_EXIT"
+            )
             if macd_event_id:
                 STATE["macd_close_pending_event_id"] = macd_event_id
                 STATE["macd_close_pending_timestamp"] = ctx.get("macd_crossover_timestamp")
@@ -2517,7 +2520,8 @@ class TradeManagementBoard:
                 STATE["macd_close_requested_event_id"] = macd_event_id
             return decision(
                 TradeDecisionType.FULL_CLOSE,
-                "macd_confirmed_opposing_transition_profit_protection" if profitable
+                "macd_pre_cross_dominance_shift_profit_protection" if macd_state == "EARLY_PROFIT_PROTECTION" and profitable
+                else "macd_confirmed_opposing_transition_profit_protection" if profitable
                 else "macd_confirmed_opposing_transition_risk_exit",
                 close_reason=close_reason,
                 macd_crossover_event_id=macd_event_id,
@@ -3388,12 +3392,16 @@ class LiveTradeManager:
                 "close_requested": False,
             }
         crossover_ts = macd_management.get("crossover_timestamp")
+        exit_signal_ts = macd_management.get("exit_signal_timestamp") or crossover_ts
         opposing_confirmed = bool(macd_management.get("opposing_confirmed"))
+        early_profit_protection = bool(macd_management.get("early_profit_protection"))
+        macd_exit_triggered = bool(opposing_confirmed or early_profit_protection)
         STATE["macd_crossover_timestamp"] = crossover_ts
+        STATE["macd_exit_signal_timestamp"] = exit_signal_ts
         STATE["macd_crossover_direction"] = macd_management.get("crossover_direction")
         STATE["macd_crossover_event_id"] = (
-            f"MACD:{symbol}:{side}:{crossover_ts}"
-            if opposing_confirmed and crossover_ts is not None else None
+            f"MACD:{symbol}:{side}:{exit_signal_ts}"
+            if macd_exit_triggered and exit_signal_ts is not None else None
         )
         # Keep a confirmed exit pending until the strict close path verifies FLAT.
         # If a submission is ambiguous, recovery guards pause this manager; once
@@ -3402,10 +3410,12 @@ class LiveTradeManager:
         if pending_macd_exit and STATE.get("open") and not STATE.get("execution_unresolved") and not STATE.get("close_reconciliation_required"):
             STATE["macd_crossover_event_id"] = pending_macd_exit
             macd_management["state"] = "PROFIT_PROTECTION" if STATE.get("macd_close_pending_profitable") else "RISK_EXIT"
-            macd_management["reason"] = "confirmed_opposing_macd_cross_close_retry_pending"
+            macd_management["reason"] = "verified_macd_exit_close_retry_pending"
             macd_management["opposing_confirmed"] = True
             macd_management["profitable"] = bool(STATE.get("macd_close_pending_profitable"))
             macd_management["crossover_timestamp"] = STATE.get("macd_close_pending_timestamp")
+            macd_management["exit_signal_timestamp"] = STATE.get("macd_close_pending_timestamp")
+            macd_management["close_requested"] = True
         STATE["macd_management_state"] = str(macd_management.get("state") or "NO_DATA")
         STATE["macd_management_reason"] = str(macd_management.get("reason") or "")
         STATE["macd_dominance"] = str(macd_management.get("dominance") or "UNKNOWN")
