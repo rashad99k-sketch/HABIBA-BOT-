@@ -71,6 +71,25 @@ def test_distant_retest_is_rejected(monkeypatch):
     assert result["state"] == "NO_CHASE"
 
 
+def test_low_closed_candle_volume_blocks_retest_entry(monkeypatch):
+    patch_indicators(monkeypatch)
+    x = frame()
+    x.loc[x.index[-1], "volume"] = 20.0
+    result = strategy.evaluate_entry(x, "BUY", now_ms=10**15)
+    assert not result["valid"]
+    assert result["state"] == "LOW_VOLUME"
+    assert result["reason"] == "closed_retest_volume_below_minimum"
+
+
+def test_retest_volume_at_minimum_passes(monkeypatch):
+    patch_indicators(monkeypatch)
+    x = frame()
+    x.loc[x.index[-1], "volume"] = 80.0
+    result = strategy.evaluate_entry(x, "BUY", now_ms=10**15)
+    assert result["valid"] is True
+    assert result["volume_ratio"] == pytest.approx(0.8)
+
+
 def test_macd_is_advisory_and_does_not_veto_valid_ema_vwap_retest(monkeypatch):
     patch_indicators(monkeypatch, macd_valid=False)
     result = strategy.evaluate_entry(frame(), "BUY", now_ms=10**15)
