@@ -178,3 +178,50 @@ def test_entry_waits_when_bearish_macd_histogram_is_weakening(monkeypatch):
     result = strategy._macd_entry_status(x, "SELL", 1.0)
     assert result["valid"] is False
     assert result["state"] == "WAITING_FOR_MOMENTUM"
+
+
+
+def test_sell_blocked_when_cross_or_confirmation_is_oversold(monkeypatch):
+    patch_indicators(monkeypatch)
+    x = frame([100.0 + i * 0.8 for i in range(38)] + [130.0, 120.0])
+    x.loc[x.index[-1], "open"] = 120.3
+    x.loc[x.index[-1], "high"] = 130.12
+    x.loc[x.index[-1], "low"] = 119.9
+    monkeypatch.setattr(strategy, "_rsi", lambda close, period=14: pd.Series(20.0, index=close.index))
+    result = strategy.evaluate_entry(x, "SELL", now_ms=10**15)
+    assert result["valid"] is False
+    assert result["state"] == "OVERSOLD_BLOCK"
+
+
+def test_buy_blocked_when_cross_or_confirmation_is_overbought(monkeypatch):
+    patch_indicators(monkeypatch)
+    monkeypatch.setattr(strategy, "_rsi", lambda close, period=14: pd.Series(80.0, index=close.index))
+    result = strategy.evaluate_entry(frame(), "BUY", now_ms=10**15)
+    assert result["valid"] is False
+    assert result["state"] == "OVERBOUGHT_BLOCK"
+
+
+def test_buy_allowed_when_rsi_is_not_overbought(monkeypatch):
+    patch_indicators(monkeypatch)
+    monkeypatch.setattr(strategy, "_rsi", lambda close, period=14: pd.Series(65.0, index=close.index))
+    result = strategy.evaluate_entry(frame(), "BUY", now_ms=10**15)
+    assert result["valid"] is True
+
+
+def test_sell_allowed_when_rsi_is_not_oversold(monkeypatch):
+    patch_indicators(monkeypatch)
+    x = frame([100.0] * 38 + [95.0, 99.5])
+    x.loc[x.index[-1], "open"] = 99.65
+    x.loc[x.index[-1], "high"] = 100.12
+    x.loc[x.index[-1], "low"] = 99.10
+    monkeypatch.setattr(strategy, "_rsi", lambda close, period=14: pd.Series(35.0, index=close.index))
+    result = strategy.evaluate_entry(x, "SELL", now_ms=10**15)
+    assert result["valid"] is True
+
+
+def test_invalid_rsi_threshold_configuration_fails_closed(monkeypatch):
+    patch_indicators(monkeypatch)
+    result = strategy.evaluate_entry(frame(), "BUY", now_ms=10**15,
+                                     rsi_overbought=25.0, rsi_oversold=30.0)
+    assert result["valid"] is False
+    assert result["state"] == "CONFIG_INVALID"
