@@ -17,8 +17,8 @@ def validate_location_zone(
     latest_timestamp: int,
     timeframe_ms: int,
     *,
-    max_age_bars: int = 48,
-    max_distance_atr: float = 1.5,
+    max_age_bars: int = 24,
+    max_distance_atr: float = 0.75,
 ) -> Dict[str, Any]:
     """Validate one OB/FVG/SR zone against side, quality, freshness and price distance."""
     result = {"valid": False, "reason": "invalid_location_zone"}
