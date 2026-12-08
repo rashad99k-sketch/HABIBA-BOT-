@@ -1,0 +1,51 @@
+name: NAISO Position Sizing and Execution Regression
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '**.py'
+      - 'requirements.txt'
+      - '.env.example'
+      - '.github/workflows/position-sizing-regression.yml'
+  push:
+    branches: [main, 'feat/habiba-new-bot-strategy-integration']
+    paths:
+      - '**.py'
+      - 'requirements.txt'
+      - '.env.example'
+      - '.github/workflows/position-sizing-regression.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  full-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install runtime and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+      - name: Compile every Python source
+        run: python -m compileall -q .
+      - name: Runtime preflight in PAPER mode
+        env:
+          PAPER_MODE: 'true'
+          ENABLE_LIVE_TRADING: 'false'
+        run: python preflight.py
+      - name: Full regression (hard 120-second limit)
+        env:
+          PAPER_MODE: 'true'
+          ENABLE_LIVE_TRADING: 'false'
+        run: timeout 120s python -m pytest -q
