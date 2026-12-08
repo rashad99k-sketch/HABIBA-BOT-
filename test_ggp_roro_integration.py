@@ -147,3 +147,70 @@ def test_decision_serializer_flattens_tuple_evidence():
     assert result["evidence"] == ["sweep", "reclaim", "closed_mss"]
     assert result["rejection_reasons"] == ["trigger_pending"]
     assert all(isinstance(value, str) for value in result["evidence"] + result["rejection_reasons"])
+
+
+def test_reserved_watchlist_candidate_survives_discovery_feed_rotation():
+    import time
+    import ggp_institutional_bridge as bridge
+
+    memory = {
+        "watchlist": {
+            "SOL": {
+                "symbol": "SOL", "exchange_symbol": "SOL/USDT:USDT",
+                "side": "BUY", "decision_state": "WAITING_FOR_RETEST",
+                "monitoring_active": True, "monitoring_since": time.time(),
+                "last_update": time.time(), "last_updated": time.time(),
+            }
+        }
+    }
+    # The upstream discovery feeds are empty on this cycle. The reserved symbol
+    # must still be re-analyzed rather than disappearing from the rotating queue.
+    seen = []
+    out = bridge.update_unified_watchlist(
+        memory, lambda symbol: seen.append(symbol) or frame(),
+        max_items=10, batch_size=10,
+    )
+    assert seen == ["SOL/USDT:USDT"]
+    assert out["SOL"]["monitoring_active"] is True
+    assert out["SOL"]["monitoring_status"] in {"MONITORING", "READY"}
+    assert out["SOL"]["icons"]["setup"] in {"👁", "🎯"}
+
+
+def test_terminal_watchlist_candidate_is_not_recycled_into_monitoring():
+    import time
+    import ggp_institutional_bridge as bridge
+
+    memory = {
+        "watchlist": {
+            "SOL": {
+                "symbol": "SOL", "exchange_symbol": "SOL/USDT:USDT",
+                "decision_state": "INVALIDATED", "monitoring_active": False,
+                "last_update": time.time(),
+            }
+        }
+    }
+    merged = bridge.merge_candidates(memory)
+    assert "SOL" not in merged
+
+
+def test_ready_watchlist_candidate_gets_ready_visual_state_without_changing_authority(monkeypatch):
+    import ggp_institutional_bridge as bridge
+
+    def fake_analyze(symbol, side, source_frame, now_ms=None):
+        state = "ENTRY_READY" if side == "BUY" else "WAITING_FOR_CONFIRMATION"
+        return {
+            "symbol": "SOL", "exchange_symbol": "SOL/USDT:USDT", "side": side,
+            "decision_state": state, "entry_status": state, "score": 90,
+            "decision_reason": "test", "event_id": "event-buy" if side == "BUY" else None,
+            "structural_stop": 95 if side == "BUY" else None,
+            "data_quality": "VALID_CLOSED_CANDLES", "icons": {},
+            "golden_zone": {"score": 80}, "evidence": [],
+        }
+
+    monkeypatch.setattr(bridge, "analyze_symbol", fake_analyze)
+    memory = {"scanner_v2_buy": [{"symbol": "SOL/USDT:USDT", "side": "BUY", "score": 9}], "watchlist": {}}
+    out = bridge.update_unified_watchlist(memory, lambda _: frame(), max_items=10, batch_size=10)
+    assert out["SOL"]["decision_state"] == "ENTRY_READY"
+    assert out["SOL"]["monitoring_status"] == "READY"
+    assert out["SOL"]["icons"]["setup"] == "🎯"
+    assert out["SOL"]["event_id"] == "event-buy"
