@@ -31,3 +31,19 @@ def test_explicit_location_policy_can_override_generic_compatibility_defaults():
     result = validate_location_zone({"kind": "ORDER_BLOCK", "low": 99.8, "high": 100.0, "available_timestamp": 1_000_000, "zone_definition": "BULLISH_LOW_TO_OPEN", "strength": 8.0}, "BUY", 99.9, 1.0, 1_000_000 + 48 * 900_000, 900_000, max_age_bars=48, max_distance_atr=1.5)
     assert result["valid"] is True
     assert result["age_bars"] == 48
+
+
+def test_retest_scan_fails_closed_for_invalid_or_non_forward_indices():
+    scan, fresh = _fresh_retest_scan_bounds(10, 10, {})
+    assert list(scan) == []
+    assert fresh is False
+
+    scan, fresh = _fresh_retest_scan_bounds(-1, 18, {})
+    assert list(scan) == []
+    assert fresh is False
+
+
+def test_retest_scan_fails_closed_for_invalid_configuration():
+    scan, fresh = _fresh_retest_scan_bounds(10, 18, {"max_event_to_retest_bars": "bad"})
+    assert list(scan) == []
+    assert fresh is False
