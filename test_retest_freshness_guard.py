@@ -47,3 +47,19 @@ def test_retest_scan_fails_closed_for_invalid_configuration():
     scan, fresh = _fresh_retest_scan_bounds(10, 18, {"max_event_to_retest_bars": "bad"})
     assert list(scan) == []
     assert fresh is False
+
+
+@pytest.mark.parametrize("context", [
+    {"max_event_to_retest_bars": 0},
+    {"max_event_to_retest_bars": -1},
+    {"max_event_to_retest_bars": 13},
+    {"max_event_to_retest_bars": True},
+    {"max_event_to_retest_bars": 2.5},
+    {"max_retest_to_trigger_bars": 0},
+    {"max_retest_to_trigger_bars": 4},
+    {"max_retest_to_trigger_bars": False},
+])
+def test_retest_scan_fails_closed_for_out_of_policy_configuration(context):
+    scan, fresh = _fresh_retest_scan_bounds(10, 18, context)
+    assert list(scan) == []
+    assert fresh is False
