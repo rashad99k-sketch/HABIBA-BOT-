@@ -180,6 +180,43 @@ def _confirmed_pivots(df: pd.DataFrame, end: Optional[int] = None, left_right: i
     return highs, lows
 
 
+# Retest timing policy: a structural event is a short-lived setup, not a permanent entry ticket.
+DEFAULT_MAX_EVENT_TO_RETEST_BARS = 8
+DEFAULT_MAX_RETEST_TO_TRIGGER_BARS = 2
+DEFAULT_MAX_LOCATION_AGE_BARS = 24
+DEFAULT_MAX_LOCATION_DISTANCE_ATR = 0.75
+
+
+def _fresh_retest_scan_bounds(event_idx: int, last_trigger_idx: int, context: Dict[str, Any]):
+    """Return the bounded, newest-first retest scan window before the trigger candle."""
+    try:
+        event = int(event_idx)
+        trigger = int(last_trigger_idx)
+        raw_event_bars = context.get("max_event_to_retest_bars", DEFAULT_MAX_EVENT_TO_RETEST_BARS)
+        raw_trigger_bars = context.get("max_retest_to_trigger_bars", DEFAULT_MAX_RETEST_TO_TRIGGER_BARS)
+        # Reject malformed, boolean, non-integral, zero, and out-of-policy values.
+        # Do not silently clamp invalid runtime configuration into a different policy.
+        if (isinstance(raw_event_bars, bool) or isinstance(raw_trigger_bars, bool)):
+            return range(0), False
+        max_event_bars = int(raw_event_bars)
+        max_trigger_bars = int(raw_trigger_bars)
+        if str(raw_event_bars).strip() != str(max_event_bars) or str(raw_trigger_bars).strip() != str(max_trigger_bars):
+            return range(0), False
+        if not (2 <= max_event_bars <= 12 and 1 <= max_trigger_bars <= 3):
+            return range(0), False
+    except (TypeError, ValueError, OverflowError):
+        return range(0), False
+    # Event must precede the retest; the latest closed candle is reserved as trigger.
+    if event < 0 or trigger <= event + 1:
+        return range(0), False
+    latest_retest = min(trigger - 1, event + max_event_bars)
+    earliest_retest = max(event + 1, trigger - max_trigger_bars)
+    if latest_retest < earliest_retest:
+        return range(0), False
+    event_fresh = (trigger - event) <= (max_event_bars + max_trigger_bars)
+    return range(latest_retest, earliest_retest - 1, -1), event_fresh
+
+
 def _zone_retest_candidates(context: Dict[str, Any], fallback_level: float, atr: float, side: str):
     # Fourth value is the timestamp when the zone became knowable to the strategy.
     direction = str(side or "").upper()
@@ -249,7 +286,7 @@ def _zone_retest_candidates(context: Dict[str, Any], fallback_level: float, atr:
         latest_ts = int(context.get("latest_timestamp", 0) or 0)
         timeframe_ms = int(context.get("timeframe_ms", 900_000) or 900_000)
         reference_price = context.get("reference_price")
-        max_distance_atr = float(context.get("max_location_distance_atr", 1.5) or 1.5)
+        max_distance_atr = float(context.get("max_location_distance_atr", DEFAULT_MAX_LOCATION_DISTANCE_ATR) or DEFAULT_MAX_LOCATION_DISTANCE_ATR)
         for low, high, name, available_ts in levels:
             if name == "ORDER_BLOCK":
                 metadata = dict(ob or {})
@@ -274,7 +311,7 @@ def _zone_retest_candidates(context: Dict[str, Any], fallback_level: float, atr:
             })
             validation = validate_location_zone(
                 metadata, direction, reference_price, atr, latest_ts, timeframe_ms,
-                max_age_bars=48, max_distance_atr=max_distance_atr,
+                max_age_bars=int(context.get("max_location_age_bars", DEFAULT_MAX_LOCATION_AGE_BARS)), max_distance_atr=max_distance_atr,
             )
             if validation.get("valid"):
                 actionable.append((low, high, name, available_ts))
@@ -425,7 +462,14 @@ class ReversalEngine:
                 int(x.timestamp.iloc[sweep_idx]), level, None, 60.0,
             )
         retest_idx = None; retest_zone = ""; retest_zone_ts = None; retest_zone_bounds = None
-        for r in range(bos_idx + 1, len(x) - 1):
+        retest_scan, event_fresh = _fresh_retest_scan_bounds(bos_idx, len(x) - 1, context)
+        if not event_fresh:
+            return InstitutionalDecision(DecisionState.NO_CHASE.value, setup_name, side,
+                                         "mss_retest_window_expired", event_evidence,
+                                         ("structural_event_too_old_for_entry",),
+                                         _event_id(symbol, side, setup_name, int(x.timestamp.iloc[sweep_idx])),
+                                         int(x.timestamp.iloc[sweep_idx]), level, None, 45.0)
+        for r in retest_scan:
             candle = x.iloc[r]
             candle_ts = int(candle.timestamp)
             for zlow, zhigh, zname, available_ts in zones:
@@ -548,7 +592,14 @@ class ContinuationEngine:
             # Strict location-first mode must retest an actual validated OB/FVG/SR zone.
             zones.insert(0, (float(causal_level), float(causal_level), "CAUSAL_LEVEL", int(x.timestamp.iloc[bos_idx])))
         retest_idx = None; pullback_type = None; retest_zone = None; retest_zone_ts = None; retest_zone_bounds = None
-        for r in range(bos_idx + 1, len(x) - 1):
+        retest_scan, event_fresh = _fresh_retest_scan_bounds(bos_idx, len(x) - 1, context)
+        if not event_fresh:
+            return InstitutionalDecision(DecisionState.NO_CHASE.value, "TREND_CONTINUATION_RETEST", side,
+                                         "bos_retest_window_expired", (bos_name,),
+                                         ("structural_event_too_old_for_entry",),
+                                         _event_id(symbol, side, "TREND_CONTINUATION_RETEST", int(x.timestamp.iloc[bos_idx])),
+                                         int(x.timestamp.iloc[bos_idx]), broken_level, None, 45.0)
+        for r in retest_scan:
             candle = x.iloc[r]
             candle_ts = int(candle.timestamp)
             for zlow, zhigh, zname, available_ts in zones:
