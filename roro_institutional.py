@@ -192,8 +192,18 @@ def _fresh_retest_scan_bounds(event_idx: int, last_trigger_idx: int, context: Di
     try:
         event = int(event_idx)
         trigger = int(last_trigger_idx)
-        max_event_bars = max(2, min(12, int(context.get("max_event_to_retest_bars", DEFAULT_MAX_EVENT_TO_RETEST_BARS))))
-        max_trigger_bars = max(1, min(3, int(context.get("max_retest_to_trigger_bars", DEFAULT_MAX_RETEST_TO_TRIGGER_BARS))))
+        raw_event_bars = context.get("max_event_to_retest_bars", DEFAULT_MAX_EVENT_TO_RETEST_BARS)
+        raw_trigger_bars = context.get("max_retest_to_trigger_bars", DEFAULT_MAX_RETEST_TO_TRIGGER_BARS)
+        # Reject malformed, boolean, non-integral, zero, and out-of-policy values.
+        # Do not silently clamp invalid runtime configuration into a different policy.
+        if (isinstance(raw_event_bars, bool) or isinstance(raw_trigger_bars, bool)):
+            return range(0), False
+        max_event_bars = int(raw_event_bars)
+        max_trigger_bars = int(raw_trigger_bars)
+        if str(raw_event_bars).strip() != str(max_event_bars) or str(raw_trigger_bars).strip() != str(max_trigger_bars):
+            return range(0), False
+        if not (2 <= max_event_bars <= 12 and 1 <= max_trigger_bars <= 3):
+            return range(0), False
     except (TypeError, ValueError, OverflowError):
         return range(0), False
     # Event must precede the retest; the latest closed candle is reserved as trigger.
