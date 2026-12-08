@@ -197,9 +197,9 @@ def _fresh_retest_scan_bounds(event_idx: int, last_trigger_idx: int, context: Di
         max_trigger_bars = DEFAULT_MAX_RETEST_TO_TRIGGER_BARS
     # The latest closed candle is the trigger candidate; retest must be earlier.
     latest_retest = int(last_trigger_idx) - 1
-    earliest_retest = max(int(event_idx) + 1, int(last_trigger_idx) - max_trigger_bars - 1)
+    earliest_retest = max(int(event_idx) + 1, int(last_trigger_idx) - max_trigger_bars)
     latest_retest = min(latest_retest, int(event_idx) + max_event_bars)
-    event_fresh = 0 < int(last_trigger_idx) - int(event_idx) <= max_event_bars + max_trigger_bars + 1
+    event_fresh = 0 < int(last_trigger_idx) - int(event_idx) <= max_event_bars + max_trigger_bars
     return range(latest_retest, earliest_retest - 1, -1), event_fresh
 
 
