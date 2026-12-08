@@ -190,16 +190,20 @@ DEFAULT_MAX_LOCATION_DISTANCE_ATR = 0.75
 def _fresh_retest_scan_bounds(event_idx: int, last_trigger_idx: int, context: Dict[str, Any]):
     """Return the bounded, newest-first retest scan window before the trigger candle."""
     try:
+        event = int(event_idx)
+        trigger = int(last_trigger_idx)
         max_event_bars = max(2, min(12, int(context.get("max_event_to_retest_bars", DEFAULT_MAX_EVENT_TO_RETEST_BARS))))
         max_trigger_bars = max(1, min(3, int(context.get("max_retest_to_trigger_bars", DEFAULT_MAX_RETEST_TO_TRIGGER_BARS))))
     except (TypeError, ValueError, OverflowError):
-        max_event_bars = DEFAULT_MAX_EVENT_TO_RETEST_BARS
-        max_trigger_bars = DEFAULT_MAX_RETEST_TO_TRIGGER_BARS
-    # The latest closed candle is the trigger candidate; retest must be earlier.
-    latest_retest = int(last_trigger_idx) - 1
-    earliest_retest = max(int(event_idx) + 1, int(last_trigger_idx) - max_trigger_bars)
-    latest_retest = min(latest_retest, int(event_idx) + max_event_bars)
-    event_fresh = 0 < int(last_trigger_idx) - int(event_idx) <= max_event_bars + max_trigger_bars
+        return range(0), False
+    # Event must precede the retest; the latest closed candle is reserved as trigger.
+    if event < 0 or trigger <= event + 1:
+        return range(0), False
+    latest_retest = min(trigger - 1, event + max_event_bars)
+    earliest_retest = max(event + 1, trigger - max_trigger_bars)
+    if latest_retest < earliest_retest:
+        return range(0), False
+    event_fresh = (trigger - event) <= (max_event_bars + max_trigger_bars)
     return range(latest_retest, earliest_retest - 1, -1), event_fresh
 
 
