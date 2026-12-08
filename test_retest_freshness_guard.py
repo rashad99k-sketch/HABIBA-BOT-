@@ -63,3 +63,40 @@ def test_retest_scan_fails_closed_for_out_of_policy_configuration(context):
     scan, fresh = _fresh_retest_scan_bounds(10, 18, context)
     assert list(scan) == []
     assert fresh is False
+
+
+def test_reversal_expired_mss_returns_no_chase_without_unbound_evidence(monkeypatch):
+    import pandas as pd
+    from types import SimpleNamespace
+    import roro_institutional as roro
+
+    n = 60
+    timestamps = [1_700_000_000_000 + i * 900_000 for i in range(n)]
+    closes = [101.0] * n
+    frame = pd.DataFrame({
+        "timestamp": timestamps,
+        "open": [100.8] * n,
+        "high": [102.0] * n,
+        "low": [99.0] * n,
+        "close": closes,
+        "volume": [1000.0] * n,
+    })
+    # Sweep at 52; a bullish MSS closes above the confirmed pre-event swing at 53.
+    frame.loc[51, "low"] = 98.0
+    frame.loc[53, ["open", "high", "low", "close"]] = [100.8, 102.0, 100.0, 101.5]
+    liquidity = SimpleNamespace(
+        event="SWEEP", direction="BULLISH", level=99.0,
+        candle_timestamp=timestamps[52],
+    )
+    monkeypatch.setattr(roro, "_confirmed_pivots", lambda *_a, **_k: ([(40, 100.0)], []))
+    decision = roro.ReversalEngine().analyze(
+        "TEST/USDT:USDT", "BUY", frame,
+        context={
+            "liquidity": liquidity,
+            "max_event_to_retest_bars": 2,
+            "max_retest_to_trigger_bars": 1,
+        },
+    )
+    assert decision.state == roro.DecisionState.NO_CHASE.value
+    assert decision.reason == "mss_retest_window_expired"
+    assert "closed_mss" in decision.evidence
