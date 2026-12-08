@@ -450,6 +450,12 @@ class ReversalEngine:
                                          "waiting_for_closed_mss_after_liquidity_event", event_evidence, ("closed_mss_pending",),
                                          _event_id(symbol, side, setup_name, int(x.timestamp.iloc[sweep_idx])),
                                          int(x.timestamp.iloc[sweep_idx]), level, None, 35.0)
+        # Evidence is needed by every downstream terminal decision, including
+        # the expired-retest NO_CHASE path. Define it immediately after MSS is found.
+        event_evidence = (
+            ("failed_auction", "outside_acceptance_failed", "reclaim", "closed_mss")
+            if failed_auction else ("sweep", "reclaim", "closed_mss")
+        )
         # A retest must occur on a candle AFTER the MSS candle, followed by a later trigger candle.
         zones = _zone_retest_candidates(context, float(structural_level), atr, side)
         if context.get("location_first_required") and not zones:
