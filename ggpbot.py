@@ -10653,7 +10653,9 @@ def _entry_authorized_for(symbol, side, entry_type):
         and str(entry_type or "").upper() == "RORO_INSTITUTIONAL"
         and isinstance(authorization, dict)
         and authorization.get("authority") == "UNIFIED_WATCHLIST"
-        and authorization.get("event_id") == context.get("event_id")
+        and authorization.get("event_id") == institutional_event_id
+        and authorization.get("institutional_event_id") == institutional_event_id
+        and authorization.get("cross_event_id") == str(context.get("cross_event_id") or "")
         and authorization.get("entry_pattern") == pattern
         and authorization.get("cross_timestamp") == cross.get("cross_timestamp")
         and authorization.get("symbol") == canonical
