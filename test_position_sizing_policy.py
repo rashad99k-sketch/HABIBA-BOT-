@@ -232,12 +232,24 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
     tp1 = price * (1 + 0.008) if side == "BUY" else price * (1 - 0.008)
     tp2 = price * (1 + 0.02) if side == "BUY" else price * (1 - 0.02)
     canonical = ggpbot.roro_canonical_symbol("DOGE/USDT")
+    import time
     event_id = f"position-sizing-{side.lower()}"
-    cross_ts = 1700000000000
+    cross_event_id = f"cross-position-sizing-{side.lower()}"
+    cross_ts = int(time.time() * 1000) - 60_000
+    monkeypatch.setitem(ggpbot.MEMORY, "ema9_vwap_cross_events", [{
+        "event_id": cross_event_id, "symbol": canonical,
+        "direction": side, "timeframe": str(ggpbot.INTERVAL),
+        "cross_timestamp": cross_ts, "event_status": "ACTIVE",
+        "expires_at": cross_ts + 16 * 900_000,
+    }])
     ggpbot._ENTRY_AUTHORITY_LOCAL.context = {
         "entry_authority": "UNIFIED_WATCHLIST",
         "entry_type": "RORO_INSTITUTIONAL",
         "event_id": event_id,
+        "institutional_event_id": event_id,
+        "cross_event_id": cross_event_id,
+        "event_backed": True,
+        "candle_timeframe": str(ggpbot.INTERVAL),
         "symbol": canonical,
         "side": side,
         "setup_type": "TREND_CONTINUATION_RETEST",
@@ -246,6 +258,8 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
         "authorization": {
             "authority": "UNIFIED_WATCHLIST",
             "event_id": event_id,
+            "institutional_event_id": event_id,
+            "cross_event_id": cross_event_id,
             "symbol": canonical,
             "side": side,
             "entry_pattern": "PATTERN_B_INSTITUTIONAL_TREND_CONTINUATION",
@@ -486,12 +500,24 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
     tp1 = price * (1 + 0.008) if side == "BUY" else price * (1 - 0.008)
     tp2 = price * (1 + 0.02) if side == "BUY" else price * (1 - 0.02)
     canonical = ggpbot.roro_canonical_symbol("DOGE/USDT")
+    import time
     event_id = f"position-sizing-{side.lower()}"
-    cross_ts = 1700000000000
+    cross_event_id = f"cross-position-sizing-{side.lower()}"
+    cross_ts = int(time.time() * 1000) - 60_000
+    monkeypatch.setitem(ggpbot.MEMORY, "ema9_vwap_cross_events", [{
+        "event_id": cross_event_id, "symbol": canonical,
+        "direction": side, "timeframe": str(ggpbot.INTERVAL),
+        "cross_timestamp": cross_ts, "event_status": "ACTIVE",
+        "expires_at": cross_ts + 16 * 900_000,
+    }])
     ggpbot._ENTRY_AUTHORITY_LOCAL.context = {
         "entry_authority": "UNIFIED_WATCHLIST",
         "entry_type": "RORO_INSTITUTIONAL",
         "event_id": event_id,
+        "institutional_event_id": event_id,
+        "cross_event_id": cross_event_id,
+        "event_backed": True,
+        "candle_timeframe": str(ggpbot.INTERVAL),
         "symbol": canonical,
         "side": side,
         "setup_type": "TREND_CONTINUATION_RETEST",
@@ -500,6 +526,8 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
         "authorization": {
             "authority": "UNIFIED_WATCHLIST",
             "event_id": event_id,
+            "institutional_event_id": event_id,
+            "cross_event_id": cross_event_id,
             "symbol": canonical,
             "side": side,
             "entry_pattern": "PATTERN_B_INSTITUTIONAL_TREND_CONTINUATION",
