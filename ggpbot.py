@@ -10612,8 +10612,8 @@ def _validate_cross_event_authorization(context, canonical, direction):
         return False, "CROSS_EVENT_NOT_ACTIVE"
     if int(event.get("expires_at", 0) or 0) <= now_ms:
         return False, "CROSS_EVENT_EXPIRED"
-    if str(context.get("event_id") or "") != event_id:
-        return False, "CROSS_EVENT_LIFECYCLE_MISMATCH"
+    # Cross identity and institutional setup identity are separate domains.
+    # This validator owns only the EMA9/VWAP cross-event lifecycle.
     return True, "CROSS_EVENT_VALID"
 
 
@@ -10630,13 +10630,21 @@ def _entry_authorized_for(symbol, side, entry_type):
     except Exception:
         canonical = normalize_symbol(symbol)
     direction = str(side or "").upper()
+    # The institutional event identifies the analyzed setup; the cross event
+    # independently identifies the confirmed EMA9/VWAP crossover.
+    institutional_event_id = str(context.get("institutional_event_id") or "")
+    context_event_id = str(context.get("event_id") or "")
+    if not institutional_event_id or institutional_event_id != context_event_id:
+        log_execution(f"[ENTRY_GUARD] {canonical} {direction}: INSTITUTIONAL_EVENT_ID_MISSING_OR_MISMATCH", "WARN",
+                      debounce_key=f"institutional_event_reject_{canonical}", debounce_sec=15)
+        return False
     event_ok, event_reason = _validate_cross_event_authorization(context, canonical, direction)
     if not event_ok:
         log_execution(f"[ENTRY_GUARD] {canonical} {direction}: {event_reason}", "WARN",
                       debounce_key=f"cross_event_reject_{canonical}_{event_reason}", debounce_sec=15)
         return False
     return bool(context.get("entry_authority") == "UNIFIED_WATCHLIST"
-        and context.get("setup_type") in allowed and context.get("event_id")
+        and context.get("setup_type") in allowed and institutional_event_id
         and pattern in {"PATTERN_A_INSTITUTIONAL_LIQUIDITY_REVERSAL", "PATTERN_B_INSTITUTIONAL_TREND_CONTINUATION"}
         and cross.get("valid") is True
         and cross.get("direction") == ("BULLISH" if direction == "BUY" else "BEARISH")
@@ -10859,8 +10867,9 @@ def smart_opportunity_selection():
                 "setup_type": setup,
                 "entry_pattern": entry_pattern,
                 "ema9_vwap_cross": dict(cross_meta),
-                "event_id": item.get("event_id"),
-                "cross_event_id": item.get("cross_event_id") or item.get("event_id"),
+                "event_id": item.get("event_id"),  # legacy internal alias: institutional identity
+                "institutional_event_id": item.get("event_id"),
+                "cross_event_id": item.get("cross_event_id"),
                 "event_backed": bool(item.get("cross_event_id") or item.get("event_id")),
                 "evidence": evidence,
                 "structural_stop": float(sl),
@@ -10885,7 +10894,10 @@ def smart_opportunity_selection():
                 "entry_authority": "UNIFIED_WATCHLIST",
                 "entry_type": "RORO_INSTITUTIONAL",
                 "symbol": canonical, "side": side,
-                "authorization": {"authority": "UNIFIED_WATCHLIST", "event_id": event_id,
+                "authorization": {"authority": "UNIFIED_WATCHLIST",
+                                  "event_id": event_id,  # legacy alias retained for compatibility
+                                  "institutional_event_id": event_id,
+                                  "cross_event_id": str(item.get("cross_event_id") or ""),
                                   "symbol": canonical, "side": side,
                                   "entry_pattern": entry_pattern,
                                   "cross_timestamp": cross_meta.get("cross_timestamp")},
