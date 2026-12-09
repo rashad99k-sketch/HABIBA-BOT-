@@ -10763,7 +10763,23 @@ def smart_opportunity_selection():
                 side_hints=item.get("side_hints") or [side],
             )
             fresh.update(_enrich_with_existing_gpp_engines(closed_df, fresh.get("side"), fresh))
+            # The discovery cross ID is the lifecycle key for this candidate.
+            # Fresh institutional analysis may omit it; preserve it across update.
+            # If fresh analysis explicitly supplies another cross ID, fail closed.
+            discovered_cross_event_id = str(item.get("cross_event_id") or "")
+            fresh_cross_event_id = str(fresh.get("cross_event_id") or "")
+            if (discovered_cross_event_id and fresh_cross_event_id
+                    and fresh_cross_event_id != discovered_cross_event_id):
+                item["decision_state"] = "REJECTED"
+                item["rejection_reason"] = "CROSS_EVENT_ID_CHANGED_DURING_REVALIDATION"
+                log_execution(
+                    f"[ENTRY_GUARD] {exchange_sym}: cross-event identity changed during fresh analysis",
+                    "WARN",
+                )
+                continue
             item.update(fresh)
+            if discovered_cross_event_id:
+                item["cross_event_id"] = discovered_cross_event_id
             item["source"] = item.get("source") or "unified_watchlist"
             if item.get("decision_state") != "ENTRY_READY":
                 continue
