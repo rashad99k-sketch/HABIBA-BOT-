@@ -10630,11 +10630,13 @@ def _entry_authorized_for(symbol, side, entry_type):
     except Exception:
         canonical = normalize_symbol(symbol)
     direction = str(side or "").upper()
-    # The institutional event identifies the analyzed setup; the cross event
-    # independently identifies the confirmed EMA9/VWAP crossover.
-    institutional_event_id = str(context.get("institutional_event_id") or "")
+    # event_id remains the canonical institutional setup identity for legacy
+    # contexts. When the explicit alias is present, it must agree; the cross
+    # lifecycle identity is validated independently by cross_event_id below.
     context_event_id = str(context.get("event_id") or "")
-    if not institutional_event_id or institutional_event_id != context_event_id:
+    explicit_institutional_event_id = str(context.get("institutional_event_id") or "")
+    institutional_event_id = explicit_institutional_event_id or context_event_id
+    if not institutional_event_id or (explicit_institutional_event_id and explicit_institutional_event_id != context_event_id):
         log_execution(f"[ENTRY_GUARD] {canonical} {direction}: INSTITUTIONAL_EVENT_ID_MISSING_OR_MISMATCH", "WARN",
                       debounce_key=f"institutional_event_reject_{canonical}", debounce_sec=15)
         return False
