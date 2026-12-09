@@ -243,6 +243,9 @@ def test_watchlist_cross_identity_survives_fresh_analysis_and_reaches_execute_en
     monkeypatch.setitem(ggpbot.MEMORY, "watchlist", {canonical: item})
     monkeypatch.setitem(ggpbot.MEMORY, "_unified_watchlist_refresh_ok", True)
     monkeypatch.setitem(ggpbot.MEMORY, "position_status", "FLAT")
+    monkeypatch.setitem(ggpbot.STATE, "open", False)
+    monkeypatch.setitem(ggpbot.TRADE_STATE, "in_position", False)
+    monkeypatch.setattr(ggpbot, "_ACTIVE_TRADE", False)
     monkeypatch.setattr(ggpbot, "RECOVERY_BLOCK_ENTRIES", False)
     monkeypatch.setattr(ggpbot, "daily_loss_cooldown_active", lambda: False)
     monkeypatch.setattr(ggpbot, "refresh_unified_institutional_watchlist", lambda: None)
@@ -268,6 +271,8 @@ def test_watchlist_cross_identity_survives_fresh_analysis_and_reaches_execute_en
     monkeypatch.setattr(ggpbot, "INSTITUTIONAL_TRADE_JOURNAL", None)
     monkeypatch.setattr(ggpbot.RORO_ENTRY_AUTHORITY, "consume", lambda *_a, **_k: None)
 
+    messages = []
+    monkeypatch.setattr(ggpbot, "log_execution", lambda message, *a, **k: messages.append(str(message)))
     calls = []
     def execute_entry_spy(*args, **kwargs):
         context = ggpbot._get_institutional_entry_context()
@@ -281,6 +286,7 @@ def test_watchlist_cross_identity_survives_fresh_analysis_and_reaches_execute_en
         return True
     monkeypatch.setattr(ggpbot, "execute_entry", execute_entry_spy)
 
-    assert ggpbot.smart_opportunity_selection() is True
+    result = ggpbot.smart_opportunity_selection()
+    assert result is True, "\\n".join(messages)
     assert len(calls) == 1
     assert item["cross_event_id"] == cross_event_id
