@@ -86,3 +86,126 @@ def test_existing_watchlist_refresh_pauses_in_active_trade_mode(monkeypatch):
     ggpbot.MEMORY["watchlist"] = existing
     monkeypatch.setattr(ggpbot, "update_unified_watchlist", lambda *a, **k: (_ for _ in ()).throw(AssertionError("watchlist analyzed")))
     assert ggpbot.refresh_unified_institutional_watchlist(force=True) is existing
+
+
+def _entry_authority_context(ggpbot, cross_event_id, institutional_event_id, cross_timestamp):
+    symbol = "BTC/USDT:USDT"
+    canonical = ggpbot.roro_canonical_symbol(symbol)
+    pattern = "PATTERN_B_INSTITUTIONAL_TREND_CONTINUATION"
+    return {
+        "entry_authority": "UNIFIED_WATCHLIST",
+        "setup_type": "TREND_CONTINUATION_RETEST",
+        "entry_pattern": pattern,
+        "institutional_event_id": institutional_event_id,
+        "event_id": institutional_event_id,  # legacy internal alias
+        "cross_event_id": cross_event_id,
+        "ema9_vwap_cross": {
+            "valid": True,
+            "direction": "BULLISH",
+            "cross_timestamp": cross_timestamp,
+        },
+        "candle_timeframe": str(ggpbot.INTERVAL),
+        "symbol": canonical,
+        "side": "BUY",
+        "authorization": {
+            "authority": "UNIFIED_WATCHLIST",
+            "event_id": institutional_event_id,
+            "institutional_event_id": institutional_event_id,
+            "cross_event_id": cross_event_id,
+            "entry_pattern": pattern,
+            "cross_timestamp": cross_timestamp,
+            "symbol": canonical,
+            "side": "BUY",
+        },
+    }
+
+
+def test_distinct_cross_and_institutional_event_ids_are_authorized(monkeypatch):
+    import time
+    import ggpbot
+
+    now_ms = int(time.time() * 1000)
+    cross_timestamp = now_ms - 60_000
+    cross_event_id = "CROSS-independent-identity"
+    institutional_event_id = "institutional-setup-independent-id"
+    canonical = ggpbot.roro_canonical_symbol("BTC/USDT:USDT")
+    monkeypatch.setitem(ggpbot.MEMORY, "ema9_vwap_cross_events", [{
+        "event_id": cross_event_id,
+        "symbol": canonical,
+        "direction": "BUY",
+        "timeframe": str(ggpbot.INTERVAL),
+        "cross_timestamp": cross_timestamp,
+        "event_status": "ACTIVE",
+        "expires_at": now_ms + 900_000,
+    }])
+    ggpbot._ENTRY_AUTHORITY_LOCAL.context = _entry_authority_context(
+        ggpbot, cross_event_id, institutional_event_id, cross_timestamp
+    )
+    try:
+        assert ggpbot._validate_cross_event_authorization(
+            ggpbot._get_institutional_entry_context(), canonical, "BUY"
+        ) == (True, "CROSS_EVENT_VALID")
+        assert ggpbot._entry_authorized_for(
+            "BTC/USDT:USDT", "BUY", "RORO_INSTITUTIONAL"
+        ) is True
+    finally:
+        ggpbot._ENTRY_AUTHORITY_LOCAL.context = None
+
+
+def test_institutional_event_identity_mismatch_fails_closed(monkeypatch):
+    import time
+    import ggpbot
+
+    now_ms = int(time.time() * 1000)
+    cross_timestamp = now_ms - 60_000
+    cross_event_id = "CROSS-independent-identity"
+    canonical = ggpbot.roro_canonical_symbol("BTC/USDT:USDT")
+    monkeypatch.setitem(ggpbot.MEMORY, "ema9_vwap_cross_events", [{
+        "event_id": cross_event_id,
+        "symbol": canonical,
+        "direction": "BUY",
+        "timeframe": str(ggpbot.INTERVAL),
+        "cross_timestamp": cross_timestamp,
+        "event_status": "ACTIVE",
+        "expires_at": now_ms + 900_000,
+    }])
+    context = _entry_authority_context(
+        ggpbot, cross_event_id, "institutional-setup-id", cross_timestamp
+    )
+    context["event_id"] = "different-institutional-id"
+    ggpbot._ENTRY_AUTHORITY_LOCAL.context = context
+    try:
+        assert ggpbot._entry_authorized_for(
+            "BTC/USDT:USDT", "BUY", "RORO_INSTITUTIONAL"
+        ) is False
+    finally:
+        ggpbot._ENTRY_AUTHORITY_LOCAL.context = None
+
+
+def test_cross_event_identity_is_not_substituted_by_institutional_event_id(monkeypatch):
+    import time
+    import ggpbot
+
+    now_ms = int(time.time() * 1000)
+    cross_timestamp = now_ms - 60_000
+    canonical = ggpbot.roro_canonical_symbol("BTC/USDT:USDT")
+    monkeypatch.setitem(ggpbot.MEMORY, "ema9_vwap_cross_events", [{
+        "event_id": "CROSS-real-event",
+        "symbol": canonical,
+        "direction": "BUY",
+        "timeframe": str(ggpbot.INTERVAL),
+        "cross_timestamp": cross_timestamp,
+        "event_status": "ACTIVE",
+        "expires_at": now_ms + 900_000,
+    }])
+    context = _entry_authority_context(
+        ggpbot, "institutional-setup-id-used-by-mistake", "institutional-setup-id",
+        cross_timestamp
+    )
+    ggpbot._ENTRY_AUTHORITY_LOCAL.context = context
+    try:
+        assert ggpbot._entry_authorized_for(
+            "BTC/USDT:USDT", "BUY", "RORO_INSTITUTIONAL"
+        ) is False
+    finally:
+        ggpbot._ENTRY_AUTHORITY_LOCAL.context = None
