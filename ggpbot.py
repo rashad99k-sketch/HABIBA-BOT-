@@ -10612,8 +10612,8 @@ def _validate_cross_event_authorization(context, canonical, direction):
         return False, "CROSS_EVENT_NOT_ACTIVE"
     if int(event.get("expires_at", 0) or 0) <= now_ms:
         return False, "CROSS_EVENT_EXPIRED"
-    if str(context.get("event_id") or "") != event_id:
-        return False, "CROSS_EVENT_LIFECYCLE_MISMATCH"
+    # Cross identity and institutional setup identity are separate domains.
+    # This validator owns only the EMA9/VWAP cross-event lifecycle.
     return True, "CROSS_EVENT_VALID"
 
 
@@ -10630,13 +10630,23 @@ def _entry_authorized_for(symbol, side, entry_type):
     except Exception:
         canonical = normalize_symbol(symbol)
     direction = str(side or "").upper()
+    # event_id remains the canonical institutional setup identity for legacy
+    # contexts. When the explicit alias is present, it must agree; the cross
+    # lifecycle identity is validated independently by cross_event_id below.
+    context_event_id = str(context.get("event_id") or "")
+    explicit_institutional_event_id = str(context.get("institutional_event_id") or "")
+    institutional_event_id = explicit_institutional_event_id or context_event_id
+    if not institutional_event_id or (explicit_institutional_event_id and explicit_institutional_event_id != context_event_id):
+        log_execution(f"[ENTRY_GUARD] {canonical} {direction}: INSTITUTIONAL_EVENT_ID_MISSING_OR_MISMATCH", "WARN",
+                      debounce_key=f"institutional_event_reject_{canonical}", debounce_sec=15)
+        return False
     event_ok, event_reason = _validate_cross_event_authorization(context, canonical, direction)
     if not event_ok:
         log_execution(f"[ENTRY_GUARD] {canonical} {direction}: {event_reason}", "WARN",
                       debounce_key=f"cross_event_reject_{canonical}_{event_reason}", debounce_sec=15)
         return False
     return bool(context.get("entry_authority") == "UNIFIED_WATCHLIST"
-        and context.get("setup_type") in allowed and context.get("event_id")
+        and context.get("setup_type") in allowed and institutional_event_id
         and pattern in {"PATTERN_A_INSTITUTIONAL_LIQUIDITY_REVERSAL", "PATTERN_B_INSTITUTIONAL_TREND_CONTINUATION"}
         and cross.get("valid") is True
         and cross.get("direction") == ("BULLISH" if direction == "BUY" else "BEARISH")
@@ -10645,7 +10655,9 @@ def _entry_authorized_for(symbol, side, entry_type):
         and str(entry_type or "").upper() == "RORO_INSTITUTIONAL"
         and isinstance(authorization, dict)
         and authorization.get("authority") == "UNIFIED_WATCHLIST"
-        and authorization.get("event_id") == context.get("event_id")
+        and authorization.get("event_id") == institutional_event_id
+        and authorization.get("institutional_event_id") == institutional_event_id
+        and authorization.get("cross_event_id") == str(context.get("cross_event_id") or "")
         and authorization.get("entry_pattern") == pattern
         and authorization.get("cross_timestamp") == cross.get("cross_timestamp")
         and authorization.get("symbol") == canonical
@@ -10751,7 +10763,23 @@ def smart_opportunity_selection():
                 side_hints=item.get("side_hints") or [side],
             )
             fresh.update(_enrich_with_existing_gpp_engines(closed_df, fresh.get("side"), fresh))
+            # The discovery cross ID is the lifecycle key for this candidate.
+            # Fresh institutional analysis may omit it; preserve it across update.
+            # If fresh analysis explicitly supplies another cross ID, fail closed.
+            discovered_cross_event_id = str(item.get("cross_event_id") or "")
+            fresh_cross_event_id = str(fresh.get("cross_event_id") or "")
+            if (discovered_cross_event_id and fresh_cross_event_id
+                    and fresh_cross_event_id != discovered_cross_event_id):
+                item["decision_state"] = "REJECTED"
+                item["rejection_reason"] = "CROSS_EVENT_ID_CHANGED_DURING_REVALIDATION"
+                log_execution(
+                    f"[ENTRY_GUARD] {exchange_sym}: cross-event identity changed during fresh analysis",
+                    "WARN",
+                )
+                continue
             item.update(fresh)
+            if discovered_cross_event_id:
+                item["cross_event_id"] = discovered_cross_event_id
             item["source"] = item.get("source") or "unified_watchlist"
             if item.get("decision_state") != "ENTRY_READY":
                 continue
@@ -10859,8 +10887,9 @@ def smart_opportunity_selection():
                 "setup_type": setup,
                 "entry_pattern": entry_pattern,
                 "ema9_vwap_cross": dict(cross_meta),
-                "event_id": item.get("event_id"),
-                "cross_event_id": item.get("cross_event_id") or item.get("event_id"),
+                "event_id": item.get("event_id"),  # legacy internal alias: institutional identity
+                "institutional_event_id": item.get("event_id"),
+                "cross_event_id": item.get("cross_event_id"),
                 "event_backed": bool(item.get("cross_event_id") or item.get("event_id")),
                 "evidence": evidence,
                 "structural_stop": float(sl),
@@ -10885,7 +10914,10 @@ def smart_opportunity_selection():
                 "entry_authority": "UNIFIED_WATCHLIST",
                 "entry_type": "RORO_INSTITUTIONAL",
                 "symbol": canonical, "side": side,
-                "authorization": {"authority": "UNIFIED_WATCHLIST", "event_id": event_id,
+                "authorization": {"authority": "UNIFIED_WATCHLIST",
+                                  "event_id": event_id,  # legacy alias retained for compatibility
+                                  "institutional_event_id": event_id,
+                                  "cross_event_id": str(item.get("cross_event_id") or ""),
                                   "symbol": canonical, "side": side,
                                   "entry_pattern": entry_pattern,
                                   "cross_timestamp": cross_meta.get("cross_timestamp")},
