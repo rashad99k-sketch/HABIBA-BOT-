@@ -187,9 +187,11 @@ def test_failed_auction_volume_gate_blocks_weak_trigger_at_engine_level(monkeypa
     # Build causal progression: reclaim, MSS, retest, final directional trigger.
     frame.loc[65, ["open", "high", "low", "close"]] = [91.0, 96.0, 90.8, 95.5]
     frame.loc[66, ["open", "high", "low", "close"]] = [95.2, 95.5, 90.5, 91.0]
+    # Retest candle (68) holds the zone, then trigger candle (69)
+    # closes below the retest low for the BUY/SELL mirrored path under test.
     frame.loc[67, ["open", "high", "low", "close"]] = [91.0, 92.0, 90.0, 90.5]
-    frame.loc[68, ["open", "high", "low", "close"]] = [90.4, 91.0, 88.8, 89.0]
-    frame.loc[69, ["open", "high", "low", "close"]] = [89.0, 89.2, 87.5, 88.0]
+    frame.loc[68, ["open", "high", "low", "close"]] = [90.4, 91.0, 89.5, 90.2]
+    frame.loc[69, ["open", "high", "low", "close"]] = [90.0, 90.1, 88.0, 88.5]
     decision = engine.analyze("LINK/USDT:USDT", "BUY", frame, context={
         "volume_ratio": 0.5162, "location_first_required": False,
     })
