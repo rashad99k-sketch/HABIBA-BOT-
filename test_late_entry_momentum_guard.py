@@ -1,7 +1,7 @@
 import pandas as pd
 import numpy as np
 
-from late_entry_momentum_guard import indicator_snapshot
+from late_entry_momentum_guard import indicator_snapshot, entry_risk_decision
 
 
 def candles(n=180, trend=1.0, noise=0.02):
@@ -50,3 +50,35 @@ def test_both_oscillators_opposing_with_convergence_arms_late_entry():
     assert result["late_entry"] is True
     assert "macd_opposes_trade" in result["evidence"]
     assert "tsi_opposes_trade" in result["evidence"]
+
+
+
+def test_sell_entry_is_blocked_when_downtrend_reverses_up_at_authorization():
+    falling = 100 * np.exp(np.cumsum(np.full(130, -0.001)))
+    reversal = np.linspace(falling[-1], falling[-1] * 1.06, 50)
+    frame = pd.DataFrame({"close": np.concatenate([falling, reversal])})
+    decision = entry_risk_decision(frame, "SELL")
+    assert decision["blocked"] is True
+    assert decision["reason"] == "late_entry_opposing_momentum_at_authorization"
+    assert "macd_opposes_trade" in decision["snapshot"]["evidence"]
+    assert "tsi_opposes_trade" in decision["snapshot"]["evidence"]
+
+
+def test_buy_entry_is_blocked_when_uptrend_reverses_down_at_authorization():
+    rising = 100 * np.exp(np.cumsum(np.full(130, 0.001)))
+    reversal = np.linspace(rising[-1], rising[-1] * 0.94, 50)
+    frame = pd.DataFrame({"close": np.concatenate([rising, reversal])})
+    decision = entry_risk_decision(frame, "BUY")
+    assert decision["blocked"] is True
+    assert decision["reason"] == "late_entry_opposing_momentum_at_authorization"
+
+
+def test_entry_gate_allows_supportive_momentum():
+    decision = entry_risk_decision(candles(trend=-1.0), "SELL")
+    assert decision["blocked"] is False
+
+
+def test_entry_gate_fails_closed_when_momentum_data_is_unavailable():
+    decision = entry_risk_decision(candles(20), "SELL")
+    assert decision["blocked"] is True
+    assert decision["reason"] == "entry_momentum_data_unavailable"
