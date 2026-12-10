@@ -32,6 +32,21 @@ def _flat_frame(n=70):
     return frame
 
 
+def _failed_auction_sell_frame():
+    frame = _flat_frame()
+    # Sweep above the accepted reference, then reclaim below it.
+    frame.loc[63, ["open", "high", "low", "close"]] = [111.0, 112.0, 110.2, 111.5]
+    frame.loc[64, ["open", "high", "low", "close"]] = [110.5, 111.0, 108.5, 109.5]
+    # Closed bearish MSS below the prior protected swing low.
+    frame.loc[65, ["open", "high", "low", "close"]] = [96.0, 97.0, 92.0, 94.0]
+    frame.loc[66, ["open", "high", "low", "close"]] = [94.2, 96.0, 93.8, 95.0]
+    frame.loc[67, ["open", "high", "low", "close"]] = [96.0, 97.0, 95.5, 96.0]
+    # Retest into the bearish order block, followed by a later bearish trigger.
+    frame.loc[68, ["open", "high", "low", "close"]] = [100.2, 100.5, 99.0, 99.5]
+    frame.loc[69, ["open", "high", "low", "close"]] = [99.8, 100.0, 97.0, 98.0]
+    return frame
+
+
 def test_failed_auction_requires_outside_acceptance_then_reclaim():
     frame = _flat_frame()
     event = _find_failed_auction(frame, "BUY", atr=1.0)
@@ -176,22 +191,18 @@ def test_failed_auction_missing_trigger_volume_fails_closed():
 
 def test_failed_auction_volume_gate_blocks_weak_trigger_at_engine_level(monkeypatch):
     engine = ReversalEngine()
-    frame = _flat_frame()
-    # Make the final trigger candle's volume ratio weak; force a valid setup
-    # path through the structural phases so this test isolates final gating.
+    frame = _failed_auction_sell_frame()
     monkeypatch.setattr("roro_institutional._find_failed_auction", lambda *_a, **_k: {
-        "level": 90.0, "breach_idx": 63, "reclaim_idx": 64, "extreme_idx": 63,
+        "level": 110.0, "breach_idx": 63, "reclaim_idx": 64, "extreme_idx": 63,
     })
-    monkeypatch.setattr("roro_institutional._confirmed_pivots", lambda *_a, **_k: ([(20, 95.0)], [(30, 90.0)]))
-    monkeypatch.setattr("roro_institutional._zone_retest_candidates", lambda *_a, **_k: [(89.0, 91.0, "ORDER_BLOCK", None)])
-    # Build causal progression: reclaim, MSS, retest, final directional trigger.
-    frame.loc[65, ["open", "high", "low", "close"]] = [91.0, 96.0, 90.8, 95.5]
-    frame.loc[66, ["open", "high", "low", "close"]] = [95.2, 95.5, 90.5, 91.0]
-    # Retest candle (68) holds the zone, then trigger candle (69)
-    # closes below the retest low for the BUY/SELL mirrored path under test.
-    frame.loc[67, ["open", "high", "low", "close"]] = [91.0, 92.0, 90.0, 90.5]
-    frame.loc[68, ["open", "high", "low", "close"]] = [90.4, 91.0, 89.5, 90.2]
-    frame.loc[69, ["open", "high", "low", "close"]] = [90.0, 90.1, 88.0, 88.5]
+    monkeypatch.setattr(
+        "roro_institutional._confirmed_pivots",
+        lambda *_a, **_k: ([(20, 105.0)], [(30, 95.0)]),
+    )
+    monkeypatch.setattr(
+        "roro_institutional._zone_retest_candidates",
+        lambda *_a, **_k: [(99.0, 101.0, "ORDER_BLOCK", None)],
+    )
     decision = engine.analyze("LINK/USDT:USDT", "SELL", frame, context={
         "volume_ratio": 0.5162, "location_first_required": False,
     })
@@ -200,21 +211,32 @@ def test_failed_auction_volume_gate_blocks_weak_trigger_at_engine_level(monkeypa
     assert decision.reason == "failed_auction_trigger_volume_weak"
 
 
+def test_failed_auction_setup_identity_is_derived_by_production_engine(monkeypatch):
+    engine = ReversalEngine()
+    frame = _failed_auction_sell_frame()
+    monkeypatch.setattr("roro_institutional._find_failed_auction", lambda *_a, **_k: {
+        "level": 110.0, "breach_idx": 63, "reclaim_idx": 64, "extreme_idx": 63,
+    })
+    monkeypatch.setattr(
+        "roro_institutional._confirmed_pivots",
+        lambda *_a, **_k: ([(20, 105.0)], [(30, 95.0)]),
+    )
+    monkeypatch.setattr(
+        "roro_institutional._zone_retest_candidates",
+        lambda *_a, **_k: [(99.0, 101.0, "ORDER_BLOCK", None)],
+    )
+    context = {"volume_ratio": 1.0, "location_first_required": False}
+    decision = engine.analyze("LINK/USDT:USDT", "SELL", frame, context=context)
+    repeated = engine.analyze("LINK/USDT:USDT", "SELL", frame, context=context)
+    assert decision.state == DecisionState.ENTRY_READY.value
+    assert decision.setup_type == "FAILED_AUCTION_REVERSAL"
+    assert decision.setup_identity
+    assert decision.setup_identity == repeated.setup_identity
+
+
 def test_failed_auction_volume_gate_accepts_threshold_boundary():
     assert _failed_auction_trigger_volume_valid({"volume_ratio": 0.85}) is True
     assert _failed_auction_trigger_volume_valid({"volume_ratio": 0.849999}) is False
-
-
-def test_failed_auction_setup_identity_is_distinct_from_event_id():
-    # Identical sweep/breach/reclaim timestamps must produce an identical setup
-    # identity even when the retest-derived event id changes.
-    import hashlib
-    symbol, side, breach_ts, reclaim_ts = "LINK/USDT:USDT", "SELL", 1_700_000_000_000, 1_700_000_900_000
-    stable = lambda: hashlib.sha256(
-        f"{symbol}|{side}|FAILED_AUCTION_REVERSAL|{breach_ts}|{reclaim_ts}".encode()
-    ).hexdigest()[:24]
-    assert stable() == stable()
-
 
 
 def test_failed_auction_setup_identity_persists_independently_of_event_id(tmp_path):
