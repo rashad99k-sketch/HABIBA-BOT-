@@ -252,3 +252,13 @@ def test_failed_auction_setup_identity_is_derived_by_production_engine(monkeypat
             "volume_ratio": 1.0, "location_first_required": False,
         }
     ).setup_identity
+
+
+
+def test_setup_dedupe_is_idempotent_after_confirmed_failed_attempt(tmp_path):
+    journal = TradeJournal(str(tmp_path / "failed_attempt_setup.sqlite3"))
+    setup_identity = "same-link-failed-auction"
+    assert journal.consume_setup(setup_identity, "trade-attempt-1") is True
+    assert journal.is_setup_consumed(setup_identity) is True
+    # Retrying with a newly generated authorization event cannot submit again.
+    assert journal.consume_setup(setup_identity, "trade-attempt-2") is False
