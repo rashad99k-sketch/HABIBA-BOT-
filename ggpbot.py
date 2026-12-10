@@ -88,6 +88,7 @@ from ggp_market_intelligence import (
 )
 from ggp_institutional_bridge import build_liquidity_pools
 from location_authority import validate_location_zone
+from late_entry_momentum_guard import indicator_snapshot as late_entry_indicator_snapshot
 
 # Observational only: all routine trade-management decisions still come from
 # TradeManagementBoard / LiveTradeManager. This bounded feed never sends orders.
@@ -2500,6 +2501,23 @@ class TradeManagementBoard:
         if ctx.get("emergency_exit"):
             return decision(TradeDecisionType.EMERGENCY_EXIT, str(ctx.get("emergency_reason") or "emergency_exit"))
 
+        # A latched late-entry trade has a dedicated protective exit policy.
+        # It never affects healthy trades. Positive net PnL exits immediately;
+        # otherwise the first MACD OR TSI opposing touch requests a verified close.
+        if ctx.get("late_entry_guard_mode"):
+            net_pnl = safe_float(ctx.get("late_entry_net_pnl_usdt"), 0.0)
+            guard = ctx.get("late_entry_guard_snapshot") if isinstance(ctx.get("late_entry_guard_snapshot"), dict) else {}
+            if net_pnl > 0:
+                return decision(TradeDecisionType.FULL_CLOSE,
+                                "late_entry_small_net_profit_take",
+                                close_reason="LATE_ENTRY_NET_PROFIT")
+            if bool(guard.get("macd_touch")) or bool(guard.get("tsi_touch")):
+                touched = "MACD" if guard.get("macd_touch") else "TSI"
+                return decision(TradeDecisionType.FULL_CLOSE,
+                                f"late_entry_first_opposing_{touched.lower()}_touch",
+                                close_reason=f"LATE_ENTRY_{touched}_TOUCH")
+            return decision(TradeDecisionType.HOLD, "late_entry_scalp_waiting_for_net_profit_or_first_touch")
+
         # A failed breakout is supporting thesis evidence, not an independent
         # exit signal. Require a fresh same-side event and two adjacent closed
         # candles confirming price remained back inside the causal zone.
@@ -3314,6 +3332,42 @@ class LiveTradeManager:
                 f"  -> insufficient completed candles; keep current protection (Native SL unchanged)",
                 "WARN", debounce_key=f"mkt_insufficient_{symbol}", debounce_sec=30)
             return
+
+        # MACD/TSI late-entry observer: first valid post-entry snapshot is latched
+        # per position. It cannot change entry logic or normal-trade management.
+        try:
+            _momentum_guard = late_entry_indicator_snapshot(df_live, STATE.get("side"))
+            if _momentum_guard.get("valid") and not STATE.get("late_entry_guard_evaluated", False):
+                STATE["late_entry_guard_evaluated"] = True
+                STATE["late_entry_guard_snapshot"] = dict(_momentum_guard)
+                STATE["late_entry_guard_mode"] = bool(_momentum_guard.get("late_entry"))
+                if STATE["late_entry_guard_mode"]:
+                    STATE["trade_management_profile"] = "LATE_ENTRY_SCALP_MODE"
+                    record_trade_management_event(
+                        "LATE_ENTRY_SCALP_ARMED", "ARMED", log_level="WARN",
+                        symbol=symbol, side=side if "side" in locals() else STATE.get("side"),
+                        reason=";".join(_momentum_guard.get("evidence") or []),
+                        macd_hist=_momentum_guard.get("macd_hist"),
+                        tsi=_momentum_guard.get("tsi"),
+                        tsi_signal=_momentum_guard.get("tsi_signal"),
+                    )
+                else:
+                    STATE["trade_management_profile"] = "TREND_MANAGEMENT"
+                    record_trade_management_event(
+                        "MOMENTUM_ENTRY_HEALTHY", "OBSERVED",
+                        symbol=symbol, side=STATE.get("side"),
+                        reason=str(_momentum_guard.get("reason")),
+                    )
+                _persist_trade_journal_snapshot(force=True) if "_persist_trade_journal_snapshot" in globals() else None
+            elif _momentum_guard.get("valid") and STATE.get("late_entry_guard_mode"):
+                STATE["late_entry_guard_snapshot"] = dict(_momentum_guard)
+        except Exception as _momentum_guard_error:
+            log_execution(
+                f"[LATE_ENTRY_GUARD] {symbol}: {type(_momentum_guard_error).__name__}: {_momentum_guard_error}",
+                "WARN", debounce_key=f"late_entry_guard_{symbol}", debounce_sec=30
+            )
+            _momentum_guard = {}
+
         # Freshness relative to the last closed candle we processed.
         prev_closed = safe_float(STATE.get("last_management_closed_candle_ts"), 0.0)
         if last_closed_ts is not None and prev_closed and last_closed_ts == prev_closed:
@@ -3799,6 +3853,9 @@ class LiveTradeManager:
             "ema_state": str(ema_context_live.get("state", "INSUFFICIENT_DATA")),
             "emergency_exit": bool(STATE.get("emergency_exit", False)),
             "emergency_reason": STATE.get("emergency_reason", ""),
+            "late_entry_guard_mode": bool(STATE.get("late_entry_guard_mode", False)),
+            "late_entry_guard_snapshot": dict(STATE.get("late_entry_guard_snapshot") or {}),
+            "late_entry_net_pnl_usdt": safe_float(STATE.get("late_entry_net_pnl_usdt"), 0.0),
         }
 
         # Closed-candle zone lifecycle; context only, no order side effects.
