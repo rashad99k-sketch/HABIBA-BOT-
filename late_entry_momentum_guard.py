@@ -61,33 +61,25 @@ def indicator_snapshot(frame, side):
 
     macd_adverse = mh * adverse_sign > 0
     tsi_adverse = gap * adverse_sign > 0
-    macd_slope_adverse = (mh - mph) * adverse_sign > 0
-    tsi_slope_adverse = (gap - prev_gap) * adverse_sign > 0
-    macd_near = abs(mh) / price <= 0.00008
-    tsi_near = abs(gap) <= 1.0
-    macd_converging = abs(mh) < abs(mph)
-    tsi_converging = abs(gap) < abs(prev_gap)
+    # A single adverse histogram/gap or ordinary convergence is not a reversal.
+    # Require both oscillators to have crossed to the opposing side on the
+    # latest completed candle, with the previous completed candle still aligned.
+    macd_crossed_against = (
+        mph * adverse_sign <= 0 and mh * adverse_sign > 0
+    )
+    tsi_crossed_against = (
+        prev_gap * adverse_sign <= 0 and gap * adverse_sign > 0
+    )
     evidence = []
-    for ok, label in (
-        (macd_adverse, "macd_opposes_trade"),
-        (tsi_adverse, "tsi_opposes_trade"),
-        (macd_slope_adverse, "macd_slope_adverse"),
-        (tsi_slope_adverse, "tsi_slope_adverse"),
-        (macd_near or tsi_near, "near_opposing_touch"),
-        (macd_converging or tsi_converging, "lines_converging"),
-    ):
-        if ok:
-            evidence.append(label)
-    # Require independent momentum opposition plus at least two corroborating
-    # conditions. Proximity alone can never classify a healthy trade as late.
-    opposing_count = int(macd_adverse) + int(tsi_adverse)
-    corroboration = sum((macd_slope_adverse, tsi_slope_adverse,
-                         macd_near or tsi_near,
-                         macd_converging or tsi_converging))
-    # Either both independent oscillators oppose the position plus one
-    # corroborating deterioration clue, or one opposes plus two clues.
-    late = bool((opposing_count == 2 and corroboration >= 1) or
-                (opposing_count == 1 and corroboration >= 2))
+    if macd_adverse:
+        evidence.append("macd_opposes_trade")
+    if tsi_adverse:
+        evidence.append("tsi_opposes_trade")
+    if macd_crossed_against:
+        evidence.append("macd_crossed_against_position")
+    if tsi_crossed_against:
+        evidence.append("tsi_crossed_against_position")
+    late = bool(macd_crossed_against and tsi_crossed_against)
 
     def touched(current_gap, previous_gap, threshold):
         # BUY protection triggers only on/through the bearish side; SELL only
