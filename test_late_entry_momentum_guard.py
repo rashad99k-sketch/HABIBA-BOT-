@@ -1,7 +1,7 @@
 import pandas as pd
 import numpy as np
 
-from late_entry_momentum_guard import indicator_snapshot, entry_risk_decision
+from late_entry_momentum_guard import indicator_snapshot, entry_risk_decision, _has_sustained_opposition
 
 
 def candles(n=180, trend=1.0, noise=0.02):
@@ -102,3 +102,12 @@ def test_entry_gate_fails_closed_when_momentum_data_is_unavailable():
     decision = entry_risk_decision(candles(20), "SELL")
     assert decision["blocked"] is True
     assert decision["reason"] == "entry_momentum_data_unavailable"
+
+
+
+def test_sustained_macd_opposition_blocks_only_when_persistent_and_material():
+    assert _has_sustained_opposition([0.02, 0.03, 0.01], 1.0, 0.008) is True
+    assert _has_sustained_opposition([-0.02, -0.03, -0.01], -1.0, 0.008) is True
+    # One adverse bar is not enough; nor are tiny numerical fluctuations.
+    assert _has_sustained_opposition([0.02, -0.03, -0.01], 1.0, 0.008) is False
+    assert _has_sustained_opposition([0.0001, 0.0002, -0.0001], 1.0, 0.008) is False
