@@ -3337,6 +3337,10 @@ class LiveTradeManager:
         # per position. It cannot change entry logic or normal-trade management.
         try:
             _momentum_guard = late_entry_indicator_snapshot(df_live, STATE.get("side"))
+            # The classification is closed-candle only. Once armed, touch monitoring
+            # may use the current forming candle so the first adverse touch is not
+            # delayed until candle close.
+            _momentum_touch_guard = late_entry_indicator_snapshot(raw_frame, STATE.get("side"))
             # Prefer an exchange/account-provided net figure. Otherwise estimate
             # round-trip taker fees conservatively; funding/slippage are not guessed.
             _net_pnl = STATE.get("net_unrealized_pnl_usdt")
@@ -3391,8 +3395,8 @@ class LiveTradeManager:
                         reason=str(_momentum_guard.get("reason")),
                     )
                 _persist_trade_journal_snapshot(force=True) if "_persist_trade_journal_snapshot" in globals() else None
-            elif _momentum_guard.get("valid") and STATE.get("late_entry_guard_mode"):
-                STATE["late_entry_guard_snapshot"] = dict(_momentum_guard)
+            elif STATE.get("late_entry_guard_mode") and _momentum_touch_guard.get("valid"):
+                STATE["late_entry_guard_snapshot"] = dict(_momentum_touch_guard)
         except Exception as _momentum_guard_error:
             log_execution(
                 f"[LATE_ENTRY_GUARD] {symbol}: {type(_momentum_guard_error).__name__}: {_momentum_guard_error}",
