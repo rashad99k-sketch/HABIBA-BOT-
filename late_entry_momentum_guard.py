@@ -61,15 +61,11 @@ def indicator_snapshot(frame, side):
 
     macd_adverse = mh * adverse_sign > 0
     tsi_adverse = gap * adverse_sign > 0
-    # A single adverse histogram/gap or ordinary convergence is not a reversal.
-    # Require both oscillators to have crossed to the opposing side on the
-    # latest completed candle, with the previous completed candle still aligned.
-    macd_crossed_against = (
-        mph * adverse_sign <= 0 and mh * adverse_sign > 0
-    )
-    tsi_crossed_against = (
-        prev_gap * adverse_sign <= 0 and gap * adverse_sign > 0
-    )
+    # A true late/reversal veto requires both independent oscillators to
+    # be on the opposing side on the latest completed candle. Merely slowing,
+    # converging, approaching zero, or one oscillator disagreeing is not enough.
+    macd_crossed_against = bool(macd_adverse and mph * adverse_sign <= 0)
+    tsi_crossed_against = bool(tsi_adverse and prev_gap * adverse_sign <= 0)
     evidence = []
     if macd_adverse:
         evidence.append("macd_opposes_trade")
@@ -79,7 +75,7 @@ def indicator_snapshot(frame, side):
         evidence.append("macd_crossed_against_position")
     if tsi_crossed_against:
         evidence.append("tsi_crossed_against_position")
-    late = bool(macd_crossed_against and tsi_crossed_against)
+    late = bool(macd_adverse and tsi_adverse)
 
     def touched(current_gap, previous_gap, threshold):
         # BUY protection triggers only on/through the bearish side; SELL only
