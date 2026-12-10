@@ -6401,7 +6401,15 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "min_price": price,
             "peak_roe": 0.0,
             "peak_drawdown_roe": 0.0,
-            "ema_profit_state": "INSUFFICIENT_DATA"
+            "ema_profit_state": "INSUFFICIENT_DATA",
+            "late_entry_guard_evaluated": False,
+            "late_entry_guard_mode": False,
+            "late_entry_guard_snapshot": {},
+            "trade_management_profile": "TREND_MANAGEMENT",
+            "late_entry_net_pnl_usdt": 0.0,
+            "late_entry_fee_estimate_usdt": None,
+            "late_entry_slippage_estimate_usdt": None,
+            "late_entry_net_pnl_is_estimate": False
         })
         TRADE_STATE.update({
             "in_position": True, "symbol": symbol, "side": side, "entry": price, "qty": qty,
@@ -6431,6 +6439,9 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         "sizing_balance_usdt": balance,
         "entry_time": time.time(), "tp1_hit": False, "tp2_hit": False,
         "trail_activated": False, "be_done": False,
+        "late_entry_guard_evaluated": False, "late_entry_guard_mode": False,
+        "late_entry_guard_snapshot": {}, "trade_management_profile": "TREND_MANAGEMENT",
+        "late_entry_net_pnl_usdt": 0.0,
     }
     if daily_loss_cooldown_active():
         log_execution(f"[ENTRY_BLOCKED] cooldown activated during validation; order not submitted for {symbol}", "WARN")
