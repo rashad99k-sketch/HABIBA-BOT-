@@ -5971,6 +5971,47 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 f"{geometry_exc}; side={side} entry={reference_price:.12g} "
                 f"SL={structural_stop:.12g} TP1={float(tp1):.12g} TP2={float(tp2):.12g}"
             ) from geometry_exc
+        # Run the shared ADX floor before balance lookup, sizing, and live-book
+        # validation. This keeps weak-trend setups from reaching execution preflight.
+        if not PAPER_MODE and MODE_LIVE and institutional_entry_ctx:
+            df, candle_diagnostic = resolve_entry_closed_candles(symbol, institutional_entry_ctx)
+            if df is None:
+                record_entry_data_rejection(symbol, side, candle_diagnostic)
+                log_execution(
+                    f"[ENTRY] {candle_diagnostic.get('reason', 'OHLCV_EMPTY')} for authorized "
+                    f"institutional setup; LIVE blocked",
+                    "ERROR",
+                )
+                return False
+        else:
+            # Preserve the existing PAPER and legacy/manual data path.
+            df = get_ohlcv_safe(symbol, 100)
+
+        # Hard entry gate shared by every strategy and both BUY/SELL directions.
+        # ADX period remains the compute_adx default (14); 18.0 is the minimum
+        # strength threshold. Missing, invalid, or insufficient ADX data fails closed.
+        MIN_ENTRY_ADX = 18.0
+        adx_series = compute_adx(df) if df is not None else None
+        try:
+            adx_val = float(adx_series.iloc[-1]) if adx_series is not None and len(adx_series) > 0 else float("nan")
+        except (TypeError, ValueError, IndexError):
+            adx_val = float("nan")
+        if not math.isfinite(adx_val) or adx_val < MIN_ENTRY_ADX:
+            adx_display = f"{adx_val:.2f}" if math.isfinite(adx_val) else "UNAVAILABLE"
+            log_execution(
+                f"[ENTRY_BLOCKED_ADX] {symbol} {side}: ADX={adx_display}; "
+                f"minimum required={MIN_ENTRY_ADX:.1f}. No order submitted.",
+                "WARN",
+                debounce_key=f"entry_adx_floor:{symbol}:{side}",
+                debounce_sec=10,
+            )
+            return False
+        log_execution(
+            f"[ENTRY_ADX_PASS] {symbol} {side}: ADX={adx_val:.2f} >= {MIN_ENTRY_ADX:.1f}",
+            "INFO",
+            debounce_key=f"entry_adx_pass:{symbol}:{side}",
+            debounce_sec=10,
+        )
         # Real available balance from BingX Futures ("free" USDT), with source and
         # fetch timestamp so freshness is provable. A stale/unreadable balance must
         # block the entry rather than silently produce a tiny position.
@@ -6174,45 +6215,6 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         log_execution(f"[SIZING_REJECT] {symbol}: {type(sizing_exc).__name__}: {sizing_exc}", "ERROR")
         return False
     institutional_ctx = _get_institutional_entry_context()
-    if not PAPER_MODE and MODE_LIVE and institutional_ctx:
-        df, candle_diagnostic = resolve_entry_closed_candles(symbol, institutional_ctx)
-        if df is None:
-            record_entry_data_rejection(symbol, side, candle_diagnostic)
-            log_execution(
-                f"[ENTRY] {candle_diagnostic.get('reason', 'OHLCV_EMPTY')} for authorized "
-                f"institutional setup; LIVE blocked",
-                "ERROR",
-            )
-            return False
-    else:
-        # Preserve the existing PAPER and legacy/manual data path.
-        df = get_ohlcv_safe(symbol, 100)
-
-    # Hard entry gate shared by every strategy and both BUY/SELL directions.
-    # ADX period remains the compute_adx default (14); 18.0 is the minimum
-    # strength threshold. Missing, invalid, or insufficient ADX data fails closed.
-    MIN_ENTRY_ADX = 18.0
-    adx_series = compute_adx(df) if df is not None else None
-    try:
-        adx_val = float(adx_series.iloc[-1]) if adx_series is not None and len(adx_series) > 0 else float("nan")
-    except (TypeError, ValueError, IndexError):
-        adx_val = float("nan")
-    if not math.isfinite(adx_val) or adx_val < MIN_ENTRY_ADX:
-        adx_display = f"{adx_val:.2f}" if math.isfinite(adx_val) else "UNAVAILABLE"
-        log_execution(
-            f"[ENTRY_BLOCKED_ADX] {symbol} {side}: ADX={adx_display}; "
-            f"minimum required={MIN_ENTRY_ADX:.1f}. No order submitted.",
-            "WARN",
-            debounce_key=f"entry_adx_floor:{symbol}:{side}",
-            debounce_sec=10,
-        )
-        return False
-    log_execution(
-        f"[ENTRY_ADX_PASS] {symbol} {side}: ADX={adx_val:.2f} >= {MIN_ENTRY_ADX:.1f}",
-        "INFO",
-        debounce_key=f"entry_adx_pass:{symbol}:{side}",
-        debounce_sec=10,
-    )
 
     if not PAPER_MODE and MODE_LIVE:
         institutional_ctx = _get_institutional_entry_context()
