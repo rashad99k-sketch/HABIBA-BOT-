@@ -192,7 +192,7 @@ def test_failed_auction_volume_gate_blocks_weak_trigger_at_engine_level(monkeypa
     frame.loc[67, ["open", "high", "low", "close"]] = [91.0, 92.0, 90.0, 90.5]
     frame.loc[68, ["open", "high", "low", "close"]] = [90.4, 91.0, 89.5, 90.2]
     frame.loc[69, ["open", "high", "low", "close"]] = [90.0, 90.1, 88.0, 88.5]
-    decision = engine.analyze("LINK/USDT:USDT", "BUY", frame, context={
+    decision = engine.analyze("LINK/USDT:USDT", "SELL", frame, context={
         "volume_ratio": 0.5162, "location_first_required": False,
     })
     assert decision.setup_type == "FAILED_AUCTION_REVERSAL"
