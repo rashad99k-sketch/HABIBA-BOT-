@@ -10494,34 +10494,36 @@ def smart_opportunity_selection():
             if item.get("decision_state") != "ENTRY_READY":
                 continue
             side = str(item.get("side", "")).upper()
-            # Final pre-order momentum veto: prevent RORO entries at the end of
-            # a directional leg when closed-candle MACD/TSI already oppose it.
-            # This does not alter setup discovery, sizing, execution, or exits.
-            try:
-                from late_entry_momentum_guard import entry_risk_decision
-                _entry_momentum = entry_risk_decision(closed_df, side)
-            except Exception as _entry_momentum_error:
-                _entry_momentum = {
-                    "blocked": True,
-                    "reason": "entry_momentum_guard_error",
-                    "snapshot": {},
-                }
-                log_execution(
-                    f"[ENTRY_MOMENTUM_GUARD] {exchange_sym} {side} evaluation failed: "
-                    f"{type(_entry_momentum_error).__name__}: {_entry_momentum_error}",
-                    "ERROR",
-                )
-            if _entry_momentum.get("blocked"):
-                item["decision_state"] = "NO_CHASE"
-                item["rejection_reason"] = str(_entry_momentum.get("reason") or "late_entry_momentum_block")
-                item["entry_momentum_snapshot"] = dict(_entry_momentum.get("snapshot") or {})
-                log_execution(
-                    f"[ENTRY_MOMENTUM_BLOCK] {exchange_sym} {side} "
-                    f"reason={item['rejection_reason']} "
-                    f"evidence={','.join(item['entry_momentum_snapshot'].get('evidence') or [])}",
-                    "WARN",
-                )
-                continue
+            # The MACD/TSI late-entry veto is intentionally scoped to the
+            # FAILED_AUCTION_REVERSAL setup under remediation. Other RORO engines
+            # retain their existing entry rules and are not globally throttled.
+            setup = str(item.get("decision_setup_type") or item.get("setup_type", "")).upper()
+            if setup == "FAILED_AUCTION_REVERSAL":
+                try:
+                    from late_entry_momentum_guard import entry_risk_decision
+                    _entry_momentum = entry_risk_decision(closed_df, side)
+                except Exception as _entry_momentum_error:
+                    _entry_momentum = {
+                        "blocked": True,
+                        "reason": "entry_momentum_guard_error",
+                        "snapshot": {},
+                    }
+                    log_execution(
+                        f"[FAILED_AUCTION_MOMENTUM_GUARD] {exchange_sym} {side} evaluation failed: "
+                        f"{type(_entry_momentum_error).__name__}: {_entry_momentum_error}",
+                        "ERROR",
+                    )
+                if _entry_momentum.get("blocked"):
+                    item["decision_state"] = "NO_CHASE"
+                    item["rejection_reason"] = str(_entry_momentum.get("reason") or "failed_auction_late_momentum_block")
+                    item["entry_momentum_snapshot"] = dict(_entry_momentum.get("snapshot") or {})
+                    log_execution(
+                        f"[FAILED_AUCTION_MOMENTUM_BLOCK] {exchange_sym} {side} "
+                        f"reason={item['rejection_reason']} "
+                        f"evidence={','.join(item['entry_momentum_snapshot'].get('evidence') or [])}",
+                        "WARN",
+                    )
+                    continue
             if side not in ("BUY", "SELL"):
                 item["decision_state"] = "REJECTED"
                 item["rejection_reason"] = "no_unambiguous_authorized_side"
