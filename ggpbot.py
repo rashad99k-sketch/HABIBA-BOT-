@@ -10537,6 +10537,21 @@ def smart_opportunity_selection():
                 item["decision_state"] = "REJECTED"
                 item["rejection_reason"] = "duplicate_event_persisted"
                 continue
+            setup = str(item.get("decision_setup_type") or item.get("setup_type", "")).upper()
+            setup_identity = str(item.get("setup_identity") or "")
+            if setup == "FAILED_AUCTION_REVERSAL":
+                if not setup_identity:
+                    item["decision_state"] = "REJECTED"
+                    item["rejection_reason"] = "failed_auction_setup_identity_missing"
+                    continue
+                if INSTITUTIONAL_TRADE_JOURNAL and INSTITUTIONAL_TRADE_JOURNAL.is_setup_consumed(setup_identity):
+                    item["decision_state"] = "REJECTED"
+                    item["rejection_reason"] = "duplicate_failed_auction_setup"
+                    log_execution(
+                        f"[FAILED_AUCTION_DEDUPE] {exchange_sym} {side} blocked: setup_identity={setup_identity}",
+                        "WARN",
+                    )
+                    continue
             atr_value = compute_atr(closed_df).iloc[-1]
             if not np.isfinite(atr_value) or atr_value <= 0:
                 item["decision_state"] = "REJECTED"
@@ -10665,6 +10680,8 @@ def smart_opportunity_selection():
                 trade_id = str(STATE.get("trade_id") or "")
                 if INSTITUTIONAL_TRADE_JOURNAL and trade_id:
                     INSTITUTIONAL_TRADE_JOURNAL.consume_event(event_id, trade_id)
+                    if setup == "FAILED_AUCTION_REVERSAL":
+                        INSTITUTIONAL_TRADE_JOURNAL.consume_setup(setup_identity, trade_id)
                 RORO_ENTRY_AUTHORITY.consume(event_id)
                 log_execution(f"[INSTITUTIONAL_ENTRY] {setup} {side} {exchange_sym} event={event_id}", "SUCCESS")
                 return True
