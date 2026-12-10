@@ -88,6 +88,7 @@ from ggp_market_intelligence import (
 )
 from ggp_institutional_bridge import build_liquidity_pools
 from location_authority import validate_location_zone
+from late_entry_momentum_guard import indicator_snapshot as late_entry_indicator_snapshot
 
 # Observational only: all routine trade-management decisions still come from
 # TradeManagementBoard / LiveTradeManager. This bounded feed never sends orders.
@@ -2500,6 +2501,23 @@ class TradeManagementBoard:
         if ctx.get("emergency_exit"):
             return decision(TradeDecisionType.EMERGENCY_EXIT, str(ctx.get("emergency_reason") or "emergency_exit"))
 
+        # A latched late-entry trade has a dedicated protective exit policy.
+        # It never affects healthy trades. Positive net PnL exits immediately;
+        # otherwise the first MACD OR TSI opposing touch requests a verified close.
+        if ctx.get("late_entry_guard_mode"):
+            net_pnl = safe_float(ctx.get("late_entry_net_pnl_usdt"), 0.0)
+            guard = ctx.get("late_entry_guard_snapshot") if isinstance(ctx.get("late_entry_guard_snapshot"), dict) else {}
+            if net_pnl > 0:
+                return decision(TradeDecisionType.FULL_CLOSE,
+                                "late_entry_small_net_profit_take",
+                                close_reason="LATE_ENTRY_NET_PROFIT")
+            if bool(guard.get("macd_touch")) or bool(guard.get("tsi_touch")):
+                touched = "MACD" if guard.get("macd_touch") else "TSI"
+                return decision(TradeDecisionType.FULL_CLOSE,
+                                f"late_entry_first_opposing_{touched.lower()}_touch",
+                                close_reason=f"LATE_ENTRY_{touched}_TOUCH")
+            return decision(TradeDecisionType.HOLD, "late_entry_scalp_waiting_for_net_profit_or_first_touch")
+
         # A failed breakout is supporting thesis evidence, not an independent
         # exit signal. Require a fresh same-side event and two adjacent closed
         # candles confirming price remained back inside the causal zone.
@@ -3314,6 +3332,80 @@ class LiveTradeManager:
                 f"  -> insufficient completed candles; keep current protection (Native SL unchanged)",
                 "WARN", debounce_key=f"mkt_insufficient_{symbol}", debounce_sec=30)
             return
+
+        # MACD/TSI late-entry observer: first valid post-entry snapshot is latched
+        # per position. It cannot change entry logic or normal-trade management.
+        try:
+            _momentum_guard = late_entry_indicator_snapshot(df_live, STATE.get("side"))
+            # The classification is closed-candle only. Once armed, touch monitoring
+            # may use the current forming candle so the first adverse touch is not
+            # delayed until candle close.
+            _momentum_touch_guard = late_entry_indicator_snapshot(raw_frame, STATE.get("side"))
+            # Prefer an exchange/account-provided net figure. Otherwise estimate
+            # round-trip taker fees conservatively; funding/slippage are not guessed.
+            _net_pnl = STATE.get("net_unrealized_pnl_usdt")
+            if _net_pnl is None:
+                _qty_fee = safe_float(STATE.get("remaining_qty"), safe_float(STATE.get("qty"), 0.0))
+                _entry_fee_px = safe_float(STATE.get("entry"), 0.0)
+                _exit_fee_px = safe_float(mark_price, 0.0)
+                _fee_rate = _env_float_range("BINGX_TAKER_FEE_RATE", 0.0005, 0.0, 0.02)
+                try:
+                    _contract_size = safe_float(ex.market(normalize_symbol(symbol)).get("contractSize"), 0.0)
+                except Exception:
+                    _contract_size = 0.0
+                if _contract_size > 0 and _qty_fee > 0 and _entry_fee_px > 0 and _exit_fee_px > 0:
+                    _entry_notional = _entry_fee_px * _qty_fee * _contract_size
+                    _exit_notional = _exit_fee_px * _qty_fee * _contract_size
+                    _direction = 1.0 if str(STATE.get("side") or "").upper() == "BUY" else -1.0
+                    _gross_pnl = (_exit_fee_px - _entry_fee_px) * _qty_fee * _contract_size * _direction
+                    _estimated_fees = (_entry_notional + _exit_notional) * _fee_rate
+                    _slippage_bps = _env_float_range("LATE_ENTRY_EXIT_SLIPPAGE_BPS", 5.0, 0.0, 100.0)
+                    _estimated_exit_slippage = _exit_notional * (_slippage_bps / 10000.0)
+                    _net_pnl = _gross_pnl - _estimated_fees - _estimated_exit_slippage
+                    STATE["late_entry_fee_estimate_usdt"] = _estimated_fees
+                    STATE["late_entry_slippage_estimate_usdt"] = _estimated_exit_slippage
+                    STATE["late_entry_net_pnl_is_estimate"] = True
+                else:
+                    # Unknown contract metadata means net profit is unproven:
+                    # never take a profit on a guessed fee/contract multiplier.
+                    _gross_pnl = safe_float(STATE.get("unrealized_pnl_usdt"), 0.0)
+                    _net_pnl = min(_gross_pnl, 0.0)
+                    STATE["late_entry_fee_estimate_usdt"] = None
+                    STATE["late_entry_net_pnl_is_estimate"] = False
+            else:
+                STATE["late_entry_net_pnl_is_estimate"] = False
+            STATE["late_entry_net_pnl_usdt"] = safe_float(_net_pnl, 0.0)
+            if _momentum_guard.get("valid") and not STATE.get("late_entry_guard_evaluated", False):
+                STATE["late_entry_guard_evaluated"] = True
+                STATE["late_entry_guard_snapshot"] = dict(_momentum_guard)
+                STATE["late_entry_guard_mode"] = bool(_momentum_guard.get("late_entry"))
+                if STATE["late_entry_guard_mode"]:
+                    STATE["trade_management_profile"] = "LATE_ENTRY_SCALP_MODE"
+                    record_trade_management_event(
+                        "LATE_ENTRY_SCALP_ARMED", "ARMED", log_level="WARN",
+                        symbol=symbol, side=side if "side" in locals() else STATE.get("side"),
+                        reason=";".join(_momentum_guard.get("evidence") or []),
+                        macd_hist=_momentum_guard.get("macd_hist"),
+                        tsi=_momentum_guard.get("tsi"),
+                        tsi_signal=_momentum_guard.get("tsi_signal"),
+                    )
+                else:
+                    STATE["trade_management_profile"] = "TREND_MANAGEMENT"
+                    record_trade_management_event(
+                        "MOMENTUM_ENTRY_HEALTHY", "OBSERVED",
+                        symbol=symbol, side=STATE.get("side"),
+                        reason=str(_momentum_guard.get("reason")),
+                    )
+                _persist_trade_journal_snapshot(force=True) if "_persist_trade_journal_snapshot" in globals() else None
+            elif STATE.get("late_entry_guard_mode") and _momentum_touch_guard.get("valid"):
+                STATE["late_entry_guard_snapshot"] = dict(_momentum_touch_guard)
+        except Exception as _momentum_guard_error:
+            log_execution(
+                f"[LATE_ENTRY_GUARD] {symbol}: {type(_momentum_guard_error).__name__}: {_momentum_guard_error}",
+                "WARN", debounce_key=f"late_entry_guard_{symbol}", debounce_sec=30
+            )
+            _momentum_guard = {}
+
         # Freshness relative to the last closed candle we processed.
         prev_closed = safe_float(STATE.get("last_management_closed_candle_ts"), 0.0)
         if last_closed_ts is not None and prev_closed and last_closed_ts == prev_closed:
@@ -3799,6 +3891,9 @@ class LiveTradeManager:
             "ema_state": str(ema_context_live.get("state", "INSUFFICIENT_DATA")),
             "emergency_exit": bool(STATE.get("emergency_exit", False)),
             "emergency_reason": STATE.get("emergency_reason", ""),
+            "late_entry_guard_mode": bool(STATE.get("late_entry_guard_mode", False)),
+            "late_entry_guard_snapshot": dict(STATE.get("late_entry_guard_snapshot") or {}),
+            "late_entry_net_pnl_usdt": safe_float(STATE.get("late_entry_net_pnl_usdt"), 0.0),
         }
 
         # Closed-candle zone lifecycle; context only, no order side effects.
@@ -6306,7 +6401,15 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "min_price": price,
             "peak_roe": 0.0,
             "peak_drawdown_roe": 0.0,
-            "ema_profit_state": "INSUFFICIENT_DATA"
+            "ema_profit_state": "INSUFFICIENT_DATA",
+            "late_entry_guard_evaluated": False,
+            "late_entry_guard_mode": False,
+            "late_entry_guard_snapshot": {},
+            "trade_management_profile": "TREND_MANAGEMENT",
+            "late_entry_net_pnl_usdt": 0.0,
+            "late_entry_fee_estimate_usdt": None,
+            "late_entry_slippage_estimate_usdt": None,
+            "late_entry_net_pnl_is_estimate": False
         })
         TRADE_STATE.update({
             "in_position": True, "symbol": symbol, "side": side, "entry": price, "qty": qty,
@@ -6336,6 +6439,9 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         "sizing_balance_usdt": balance,
         "entry_time": time.time(), "tp1_hit": False, "tp2_hit": False,
         "trail_activated": False, "be_done": False,
+        "late_entry_guard_evaluated": False, "late_entry_guard_mode": False,
+        "late_entry_guard_snapshot": {}, "trade_management_profile": "TREND_MANAGEMENT",
+        "late_entry_net_pnl_usdt": 0.0,
     }
     if daily_loss_cooldown_active():
         log_execution(f"[ENTRY_BLOCKED] cooldown activated during validation; order not submitted for {symbol}", "WARN")
