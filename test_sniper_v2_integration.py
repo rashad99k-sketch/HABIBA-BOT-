@@ -423,6 +423,29 @@ def test_entry_capability_is_bound_to_thread_event_symbol_side_and_setup(monkeyp
         ggpbot._ENTRY_AUTHORITY_LOCAL.context = None
 
 
+def test_failed_auction_final_authorization_requires_matching_setup_identity():
+    symbol = "LINK/USDT:USDT"
+    canonical = ggpbot.roro_canonical_symbol(symbol)
+    context = {
+        "entry_authority": "UNIFIED_WATCHLIST", "entry_type": "RORO_INSTITUTIONAL",
+        "event_id": "attempt-2", "setup_identity": "same-market-sweep-reclaim",
+        "symbol": canonical, "side": "SELL", "setup_type": "FAILED_AUCTION_REVERSAL",
+        "authorization": {
+            "authority": "UNIFIED_WATCHLIST", "event_id": "attempt-2",
+            "setup_identity": "same-market-sweep-reclaim", "symbol": canonical, "side": "SELL",
+        },
+    }
+    ggpbot._ENTRY_AUTHORITY_LOCAL.context = context
+    try:
+        assert ggpbot._entry_authorized_for(symbol, "SELL", "RORO_INSTITUTIONAL")
+        context["authorization"]["setup_identity"] = "different-sweep-reclaim"
+        assert not ggpbot._entry_authorized_for(symbol, "SELL", "RORO_INSTITUTIONAL")
+        context["authorization"].pop("setup_identity")
+        assert not ggpbot._entry_authorized_for(symbol, "SELL", "RORO_INSTITUTIONAL")
+    finally:
+        ggpbot._ENTRY_AUTHORITY_LOCAL.context = None
+
+
 def test_open_position_rejects_direct_order_without_capability(monkeypatch):
     logs = []
     monkeypatch.setattr(ggpbot, "log_execution", lambda message, *args, **kwargs: logs.append(str(message)))

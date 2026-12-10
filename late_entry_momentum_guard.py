@@ -91,6 +91,7 @@ def indicator_snapshot(frame, side):
     macd_sustained_adverse = _has_sustained_opposition(
         hist.iloc[-3:], adverse_sign, macd_threshold, minimum_bars=2
     )
+    macd_momentum_worsening = (mh - mph) * adverse_sign > 0
     evidence = []
     if macd_adverse:
         evidence.append("macd_opposes_trade")
@@ -102,9 +103,13 @@ def indicator_snapshot(frame, side):
         evidence.append("tsi_crossed_against_position")
     if macd_sustained_adverse:
         evidence.append("macd_sustained_opposition")
-    # Two of the last three closed MACD histograms materially opposing the side
-    # is sufficient; otherwise require simultaneous MACD and TSI opposition.
-    late = bool(macd_sustained_adverse or (macd_adverse and tsi_adverse))
+    # Persistence alone can describe an old opposing oscillator in a still-valid
+    # trend. Require the latest closed histogram to be worsening as well, unless
+    # MACD and TSI independently oppose the trade at the same time.
+    late = bool(
+        (macd_sustained_adverse and macd_momentum_worsening)
+        or (macd_adverse and tsi_adverse)
+    )
 
     def touched(current_gap, previous_gap, threshold):
         # BUY protection triggers only on/through the bearish side; SELL only

@@ -98,6 +98,14 @@ def test_single_oscillator_opposition_without_cross_is_not_a_confirmed_reversal(
     assert snapshot["late_entry"] is False
 
 
+def test_single_oscillator_persistent_but_improving_momentum_does_not_veto():
+    # A steady opposing MACD histogram is not a fresh reversal without TSI support.
+    frame = candles(180, trend=-1.0, noise=0.0)
+    snapshot = indicator_snapshot(frame, "BUY")
+    assert snapshot["valid"] is True
+    assert snapshot["late_entry"] is False
+
+
 def test_entry_gate_fails_closed_when_momentum_data_is_unavailable():
     decision = entry_risk_decision(candles(20), "SELL")
     assert decision["blocked"] is True

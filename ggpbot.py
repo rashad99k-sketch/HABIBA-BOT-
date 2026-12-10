@@ -10386,6 +10386,9 @@ def _entry_authorized_for(symbol, side, entry_type):
         and isinstance(authorization, dict)
         and authorization.get("authority") == "UNIFIED_WATCHLIST"
         and authorization.get("event_id") == context.get("event_id")
+        and (context.get("setup_type") != "FAILED_AUCTION_REVERSAL"
+             or (context.get("setup_identity")
+                 and authorization.get("setup_identity") == context.get("setup_identity")))
         and authorization.get("symbol") == canonical
         and authorization.get("side") == direction)
 
@@ -10632,6 +10635,7 @@ def smart_opportunity_selection():
             _INSTITUTIONAL_ENTRY_CONTEXT = {
                 "setup_type": setup,
                 "event_id": item.get("event_id"),
+                "setup_identity": setup_identity if setup == "FAILED_AUCTION_REVERSAL" else None,
                 "evidence": evidence,
                 "structural_stop": float(sl),
                 "trading_mode": str(item.get("trading_mode") or market_intelligence.get("mode") or "UNCLASSIFIED"),
@@ -10656,6 +10660,7 @@ def smart_opportunity_selection():
                 "entry_type": "RORO_INSTITUTIONAL",
                 "symbol": canonical, "side": side,
                 "authorization": {"authority": "UNIFIED_WATCHLIST", "event_id": event_id,
+                                  "setup_identity": setup_identity if setup == "FAILED_AUCTION_REVERSAL" else None,
                                   "symbol": canonical, "side": side},
             })
             _ENTRY_AUTHORITY_LOCAL.context = dict(_INSTITUTIONAL_ENTRY_CONTEXT)

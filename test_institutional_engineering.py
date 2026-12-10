@@ -7,6 +7,7 @@ from roro_institutional import (
     UnifiedEntryAuthority,
     _find_failed_auction,
     _failed_auction_trigger_volume_valid,
+    _zone_retest_candidates,
     ReversalEngine,
 )
 from roro_trade_journal import TradeJournal
@@ -188,6 +189,16 @@ def test_failed_auction_missing_trigger_volume_fails_closed():
     assert _failed_auction_trigger_volume_valid({"volume_ratio": None}) is False
 
 
+def test_fully_filled_or_invalidated_fvg_is_not_a_retest_zone():
+    for status in ("FULLY_FILLED", "INVALIDATED"):
+        zones = _zone_retest_candidates({
+            "location_first_required": True,
+            "fvg": {"status": status, "direction": "BEARISH", "lower": 99.0,
+                    "upper": 101.0, "timestamp": 1_700_000_000_000},
+        }, fallback_level=100.0, atr=1.0, side="SELL")
+        assert not any(zone[2] == "FVG" for zone in zones)
+
+
 
 def test_failed_auction_volume_gate_blocks_weak_trigger_at_engine_level(monkeypatch):
     engine = ReversalEngine()
@@ -211,6 +222,21 @@ def test_failed_auction_volume_gate_blocks_weak_trigger_at_engine_level(monkeypa
     assert decision.reason == "failed_auction_trigger_volume_weak"
 
 
+def test_failed_auction_without_post_mss_retest_never_becomes_entry_ready(monkeypatch):
+    engine = ReversalEngine()
+    monkeypatch.setattr("roro_institutional._find_failed_auction", lambda *_a, **_k: {
+        "level": 110.0, "breach_idx": 63, "reclaim_idx": 64, "extreme_idx": 63,
+    })
+    monkeypatch.setattr("roro_institutional._confirmed_pivots",
+                        lambda *_a, **_k: ([(20, 105.0)], [(30, 95.0)]))
+    monkeypatch.setattr("roro_institutional._zone_retest_candidates", lambda *_a, **_k: [])
+    decision = engine.analyze("LINK/USDT:USDT", "SELL", _failed_auction_sell_frame(), context={
+        "volume_ratio": 1.0, "location_first_required": True,
+    })
+    assert decision.state == DecisionState.WAITING_FOR_RETEST.value
+    assert decision.state != DecisionState.ENTRY_READY.value
+
+
 def test_failed_auction_setup_identity_is_derived_by_production_engine(monkeypatch):
     engine = ReversalEngine()
     frame = _failed_auction_sell_frame()
@@ -232,6 +258,26 @@ def test_failed_auction_setup_identity_is_derived_by_production_engine(monkeypat
     assert decision.setup_type == "FAILED_AUCTION_REVERSAL"
     assert decision.setup_identity
     assert decision.setup_identity == repeated.setup_identity
+
+
+def test_new_sweep_reclaim_gets_a_distinct_setup_identity(monkeypatch):
+    engine = ReversalEngine()
+    frame = _failed_auction_sell_frame()
+    event = {"level": 110.0, "breach_idx": 63, "reclaim_idx": 64, "extreme_idx": 63}
+    monkeypatch.setattr("roro_institutional._find_failed_auction", lambda *_a, **_k: dict(event))
+    monkeypatch.setattr("roro_institutional._confirmed_pivots",
+                        lambda *_a, **_k: ([(20, 105.0)], [(30, 95.0)]))
+    monkeypatch.setattr("roro_institutional._zone_retest_candidates",
+                        lambda *_a, **_k: [(99.0, 101.0, "ORDER_BLOCK", None)])
+    context = {"volume_ratio": 1.0, "location_first_required": False}
+    first = engine.analyze("LINK/USDT:USDT", "SELL", frame, context=context)
+    frame.loc[61, ["open", "high", "low", "close"]] = [111.0, 112.0, 110.2, 111.5]
+    frame.loc[62, ["open", "high", "low", "close"]] = [110.5, 111.0, 108.5, 109.5]
+    event.update({"breach_idx": 61, "reclaim_idx": 62, "extreme_idx": 61})
+    second = engine.analyze("LINK/USDT:USDT", "SELL", frame, context=context)
+    assert first.setup_identity
+    assert second.setup_identity
+    assert first.setup_identity != second.setup_identity
 
 
 
