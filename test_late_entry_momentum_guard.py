@@ -37,3 +37,15 @@ def test_proximity_alone_is_not_late_entry():
     result = indicator_snapshot(frame, "BUY")
     assert result["valid"] is True
     assert result["late_entry"] is False
+
+
+
+def test_both_oscillators_opposing_with_convergence_arms_late_entry():
+    rising = 100 * np.exp(np.cumsum(np.full(130, 0.001)))
+    reversal = np.linspace(rising[-1], rising[-1] * 0.94, 50)
+    frame = pd.DataFrame({"close": np.concatenate([rising, reversal])})
+    result = indicator_snapshot(frame, "BUY")
+    assert result["valid"] is True
+    assert result["late_entry"] is True
+    assert "macd_opposes_trade" in result["evidence"]
+    assert "tsi_opposes_trade" in result["evidence"]
