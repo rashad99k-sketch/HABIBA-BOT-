@@ -5522,8 +5522,8 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
                 quantity=amount, price=price, contract_size=contract_size,
                 leverage=LEVERAGE, margin_cap_usdt=target_margin_cap,
                 amount_to_precision=lambda value: ex.amount_to_precision(sym, value),
-                min_amount=safe_float(amount_limits.get("min"), 0.0),
-                min_cost=safe_float(cost_limits.get("min"), 0.0),
+                min_amount=(0.0 if amount_limits.get("min") is None else float(amount_limits.get("min"))),
+                min_cost=(0.0 if cost_limits.get("min") is None else float(cost_limits.get("min"))),
             )
             if amount < original_amount:
                 log_execution(
