@@ -396,37 +396,19 @@ def test_execute_entry_rejects_all_calls_without_unified_watchlist_capability(mo
 def test_entry_capability_is_bound_to_thread_event_symbol_side_and_setup(monkeypatch):
     symbol = "BTC/USDT:USDT"
     canonical = ggpbot.roro_canonical_symbol(symbol)
-    import time
-    institutional_event_id = "institutional-event-1"
-    cross_event_id = "ema9-vwap-cross-event-1"
-    cross_ts = int(time.time() * 1000) - 60_000
-    monkeypatch.setitem(ggpbot.MEMORY, "ema9_vwap_cross_events", [{
-        "event_id": cross_event_id, "symbol": canonical, "direction": "BUY",
-        "timeframe": str(ggpbot.INTERVAL), "cross_timestamp": cross_ts,
-        "event_status": "ACTIVE", "expires_at": cross_ts + 16 * 900_000,
-    }])
+    event_id = "institutional-event-1"
     context = {
         "entry_authority": "UNIFIED_WATCHLIST",
         "entry_type": "RORO_INSTITUTIONAL",
-        "event_id": institutional_event_id,
-        "institutional_event_id": institutional_event_id,
-        "cross_event_id": cross_event_id,
-        "event_backed": True,
-        "candle_timeframe": str(ggpbot.INTERVAL),
+        "event_id": event_id,
         "symbol": canonical,
         "side": "BUY",
         "setup_type": "TREND_CONTINUATION_RETEST",
-        "entry_pattern": "PATTERN_B_INSTITUTIONAL_TREND_CONTINUATION",
-        "ema9_vwap_cross": {"valid": True, "direction": "BULLISH", "cross_timestamp": cross_ts},
         "authorization": {
             "authority": "UNIFIED_WATCHLIST",
-            "event_id": institutional_event_id,
-            "institutional_event_id": institutional_event_id,
-            "cross_event_id": cross_event_id,
+            "event_id": event_id,
             "symbol": canonical,
             "side": "BUY",
-            "entry_pattern": "PATTERN_B_INSTITUTIONAL_TREND_CONTINUATION",
-            "cross_timestamp": cross_ts,
         },
     }
     ggpbot._ENTRY_AUTHORITY_LOCAL.context = context

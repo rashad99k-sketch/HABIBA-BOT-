@@ -120,7 +120,6 @@ def classify_profit_mode(context: Dict[str, Any]) -> Tuple[str, str, Tuple[str, 
     minus = _number(ctx.get("di_minus"))
     volume_ratio = _number(ctx.get("volume_ratio"))
     momentum_strength = _number(ctx.get("momentum_strength"))
-    momentum_mode = str(ctx.get("momentum_mode") or "UNCLASSIFIED").upper()
     spread_pct = _number(ctx.get("spread_pct"))
     depth_usdt = _number(ctx.get("orderbook_depth_usdt"))
     liquidity_quality = str(ctx.get("liquidity_quality") or "UNKNOWN").upper()
@@ -135,8 +134,7 @@ def classify_profit_mode(context: Dict[str, Any]) -> Tuple[str, str, Tuple[str, 
     low_volume = volume_ratio is not None and volume_ratio <= 0.75
     very_low_volume = volume_ratio is not None and volume_ratio <= 0.60
     di_tangled = di_spread is not None and di_spread <= 3.0
-    weak_momentum = (momentum_strength is not None and momentum_strength < 35.0) or momentum_mode in {"SCALP_MODE", "PROFIT_PROTECTION_MODE"}
-    momentum_trend_confirmed = momentum_mode in {"UNCLASSIFIED", "NORMAL_MONITORING", "TREND_MODE"}
+    weak_momentum = momentum_strength is not None and momentum_strength < 35.0
     wide_spread = spread_pct is not None and spread_pct >= 0.15
     shallow_book = depth_usdt is not None and depth_usdt > 0 and depth_usdt < _number(ctx.get("min_orderbook_depth_usdt"), 0.0)
     explicit_thin = liquidity_quality in {"THIN", "LOW", "ILLIQUID", "POOR"}
@@ -155,8 +153,6 @@ def classify_profit_mode(context: Dict[str, Any]) -> Tuple[str, str, Tuple[str, 
         evidence.append("di_pressure_tangled")
     if weak_momentum:
         evidence.append("weak_momentum")
-    if momentum_mode not in {"UNCLASSIFIED", "NORMAL_MONITORING", "TREND_MODE"}:
-        evidence.append("macd_tsi_mode_not_trend")
     if thin_liquidity:
         evidence.append("thin_liquidity_evidence")
     if structure_broken:
@@ -173,7 +169,6 @@ def classify_profit_mode(context: Dict[str, Any]) -> Tuple[str, str, Tuple[str, 
         and continuation is not None and continuation >= 0.62
         and di_aligned
         and momentum_support
-        and momentum_trend_confirmed
     )
     if confirmed_trend:
         return TREND_MODE, "confirmed_directional_regime_and_continuation", tuple(evidence + ["directional_di_alignment"])

@@ -413,35 +413,6 @@ class ReversalEngine:
                                          "waiting_for_closed_mss_after_liquidity_event", event_evidence, ("closed_mss_pending",),
                                          _event_id(symbol, side, setup_name, int(x.timestamp.iloc[sweep_idx])),
                                          int(x.timestamp.iloc[sweep_idx]), level, None, 35.0)
-        bos_body = (float(x.close.iloc[bos_idx] - x.open.iloc[bos_idx]) if side == "BUY"
-                    else float(x.open.iloc[bos_idx] - x.close.iloc[bos_idx]))
-        bos_volume_base = float(x.volume.iloc[max(0, bos_idx - 20):bos_idx].mean())
-        bos_volume_ratio = float(x.volume.iloc[bos_idx]) / bos_volume_base if bos_volume_base > 0 else 0.0
-        if context.get("location_first_required") and (bos_body < 0.55 * atr or bos_volume_ratio < 0.85):
-            missing = "reversal_displacement_weak" if bos_body < 0.55 * atr else "reversal_volume_weak"
-            return InstitutionalDecision(DecisionState.WAITING_FOR_CONFIRMATION.value, setup_name, side,
-                                         "reversal_mss_lacks_displacement_or_volume",
-                                         ("sweep", "reclaim", "closed_mss"), (missing,),
-                                         _event_id(symbol, side, setup_name, int(x.timestamp.iloc[sweep_idx])),
-                                         int(x.timestamp.iloc[sweep_idx]), level, None, 45.0)
-        if context.get("location_first_required"):
-            ob = context.get("order_block")
-            validation = ob.get("validation") if isinstance(ob, dict) and isinstance(ob.get("validation"), dict) else {}
-            try:
-                ob_valid = (isinstance(ob, dict) and validation.get("valid") is True
-                            and float(ob.get("strength", 0) or 0) >= 5.0
-                            and float(ob.get("distance_atr", 999) or 999) <= 1.5
-                            and str(validation.get("status", ob.get("status", "UNKNOWN"))).upper()
-                            not in {"MITIGATED", "INVALIDATED"})
-            except (TypeError, ValueError):
-                ob_valid = False
-            if not ob_valid:
-                return InstitutionalDecision(DecisionState.WAITING_FOR_RETEST.value, setup_name, side,
-                                             "waiting_for_strong_valid_order_block",
-                                             ("sweep", "reclaim", "closed_mss", "displacement"),
-                                             ("strong_valid_causal_order_block_required",),
-                                             _event_id(symbol, side, setup_name, int(x.timestamp.iloc[sweep_idx])),
-                                             int(x.timestamp.iloc[sweep_idx]), level, None, 50.0)
         # A retest must occur on a candle AFTER the MSS candle, followed by a later trigger candle.
         zones = _zone_retest_candidates(context, float(structural_level), atr, side)
         if context.get("location_first_required") and not zones:
@@ -498,9 +469,9 @@ class ReversalEngine:
             return InstitutionalDecision(DecisionState.REJECTED.value, setup_name, side,
                                          stop_reason, rejection_reasons=(stop_reason,))
         if failed_auction:
-            evidence = ("failed_auction", "outside_acceptance_failed", "reclaim", "closed_mss", "displacement", f"bos_volume_ratio:{bos_volume_ratio:.2f}", f"post_mss_retest:{retest_zone}", "directional_trigger")
+            evidence = ("failed_auction", "outside_acceptance_failed", "reclaim", "closed_mss", f"post_mss_retest:{retest_zone}", "directional_trigger")
         else:
-            evidence = ("prior_liquidity_pool", "sweep", "reclaim", "closed_mss", "displacement", f"bos_volume_ratio:{bos_volume_ratio:.2f}", f"post_mss_retest:{retest_zone}", "directional_trigger")
+            evidence = ("prior_liquidity_pool", "sweep", "reclaim", "closed_mss", f"post_mss_retest:{retest_zone}", "directional_trigger")
         ts = int(x.timestamp.iloc[sweep_idx])
         score = 75.0 + (10.0 if context.get("volume_confirmed") else 0.0) + (5.0 if context.get("order_block") else 0.0)
         location_event_id = (
@@ -535,18 +506,6 @@ class ContinuationEngine:
         if not aligned:
             return InstitutionalDecision(DecisionState.REJECTED.value, "TREND_CONTINUATION_RETEST", side,
                                          "trend_regime_not_aligned", rejection_reasons=("trend_regime_not_aligned",))
-        structure_highs, structure_lows = _confirmed_pivots(x, left_right=2)
-        if len(structure_highs) < 2 or len(structure_lows) < 2:
-            return InstitutionalDecision(DecisionState.WAITING_FOR_CONFIRMATION.value, "TREND_CONTINUATION_RETEST", side,
-                                         "waiting_for_confirmed_higher_high_higher_low_structure" if bullish else "waiting_for_confirmed_lower_high_lower_low_structure",
-                                         rejection_reasons=("two_confirmed_swing_pairs_required",))
-        highs_rising = float(structure_highs[-1][1]) > float(structure_highs[-2][1])
-        lows_rising = float(structure_lows[-1][1]) > float(structure_lows[-2][1])
-        structure_aligned = highs_rising and lows_rising if bullish else (not highs_rising and not lows_rising)
-        if not structure_aligned:
-            return InstitutionalDecision(DecisionState.REJECTED.value, "TREND_CONTINUATION_RETEST", side,
-                                         "confirmed_swing_structure_not_directional",
-                                         rejection_reasons=("higher_high_higher_low_required" if bullish else "lower_high_lower_low_required",))
         start = max(55, len(x) - 12)
         bos_event = None
         for j in range(start, len(x) - 2):

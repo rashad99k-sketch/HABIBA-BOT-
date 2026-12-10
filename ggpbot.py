@@ -89,11 +89,12 @@ from ggp_market_intelligence import (
 from ggp_institutional_bridge import build_liquidity_pools
 from location_authority import validate_location_zone
 from ggp_momentum_management import (
-    macd_tsi_snapshot, classify_entry_quality, assess_dynamic_momentum,
+    macd_tsi_snapshot, classify_entry_quality, classify_momentum_state, adaptive_single_target,
     rejection_candle, profitable_reversal, estimate_net_profit,
     EARLY as MOMENTUM_EARLY, MID as MOMENTUM_MID, LATE as MOMENTUM_LATE,
     TREND as MOMENTUM_TREND_MODE, NORMAL as MOMENTUM_NORMAL_MODE,
-    SCALP as MOMENTUM_SCALP_MODE, PROFIT_PROTECTION as MOMENTUM_PROFIT_PROTECTION_MODE,
+    SCALP as MOMENTUM_SCALP_MODE,
+    MOMENTUM_EXPANSION, MOMENTUM_CONVERGENCE, OPPOSITE_DOMINANCE,
 )
 
 # Observational only: all routine trade-management decisions still come from
@@ -777,7 +778,7 @@ GLOBAL_SCAN_INTERVAL = _env_int_range("GLOBAL_SCAN_INTERVAL", 1200, 300, 86400)
 SCANNER_V2_INTERVAL = GLOBAL_SCAN_INTERVAL  # compatibility alias; the broad scanner runs both RF and V2 once.
 MICRO_SCAN_INTERVAL = 5
 TOP_LIQUID_COUNT = 80
-SCANNER_UNIVERSE_MAX = _env_int_range("SCANNER_UNIVERSE_MAX", 80, 30, 100)
+SCANNER_UNIVERSE_MAX = _env_int_range("SCANNER_UNIVERSE_MAX", 10000, 30, 10000)
 INSTITUTIONAL_WATCHLIST_BATCH_SIZE = _env_int_range("INSTITUTIONAL_WATCHLIST_BATCH_SIZE", 12, 4, 24)
 INSTITUTIONAL_WATCHLIST_REFRESH_SECONDS = _env_int_range("INSTITUTIONAL_WATCHLIST_REFRESH_SECONDS", 20, 10, 300)
 INSTITUTIONAL_WATCHLIST_MAX_SYMBOLS = _env_int_range("INSTITUTIONAL_WATCHLIST_MAX_SYMBOLS", 120, 30, 150)
@@ -2489,6 +2490,7 @@ class TradeManagementBoard:
                 "scalp_target_selected_pct": safe_float(ctx.get("scalp_target_selected_pct"), 0.0),
                 "momentum_lifecycle": str(ctx.get("momentum_lifecycle") or "UNKNOWN"),
                 "momentum_management_mode": str(ctx.get("momentum_management_mode") or "UNKNOWN"),
+                "momentum_state": str(ctx.get("momentum_state") or "UNKNOWN"),
                 "macd": safe_float(ctx.get("macd_value"), 0.0),
                 "tsi": safe_float(ctx.get("tsi_value"), 0.0),
                 "momentum_scalp_target": safe_float(ctx.get("momentum_scalp_target"), 0.0),
@@ -2542,6 +2544,24 @@ class TradeManagementBoard:
         if trade_state in ("PANIC_EXIT", "MOMENTUM_COLLAPSE", "LIQUIDITY_EXHAUSTION"):
             return decision(TradeDecisionType.FULL_CLOSE, f"hard_exit_state_{trade_state.lower()}")
 
+        # MACD/TSI are advisers to this board, never a parallel close engine.
+        # Convergence protects a profitable trade; only confirmed opposite
+        # dominance with closed-candle price evidence may request an exit.
+        momentum_state = str(ctx.get("momentum_state") or "").upper()
+        if momentum_state == OPPOSITE_DOMINANCE and (
+                bool(ctx.get("momentum_scalp_reversal_confirmed"))
+                or bool(ctx.get("momentum_adverse_divergence"))):
+            return decision(TradeDecisionType.FULL_CLOSE,
+                            "macd_tsi_opposite_dominance_confirmed",
+                            close_reason="MOMENTUM_OPPOSITE_DOMINANCE")
+        if (momentum_state == MOMENTUM_CONVERGENCE and roe > 0
+                and not ctx.get("be_done") and profit_mode != RANGE_MODE):
+            return decision(TradeDecisionType.BREAKEVEN,
+                            "macd_tsi_momentum_convergence_protect_positive_trade",
+                            new_sl=(entry + max(entry * 0.0010, atr * 0.10)
+                                    if side == "BUY" else
+                                    entry - max(entry * 0.0010, atr * 0.10)))
+
         sl_price = safe_float(ctx.get("synthetic_sl"), 0.0)
         if sl_price > 0 and current > 0:
             if (side == "BUY" and current <= sl_price) or (side == "SELL" and current >= sl_price):
@@ -2551,34 +2571,31 @@ class TradeManagementBoard:
             if (side == "BUY" and current <= trail_stop) or (side == "SELL" and current >= trail_stop):
                 return decision(TradeDecisionType.FULL_CLOSE, "profit_trailing_stop_triggered")
 
+        # Position-level MACD/TSI LATE-entry handling has strict priority over
+        # the standard TP1/TP2 board branch. It is a single full close, never a
+        # TP1 partial; execution still goes through safe_close_position() and the
+        # existing exchange-flat verification pipeline.
         momentum_mode = str(ctx.get("momentum_management_mode") or "").upper()
-        def profit_protection_decision():
-            if momentum_mode != MOMENTUM_PROFIT_PROTECTION_MODE:
-                return None
+        if momentum_mode == "SCALP_MODE_SINGLE_EXIT":
             net_profit = safe_float(ctx.get("momentum_scalp_net_profit_estimate"), 0.0)
-            if net_profit <= 0 or roe <= 0:
-                return None
-            if bool(ctx.get("momentum_scalp_reversal_confirmed")):
+            target_price = safe_float(ctx.get("momentum_scalp_target"), 0.0)
+            target_hit = target_price > 0 and target_reached(side, current, target_price)
+            reversal = bool(ctx.get("momentum_scalp_reversal_confirmed"))
+            if net_profit > 0 and target_hit:
                 return decision(TradeDecisionType.FULL_CLOSE,
-                                "joint_macd_tsi_reversal_confirmed_with_price_and_profit",
-                                close_reason="MOMENTUM_PROFIT_PROTECTION_VERIFIED_EXIT",
-                                estimated_net_profit=net_profit, close_fraction=1.0)
-            if atr <= 0 or current <= 0 or entry <= 0:
-                return None
-            lock_buffer = max(entry * 0.001, atr * 0.10)
-            candidate = max(entry + lock_buffer, current - 0.60 * atr) if side == "BUY" else min(entry - lock_buffer, current + 0.60 * atr)
-            if candidate <= 0 or (side == "BUY" and candidate >= current) or (side == "SELL" and candidate <= current):
-                return None
-            existing = safe_float(ctx.get("synthetic_sl"), 0.0)
-            trail = safe_float(ctx.get("trail_stop"), 0.0)
-            current_stop = max(existing, trail) if side == "BUY" else min(v for v in (existing, trail) if v > 0) if existing > 0 or trail > 0 else 0.0
-            improves = candidate > current_stop + max(entry * 1e-8, 1e-10) if side == "BUY" else (current_stop <= 0 or candidate < current_stop - max(entry * 1e-8, 1e-10))
-            if improves:
-                return decision(TradeDecisionType.LOCK_PROFITS,
-                                "pre_cross_joint_momentum_deterioration_lock_profit_stop",
-                                new_sl=candidate, close_reason="MOMENTUM_PRE_CROSS_PROTECTION",
-                                estimated_net_profit=net_profit)
-            return None
+                                "SCALP_MODE_SINGLE_EXIT_TARGET_REACHED",
+                                close_reason="SCALP_MODE_SINGLE_EXIT",
+                                target_price=target_price, estimated_net_profit=net_profit,
+                                close_fraction=1.0)
+            if net_profit > 0 and reversal:
+                return decision(TradeDecisionType.FULL_CLOSE,
+                                "SCALP_MODE_PROFIT_PROTECTED_CONFIRMED_REVERSAL",
+                                close_reason="SCALP_MODE_CONFIRMED_REVERSAL",
+                                target_price=target_price, estimated_net_profit=net_profit,
+                                close_fraction=1.0)
+            return decision(TradeDecisionType.HOLD,
+                            "scalp_mode_waiting_for_single_target_or_profitable_reversal",
+                            target_price=target_price, estimated_net_profit=net_profit)
 
         # RANGE_SCALP is enabled only by the multi-evidence policy. It still
         # follows the canonical two-stage 50/50 model: TP1 is a verified partial
@@ -2616,9 +2633,6 @@ class TradeManagementBoard:
                                     f"range_scalp_{target_source}_tp2_runner_exit",
                                     close_reason="TP2", target_price=range_target,
                                     opposing_liquidity_level=safe_float(ctx.get("opposing_liquidity_level"), 0.0))
-            protection = profit_protection_decision()
-            if protection is not None:
-                return protection
             return decision(TradeDecisionType.HOLD, "range_scalp_waiting_for_two_stage_targets",
                             target_price=range_target, target_source=target_source)
 
@@ -2651,10 +2665,6 @@ class TradeManagementBoard:
             if tp2_price > 0 and target_reached(side, current, tp2_price):
                 return decision(TradeDecisionType.FULL_CLOSE, "TP2_FINAL_50_PERCENT_RUNNER_TARGET",
                                 close_reason="TP2")
-
-        protection = profit_protection_decision()
-        if protection is not None:
-            return protection
 
         # BE+ and trailing apply to the verified remaining runner only.
         if tp1_hit and not ctx.get("be_done"):
@@ -3230,8 +3240,6 @@ class LiveTradeManager:
             return
         self.last_management_ts = now
         symbol = STATE["current_symbol"]
-        STATE["management_cycle_started_ts"] = now
-        STATE["management_heartbeat_status"] = "RUNNING"
         # Emergency close gets first refusal before routine reconciliation and
         # Native-SL/Recovery-Hold gates. The handler independently verifies the
         # fresh signal and exchange OPEN state before submitting any close.
@@ -3246,26 +3254,18 @@ class LiveTradeManager:
                 self.last_position_sync_ts = now
             log_execution(f"[EXECUTION_UNRESOLVED] {symbol}: management actions paused until exchange order outcome is reconciled", "ERROR",
                           debounce_key=f"execution_unresolved_{symbol}", debounce_sec=30)
-            STATE["management_heartbeat_status"] = "BLOCKED_EXECUTION_UNRESOLVED"
-            STATE["last_management_cycle_ts"] = time.time()
             return
         if not PAPER_MODE and (STATE.get("recovery_hold") or not STATE.get("native_sl_verified")):
             log_execution(f"[MANAGEMENT_BLOCKED] {symbol}: Recovery Hold / Native SL verification is not complete; no TP or synthetic close actions", "CRITICAL",
                           debounce_key=f"management_protection_gate_{symbol}", debounce_sec=30)
-            STATE["management_heartbeat_status"] = "BLOCKED_PROTECTION_GATE"
-            STATE["last_management_cycle_ts"] = time.time()
             return
         with _TRADE_LOCK:
             # Position reconciliation every 10 seconds
             if now - self.last_position_sync_ts >= 10:
                 self.exchange_sync.reconcile(symbol, STATE)
                 self.last_position_sync_ts = now
-                STATE["last_management_reconcile_ts"] = time.time()
             # Execute management decision
             self._apply_management(symbol, now)
-        STATE["last_management_cycle_ts"] = time.time()
-        STATE["management_heartbeat_ts"] = STATE["last_management_cycle_ts"]
-        STATE["management_heartbeat_status"] = "ACTIVE"
         self._log_live_status()
 
     def _log_live_status(self):
@@ -3449,82 +3449,68 @@ class LiveTradeManager:
             closed_candle_ts = safe_float(df_live['timestamp'].iloc[-1]) if 'timestamp' in df_live.columns else safe_float(df_live.index[-1])
             if closed_candle_ts > 1e12:
                 closed_candle_ts /= 1000.0
-            cached_snapshot = STATE.get("momentum_indicator_snapshot") if isinstance(STATE.get("momentum_indicator_snapshot"), dict) else {}
-            cached_ts = safe_float(STATE.get("momentum_indicator_closed_candle_ts"), 0.0)
-            same_trade = str(STATE.get("momentum_indicator_trade_id") or "") == str(STATE.get("trade_id") or "")
-            if cached_snapshot.get("valid") and same_trade and abs(cached_ts - closed_candle_ts) < 0.5:
-                momentum_snapshot = cached_snapshot
-            else:
-                momentum_snapshot = macd_tsi_snapshot(df_live, side)
-                STATE["momentum_indicator_snapshot"] = momentum_snapshot
-                STATE["momentum_indicator_closed_candle_ts"] = closed_candle_ts
-                STATE["momentum_indicator_trade_id"] = STATE.get("trade_id")
+            momentum_snapshot = macd_tsi_snapshot(df_live, side)
+            STATE["momentum_indicator_snapshot"] = momentum_snapshot
+            STATE["momentum_indicator_closed_candle_ts"] = closed_candle_ts
             log_execution(
                 f"[MACD_DOMINANCE] {momentum_snapshot.get('macd_dominance', 'UNKNOWN')} "
                 f"[TSI_DOMINANCE] {momentum_snapshot.get('tsi_dominance', 'UNKNOWN')} "
                 f"macd={momentum_snapshot.get('macd')} tsi={momentum_snapshot.get('tsi')} "
                 f"closed_candle={closed_candle_ts}",
                 "INFO", debounce_key=f"momentum_snapshot_{STATE.get('trade_id')}:{closed_candle_ts}", debounce_sec=60)
-            _last_assessed_ts = safe_float(STATE.get("momentum_lifecycle_candle_ts"), 0.0)
-            _bar_age = time.time() - (closed_candle_ts + _timeframe_seconds(INTERVAL))
-            _fresh_momentum_bar = (-1 <= _bar_age <= 2 * _timeframe_seconds(INTERVAL))
-            if (momentum_snapshot.get("valid") and _fresh_momentum_bar
+            if (momentum_snapshot.get("valid")
                     and data_freshness in {"FRESH", "UNCHANGED_BUT_VALID"}
-                    and closed_candle_ts > _last_assessed_ts):
+                    and (str(STATE.get("momentum_lifecycle_trade_id") or "") != str(STATE.get("trade_id") or "")
+                         or str(STATE.get("momentum_lifecycle") or "UNCLASSIFIED").upper() == "UNCLASSIFIED")):
                 _entry_rejection = rejection_candle(df_live, side, atr)
-                _contract_size = safe_float(STATE.get("momentum_scalp_target_contract_size"), 0.0)
-                if _contract_size <= 0:
-                    try:
-                        _contract_size = safe_float(ex.market(symbol).get("contractSize"), 1.0) or 1.0
-                    except Exception:
-                        _contract_size = 1.0
-                _fee_rate = safe_float(os.getenv("SCALP_TAKER_FEE_RATE", "0.001"), 0.001)
-                _slippage_rate = safe_float(os.getenv("SCALP_ESTIMATED_SLIPPAGE_RATE", "0.0005"), 0.0005)
-                _net_profit = estimate_net_profit(
-                    side=side, entry_price=entry, exit_price=mark_price,
-                    quantity=safe_float(STATE.get("remaining_qty"), STATE.get("qty", 0.0)) * _contract_size,
-                    taker_fee_rate=_fee_rate, slippage_rate=_slippage_rate,
+                _liquidity_level = safe_float(STATE.get("opposing_liquidity_level"), 0.0)
+                _near_pool = _liquidity_level > 0 and abs(_liquidity_level - mark_price) <= max(0.5 * atr, mark_price * 0.001)
+                _quality = classify_entry_quality(
+                    momentum_snapshot, side=side, entry_price=entry,
+                    current_price=mark_price, atr=atr,
+                    adverse_rejection=_entry_rejection,
+                    near_opposing_liquidity=_near_pool,
                 )
-                _assessment = assess_dynamic_momentum(
-                    momentum_snapshot, current_roe=roe, peak_roe=peak_roe,
-                    peak_drawdown_roe=safe_float(STATE.get("peak_drawdown_roe"), 0.0),
-                    price_confirmation=bool(_entry_rejection or counter_displacement >= 0.60),
-                    estimated_net_profit=_net_profit,
-                )
-                if _assessment.get("valid"):
-                    _previous_mode = str(STATE.get("momentum_management_mode") or "UNCLASSIFIED").upper()
-                    STATE.update({
-                        "momentum_lifecycle": _assessment["stage"],
-                        "momentum_management_mode": _assessment["mode"],
-                        "momentum_lifecycle_score": len(_assessment.get("evidence") or []),
-                        "momentum_lifecycle_evidence": list(_assessment.get("evidence") or []),
-                        "momentum_lifecycle_reason": _assessment["reason"],
-                        "momentum_lifecycle_trade_id": STATE.get("trade_id"),
-                        "momentum_lifecycle_candle_ts": closed_candle_ts,
-                        "momentum_assessment": _assessment,
-                        "momentum_profit_protection_active": bool(_assessment.get("profit_protection")),
-                        "momentum_reversal_confirmed": bool(_assessment.get("reversal_confirmed")),
-                    })
-                    if _assessment.get("early_warning"):
-                        log_execution(
-                            f"[MACD_EARLY_WARNING] symbol={symbol} histogram_slope={momentum_snapshot.get('histogram_slope')} convergence={momentum_snapshot.get('macd_gap_contracting')} opposing_cross={momentum_snapshot.get('macd_opposite_cross')}",
-                            "INFO", debounce_key=f"macd_early_{symbol}:{closed_candle_ts}", debounce_sec=0)
-                        log_execution(
-                            f"[TSI_EARLY_WARNING] symbol={symbol} tsi_slope={momentum_snapshot.get('tsi_slope')} convergence={momentum_snapshot.get('tsi_gap_contracting')} direction={momentum_snapshot.get('tsi_dominance')}",
-                            "INFO", debounce_key=f"tsi_early_{symbol}:{closed_candle_ts}", debounce_sec=0)
-                    if _assessment.get("convergence"):
-                        log_execution(
-                            f"[MOMENTUM_CONVERGENCE] symbol={symbol} macd_warning={momentum_snapshot.get('histogram_contracting')} tsi_warning={momentum_snapshot.get('tsi_gap_contracting')} price_confirmation={bool(_entry_rejection or counter_displacement >= 0.60)} current_roe={roe:.4f} peak_roe={peak_roe:.4f}",
-                            "WARN", debounce_key=f"momentum_convergence_{symbol}:{closed_candle_ts}", debounce_sec=0)
-                    if _assessment.get("profit_protection"):
-                        log_execution(
-                            f"[PROFIT_PROTECTION] symbol={symbol} action=BOARD_REASSESS pre_cross_protection={not bool(momentum_snapshot.get('macd_opposite_cross') and momentum_snapshot.get('tsi_opposite_cross'))} reason={_assessment['reason']}",
-                            "WARN", debounce_key=f"momentum_protection_{symbol}:{closed_candle_ts}", debounce_sec=0)
-                    if _previous_mode != str(_assessment["mode"]).upper():
-                        log_execution(
-                            f"[TRADE_MODE] symbol={symbol} mode={_assessment['mode']} reason={_assessment['reason']}",
-                            "INFO", debounce_key=f"trade_mode_{STATE.get('trade_id')}:{closed_candle_ts}", debounce_sec=0)
-                    _persist_trade_journal_snapshot(force=True) if "_persist_trade_journal_snapshot" in globals() else None
+                STATE["momentum_lifecycle"] = _quality["quality"]
+                STATE["momentum_management_mode"] = _quality["mode"]
+                STATE["momentum_lifecycle_score"] = _quality["score"]
+                STATE["momentum_lifecycle_evidence"] = list(_quality["evidence"])
+                STATE["momentum_lifecycle_reason"] = _quality["reason"]
+                STATE["momentum_lifecycle_trade_id"] = STATE.get("trade_id")
+                STATE["momentum_lifecycle_candle_ts"] = closed_candle_ts
+                log_execution(
+                    f"[MOMENTUM_LIFECYCLE] {STATE['momentum_lifecycle']} "
+                    f"[TRADE_MANAGEMENT_MODE] {STATE['momentum_management_mode']} "
+                    f"score={STATE['momentum_lifecycle_score']} reason={STATE['momentum_lifecycle_reason']} "
+                    f"evidence={STATE['momentum_lifecycle_evidence']}",
+                    "INFO", debounce_key=f"momentum_lifecycle_{STATE.get('trade_id')}", debounce_sec=0)
+                if STATE["momentum_management_mode"] == MOMENTUM_SCALP_MODE:
+                    log_execution(
+                        f"[SCALP_MODE_ACTIVATED] reason={STATE['momentum_lifecycle_reason']} "
+                        f"evidence={STATE['momentum_lifecycle_evidence']}",
+                        "WARN", debounce_key=f"scalp_activated_{STATE.get('trade_id')}", debounce_sec=0)
+                _persist_trade_journal_snapshot(force=True) if "_persist_trade_journal_snapshot" in globals() else None
+            elif (momentum_snapshot.get("valid")
+                    and data_freshness in {"FRESH", "UNCHANGED_BUT_VALID"}
+                    and closed_candle_ts > safe_float(STATE.get("momentum_lifecycle_candle_ts"), 0.0)
+                    and str(STATE.get("momentum_management_mode") or "").upper() != MOMENTUM_SCALP_MODE
+                    and ((momentum_snapshot.get("macd_opposite_cross") and momentum_snapshot.get("tsi_opposite_cross"))
+                         or (momentum_snapshot.get("pre_cross")
+                             and not momentum_snapshot.get("macd_supporting")
+                             and not momentum_snapshot.get("tsi_supporting")))):
+                STATE["momentum_management_mode"] = MOMENTUM_SCALP_MODE
+                STATE["momentum_lifecycle_reason"] = "joint_macd_tsi_momentum_reversal_evidence"
+                STATE["momentum_lifecycle_evidence"] = list(dict.fromkeys(
+                    list(STATE.get("momentum_lifecycle_evidence") or [])
+                    + ["joint_macd_tsi_reversal_confirmation"]
+                ))
+                STATE["momentum_lifecycle_candle_ts"] = closed_candle_ts
+                log_execution(
+                    f"[SCALP_MODE_ACTIVATED] reason={STATE['momentum_lifecycle_reason']} "
+                    f"macd_cross={momentum_snapshot.get('macd_opposite_cross')} "
+                    f"tsi_cross={momentum_snapshot.get('tsi_opposite_cross')} pre_cross={momentum_snapshot.get('pre_cross')}",
+                    "WARN", debounce_key=f"scalp_activated_{STATE.get('trade_id')}", debounce_sec=0)
+                _persist_trade_journal_snapshot(force=True) if "_persist_trade_journal_snapshot" in globals() else None
             trend_health = trend_engine.get_trend_health(df_live, side)
             struct_shift = detect_structure_shift(df_live)
             structure_aligned = (side == "BUY" and struct_shift == "bullish_shift") or (side == "SELL" and struct_shift == "bearish_shift")
@@ -3615,7 +3601,6 @@ class LiveTradeManager:
                 "di_plus": plus_di, "di_minus": minus_di,
                 "volume_ratio": volume_ratio,
                 "momentum_strength": momentum.get("momentum_health"),
-                "momentum_mode": STATE.get("momentum_management_mode", "UNCLASSIFIED"),
                 "spread_pct": STATE.get("entry_spread_pct"),
                 "liquidity_quality": STATE.get("liquidity_quality", "UNKNOWN"),
                 "orderbook_depth_usdt": STATE.get("orderbook_depth_usdt"),
@@ -3703,6 +3688,45 @@ class LiveTradeManager:
                             f"[OPPOSING_LIQUIDITY] {symbol}: {type(_pool_error).__name__}: {_pool_error}",
                             "WARN", debounce_key=f"opposing_pool_{symbol}", debounce_sec=60
                         )
+                if (str(STATE.get("momentum_management_mode") or "").upper() == MOMENTUM_SCALP_MODE
+                        and safe_float(STATE.get("momentum_scalp_target"), 0.0) <= 0
+                        and momentum_snapshot.get("valid")):
+                    _fee_rate = safe_float(os.getenv("SCALP_TAKER_FEE_RATE", "0.001"), 0.001)
+                    _slippage_rate = safe_float(os.getenv("SCALP_ESTIMATED_SLIPPAGE_RATE", "0.0005"), 0.0005)
+                    _min_net = safe_float(os.getenv("SCALP_MIN_NET_PROFIT_USDT", "0"), 0.0)
+                    _contract_size = 1.0
+                    try:
+                        _contract_size = safe_float(ex.market(symbol).get("contractSize"), 1.0) or 1.0
+                    except Exception:
+                        pass
+                    _target_plan = adaptive_single_target(
+                        side=side, entry_price=entry, atr=atr,
+                        opposing_level=safe_float(STATE.get("opposing_liquidity_level"), 0.0),
+                        remaining_qty=safe_float(STATE.get("remaining_qty"), STATE.get("qty", 0.0)) * _contract_size,
+                        taker_fee_rate=_fee_rate, slippage_rate=_slippage_rate,
+                        min_net_profit_usdt=_min_net,
+                    )
+                    if _target_plan.get("valid"):
+                        STATE["momentum_scalp_target"] = safe_float(_target_plan.get("target_price"), 0.0)
+                        STATE["momentum_scalp_target_reason"] = str(_target_plan.get("reason") or "")
+                        STATE["momentum_scalp_target_cost_estimate"] = safe_float(_target_plan.get("estimated_round_trip_cost_usdt"), 0.0)
+                        STATE["momentum_scalp_target_net_estimate"] = safe_float(_target_plan.get("estimated_net_profit_usdt"), 0.0)
+                        STATE["momentum_scalp_target_contract_size"] = _contract_size
+                        STATE["momentum_scalp_fee_rate"] = _fee_rate
+                        STATE["momentum_scalp_slippage_rate"] = _slippage_rate
+                        log_execution(
+                            f"[SCALP_SINGLE_TARGET] target={STATE['momentum_scalp_target']} "
+                            f"net_estimate={STATE['momentum_scalp_target_net_estimate']} "
+                            f"cost_estimate={STATE['momentum_scalp_target_cost_estimate']} "
+                            f"reason={STATE['momentum_scalp_target_reason']} fee_per_side={_fee_rate} "
+                            f"slippage_per_side={_slippage_rate}",
+                            "INFO", debounce_key=f"scalp_target_{STATE.get('trade_id')}", debounce_sec=0)
+                        _persist_trade_journal_snapshot(force=True) if "_persist_trade_journal_snapshot" in globals() else None
+                    else:
+                        STATE["momentum_scalp_target_reason"] = str(_target_plan.get("reason") or "target_unavailable")
+                        log_execution(
+                            f"[SCALP_SINGLE_TARGET] unavailable reason={STATE['momentum_scalp_target_reason']}",
+                            "WARN", debounce_key=f"scalp_target_unavailable_{STATE.get('trade_id')}", debounce_sec=60)
                 if current_mode == RANGE_MODE and not safe_float(STATE.get("range_target_price"), 0.0):
                     # Range exits are anchored to the nearest opposing swing-liquidity
                     # pool, not a hard-coded 0.5/1/2% price move. Use completed bars only.
@@ -3881,6 +3905,12 @@ class LiveTradeManager:
                 max_atr_distance=safe_float(os.getenv("TP2_MAX_ATR_DISTANCE", "3.0"), 3.0),
                 min_continuation=safe_float(os.getenv("TP2_MIN_CONTINUATION", "0.45"), 0.45))
         _momentum_snap = STATE.get("momentum_indicator_snapshot") or {}
+        _momentum_state = classify_momentum_state(_momentum_snap)
+        STATE["momentum_state"] = _momentum_state
+        log_execution(
+            f"[MOMENTUM_STATE] {_momentum_state} candle={_momentum_snap.get('closed_candle_ts')}",
+            "INFO", debounce_key=f"momentum_state_{symbol}:{_momentum_snap.get('closed_candle_ts')}",
+            debounce_sec=60)
         _momentum_contract_size = safe_float(STATE.get("momentum_scalp_target_contract_size"), 0.0)
         if _momentum_contract_size <= 0:
             try:
@@ -3895,7 +3925,10 @@ class LiveTradeManager:
             taker_fee_rate=_momentum_fee_rate, slippage_rate=_momentum_slippage_rate,
         ) if _momentum_contract_size > 0 else 0.0
         _momentum_rejection = rejection_candle(df_live, side, atr)
-        _momentum_reversal = bool(STATE.get("momentum_reversal_confirmed", False))
+        _momentum_reversal = profitable_reversal(
+            _momentum_snap, rejection=_momentum_rejection,
+            estimated_net_profit=_momentum_net_profit,
+        )
         if _momentum_snap.get("pre_cross"):
             log_execution(
                 f"[PRE_CROSS_WARNING] ACTIVE macd_distance={_momentum_snap.get('macd_distance_to_cross')} "
@@ -3955,9 +3988,7 @@ class LiveTradeManager:
             "profit_mode_reason": STATE.get("profit_mode_reason", ""),
             "momentum_lifecycle": STATE.get("momentum_lifecycle", "UNCLASSIFIED"),
             "momentum_management_mode": STATE.get("momentum_management_mode", "UNCLASSIFIED"),
-            "momentum_mode_stage": STATE.get("momentum_lifecycle", "UNKNOWN"),
-            "momentum_profit_protection_active": bool(STATE.get("momentum_profit_protection_active", False)),
-            "momentum_reversal_confirmed": _momentum_reversal,
+            "momentum_state": _momentum_state,
             "momentum_lifecycle_score": STATE.get("momentum_lifecycle_score", 0),
             "momentum_lifecycle_evidence": list(STATE.get("momentum_lifecycle_evidence") or []),
             "macd_value": safe_float(_momentum_snap.get("macd"), 0.0),
@@ -3965,6 +3996,7 @@ class LiveTradeManager:
             "momentum_scalp_target": safe_float(STATE.get("momentum_scalp_target"), 0.0),
             "momentum_scalp_net_profit_estimate": _momentum_net_profit,
             "momentum_scalp_reversal_confirmed": _momentum_reversal,
+            "momentum_adverse_divergence": bool(_momentum_snap.get("adverse_divergence")),
             "entry_mode": str(STATE.get("trading_mode") or "UNCLASSIFIED"),
             "entry_behavior": str(STATE.get("entry_behavior") or "WAIT_FOR_STRUCTURE"),
             "entry_mode_confidence": safe_float(STATE.get("entry_behavior_confidence"), 0.0),
@@ -5445,7 +5477,7 @@ STATE = {
     "scalp_target_status": "UNKNOWN",
     "scalp_target_selection_reason": "",
     "momentum_lifecycle": "UNCLASSIFIED",
-    "momentum_management_mode": "UNCLASSIFIED",
+    "momentum_management_mode": "UNCLASSIFIED", "momentum_state": MOMENTUM_CONVERGENCE,
     "momentum_lifecycle_score": 0,
     "momentum_lifecycle_evidence": [],
     "momentum_lifecycle_reason": "",
@@ -6059,53 +6091,6 @@ def record_entry_data_rejection(symbol, side, diagnostic, *, stage="INSTITUTIONA
     )
 
 
-def _initialize_management_momentum_after_fill(symbol, side, actual_price, actual_qty, atr_value, entry_context):
-    """Seed the existing per-position manager only after confirmed exposure exists."""
-    context = entry_context if isinstance(entry_context, dict) else {}
-    closed_frame = context.get("closed_candle_frame")
-    snapshot = macd_tsi_snapshot(closed_frame, side) if closed_frame is not None else {"valid": False, "reason": "entry_closed_frame_unavailable"}
-    last_ts = 0.0
-    if snapshot.get("valid") and getattr(closed_frame, "empty", True) is False:
-        try:
-            last_ts = float(closed_frame["timestamp"].iloc[-1])
-            if last_ts > 1e12:
-                last_ts /= 1000.0
-        except Exception:
-            last_ts = 0.0
-    entry_quality = classify_entry_quality(
-        snapshot, side=side, entry_price=actual_price, current_price=actual_price,
-        atr=atr_value, adverse_rejection=False,
-    ) if snapshot.get("valid") else {"quality": "UNCLASSIFIED", "score": 0, "evidence": [], "reason": snapshot.get("reason", "unavailable")}
-    initial_assessment = assess_dynamic_momentum(
-        snapshot, current_roe=0.0, peak_roe=0.0, peak_drawdown_roe=0.0,
-        price_confirmation=False, estimated_net_profit=0.0,
-    ) if snapshot.get("valid") else {"valid": False, "mode": "UNCLASSIFIED", "stage": "DATA_UNAVAILABLE", "reason": snapshot.get("reason", "unavailable"), "evidence": []}
-    mode = initial_assessment.get("mode") or "UNCLASSIFIED"
-    STATE.update({
-        "momentum_management_entry_price": float(actual_price),
-        "momentum_management_filled_qty": float(actual_qty),
-        "entry_pattern": context.get("entry_pattern"),
-        "entry_ema9_vwap_cross": dict(context.get("ema9_vwap_cross") or {}),
-        "entry_momentum_snapshot": snapshot,
-        "entry_momentum_quality": entry_quality,
-        "momentum_indicator_snapshot": snapshot,
-        "momentum_indicator_closed_candle_ts": last_ts,
-        "momentum_indicator_trade_id": STATE.get("trade_id"),
-        "momentum_lifecycle_trade_id": STATE.get("trade_id"),
-        "momentum_lifecycle_candle_ts": last_ts,
-        "momentum_lifecycle": initial_assessment.get("stage", "DATA_UNAVAILABLE"),
-        "momentum_management_mode": mode,
-        "momentum_lifecycle_reason": initial_assessment.get("reason", "indicator_data_unavailable"),
-        "momentum_lifecycle_evidence": list(initial_assessment.get("evidence") or []),
-        "momentum_assessment": initial_assessment,
-        "momentum_profit_protection_active": False,
-        "momentum_reversal_confirmed": False,
-    })
-    log_execution(
-        f"[TRADE_MANAGEMENT_INIT] symbol={symbol} side={side} entry_price={actual_price} filled_qty={actual_qty} entry_pattern={context.get('entry_pattern') or 'UNSPECIFIED'} macd_state={snapshot.get('macd_dominance', 'UNKNOWN')} tsi_state={snapshot.get('tsi_dominance', 'UNKNOWN')} initial_classification={mode}",
-        "INFO", debounce_key=f"management_init_{STATE.get('trade_id')}", debounce_sec=0)
-
-
 def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, trade_type, entry_type, classification):
     if not _entry_authorized_for(symbol, side, entry_type):
         log_execution(f"[ENTRY_AUTHORITY_REJECT] {symbol} {side}: Unified Watchlist institutional capability required", "ERROR")
@@ -6559,6 +6544,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "momentum_lifecycle": "UNCLASSIFIED", "momentum_management_mode": "UNCLASSIFIED",
             "momentum_lifecycle_score": 0, "momentum_lifecycle_evidence": [],
             "momentum_lifecycle_reason": "", "momentum_lifecycle_trade_id": trade_id,
+            "momentum_state": MOMENTUM_CONVERGENCE,
             "momentum_lifecycle_candle_ts": 0.0, "momentum_indicator_snapshot": {},
             "momentum_scalp_target": 0.0, "momentum_scalp_target_reason": "",
             "momentum_scalp_target_cost_estimate": 0.0, "momentum_exit_pending": False,
@@ -6584,7 +6570,6 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "in_position": True, "symbol": symbol, "side": side, "entry": price, "qty": qty,
             "tp1_hit": False, "trail_on": False, "last_update_ts": time.time()
         })
-        _initialize_management_momentum_after_fill(symbol, side, price, qty, atr_val, institutional_entry_ctx)
         _live_manager.start_trade(symbol, side, price, qty, sl, tp1, tp2)
         update_position_dashboard(symbol, side, price, qty)
         log_execution(f"PAPER {entry_type} {side} {qty:.6f} @ {price} | {trade_type_label} | {reason}", "SUCCESS")
@@ -6701,6 +6686,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "momentum_lifecycle": "UNCLASSIFIED", "momentum_management_mode": "UNCLASSIFIED",
             "momentum_lifecycle_score": 0, "momentum_lifecycle_evidence": [],
             "momentum_lifecycle_reason": "", "momentum_lifecycle_trade_id": trade_id,
+            "momentum_state": MOMENTUM_CONVERGENCE,
             "momentum_lifecycle_candle_ts": 0.0, "momentum_indicator_snapshot": {},
             "momentum_scalp_target": 0.0, "momentum_scalp_target_reason": "",
             "momentum_scalp_target_cost_estimate": 0.0, "momentum_exit_pending": False,
@@ -6725,7 +6711,6 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "in_position": True, "symbol": symbol, "side": side, "entry": price, "qty": qty,
             "tp1_hit": False, "trail_on": False, "last_update_ts": time.time()
         })
-        _initialize_management_momentum_after_fill(symbol, side, price, qty, atr_val, institutional_entry_ctx)
         _live_manager.start_trade(symbol, side, price, qty, sl, tp1, tp2)
         # TradeExecutionService already placed and read back the stop. Do not
         # perform a second API verification that can turn a verified stop into a
@@ -6780,43 +6765,15 @@ def dynamic_spread_tolerance(symbol):
 _SCANNER_FRAME_CACHE = {}
 _SCANNER_FRAME_CACHE_LOCK = threading.RLock()
 _SCANNER_FRAME_CACHE_TTL = _env_float_range("SCANNER_FRAME_CACHE_TTL", 90.0, 15.0, 180.0)
-_SCANNER_CACHE_METRICS = {"hits": 0, "misses": 0, "fetches": 0}
-
-def _scanner_cache_metrics_snapshot():
-    with _SCANNER_FRAME_CACHE_LOCK:
-        return dict(_SCANNER_CACHE_METRICS)
-
-def _scanner_eligibility():
-    """Return (allowed, reason) for discovery only; never gates live management."""
-    if STATE.get("open") or TRADE_STATE.get("in_position"):
-        return False, "ACTIVE_POSITION"
-    status = str(MEMORY.get("position_status") or "UNKNOWN").upper()
-    if status in {"UNKNOWN", "OPEN_RECOVERY_PENDING", "MULTIPLE_OPEN", "OPEN",
-                  "RECOVERY_PENDING", "UNVERIFIED_CLOSURE", "CLOSURE_UNVERIFIED",
-                  "EXCHANGE_SYNC_FAILED"}:
-        return False, f"POSITION_STATUS_{status}"
-    blocked_flags = ("execution_unresolved", "recovery_hold", "position_sync_failed",
-                     "exchange_sync_uncertain", "close_unverified", "unverified_closure",
-                     "open_recovery_pending", "multiple_open")
-    if any(bool(STATE.get(flag) or MEMORY.get(flag)) for flag in blocked_flags):
-        return False, "EXCHANGE_STATE_UNCERTAIN"
-    if globals().get("RECOVERY_BLOCK_ENTRIES", False):
-        return False, "RECOVERY_HOLD"
-    return True, "FLAT_RECONCILED"
 
 def _get_scanner_frame(symbol, limit=150):
-    """One short-lived frame snapshot keyed by symbol, timeframe and candle limit."""
-    key = (str(symbol), str(INTERVAL), int(limit))
+    """One short-lived frame snapshot per symbol shared by both discovery scanners."""
+    key = str(symbol)
     now = time.monotonic()
     with _SCANNER_FRAME_CACHE_LOCK:
         item = _SCANNER_FRAME_CACHE.get(key)
         if item and now - item[0] < _SCANNER_FRAME_CACHE_TTL:
-            _SCANNER_CACHE_METRICS["hits"] += 1
             return item[1].copy()
-        _SCANNER_CACHE_METRICS["misses"] += 1
-        # Counters are part of the shared scanner state; keep the network call
-        # outside this lock, but make the mutation itself atomic with cache reads.
-        _SCANNER_CACHE_METRICS["fetches"] += 1
     frame = get_ohlcv_safe(symbol, limit)
     if frame is not None:
         with _SCANNER_FRAME_CACHE_LOCK:
@@ -6836,7 +6793,7 @@ def get_usdt_perp_symbols():
             if "USDT" in s and markets[s].get('swap') and markets[s].get('active'):
                 clean = s.replace(":USDT", "")
                 symbols.append(clean)
-        return symbols[:200]
+        return symbols
     except Exception as e:
         log_execution(f"Failed to load markets: {e}", "ERROR")
         return [DEFAULT_SYMBOL]
@@ -6865,10 +6822,6 @@ def rf_proximity_score(rf, adx_val, vol_ok, rsi_val, atr_pct):
     return float(score)
 
 def scan_market_rf(top_n=40, symbols=None):
-    allowed, reason = _scanner_eligibility()
-    if not allowed:
-        MEMORY["scanner_last_block_reason"] = reason
-        return []
     symbols = list(symbols) if symbols is not None else get_usdt_perp_symbols()[:SCANNER_UNIVERSE_MAX]
     symbols = symbols[:SCANNER_UNIVERSE_MAX]
     if not symbols:
@@ -6933,10 +6886,6 @@ def scan_market_rf(top_n=40, symbols=None):
 
 # ========== SMART SCANNER v2 ==========
 def smart_scanner_v2(symbols=None):
-    allowed, reason = _scanner_eligibility()
-    if not allowed:
-        MEMORY["scanner_last_block_reason"] = reason
-        return [], []
     symbols = list(symbols) if symbols is not None else get_usdt_perp_symbols()[:SCANNER_UNIVERSE_MAX]
     symbols = symbols[:SCANNER_UNIVERSE_MAX]
     buy_candidates = []
@@ -6948,6 +6897,36 @@ def smart_scanner_v2(symbols=None):
             df = _get_scanner_frame(sym, 150)
             if df is None or len(df) < 100:
                 continue
+            # Platform-wide cross discovery: only completed M15 candles may
+            # create an event. The Watchlist remains the ranking/validation
+            # authority; this feed only preserves fresh cross identities.
+            try:
+                _cross = _roro_ema9_vwap_proximity(
+                    roro_validate_closed_frame(
+                        df, now_ms=int(time.time() * 1000), timeframe_s=_roro_timeframe_seconds(INTERVAL)
+                    ), ema, ema_len=9, timeframe_seconds=_roro_timeframe_seconds(INTERVAL),
+                    now_ms=int(time.time() * 1000)
+                )
+                if _cross and _cross.get("cross"):
+                    _cross_ts = int(_cross["candle_timestamp"])
+                    _cross_price = float(df.loc[df["timestamp"] == _cross_ts, "close"].iloc[-1])
+                    _cross_symbol = roro_canonical_symbol(sym)
+                    _cross_identity = f"{_cross_symbol}:{_cross['cross']}:{_cross_ts}:{_cross_price:.10f}"
+                    _cross_item = {
+                        "symbol": _cross_symbol, "exchange_symbol": roro_exchange_symbol(sym),
+                        "side": "BUY" if _cross["cross"] == "BULLISH" else "SELL",
+                        "cross_identity": _cross_identity, "cross_direction": _cross["cross"],
+                        "cross_timestamp": _cross_ts, "cross_price": _cross_price,
+                        "cross_state": _cross.get("state", "CROSS_CONFIRMED"),
+                        "ema9_vwap_proximity": dict(_cross), "score": float(_cross.get("score", 0) or 0),
+                        "updated_at": time.time(), "data_quality": "CLOSED_M15_CANDLES",
+                    }
+                    _cross_rows = MEMORY.setdefault("ema9_vwap_crosses", [])
+                    _cross_rows = [row for row in _cross_rows if row.get("cross_identity") != _cross_identity]
+                    _cross_rows.append(_cross_item)
+                    MEMORY["ema9_vwap_crosses"] = _cross_rows[-500:]
+            except Exception:
+                pass
             price = df['close'].iloc[-1]
             rf_engine = RFEngine(period=20, multiplier=3.5)
             rf = rf_engine.compute(df)
@@ -10040,6 +10019,7 @@ MEMORY = {
     "rf_dashboard": [],
     "scanner_v2_buy": [],
     "scanner_v2_sell": [],
+    "ema9_vwap_crosses": [],
     "scanner_v2_last_scan": 0,
     "professional_scan_candidates": [],
     "professional_scanner": {"state": "IDLE", "last_started": 0, "last_completed": 0},
@@ -10256,8 +10236,6 @@ from ggp_institutional_bridge import (
     merge_candidates as roro_merge_candidates, AUTHORITY as RORO_ENTRY_AUTHORITY,
 )
 from ggp_discovery_scanner import professional_lightweight_scan as _professional_lightweight_scan
-from institutional_cross_discovery import (scan_market_cross_events as _scan_market_cross_events,
-                                            expire_events as _expire_cross_events)
 from roro_confluence import ema9_vwap_proximity as _roro_ema9_vwap_proximity, timeframe_seconds as _roro_timeframe_seconds
 try:
     from roro_resource_manager import ResourceManager
@@ -10508,10 +10486,6 @@ _last_unified_watchlist_refresh = 0.0
 def refresh_unified_institutional_watchlist(force=False):
     global _last_unified_watchlist_refresh
     now = time.time()
-    if STATE.get("open") or TRADE_STATE.get("in_position") or MEMORY.get("position_status") in {"OPEN", "OPEN_RECOVERY_PENDING", "UNKNOWN", "MULTIPLE_OPEN"}:
-        MEMORY["scanner_mode"] = "ACTIVE_TRADE_MANAGEMENT"
-        MEMORY.setdefault("scanner_suspension_events", 0)
-        return MEMORY.setdefault("watchlist", {})
     if not force and now - _last_unified_watchlist_refresh < INSTITUTIONAL_WATCHLIST_REFRESH_SECONDS:
         return MEMORY.setdefault("watchlist", {})
     try:
@@ -10583,45 +10557,10 @@ def _get_institutional_entry_context():
     context = getattr(_ENTRY_AUTHORITY_LOCAL, "context", None)
     return context if isinstance(context, dict) else {}
 
-def _validate_cross_event_authorization(context, canonical, direction):
-    """Validate an event-backed candidate at the final existing authority gate."""
-    if not context.get("event_backed") and not context.get("cross_event_id"):
-        return True, "LEGACY_NON_EVENT_CONTEXT"
-    event_id = str(context.get("cross_event_id") or "")
-    if not event_id:
-        return False, "MISSING_CROSS_EVENT_ID"
-    event = next((row for row in MEMORY.get("ema9_vwap_cross_events", [])
-                  if isinstance(row, dict) and str(row.get("event_id") or "") == event_id), None)
-    if not event:
-        return False, "CROSS_EVENT_NOT_FOUND"
-    expected_cross = "BULLISH" if direction == "BUY" else "BEARISH"
-    event_direction = str(event.get("direction") or "").upper()
-    if event_direction not in {direction, expected_cross}:
-        return False, "CROSS_EVENT_DIRECTION_MISMATCH"
-    if roro_canonical_symbol(event.get("symbol")) != canonical:
-        return False, "CROSS_EVENT_SYMBOL_MISMATCH"
-    event_tf = str(event.get("timeframe") or "").lower()
-    if event_tf != str(context.get("candle_timeframe") or INTERVAL).lower():
-        return False, "CROSS_EVENT_TIMEFRAME_MISMATCH"
-    cross_ts = safe_float(context.get("ema9_vwap_cross", {}).get("cross_timestamp"), 0.0)
-    event_ts = safe_float(event.get("cross_timestamp"), 0.0)
-    if cross_ts <= 0 or event_ts <= 0 or cross_ts != event_ts:
-        return False, "CROSS_EVENT_TIMESTAMP_MISMATCH"
-    now_ms = int(time.time() * 1000)
-    if str(event.get("event_status", "ACTIVE")).upper() != "ACTIVE":
-        return False, "CROSS_EVENT_NOT_ACTIVE"
-    if int(event.get("expires_at", 0) or 0) <= now_ms:
-        return False, "CROSS_EVENT_EXPIRED"
-    # Cross identity and institutional setup identity are separate domains.
-    # This validator owns only the EMA9/VWAP cross-event lifecycle.
-    return True, "CROSS_EVENT_VALID"
-
 
 def _entry_authorized_for(symbol, side, entry_type):
     context = _get_institutional_entry_context()
     authorization = context.get("authorization")
-    cross = context.get("ema9_vwap_cross") if isinstance(context.get("ema9_vwap_cross"), dict) else {}
-    pattern = str(context.get("entry_pattern") or "").upper()
     allowed = {"LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL",
                "EXHAUSTION_REVERSAL", "TREND_CONTINUATION_RETEST",
                "ACCEPTANCE_CONTINUATION"}
@@ -10630,36 +10569,13 @@ def _entry_authorized_for(symbol, side, entry_type):
     except Exception:
         canonical = normalize_symbol(symbol)
     direction = str(side or "").upper()
-    # event_id remains the canonical institutional setup identity for legacy
-    # contexts. When the explicit alias is present, it must agree; the cross
-    # lifecycle identity is validated independently by cross_event_id below.
-    context_event_id = str(context.get("event_id") or "")
-    explicit_institutional_event_id = str(context.get("institutional_event_id") or "")
-    institutional_event_id = explicit_institutional_event_id or context_event_id
-    if not institutional_event_id or (explicit_institutional_event_id and explicit_institutional_event_id != context_event_id):
-        log_execution(f"[ENTRY_GUARD] {canonical} {direction}: INSTITUTIONAL_EVENT_ID_MISSING_OR_MISMATCH", "WARN",
-                      debounce_key=f"institutional_event_reject_{canonical}", debounce_sec=15)
-        return False
-    event_ok, event_reason = _validate_cross_event_authorization(context, canonical, direction)
-    if not event_ok:
-        log_execution(f"[ENTRY_GUARD] {canonical} {direction}: {event_reason}", "WARN",
-                      debounce_key=f"cross_event_reject_{canonical}_{event_reason}", debounce_sec=15)
-        return False
     return bool(context.get("entry_authority") == "UNIFIED_WATCHLIST"
-        and context.get("setup_type") in allowed and institutional_event_id
-        and pattern in {"PATTERN_A_INSTITUTIONAL_LIQUIDITY_REVERSAL", "PATTERN_B_INSTITUTIONAL_TREND_CONTINUATION"}
-        and cross.get("valid") is True
-        and cross.get("direction") == ("BULLISH" if direction == "BUY" else "BEARISH")
-        and safe_float(cross.get("cross_timestamp"), 0.0) > 0
+        and context.get("setup_type") in allowed and context.get("event_id")
         and context.get("symbol") == canonical and context.get("side") == direction
         and str(entry_type or "").upper() == "RORO_INSTITUTIONAL"
         and isinstance(authorization, dict)
         and authorization.get("authority") == "UNIFIED_WATCHLIST"
-        and authorization.get("event_id") == institutional_event_id
-        and authorization.get("institutional_event_id") == institutional_event_id
-        and authorization.get("cross_event_id") == str(context.get("cross_event_id") or "")
-        and authorization.get("entry_pattern") == pattern
-        and authorization.get("cross_timestamp") == cross.get("cross_timestamp")
+        and authorization.get("event_id") == context.get("event_id")
         and authorization.get("symbol") == canonical
         and authorization.get("side") == direction)
 
@@ -10763,23 +10679,7 @@ def smart_opportunity_selection():
                 side_hints=item.get("side_hints") or [side],
             )
             fresh.update(_enrich_with_existing_gpp_engines(closed_df, fresh.get("side"), fresh))
-            # The discovery cross ID is the lifecycle key for this candidate.
-            # Fresh institutional analysis may omit it; preserve it across update.
-            # If fresh analysis explicitly supplies another cross ID, fail closed.
-            discovered_cross_event_id = str(item.get("cross_event_id") or "")
-            fresh_cross_event_id = str(fresh.get("cross_event_id") or "")
-            if (discovered_cross_event_id and fresh_cross_event_id
-                    and fresh_cross_event_id != discovered_cross_event_id):
-                item["decision_state"] = "REJECTED"
-                item["rejection_reason"] = "CROSS_EVENT_ID_CHANGED_DURING_REVALIDATION"
-                log_execution(
-                    f"[ENTRY_GUARD] {exchange_sym}: cross-event identity changed during fresh analysis",
-                    "WARN",
-                )
-                continue
             item.update(fresh)
-            if discovered_cross_event_id:
-                item["cross_event_id"] = discovered_cross_event_id
             item["source"] = item.get("source") or "unified_watchlist"
             if item.get("decision_state") != "ENTRY_READY":
                 continue
@@ -10787,15 +10687,6 @@ def smart_opportunity_selection():
             if side not in ("BUY", "SELL"):
                 item["decision_state"] = "REJECTED"
                 item["rejection_reason"] = "no_unambiguous_authorized_side"
-                continue
-            cross_meta = item.get("ema9_vwap_cross") if isinstance(item.get("ema9_vwap_cross"), dict) else {}
-            expected_cross = "BULLISH" if side == "BUY" else "BEARISH"
-            entry_pattern = str(item.get("entry_pattern") or "").upper()
-            if (cross_meta.get("valid") is not True or cross_meta.get("direction") != expected_cross
-                    or safe_float(cross_meta.get("cross_timestamp"), 0.0) <= 0
-                    or entry_pattern not in {"PATTERN_A_INSTITUTIONAL_LIQUIDITY_REVERSAL", "PATTERN_B_INSTITUTIONAL_TREND_CONTINUATION"}):
-                item["decision_state"] = "REJECTED"
-                item["rejection_reason"] = "matching_confirmed_m15_cross_or_supported_pattern_missing"
                 continue
             event_id = str(item.get("event_id") or "")
             if not event_id:
@@ -10885,12 +10776,10 @@ def smart_opportunity_selection():
 
             _INSTITUTIONAL_ENTRY_CONTEXT = {
                 "setup_type": setup,
-                "entry_pattern": entry_pattern,
-                "ema9_vwap_cross": dict(cross_meta),
-                "event_id": item.get("event_id"),  # legacy internal alias: institutional identity
-                "institutional_event_id": item.get("event_id"),
-                "cross_event_id": item.get("cross_event_id"),
-                "event_backed": bool(item.get("cross_event_id") or item.get("event_id")),
+                "event_id": item.get("event_id"),
+                "cross_identity": item.get("cross_identity"),
+                "ema9_vwap_cross": dict(item.get("ema9_vwap_cross") or {}),
+                "entry_event_identity": f"{item.get('event_id')}|{item.get('cross_identity')}",
                 "evidence": evidence,
                 "structural_stop": float(sl),
                 "trading_mode": str(item.get("trading_mode") or market_intelligence.get("mode") or "UNCLASSIFIED"),
@@ -10914,13 +10803,10 @@ def smart_opportunity_selection():
                 "entry_authority": "UNIFIED_WATCHLIST",
                 "entry_type": "RORO_INSTITUTIONAL",
                 "symbol": canonical, "side": side,
-                "authorization": {"authority": "UNIFIED_WATCHLIST",
-                                  "event_id": event_id,  # legacy alias retained for compatibility
-                                  "institutional_event_id": event_id,
-                                  "cross_event_id": str(item.get("cross_event_id") or ""),
+                "authorization": {"authority": "UNIFIED_WATCHLIST", "event_id": event_id,
                                   "symbol": canonical, "side": side,
-                                  "entry_pattern": entry_pattern,
-                                  "cross_timestamp": cross_meta.get("cross_timestamp")},
+                                  "cross_identity": item.get("cross_identity"),
+                                  "entry_event_identity": f"{event_id}|{item.get('cross_identity')}"},
             })
             _ENTRY_AUTHORITY_LOCAL.context = dict(_INSTITUTIONAL_ENTRY_CONTEXT)
             reason = "UNIFIED_INSTITUTIONAL_ENTRY | " + " | ".join(evidence)
@@ -10976,10 +10862,6 @@ _SCANNER_TASK_LOCKS = {}
 _SCANNER_TASK_STATUS = {}
 
 def dispatch_scanner_task(name, function, *args, **kwargs):
-    allowed, reason = _scanner_eligibility()
-    if not allowed:
-        MEMORY["scanner_last_block_reason"] = reason
-        return False
     with _SCANNER_TASKS_LOCK:
         lock = _SCANNER_TASK_LOCKS.setdefault(name, threading.Lock())
         if not lock.acquire(blocking=False):
@@ -10989,10 +10871,8 @@ def dispatch_scanner_task(name, function, *args, **kwargs):
 
     def runner():
         try:
-            allowed_now, reason_now = _scanner_eligibility()
-            if not allowed_now:
-                _SCANNER_TASK_STATUS[name] = {"state": "PAUSED", "reason": reason_now,
-                                               "last_completed": time.time()}
+            if STATE.get("open") or TRADE_STATE.get("in_position"):
+                _SCANNER_TASK_STATUS[name] = {"state": "PAUSED_FOR_POSITION", "last_completed": time.time()}
             else:
                 function(*args, **kwargs)
                 _SCANNER_TASK_STATUS[name] = {"state": "IDLE", "last_completed": time.time(), "last_error": None}
@@ -11020,60 +10900,23 @@ def run_global_discovery_scanner():
     meta = MEMORY.setdefault("discovery_scanner", {})
     meta.update({"state": "RUNNING", "last_started": started, "symbols_scanned": 0,
                  "universe_limit": SCANNER_UNIVERSE_MAX})
-    allowed, reason = _scanner_eligibility()
-    if not allowed:
-        MEMORY["scanner_mode"] = "ACTIVE_TRADE_MANAGEMENT" if reason == "ACTIVE_POSITION" else "SUSPENDED"
-        MEMORY["scanner_last_block_reason"] = reason
-        meta.update({"state": "PAUSED_FOR_POSITION" if reason == "ACTIVE_POSITION" else "PAUSED",
-                     "reason": reason, "last_completed": time.time()})
+    if STATE.get("open") or TRADE_STATE.get("in_position"):
+        meta.update({"state": "PAUSED_FOR_POSITION", "last_completed": time.time()})
         return
-    MEMORY["scanner_mode"] = "MARKET_DISCOVERY"
-    log_execution("[SCANNER_MODE] MARKET_DISCOVERY_ACTIVE", "INFO", debounce_key="scanner_mode_discovery", debounce_sec=60)
     symbols = get_usdt_perp_symbols()[:SCANNER_UNIVERSE_MAX]
+    with _SCANNER_FRAME_CACHE_LOCK:
+        _SCANNER_FRAME_CACHE.clear()
     if not symbols:
         meta.update({"state": "NO_SYMBOLS", "last_completed": time.time()})
         return
 
     # V2 first fetches market data into the bounded per-symbol cache.
     run_scanner_v2(symbols=symbols)
-    if not _scanner_eligibility()[0]:
+    if STATE.get("open") or TRADE_STATE.get("in_position"):
         meta.update({"state": "YIELDED_TO_POSITION", "last_completed": time.time()})
         return
 
     timeframe_seconds = _roro_timeframe_seconds(INTERVAL)
-    cross_events, cross_stats = _scan_market_cross_events(
-        symbols, lambda symbol: _get_scanner_frame(symbol, 150),
-        max_symbols=SCANNER_UNIVERSE_MAX,
-        should_stop=lambda: not _scanner_eligibility()[0])
-    if cross_stats.get("stopped_early") or not _scanner_eligibility()[0]:
-        MEMORY["scanner_mode"] = "ACTIVE_TRADE_MANAGEMENT"
-        log_execution("[SCANNER_MODE] DISCOVERY_SUSPENDED", "INFO", debounce_key="scanner_mode_suspended", debounce_sec=60)
-        meta.update({"state": "PAUSED_FOR_POSITION", "last_completed": time.time(),
-                     "cross_events_detected": int(cross_stats.get("crosses_detected", 0))})
-        return
-    # Keep one immutable event record per crossover identity. New events are
-    # immediately offered to the existing unified Watchlist; they remain hints
-    # until the bridge, ENTRY_GUARD and RORO authority approve an entry.
-    stored_events = MEMORY.setdefault("ema9_vwap_cross_events", [])
-    _, expired_count = _expire_cross_events(stored_events)
-    known_ids = {str(item.get("event_id")) for item in stored_events if isinstance(item, dict)}
-    newest_by_symbol = {}
-    for event in cross_events:
-        symbol_key = roro_canonical_symbol(event.get("symbol"))
-        prior = newest_by_symbol.get(symbol_key)
-        if symbol_key and (prior is None or int(event.get("cross_timestamp", 0) or 0) > int(prior.get("cross_timestamp", 0) or 0)):
-            newest_by_symbol[symbol_key] = event
-    for event in newest_by_symbol.values():
-        if event.get("event_id") not in known_ids:
-            stored_events.append({**event, "source": "global_ema9_session_vwap_m15"})
-            known_ids.add(event.get("event_id"))
-    MEMORY["ema9_vwap_cross_events"] = stored_events[-500:]
-    MEMORY["ema9_vwap_cross_scanner"] = {
-        **cross_stats, "state": "IDLE", "last_completed": time.time(),
-        "closed_candles_only": True, "dedupe_key": "symbol+timeframe+direction+cross_timestamp",
-        "expired_events_rejected": int(expired_count),
-        "cache": _scanner_cache_metrics_snapshot(),
-    }
     pro_started = time.time()
     pro_candidates, pro_stats = _professional_lightweight_scan(
         symbols=symbols,
@@ -11082,7 +10925,7 @@ def run_global_discovery_scanner():
         top_n=min(40, SCANNER_UNIVERSE_MAX),
         min_score=4.5,
         max_symbols=SCANNER_UNIVERSE_MAX,
-        should_stop=lambda: not _scanner_eligibility()[0],
+        should_stop=lambda: bool(STATE.get("open") or TRADE_STATE.get("in_position")),
     )
     MEMORY["professional_scan_candidates"] = [
         {**row, "score": round(float(row.get("score", 0) or 0) * 10.0, 2),
@@ -11098,7 +10941,7 @@ def run_global_discovery_scanner():
         "duration_seconds": round(time.time() - pro_started, 2),
         "role": "DISCOVERY_ONLY_BOTH_SIDES_REANALYZED",
     }
-    if not _scanner_eligibility()[0]:
+    if STATE.get("open") or TRADE_STATE.get("in_position"):
         meta.update({"state": "YIELDED_TO_POSITION", "last_completed": time.time(),
                      "professional_candidates": len(pro_candidates)})
         return
@@ -11124,7 +10967,7 @@ def run_global_discovery_scanner():
         if symbol and symbol not in top_symbols:
             top_symbols.append(symbol)
     for symbol in top_symbols[:30]:
-        if not _scanner_eligibility()[0]:
+        if STATE.get("open") or TRADE_STATE.get("in_position"):
             break
         frame = _get_scanner_frame(symbol, 150)
         if frame is None or not validate_dataframe(frame, 80):
@@ -11178,10 +11021,7 @@ def run_global_discovery_scanner():
         "radar_candidates": len(radar_candidates), "blended_candidates": len(blended),
         "duration_seconds": round(time.time() - started, 2),
         "universe_limit": SCANNER_UNIVERSE_MAX,
-        "directional_cross_required": True,
-        "cross_events_detected": int(cross_stats.get("crosses_detected", 0)),
-        "cross_events_stored": len(MEMORY.get("ema9_vwap_cross_events", [])),
-        "cache_metrics": _scanner_cache_metrics_snapshot(),
+        "directional_cross_required": False,
     })
     log_execution(
         f"[DISCOVERY_SCANNER] complete symbols={len(symbols)} pro={len(pro_candidates)} "

@@ -15,8 +15,10 @@ MID = "MID"
 LATE = "LATE"
 TREND = "TREND_MODE"
 NORMAL = "NORMAL_MONITORING"
-SCALP = "SCALP_MODE"
-PROFIT_PROTECTION = "PROFIT_PROTECTION_MODE"
+SCALP = "SCALP_MODE_SINGLE_EXIT"
+MOMENTUM_EXPANSION = "MOMENTUM_EXPANSION"
+MOMENTUM_CONVERGENCE = "MOMENTUM_CONVERGENCE"
+OPPOSITE_DOMINANCE = "OPPOSITE_DOMINANCE"
 
 
 def _num(value: Any, default: Optional[float] = None) -> Optional[float]:
@@ -44,8 +46,6 @@ def macd_tsi_snapshot(frame: Any, side: str, *, minimum_rows: int = 60) -> Dict[
         "pre_cross": False, "momentum_supporting": False,
         "adverse_divergence": False, "macd_distance_to_cross": None,
         "tsi_distance_to_cross": None,
-        "macd_gap_contracting": False, "tsi_gap_contracting": False,
-        "histogram_slope": None, "tsi_slope": None,
         "closed_candle_ts": None,
     }
     direction = str(side or "").upper()
@@ -130,10 +130,6 @@ def macd_tsi_snapshot(frame: Any, side: str, *, minimum_rows: int = 60) -> Dict[
             "adverse_divergence": bool(adverse_divergence),
             "macd_distance_to_cross": abs(macd_gap_signed),
             "tsi_distance_to_cross": abs(tsi_gap_signed),
-            "macd_gap_contracting": bool(macd_gap_signed > 0 and macd_gap_signed < macd_gap_prev),
-            "tsi_gap_contracting": bool(tsi_gap_signed > 0 and tsi_gap_signed < tsi_gap_prev),
-            "histogram_slope": float(side_hist.iloc[-1] - side_hist.iloc[-2]),
-            "tsi_slope": float((tsi.iloc[-1] - tsi.iloc[-2]) * (1 if direction == "BUY" else -1)),
             "closed_candle_ts": ts,
         })
         return result
@@ -201,6 +197,23 @@ def classify_entry_quality(snapshot: Dict[str, Any], *, side: str, entry_price: 
     return {"quality": quality, "mode": mode, "score": score,
             "evidence": evidence, "confidence": round(score / 6.0, 3),
             "reason": reason, "atr_distance": round(distance, 4)}
+
+
+def classify_momentum_state(snapshot: Dict[str, Any]) -> str:
+    """Classify closed-candle MACD/TSI behavior for the existing manager.
+
+    This function is advisory only. It never closes, sizes, or modifies a
+    position; TradeManagementBoard remains the sole decision authority.
+    """
+    snap = snapshot if isinstance(snapshot, dict) else {}
+    if not snap.get("valid"):
+        return MOMENTUM_CONVERGENCE
+    opposite = bool(snap.get("macd_opposite_cross")) and bool(snap.get("tsi_opposite_cross"))
+    if opposite and (bool(snap.get("adverse_divergence")) or not snap.get("momentum_supporting")):
+        return OPPOSITE_DOMINANCE
+    if bool(snap.get("momentum_supporting")) and bool(snap.get("histogram_expanding")):
+        return MOMENTUM_EXPANSION
+    return MOMENTUM_CONVERGENCE
 
 
 def adaptive_single_target(*, side: str, entry_price: float, atr: float,
@@ -290,60 +303,8 @@ def profitable_reversal(snapshot: Dict[str, Any], *, rejection: bool,
     snap = snapshot if isinstance(snapshot, dict) else {}
     if not snap.get("valid") or not rejection or (_num(estimated_net_profit, 0.0) or 0.0) <= 0:
         return False
-    return bool(snap.get("macd_opposite_cross") and snap.get("tsi_opposite_cross"))
-
-
-def assess_dynamic_momentum(snapshot: Dict[str, Any], *, current_roe: float,
-                            peak_roe: float, peak_drawdown_roe: float,
-                            price_confirmation: bool,
-                            estimated_net_profit: float) -> Dict[str, Any]:
-    """Combine MACD, TSI, closed price evidence and realized-in-position profit state."""
-    snap = snapshot if isinstance(snapshot, dict) else {}
-    out = {"valid": False, "mode": NORMAL, "stage": "UNKNOWN", "reason": "indicator_data_unavailable",
-           "early_warning": False, "convergence": False, "profit_protection": False,
-           "reversal_confirmed": False, "evidence": []}
-    if not snap.get("valid"):
-        return out
-    roe = _num(current_roe, 0.0) or 0.0
-    peak = max(0.0, _num(peak_roe, 0.0) or 0.0)
-    drawdown = max(0.0, _num(peak_drawdown_roe, 0.0) or 0.0)
-    net_profit = _num(estimated_net_profit, 0.0) or 0.0
-    macd_weak = bool(snap.get("histogram_contracting") or snap.get("macd_gap_contracting") or snap.get("macd_opposite_cross") or not snap.get("macd_supporting"))
-    tsi_weak = bool(snap.get("tsi_gap_contracting") or snap.get("tsi_opposite_cross") or not snap.get("tsi_supporting") or (_num(snap.get("tsi_slope"), 0.0) or 0.0) <= 0)
-    both_support = bool(snap.get("macd_supporting") and snap.get("tsi_supporting"))
-    early = bool(snap.get("histogram_contracting") or snap.get("macd_gap_contracting") or snap.get("tsi_gap_contracting") or not snap.get("macd_supporting") or not snap.get("tsi_supporting"))
-    convergence = bool(macd_weak and tsi_weak and (snap.get("pre_cross") or snap.get("macd_gap_contracting") or snap.get("tsi_gap_contracting")))
-    profitable = bool(roe > 0 and net_profit > 0)
-    drawdown_meaningful = drawdown >= max(0.25, peak * 0.18)
-    protection = bool(convergence and price_confirmation and profitable and drawdown_meaningful)
-    reversal = bool(snap.get("macd_opposite_cross") and snap.get("tsi_opposite_cross")
-                    and price_confirmation and profitable and drawdown_meaningful)
-    if reversal:
-        mode, stage, reason = PROFIT_PROTECTION, "REVERSAL_CONFIRMED", "joint_opposing_crosses_with_price_and_peak_profit_confirmation"
-    elif protection:
-        mode, stage, reason = PROFIT_PROTECTION, "PROFIT_PROTECTION", "pre_cross_joint_deterioration_with_price_and_peak_profit_confirmation"
-    elif convergence:
-        mode, stage, reason = SCALP, "MOMENTUM_CONVERGENCE", "both_indicators_converging_no_exit_without_price_profit_confirmation"
-    elif early:
-        mode, stage, reason = SCALP, "EARLY_WARNING", "momentum_warning_requires_more_evidence"
-    elif both_support and bool(snap.get("histogram_expanding")) and not snap.get("adverse_divergence"):
-        mode, stage, reason = TREND, "MOMENTUM_HEALTHY", "macd_tsi_support_and_expansion"
-    else:
-        mode, stage, reason = SCALP, "CAUTION", "continuation_not_proven_but_no_confirmed_reversal"
-    evidence = []
-    if snap.get("histogram_contracting"): evidence.append("macd_histogram_contracting")
-    if snap.get("macd_gap_contracting"): evidence.append("macd_signal_convergence")
-    if snap.get("tsi_gap_contracting"): evidence.append("tsi_signal_convergence")
-    if not snap.get("macd_supporting"): evidence.append("macd_not_supportive")
-    if not snap.get("tsi_supporting"): evidence.append("tsi_not_supportive")
-    if price_confirmation: evidence.append("closed_price_rejection_or_structure_confirmation")
-    if profitable: evidence.append("positive_current_net_profit_and_roe")
-    if drawdown_meaningful: evidence.append("meaningful_drawdown_from_peak_roe")
-    return {"valid": True, "mode": mode, "stage": stage, "reason": reason,
-            "early_warning": early, "convergence": convergence,
-            "profit_protection": protection, "reversal_confirmed": reversal,
-            "current_roe": roe, "peak_roe": peak, "peak_drawdown_roe": drawdown,
-            "evidence": evidence}
+    return bool((snap.get("macd_opposite_cross") and snap.get("tsi_opposite_cross")) or
+                (snap.get("pre_cross") and not snap.get("macd_supporting") and not snap.get("tsi_supporting")))
 
 
 def estimate_net_profit(*, side: str, entry_price: float, exit_price: float,

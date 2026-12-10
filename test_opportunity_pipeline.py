@@ -106,7 +106,7 @@ def test_handoff_is_not_order_execution(tmp_path):
     assert "existing_execution" in reason or reason != ""
 
 
-def test_pipeline_handoff_requires_matching_ema_vwap_cross(monkeypatch, tmp_path):
+def test_pipeline_handoff_does_not_require_ema_vwap_cross(monkeypatch, tmp_path):
     from roro_institutional import InstitutionalDecision, DecisionState
     import roro_opportunity_pipeline as pipeline_module
 
@@ -130,11 +130,6 @@ def test_pipeline_handoff_requires_matching_ema_vwap_cross(monkeypatch, tmp_path
         "state": "UNKNOWN", "cross": None, "candle_ts": None, "gap_atr": None,
         "direction": "UNKNOWN", "reason": "no_cross",
     })
-    monkeypatch.setattr(pipeline_module, "confirmed_m15_cross", lambda frame, **kwargs: {
-        "valid": True, "direction": "BULLISH", "cross_timestamp": int(frame.timestamp.iloc[-8]),
-        "last_closed_timestamp": int(frame.timestamp.iloc[-1]), "bars_since_cross": 7,
-        "reason": "confirmed_closed_m15_cross",
-    })
     store = WatchlistStore(str(tmp_path / "watchlist_no_cross.json"))
     pipeline = OpportunityPipeline(store)
     pipeline.reversal_engine = ReadyReversal()
@@ -143,35 +138,7 @@ def test_pipeline_handoff_requires_matching_ema_vwap_cross(monkeypatch, tmp_path
     setup = pipeline.analyze("BTC/USDT", df, now_ms=int(df.timestamp.iloc[-1] + 900_000))
     assert setup.decision_state == DecisionState.ENTRY_READY.value
     assert setup.side == "BUY"
-    assert setup.crossover_ts == int(df.timestamp.iloc[-8])
+    assert setup.crossover_ts is None
     ok, reason = pipeline.can_handoff_to_existing_execution(setup)
     assert ok is True
     assert "institutional_structure_confirmed" in reason
-
-
-def test_pipeline_blocks_structural_setup_without_confirmed_cross(monkeypatch, tmp_path):
-    from roro_institutional import InstitutionalDecision, DecisionState
-    import roro_opportunity_pipeline as pipeline_module
-
-    class ReadyReversal:
-        def analyze(self, symbol, side, frame, **kwargs):
-            if side == "BUY":
-                return InstitutionalDecision(DecisionState.ENTRY_READY.value, "FAILED_AUCTION_REVERSAL", side,
-                    "confirmed", ("sweep", "retest"), (), "event-buy", int(frame.timestamp.iloc[-5]), 100, 98, 80)
-            return InstitutionalDecision(DecisionState.REJECTED.value, "UNKNOWN", side, "none")
-
-    class NoContinuation:
-        def analyze(self, symbol, side, frame, **kwargs):
-            return InstitutionalDecision(DecisionState.REJECTED.value, "UNKNOWN", side, "none")
-
-    monkeypatch.setattr(pipeline_module, "confirmed_m15_cross", lambda frame, **kwargs: {
-        "valid": False, "direction": None, "cross_timestamp": None,
-        "last_closed_timestamp": int(frame.timestamp.iloc[-1]), "reason": "no_cross",
-    })
-    store = WatchlistStore(str(tmp_path / "watchlist_missing_cross.json"))
-    pipeline = OpportunityPipeline(store)
-    pipeline.reversal_engine, pipeline.continuation_engine = ReadyReversal(), NoContinuation()
-    frame = candles(90)
-    setup = pipeline.analyze("BTC/USDT", frame, now_ms=int(frame.timestamp.iloc[-1] + 900_000))
-    assert setup.decision_state == DecisionState.WAITING_FOR_CONFIRMATION.value
-    assert pipeline.can_handoff_to_existing_execution(setup)[0] is False

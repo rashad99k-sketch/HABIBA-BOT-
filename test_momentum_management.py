@@ -5,7 +5,9 @@ import pytest
 from ggp_momentum_management import (
     EARLY, MID, LATE, TREND, NORMAL, SCALP,
     adaptive_single_target, classify_entry_quality, estimate_net_profit,
-    macd_tsi_snapshot, profitable_reversal, rejection_candle, assess_dynamic_momentum,
+    macd_tsi_snapshot, profitable_reversal, rejection_candle,
+    classify_momentum_state, MOMENTUM_EXPANSION, MOMENTUM_CONVERGENCE,
+    OPPOSITE_DOMINANCE,
 )
 
 
@@ -64,6 +66,17 @@ def test_missing_indicators_never_force_late():
     assert result["mode"] == NORMAL
 
 
+@pytest.mark.parametrize("snapshot,expected", [
+    ({"valid": True, "momentum_supporting": True, "histogram_expanding": True}, MOMENTUM_EXPANSION),
+    ({"valid": True, "momentum_supporting": True, "histogram_expanding": False}, MOMENTUM_CONVERGENCE),
+    ({"valid": True, "macd_opposite_cross": True, "tsi_opposite_cross": True,
+      "adverse_divergence": True, "momentum_supporting": False}, OPPOSITE_DOMINANCE),
+    ({"valid": False}, MOMENTUM_CONVERGENCE),
+])
+def test_momentum_state_classifier_is_advisory_and_deterministic(snapshot, expected):
+    assert classify_momentum_state(snapshot) == expected
+
+
 @pytest.mark.parametrize("side,entry,pool,expected_sign", [
     ("BUY", 100, 103, 1), ("SELL", 100, 97, -1),
 ])
@@ -110,62 +123,3 @@ def test_net_profit_costs_reduce_gross_gain():
     assert estimate_net_profit(side="BUY", entry_price=100, exit_price=101,
                                quantity=1, taker_fee_rate=0.001,
                                slippage_rate=0.001) < 1.0
-
-
-def test_dynamic_assessment_keeps_aligned_expanding_buy_and_sell_in_trend():
-    for side in ("BUY", "SELL"):
-        snap = {"valid": True, "macd_supporting": True, "tsi_supporting": True,
-                "histogram_expanding": True, "histogram_contracting": False,
-                "macd_gap_contracting": False, "tsi_gap_contracting": False,
-                "macd_opposite_cross": False, "tsi_opposite_cross": False,
-                "adverse_divergence": False}
-        result = assess_dynamic_momentum(snap, current_roe=1, peak_roe=1,
-            peak_drawdown_roe=0, price_confirmation=False, estimated_net_profit=1)
-        assert result["mode"] == TREND
-        assert result["stage"] == "MOMENTUM_HEALTHY"
-
-
-def test_single_macd_or_tsi_warning_never_activates_profit_protection():
-    for snap in (
-        {"valid": True, "macd_supporting": True, "tsi_supporting": True,
-         "histogram_contracting": True, "macd_gap_contracting": True,
-         "tsi_gap_contracting": False, "macd_opposite_cross": False,
-         "tsi_opposite_cross": False, "pre_cross": False},
-        {"valid": True, "macd_supporting": True, "tsi_supporting": False,
-         "histogram_contracting": False, "macd_gap_contracting": False,
-         "tsi_gap_contracting": True, "macd_opposite_cross": False,
-         "tsi_opposite_cross": False, "pre_cross": False},
-    ):
-        result = assess_dynamic_momentum(snap, current_roe=1, peak_roe=1.1,
-            peak_drawdown_roe=0.1, price_confirmation=True, estimated_net_profit=1)
-        assert result["mode"] != "PROFIT_PROTECTION_MODE"
-        assert result["reversal_confirmed"] is False
-
-
-def test_joint_pre_cross_deterioration_needs_price_profit_and_peak_drawdown():
-    snap = {"valid": True, "macd_supporting": True, "tsi_supporting": True,
-            "histogram_contracting": True, "macd_gap_contracting": True,
-            "tsi_gap_contracting": True, "pre_cross": True,
-            "macd_opposite_cross": False, "tsi_opposite_cross": False}
-    protected = assess_dynamic_momentum(snap, current_roe=1, peak_roe=2,
-        peak_drawdown_roe=0.6, price_confirmation=True, estimated_net_profit=1)
-    assert protected["mode"] == "PROFIT_PROTECTION_MODE"
-    assert protected["stage"] == "PROFIT_PROTECTION"
-    assert protected["reversal_confirmed"] is False
-    no_price = assess_dynamic_momentum(snap, current_roe=1, peak_roe=2,
-        peak_drawdown_roe=0.6, price_confirmation=False, estimated_net_profit=1)
-    assert no_price["profit_protection"] is False
-    losing = assess_dynamic_momentum(snap, current_roe=-0.5, peak_roe=2,
-        peak_drawdown_roe=2.5, price_confirmation=True, estimated_net_profit=-1)
-    assert losing["profit_protection"] is False
-
-
-def test_dynamic_classification_can_return_to_trend_after_recovery():
-    healthy = {"valid": True, "macd_supporting": True, "tsi_supporting": True,
-               "histogram_expanding": True, "histogram_contracting": False,
-               "macd_gap_contracting": False, "tsi_gap_contracting": False,
-               "macd_opposite_cross": False, "tsi_opposite_cross": False,
-               "adverse_divergence": False}
-    result = assess_dynamic_momentum(healthy, current_roe=0.5, peak_roe=2,
-        peak_drawdown_roe=1.5, price_confirmation=False, estimated_net_profit=0.5)
-    assert result["mode"] == TREND

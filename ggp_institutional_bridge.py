@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any, Dict, Optional, List, Tuple
 import math
 import time
+from dataclasses import replace
 
 import numpy as np
 import pandas as pd
@@ -17,12 +18,10 @@ from roro_institutional import (
     ReversalEngine, ContinuationEngine, UnifiedEntryAuthority, DecisionState,
     StructuralStopLossEngine,
 )
-from roro_opportunity_pipeline import validate_closed_frame, classify_regime, confirmed_swings
+from roro_opportunity_pipeline import validate_closed_frame, classify_regime, confirmed_swings, pre_cross_metrics
 from roro_confluence import classify_liquidity, find_causal_order_block, LiquidityEvent
 from ggp_market_intelligence import (build_intelligence_decision, classify_price_pattern,
                                      build_support_resistance_zones, validate_order_block_zone)
-from ema9_session_vwap_gate import confirmed_m15_cross, gate_institutional_decision
-from institutional_cross_discovery import event_is_active
 
 
 REVERSAL = ReversalEngine()
@@ -317,12 +316,11 @@ def merge_candidates(memory: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     """Merge all candidate feeds without losing valid CCXT symbols or direction."""
     merged: Dict[str, Dict[str, Any]] = {}
     sources = (
-        ("ema9_vwap_cross_events", [item for item in memory.get("ema9_vwap_cross_events", [])
-                                     if isinstance(item, dict) and event_is_active(item)], None),
         ("professional_scan_candidates", memory.get("professional_scan_candidates", []), None),
         ("rf_watchlist", memory.get("rf_watchlist", []), None),
         ("scanner_v2_buy", memory.get("scanner_v2_buy", []), "BUY"),
         ("scanner_v2_sell", memory.get("scanner_v2_sell", []), "SELL"),
+        ("ema9_vwap_crosses", memory.get("ema9_vwap_crosses", []), None),
         ("radar_watchlist", memory.get("radar_watchlist", []), None),
         ("radar_top5", memory.get("radar_top5", []), None),
         ("top_candidates", memory.get("top_candidates", []), None),
@@ -371,14 +369,6 @@ def merge_candidates(memory: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
                     continue
                 if k not in entry or entry[k] in (None, "", "UNKNOWN"):
                     entry[k] = v
-            # A crossover is an opportunity identity, not an entry authorization.
-            # Preserve the event metadata so later analysis can explain its age and
-            # deduplication provenance without creating a parallel execution path.
-            if source == "ema9_vwap_cross_events":
-                entry["cross_event_id"] = item.get("event_id")
-                entry["cross_timestamp"] = item.get("cross_timestamp")
-                entry["event_classification"] = item.get("event_classification", "STANDARD")
-                entry["lifecycle_state"] = entry.get("lifecycle_state", "CROSS_DETECTED")
     for entry in merged.values():
         entry["sides"] = sorted(entry["sides"])
         entry["source"] = ",".join(entry["sources"])
@@ -533,12 +523,30 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
     if side not in {"BUY", "SELL"}:
         return {"symbol": canonical_symbol(symbol), "decision_state": "REJECTED", "rejection_reason": "invalid_side"}
     context = _build_context(closed, side)
-    cross = confirmed_m15_cross(closed, now_ms=now_ms, max_age_bars=16)
     rev = REVERSAL.analyze(symbol, side, closed, context=context)
     cont = CONTINUATION.analyze(symbol, side, closed, context=context)
-    rev = gate_institutional_decision(rev, cross, side)
-    cont = gate_institutional_decision(cont, cross, side)
     decision = AUTHORITY.decide(rev, cont, risk_ok=True)
+    # EMA9/Session-VWAP is an entry trigger only at this final bridge boundary.
+    # `closed` has already passed validate_closed_frame, so a forming M15 candle
+    # cannot create or refresh the identity below.
+    cross_metrics = pre_cross_metrics(closed, _atr(closed))
+    expected_cross = "BULLISH" if side == "BUY" else "BEARISH"
+    cross_direction = cross_metrics.get("cross")
+    cross_ts = cross_metrics.get("candle_ts") if cross_direction else None
+    cross_price = float(closed.close.iloc[-1]) if cross_ts else None
+    cross_identity = (
+        f"{canonical_symbol(symbol)}:{cross_direction}:{int(cross_ts)}:{cross_price:.10f}"
+        if cross_direction and cross_ts and cross_price is not None else None
+    )
+    fresh_directional_cross = bool(cross_direction == expected_cross and cross_identity)
+    if decision.state == DecisionState.ENTRY_READY.value and not fresh_directional_cross:
+        decision = replace(
+            decision,
+            state=DecisionState.WAITING_FOR_CONFIRMATION.value,
+            reason="waiting_for_fresh_directional_ema9_vwap_cross",
+            rejection_reasons=tuple(list(decision.rejection_reasons or ()) + ["waiting_for_fresh_directional_ema9_vwap_cross"]),
+            event_id="",
+        )
     reg, liq, ob, fvg = context["regime"], context["liquidity"], context["order_block"], context["fvg"]
     ob_state = "UNKNOWN"
     if isinstance(ob, dict):
@@ -567,11 +575,6 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             ob_ok = False
     fvg_ok = _fvg_matches_side(fvg, side)
     d, golden = _decision_result(decision), context["golden_zone"]
-    entry_pattern = (
-        "PATTERN_A_INSTITUTIONAL_LIQUIDITY_REVERSAL" if "REVERSAL" in decision.setup_type.upper()
-        else "PATTERN_B_INSTITUTIONAL_TREND_CONTINUATION" if "CONTINUATION" in decision.setup_type.upper()
-        else None
-    )
     # Explainable mode/entry-behavior classification. This is analytical metadata only;
     # UnifiedEntryAuthority and execute_entry remain the sole entry authorization path.
     _liq_conf = getattr(liq, "confidence", 0.0)
@@ -625,20 +628,18 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         "regime_direction": reg.direction, "market_structure": context["structure"],
         "setup_type": "REVERSAL_ENGINE" if "REVERSAL" in decision.setup_type or decision.setup_type == "FAILED_AUCTION_REVERSAL" else "TREND_CONTINUATION_ENGINE" if "CONTINUATION" in decision.setup_type else "NONE",
         "decision_setup_type": decision.setup_type, "decision_state": decision.state,
-        "entry_pattern": entry_pattern,
-        "ema9_vwap_cross": {
-            "valid": bool(cross.get("valid")), "direction": cross.get("direction"),
-            "cross_timestamp": cross.get("cross_timestamp"),
-            "last_closed_timestamp": cross.get("last_closed_timestamp"),
-            "bars_since_cross": cross.get("bars_since_cross"),
-            "ema9": cross.get("ema9"), "session_vwap": cross.get("session_vwap"),
-            "reason": cross.get("reason"),
-        },
         "decision_reason": decision.reason, "evidence": d.get("evidence", []),
         "rejection_reasons": d.get("rejection_reasons", []), "event_id": decision.event_id,
         "origin_timestamp": decision.origin_timestamp, "structural_stop": decision.structural_stop,
         "invalidation_level": decision.invalidation_level, "score": float(decision.score),
         "last_updated": time.time(), "last_update": time.time(), "data_quality": "VALID_CLOSED_CANDLES",
+        "ema9_vwap_cross": {
+            "symbol": canonical_symbol(symbol), "direction": cross_direction,
+            "timestamp": int(cross_ts) if cross_ts else None,
+            "price": cross_price, "state": cross_metrics.get("state", "UNKNOWN"),
+            "identity": cross_identity, "closed_candle": bool(cross_ts),
+        },
+        "cross_identity": cross_identity,
         "liquidity": {"event": liq_name, "direction": liq_direction, "level": getattr(liq, "level", None),
                       "confidence": getattr(liq, "confidence", 0), "reasons": list(getattr(liq, "reasons", []))},
         "order_block": ob, "order_block_state": ob_state, "fvg": fvg, "golden_zone": golden,
@@ -815,16 +816,6 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
         best["first_seen"] = previous.get("first_seen", time.time())
         best["discovery_sources"] = list(candidate.get("sources", []))
         best["discovery_score"] = float(candidate.get("score", 0) or 0)
-        for event_key in ("cross_event_id", "cross_timestamp", "event_classification"):
-            if candidate.get(event_key) is not None:
-                best[event_key] = candidate.get(event_key)
-        if candidate.get("cross_event_id"):
-            best["lifecycle_state"] = previous.get("lifecycle_state", "CROSS_CLASSIFIED")
-            if best.get("decision_state") in {DecisionState.INVALIDATED.value, DecisionState.EXPIRED.value}:
-                for event in memory.get("ema9_vwap_cross_events", []):
-                    if isinstance(event, dict) and event.get("event_id") == candidate.get("cross_event_id"):
-                        event["event_status"] = str(best.get("decision_state")).upper()
-                        event["invalidated_at"] = time.time()
         best["analysis_priority_score"] = round(_decision_priority(best)[0] * 10
             + float(best.get("score", 0) or 0) * 0.25
             + float((best.get("golden_zone") or {}).get("score", 0) or 0) * 0.15, 2)

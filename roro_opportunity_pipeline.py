@@ -26,7 +26,6 @@ from roro_institutional import (
     UnifiedEntryAuthority,
 )
 from roro_confluence import classify_liquidity, find_causal_order_block, LiquidityEvent
-from ema9_session_vwap_gate import confirmed_m15_cross, gate_institutional_decision
 
 REQUIRED = ("timestamp", "open", "high", "low", "close", "volume")
 
@@ -367,7 +366,7 @@ class OpportunityPipeline:
         self.entry_authority = UnifiedEntryAuthority()
 
     def analyze(self, symbol: str, frame: pd.DataFrame, now_ms: Optional[int] = None) -> Setup:
-        """Analyze institutional setups and require a fresh closed M15 EMA/VWAP cross."""
+        """Analyze both sides using institutional structure; EMA/VWAP is display/ranking only."""
         now = (now_ms or int(time.time() * 1000)) / 1000.0
         x = validate_closed_frame(frame, int(now * 1000))
         setup = self.store.get(symbol) or Setup(symbol=symbol)
@@ -384,12 +383,13 @@ class OpportunityPipeline:
         zone = classify_golden_zone(x, setup.atr)
         regime = classify_regime(x, setup.atr)
         pre = pre_cross_metrics(x, setup.atr)
-        cross = confirmed_m15_cross(x, now_ms=int(now * 1000), max_age_bars=16)
         setup.zone, setup.regime = zone.name, regime.state
+        # EMA9/VWAP proximity remains visible but it is never a hard entry gate.
         setup.ema9_vwap_gap_atr = pre.get("gap_atr") if _finite(pre.get("gap_atr")) else None
         setup.dealing_range = asdict(zone.range) if zone.range else None
-        setup.crossover_ts = cross.get("cross_timestamp")
-        setup.crossover_direction = cross.get("direction")
+        if pre.get("cross"):
+            setup.crossover_ts = pre.get("candle_ts")
+            setup.crossover_direction = pre.get("cross")
 
         decisions = []
         side_contexts = {}
@@ -398,8 +398,6 @@ class OpportunityPipeline:
             side_contexts[side] = context
             reversal = self.reversal_engine.analyze(symbol, side, x, now_ms=int(now * 1000), context=context)
             continuation = self.continuation_engine.analyze(symbol, side, x, now_ms=int(now * 1000), context=context)
-            reversal = gate_institutional_decision(reversal, cross, side)
-            continuation = gate_institutional_decision(continuation, cross, side)
             decisions.append(self.entry_authority.decide(reversal, continuation, risk_ok=True))
 
         ready = [d for d in decisions if d.state == DecisionState.ENTRY_READY.value]
@@ -455,7 +453,7 @@ class OpportunityPipeline:
             score += 2.0
         setup.score = min(100.0, score)
         setup.score_reasons = list(decision.evidence) + [
-            f"ema9_vwap_cross:{cross.get('reason', 'UNKNOWN')}:{cross.get('direction') or 'NONE'}",
+            f"ema9_vwap_context_only:{pre.get('state', 'UNKNOWN')}",
             f"golden_zone:{zone.name}",
             f"market_regime:{regime.state}",
         ]
@@ -485,7 +483,7 @@ class OpportunityPipeline:
         return self.store.upsert(setup)
 
     def can_handoff_to_existing_execution(self, setup: Setup, now: Optional[float] = None) -> Tuple[bool, str]:
-        """Handoff requires a cross-gated institutional event and structural stop."""
+        """Handoff requires a structural event and stop; no EMA/VWAP crossover requirement."""
         now = now or time.time()
         if setup.state != Lifecycle.ENTRY_READY.value:
             return False, "setup_not_entry_ready"
@@ -493,9 +491,6 @@ class OpportunityPipeline:
             return False, f"institutional_authority:{setup.decision_state}:{setup.decision_reason}"
         if setup.side not in ("BUY", "SELL"):
             return False, "authorized_side_missing"
-        expected_cross = "BULLISH" if setup.side == "BUY" else "BEARISH"
-        if not setup.crossover_ts or setup.crossover_direction != expected_cross:
-            return False, "matching_confirmed_m15_ema_vwap_cross_missing"
         if not setup.event_key or not setup.institutional_event_id:
             return False, "missing_structural_event_id"
         if setup.structural_stop is None or not _finite(setup.structural_stop) or float(setup.structural_stop) <= 0:
@@ -505,3 +500,4 @@ class OpportunityPipeline:
         if setup.score < 60:
             return False, "insufficient_structural_score"
         return True, "institutional_structure_confirmed_existing_execution_must_recheck"
+
