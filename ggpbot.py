@@ -70,6 +70,7 @@ from ggp_position_sizing import (
     is_strong_candidate,
     validate_trade_geometry,
     validate_execution_size,
+    reconcile_execution_quantity,
 )
 from bingx_execution import (TradeExecutionService, BingXPositionModeAdapter,
                               ExecutionState, PositionMode, build_position_order_params,
@@ -5500,9 +5501,8 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
         if price <= 0:
             raise ValueError("Invalid live ticker price")
 
-        # Margin is checked for both PAPER and LIVE. LIVE additionally revalidates
-        # the already-sized quantity against current price, contract metadata,
-        # exchange precision and the original SL before an exchange order.
+        # Margin is checked for both PAPER and LIVE. LIVE quantity is reconciled
+        # against the approved cap at the latest ticker before any market order.
         required_margin = (amount * contract_size * price) / LEVERAGE
         if not PAPER_MODE:
             if not isinstance(management_state, dict):
@@ -5513,6 +5513,26 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
                 raise ValueError("LIVE entry sizing metadata is incomplete or invalid")
             if stop_loss is None or not math.isfinite(float(stop_loss)) or float(stop_loss) <= 0:
                 raise ValueError("LIVE entry requires a valid structural stop")
+
+            limits = market.get("limits") or {}
+            amount_limits = limits.get("amount") or {}
+            cost_limits = limits.get("cost") or {}
+            original_amount = amount
+            amount, reconciled_margin = reconcile_execution_quantity(
+                quantity=amount, price=price, contract_size=contract_size,
+                leverage=LEVERAGE, margin_cap_usdt=target_margin_cap,
+                amount_to_precision=lambda value: ex.amount_to_precision(sym, value),
+                min_amount=(0.0 if amount_limits.get("min") is None else float(amount_limits.get("min"))),
+                min_cost=(0.0 if cost_limits.get("min") is None else float(cost_limits.get("min"))),
+            )
+            if amount < original_amount:
+                log_execution(
+                    f"[LIVE_MARGIN_RECONCILE] {sym} qty reduced "
+                    f"{original_amount:.10f}->{amount:.10f} "
+                    f"live_margin={reconciled_margin:.8f}/{target_margin_cap:.8f} USDT "
+                    f"reason=live_price_or_precision",
+                    "WARN",
+                )
             execution_check = validate_execution_size(
                 side=side, quantity=amount, price=price, contract_size=contract_size,
                 stop_price=float(stop_loss), leverage=LEVERAGE,

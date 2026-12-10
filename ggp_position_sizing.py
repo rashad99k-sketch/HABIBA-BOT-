@@ -246,6 +246,90 @@ def validate_execution_size(
         margin_cap_usdt=margin_cap,
     )
 
+
+def reconcile_execution_quantity(
+    *,
+    quantity: float,
+    price: float,
+    contract_size: float,
+    leverage: int,
+    margin_cap_usdt: float,
+    amount_to_precision,
+    min_amount: float = 0.0,
+    min_cost: float = 0.0,
+) -> tuple[float, float]:
+    """Reduce an exchange-formatted quantity to the approved live-margin cap.
+
+    The callback must be the exchange's own amount_to_precision function.
+    The final margin is checked again after formatting; invalid metadata,
+    unrepresentable quantities, and exchange minimums fail closed.
+    """
+    qty = _finite_positive(quantity, "quantity")
+    live_price = _finite_positive(price, "price")
+    contracts = _finite_positive(contract_size, "contract_size")
+    cap = _finite_positive(margin_cap_usdt, "margin_cap_usdt")
+    lev_value = _finite_positive(leverage, "leverage")
+    if lev_value != float(POLICY_LEVERAGE):
+        raise ValueError(f"execution requires exactly {POLICY_LEVERAGE}x leverage")
+    minimum_amount = float(min_amount or 0.0)
+    minimum_cost = float(min_cost or 0.0)
+    if not isfinite(minimum_amount) or minimum_amount < 0:
+        raise ValueError("exchange min amount metadata is invalid")
+    if not isfinite(minimum_cost) or minimum_cost < 0:
+        raise ValueError("exchange min cost metadata is invalid")
+
+    cap_qty = cap * lev_value / (live_price * contracts)
+    try:
+        formatted = amount_to_precision(min(qty, cap_qty))
+        candidate = float(formatted)
+    except Exception as exc:
+        raise ValueError(f"cannot format margin-capped quantity: {exc}") from exc
+    if not isfinite(candidate) or candidate <= 0:
+        raise ValueError("margin-capped quantity rounded to zero")
+
+    # CCXT precision modes can be decimal places, tick size, or significant
+    # digits. Do not infer a step from a float/string. If formatting crosses
+    # the cap, binary-search the raw amount and retain the largest formatted
+    # exchange quantity whose computed margin is strictly within the cap.
+    if candidate * contracts * live_price / lev_value > cap:
+        low = 0.0
+        high = min(qty, cap_qty)
+        best_quantity = 0.0
+        best_formatted = None
+        for _ in range(80):
+            midpoint = (low + high) / 2.0
+            try:
+                trial_formatted = amount_to_precision(midpoint)
+                trial_quantity = float(trial_formatted)
+            except Exception as exc:
+                raise ValueError(f"cannot search exchange quantity precision: {exc}") from exc
+            if not isfinite(trial_quantity) or trial_quantity < 0:
+                raise ValueError("exchange returned invalid formatted quantity")
+            trial_margin = trial_quantity * contracts * live_price / lev_value
+            if trial_quantity > 0 and trial_margin <= cap:
+                if trial_quantity > best_quantity:
+                    best_quantity = trial_quantity
+                    best_formatted = trial_formatted
+                low = midpoint
+            else:
+                high = midpoint
+        if best_formatted is None:
+            raise ValueError("no positive exchange-formatted quantity fits approved margin cap")
+        candidate = float(best_formatted)
+    final_margin = candidate * contracts * live_price / lev_value
+    final_notional = candidate * contracts * live_price
+    if final_margin > cap:
+        raise ValueError("final execution quantity exceeds approved margin cap")
+    if candidate < minimum_amount:
+        raise ValueError(
+            f"margin-capped quantity {candidate:.12g} is below exchange minimum amount {minimum_amount:.12g}"
+        )
+    if final_notional < minimum_cost:
+        raise ValueError(
+            f"margin-capped notional {final_notional:.8f} is below exchange minimum cost {minimum_cost:.8f}"
+        )
+    return candidate, final_margin
+
 def is_strong_candidate(item: Any) -> bool:
     """Require independent structure, volume and causal-zone evidence for strong 60% allocation."""
     if not isinstance(item, dict):
