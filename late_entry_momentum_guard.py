@@ -21,6 +21,23 @@ def _ema(series, length):
     return series.ewm(span=int(length), adjust=False, min_periods=int(length)).mean()
 
 
+def _has_sustained_opposition(values, adverse_sign, threshold, minimum_bars=2):
+    """Return true only when multiple completed observations materially oppose the trade."""
+    adverse_count = 0
+    valid_count = 0
+    try:
+        for raw in values:
+            value = float(raw)
+            if not math.isfinite(value):
+                continue
+            valid_count += 1
+            if value * float(adverse_sign) > float(threshold):
+                adverse_count += 1
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return valid_count >= int(minimum_bars) and adverse_count >= int(minimum_bars)
+
+
 def indicator_snapshot(frame, side):
     """Return TradingView-matched MACD(12,26,9) and TSI(25,13,13) state."""
     empty = {
@@ -71,6 +88,9 @@ def indicator_snapshot(frame, side):
     # converging, approaching zero, or one oscillator disagreeing is not enough.
     macd_crossed_against = bool(macd_adverse and mph * adverse_sign <= macd_threshold)
     tsi_crossed_against = bool(tsi_adverse and prev_gap * adverse_sign <= tsi_threshold)
+    macd_sustained_adverse = _has_sustained_opposition(
+        hist.iloc[-3:], adverse_sign, macd_threshold, minimum_bars=2
+    )
     evidence = []
     if macd_adverse:
         evidence.append("macd_opposes_trade")
@@ -80,7 +100,11 @@ def indicator_snapshot(frame, side):
         evidence.append("macd_crossed_against_position")
     if tsi_crossed_against:
         evidence.append("tsi_crossed_against_position")
-    late = bool(macd_adverse and tsi_adverse)
+    if macd_sustained_adverse:
+        evidence.append("macd_sustained_opposition")
+    # Two of the last three closed MACD histograms materially opposing the side
+    # is sufficient; otherwise require simultaneous MACD and TSI opposition.
+    late = bool(macd_sustained_adverse or (macd_adverse and tsi_adverse))
 
     def touched(current_gap, previous_gap, threshold):
         # BUY protection triggers only on/through the bearish side; SELL only
