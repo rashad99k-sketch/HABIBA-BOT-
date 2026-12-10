@@ -281,29 +281,32 @@ def reconcile_execution_quantity(
         raise ValueError("exchange min cost metadata is invalid")
     try:
         cap_qty = cap * lev_value / (live_price * contracts)
-        candidate = float(amount_to_precision(min(qty, cap_qty)))
+        formatted = amount_to_precision(min(qty, cap_qty))
+        candidate = float(formatted)
+        step = Decimal(1).scaleb(Decimal(str(formatted)).as_tuple().exponent)
     except Exception as exc:
         raise ValueError(f"cannot format margin-capped quantity: {exc}") from exc
-    if not isfinite(candidate) or candidate <= 0:
-        raise ValueError("margin-capped quantity rounded to zero")
+    if not isfinite(candidate) or candidate <= 0 or step <= 0:
+        raise ValueError("margin-capped quantity rounded to zero or has invalid precision")
 
-    # amount_to_precision may round to the nearest representable amount.
-    # Step down by the smallest displayed decimal unit until the strict cap
-    # is met. Re-format every candidate through CCXT and verify the result.
+    # Preserve the precision string returned by CCXT (including trailing
+    # zeroes); converting it to float first would lose the exchange step.
+    # Step down by one displayed decimal unit and re-format until under cap.
     attempts = 0
     while candidate * contracts * live_price / lev_value > cap:
         try:
-            unit = Decimal(str(candidate)).as_tuple().exponent
-            step = Decimal(1).scaleb(unit)
             next_raw = Decimal(str(candidate)) - step
             if next_raw <= 0:
                 raise ValueError("margin-capped quantity rounded below zero")
-            next_candidate = float(amount_to_precision(float(next_raw)))
+            next_formatted = amount_to_precision(float(next_raw))
+            next_candidate = float(next_formatted)
+            next_step = Decimal(1).scaleb(Decimal(str(next_formatted)).as_tuple().exponent)
         except (InvalidOperation, ValueError, TypeError, OverflowError) as exc:
             raise ValueError(f"cannot safely step down exchange quantity: {exc}") from exc
-        if not isfinite(next_candidate) or next_candidate >= candidate:
+        if not isfinite(next_candidate) or next_candidate >= candidate or next_step <= 0:
             raise ValueError("exchange precision cannot produce a quantity within approved margin cap")
         candidate = next_candidate
+        step = next_step
         attempts += 1
         if attempts > 1000:
             raise ValueError("too many precision steps while enforcing margin cap")
