@@ -69,23 +69,38 @@ def test_market_scan_stops_before_fetch_when_trade_mode_is_active():
     assert stats["stopped_early"] is True
 
 
-def test_existing_global_scanner_pauses_before_market_requests_when_position_is_open(monkeypatch):
+def test_scanner_allows_discovery_only_when_active_position_is_reconciled(monkeypatch):
     import ggpbot
     monkeypatch.setitem(ggpbot.STATE, "open", True)
     monkeypatch.setitem(ggpbot.TRADE_STATE, "in_position", True)
-    monkeypatch.setattr(ggpbot, "get_usdt_perp_symbols", lambda: (_ for _ in ()).throw(AssertionError("scanner requested symbols")))
-    ggpbot.run_global_discovery_scanner()
-    assert ggpbot.MEMORY["discovery_scanner"]["state"] == "PAUSED_FOR_POSITION"
+    monkeypatch.setitem(ggpbot.MEMORY, "position_status", "OPEN")
+    assert ggpbot._scanner_eligibility() == (True, "ACTIVE_POSITION_DISCOVERY_ONLY")
+    # Discovery permission must never authorize a second live entry.
+    assert ggpbot._entry_authorized_for("BTC/USDT:USDT", "BUY", "RORO_INSTITUTIONAL") is False
 
 
-def test_existing_watchlist_refresh_pauses_in_active_trade_mode(monkeypatch):
+def test_scanner_fails_closed_when_active_position_state_is_not_reconciled(monkeypatch):
     import ggpbot
     monkeypatch.setitem(ggpbot.STATE, "open", True)
     monkeypatch.setitem(ggpbot.TRADE_STATE, "in_position", True)
-    existing = {"BTC": {"decision_state": "ENTRY_READY"}}
+    monkeypatch.setitem(ggpbot.MEMORY, "position_status", "UNKNOWN")
+    assert ggpbot._scanner_eligibility() == (False, "POSITION_STATE_UNVERIFIED")
+
+
+def test_watchlist_refresh_continues_discovery_during_reconciled_active_trade(monkeypatch):
+    import ggpbot
+    monkeypatch.setitem(ggpbot.STATE, "open", True)
+    monkeypatch.setitem(ggpbot.TRADE_STATE, "in_position", True)
+    monkeypatch.setitem(ggpbot.MEMORY, "position_status", "OPEN")
+    existing = {"BTC": {"decision_state": "WAITING_FOR_CONFIRMATION"}}
     ggpbot.MEMORY["watchlist"] = existing
-    monkeypatch.setattr(ggpbot, "update_unified_watchlist", lambda *a, **k: (_ for _ in ()).throw(AssertionError("watchlist analyzed")))
+    calls = []
+    monkeypatch.setattr(ggpbot, "update_unified_watchlist", lambda *a, **k: calls.append(True) or existing)
+    monkeypatch.setattr(ggpbot, "_integration_fetch_frame", lambda *_a, **_k: frame())
+    monkeypatch.setattr(ggpbot, "_enrich_with_existing_gpp_engines", lambda *_a, **_k: {})
     assert ggpbot.refresh_unified_institutional_watchlist(force=True) is existing
+    assert calls == [True]
+    assert ggpbot.MEMORY["scanner_mode"] == "ACTIVE_TRADE_MANAGEMENT_WITH_DISCOVERY"
 
 
 def _entry_authority_context(ggpbot, cross_event_id, institutional_event_id, cross_timestamp):
