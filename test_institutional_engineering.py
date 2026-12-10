@@ -6,6 +6,7 @@ from roro_institutional import (
     InstitutionalDecision,
     UnifiedEntryAuthority,
     _find_failed_auction,
+    _failed_auction_trigger_volume_valid,
 )
 from roro_trade_journal import TradeJournal
 
@@ -158,3 +159,14 @@ def test_active_candidate_is_reanalyzed_in_both_directions_without_scanner_feed(
     assert ("ETH/USDT:USDT", "BUY") in calls
     assert ("ETH/USDT:USDT", "SELL") in calls
     assert memory["watchlist"]["ETH"]["decision_state"] == DecisionState.WAITING_FOR_RETEST.value
+
+
+
+def test_failed_auction_requires_minimum_trigger_volume():
+    assert _failed_auction_trigger_volume_valid({"volume_ratio": 0.85}) is True
+    assert _failed_auction_trigger_volume_valid({"volume_ratio": 0.5162}) is False
+
+
+def test_failed_auction_missing_trigger_volume_fails_closed():
+    assert _failed_auction_trigger_volume_valid({}) is False
+    assert _failed_auction_trigger_volume_valid({"volume_ratio": None}) is False
