@@ -80,11 +80,14 @@ def indicator_snapshot(frame, side):
             evidence.append(label)
     # Require independent momentum opposition plus at least two corroborating
     # conditions. Proximity alone can never classify a healthy trade as late.
-    opposing = macd_adverse or tsi_adverse
+    opposing_count = int(macd_adverse) + int(tsi_adverse)
     corroboration = sum((macd_slope_adverse, tsi_slope_adverse,
                          macd_near or tsi_near,
                          macd_converging or tsi_converging))
-    late = bool(opposing and corroboration >= 2)
+    # Either both independent oscillators oppose the position plus one
+    # corroborating deterioration clue, or one opposes plus two clues.
+    late = bool((opposing_count == 2 and corroboration >= 1) or
+                (opposing_count == 1 and corroboration >= 2))
 
     def touched(current_gap, previous_gap, threshold):
         # BUY protection triggers only on/through the bearish side; SELL only
