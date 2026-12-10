@@ -10703,12 +10703,15 @@ def smart_opportunity_selection():
                 # A confirmed non-ambiguous failed attempt closes this exact
                 # failed-auction setup too; retries with a regenerated event_id
                 # must not re-submit the same market event.
-                if (setup == "FAILED_AUCTION_REVERSAL"
-                        and INSTITUTIONAL_TRADE_JOURNAL
-                        and STATE.get("trade_id")):
-                    INSTITUTIONAL_TRADE_JOURNAL.consume_setup(
-                        setup_identity, str(STATE.get("trade_id") or f"failed-entry:{event_id}")
+                if setup == "FAILED_AUCTION_REVERSAL" and INSTITUTIONAL_TRADE_JOURNAL:
+                    # This branch is reached only after execute_entry returned a
+                    # definitive failure and recovery/ambiguity flags were checked.
+                    # Use a stable synthetic journal reference when no trade row was
+                    # created, so a regenerated event_id cannot retry this setup.
+                    journal_trade_id = str(
+                        STATE.get("trade_id") or f"failed-entry:{setup_identity}"
                     )
+                    INSTITUTIONAL_TRADE_JOURNAL.consume_setup(setup_identity, journal_trade_id)
                 item["decision_state"] = "REJECTED"
                 item["entry_status"] = "FAILED_CONSUMED"
                 item["event_id"] = None
