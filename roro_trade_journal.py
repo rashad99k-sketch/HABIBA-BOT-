@@ -59,6 +59,9 @@ class TradeJournal:
             CREATE TABLE IF NOT EXISTS consumed_events (
                 event_id TEXT PRIMARY KEY, trade_id TEXT NOT NULL, created_ts REAL NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS consumed_setups (
+                setup_identity TEXT PRIMARY KEY, trade_id TEXT NOT NULL, created_ts REAL NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS runtime_state (
                 state_key TEXT PRIMARY KEY, state_json TEXT NOT NULL, updated_ts REAL NOT NULL
             );
@@ -323,6 +326,34 @@ class TradeJournal:
                              (str(event_id), str(trade_id), time.time()))
             if cur.rowcount == 1:
                 self.event(str(trade_id), f"entry-event:{event_id}", "ENTRY_EVENT_CONSUMED", {"event_id": str(event_id)}, db=db)
+            db.execute("COMMIT")
+            return cur.rowcount == 1
+
+    def is_setup_consumed(self, setup_identity: str) -> bool:
+        if not setup_identity:
+            return False
+        with self._db() as db:
+            row = db.execute(
+                "SELECT 1 FROM consumed_setups WHERE setup_identity=?",
+                (str(setup_identity),),
+            ).fetchone()
+            return row is not None
+
+    def consume_setup(self, setup_identity: str, trade_id: str) -> bool:
+        """Persist a strategy-event identity independently from per-attempt event_id."""
+        if not setup_identity or not trade_id:
+            return False
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            cur = db.execute(
+                "INSERT OR IGNORE INTO consumed_setups(setup_identity,trade_id,created_ts) VALUES(?,?,?)",
+                (str(setup_identity), str(trade_id), time.time()),
+            )
+            if cur.rowcount == 1:
+                self.event(
+                    str(trade_id), f"entry-setup:{setup_identity}",
+                    "ENTRY_SETUP_CONSUMED", {"setup_identity": str(setup_identity)}, db=db,
+                )
             db.execute("COMMIT")
             return cur.rowcount == 1
 

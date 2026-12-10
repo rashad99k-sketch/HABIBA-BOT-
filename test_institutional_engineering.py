@@ -6,6 +6,8 @@ from roro_institutional import (
     InstitutionalDecision,
     UnifiedEntryAuthority,
     _find_failed_auction,
+    _failed_auction_trigger_volume_valid,
+    ReversalEngine,
 )
 from roro_trade_journal import TradeJournal
 
@@ -27,6 +29,21 @@ def _flat_frame(n=70):
     frame.loc[56, "low"] = 94.0
     frame.loc[63, ["open", "high", "low", "close"]] = [89.5, 90.0, 88.0, 88.5]
     frame.loc[64, ["open", "high", "low", "close"]] = [88.8, 92.0, 88.5, 91.5]
+    return frame
+
+
+def _failed_auction_sell_frame():
+    frame = _flat_frame()
+    # Sweep above the accepted reference, then reclaim below it.
+    frame.loc[63, ["open", "high", "low", "close"]] = [111.0, 112.0, 110.2, 111.5]
+    frame.loc[64, ["open", "high", "low", "close"]] = [110.5, 111.0, 108.5, 109.5]
+    # Closed bearish MSS below the prior protected swing low.
+    frame.loc[65, ["open", "high", "low", "close"]] = [96.0, 97.0, 92.0, 94.0]
+    frame.loc[66, ["open", "high", "low", "close"]] = [94.2, 96.0, 93.8, 95.0]
+    frame.loc[67, ["open", "high", "low", "close"]] = [96.0, 97.0, 95.5, 96.0]
+    # Retest into the bearish order block, followed by a later bearish trigger.
+    frame.loc[68, ["open", "high", "low", "close"]] = [100.2, 100.5, 99.0, 99.5]
+    frame.loc[69, ["open", "high", "low", "close"]] = [99.8, 100.0, 97.0, 98.0]
     return frame
 
 
@@ -158,3 +175,70 @@ def test_active_candidate_is_reanalyzed_in_both_directions_without_scanner_feed(
     assert ("ETH/USDT:USDT", "BUY") in calls
     assert ("ETH/USDT:USDT", "SELL") in calls
     assert memory["watchlist"]["ETH"]["decision_state"] == DecisionState.WAITING_FOR_RETEST.value
+
+
+
+def test_failed_auction_requires_minimum_trigger_volume():
+    assert _failed_auction_trigger_volume_valid({"volume_ratio": 0.85}) is True
+    assert _failed_auction_trigger_volume_valid({"volume_ratio": 0.5162}) is False
+
+
+def test_failed_auction_missing_trigger_volume_fails_closed():
+    assert _failed_auction_trigger_volume_valid({}) is False
+    assert _failed_auction_trigger_volume_valid({"volume_ratio": None}) is False
+
+
+
+def test_failed_auction_volume_gate_blocks_weak_trigger_at_engine_level(monkeypatch):
+    engine = ReversalEngine()
+    frame = _failed_auction_sell_frame()
+    monkeypatch.setattr("roro_institutional._find_failed_auction", lambda *_a, **_k: {
+        "level": 110.0, "breach_idx": 63, "reclaim_idx": 64, "extreme_idx": 63,
+    })
+    monkeypatch.setattr(
+        "roro_institutional._confirmed_pivots",
+        lambda *_a, **_k: ([(20, 105.0)], [(30, 95.0)]),
+    )
+    monkeypatch.setattr(
+        "roro_institutional._zone_retest_candidates",
+        lambda *_a, **_k: [(99.0, 101.0, "ORDER_BLOCK", None)],
+    )
+    decision = engine.analyze("LINK/USDT:USDT", "SELL", frame, context={
+        "volume_ratio": 0.5162, "location_first_required": False,
+    })
+    assert decision.setup_type == "FAILED_AUCTION_REVERSAL"
+    assert decision.state == DecisionState.WAITING_FOR_CONFIRMATION.value
+    assert decision.reason == "failed_auction_trigger_volume_weak"
+
+
+def test_failed_auction_setup_identity_is_derived_by_production_engine(monkeypatch):
+    engine = ReversalEngine()
+    frame = _failed_auction_sell_frame()
+    monkeypatch.setattr("roro_institutional._find_failed_auction", lambda *_a, **_k: {
+        "level": 110.0, "breach_idx": 63, "reclaim_idx": 64, "extreme_idx": 63,
+    })
+    monkeypatch.setattr(
+        "roro_institutional._confirmed_pivots",
+        lambda *_a, **_k: ([(20, 105.0)], [(30, 95.0)]),
+    )
+    monkeypatch.setattr(
+        "roro_institutional._zone_retest_candidates",
+        lambda *_a, **_k: [(99.0, 101.0, "ORDER_BLOCK", None)],
+    )
+    context = {"volume_ratio": 1.0, "location_first_required": False}
+    decision = engine.analyze("LINK/USDT:USDT", "SELL", frame, context=context)
+    repeated = engine.analyze("LINK/USDT:USDT", "SELL", frame, context=context)
+    assert decision.state == DecisionState.ENTRY_READY.value
+    assert decision.setup_type == "FAILED_AUCTION_REVERSAL"
+    assert decision.setup_identity
+    assert decision.setup_identity == repeated.setup_identity
+
+
+
+def test_setup_dedupe_is_idempotent_after_confirmed_failed_attempt(tmp_path):
+    journal = TradeJournal(str(tmp_path / "failed_attempt_setup.sqlite3"))
+    setup_identity = "same-link-failed-auction"
+    assert journal.consume_setup(setup_identity, "trade-attempt-1") is True
+    assert journal.is_setup_consumed(setup_identity) is True
+    # Retrying with a newly generated authorization event cannot submit again.
+    assert journal.consume_setup(setup_identity, "trade-attempt-2") is False
