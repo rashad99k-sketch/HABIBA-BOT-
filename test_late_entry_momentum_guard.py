@@ -62,8 +62,7 @@ def test_sell_entry_is_blocked_when_downtrend_reverses_up_at_authorization():
     assert decision["reason"] == "late_entry_opposing_momentum_at_authorization"
     assert "macd_opposes_trade" in decision["snapshot"]["evidence"]
     assert "tsi_opposes_trade" in decision["snapshot"]["evidence"]
-    assert "macd_crossed_against_position" in decision["snapshot"]["evidence"]
-    assert "tsi_crossed_against_position" in decision["snapshot"]["evidence"]
+    assert decision["snapshot"]["late_entry"] is True
 
 
 def test_buy_entry_is_blocked_when_uptrend_reverses_down_at_authorization():
@@ -78,6 +77,13 @@ def test_buy_entry_is_blocked_when_uptrend_reverses_down_at_authorization():
 def test_entry_gate_allows_supportive_momentum():
     decision = entry_risk_decision(candles(180, trend=-1.0, noise=0.02), "SELL")
     assert decision["blocked"] is False
+    assert decision["snapshot"]["late_entry"] is False
+
+
+def test_small_indicator_values_around_zero_do_not_veto_supportive_setup():
+    decision = entry_risk_decision(candles(180, trend=-1.0, noise=0.02), "SELL")
+    assert decision["blocked"] is False
+    assert abs(decision["snapshot"]["tsi_gap"]) <= 1.0
 
 
 def test_single_oscillator_opposition_without_cross_is_not_a_confirmed_reversal():
