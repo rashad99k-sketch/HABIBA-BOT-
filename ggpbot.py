@@ -3346,10 +3346,21 @@ class LiveTradeManager:
                 _entry_fee_px = safe_float(STATE.get("entry"), 0.0)
                 _exit_fee_px = safe_float(mark_price, 0.0)
                 _fee_rate = _env_float_range("BINGX_TAKER_FEE_RATE", 0.0005, 0.0, 0.02)
-                _estimated_fees = (_entry_fee_px + _exit_fee_px) * _qty_fee * _fee_rate
-                _net_pnl = _gross_pnl - _estimated_fees
-                STATE["late_entry_fee_estimate_usdt"] = _estimated_fees
-                STATE["late_entry_net_pnl_is_estimate"] = True
+                try:
+                    _contract_size = safe_float(ex.market(normalize_symbol(symbol)).get("contractSize"), 0.0)
+                except Exception:
+                    _contract_size = 0.0
+                if _contract_size > 0 and _qty_fee > 0 and _entry_fee_px > 0 and _exit_fee_px > 0:
+                    _estimated_fees = (_entry_fee_px + _exit_fee_px) * _qty_fee * _contract_size * _fee_rate
+                    _net_pnl = _gross_pnl - _estimated_fees
+                    STATE["late_entry_fee_estimate_usdt"] = _estimated_fees
+                    STATE["late_entry_net_pnl_is_estimate"] = True
+                else:
+                    # Unknown contract metadata means net profit is unproven:
+                    # never take a profit on a guessed fee/contract multiplier.
+                    _net_pnl = min(_gross_pnl, 0.0)
+                    STATE["late_entry_fee_estimate_usdt"] = None
+                    STATE["late_entry_net_pnl_is_estimate"] = False
             else:
                 STATE["late_entry_net_pnl_is_estimate"] = False
             STATE["late_entry_net_pnl_usdt"] = safe_float(_net_pnl, 0.0)
