@@ -264,8 +264,6 @@ def reconcile_execution_quantity(
     The final margin is checked again after formatting; invalid metadata,
     unrepresentable quantities, and exchange minimums fail closed.
     """
-    from decimal import Decimal, InvalidOperation
-
     qty = _finite_positive(quantity, "quantity")
     live_price = _finite_positive(price, "price")
     contracts = _finite_positive(contract_size, "contract_size")
@@ -279,38 +277,45 @@ def reconcile_execution_quantity(
         raise ValueError("exchange min amount metadata is invalid")
     if not isfinite(minimum_cost) or minimum_cost < 0:
         raise ValueError("exchange min cost metadata is invalid")
+
+    cap_qty = cap * lev_value / (live_price * contracts)
     try:
-        cap_qty = cap * lev_value / (live_price * contracts)
         formatted = amount_to_precision(min(qty, cap_qty))
         candidate = float(formatted)
-        step = Decimal(1).scaleb(Decimal(str(formatted)).as_tuple().exponent)
     except Exception as exc:
         raise ValueError(f"cannot format margin-capped quantity: {exc}") from exc
-    if not isfinite(candidate) or candidate <= 0 or step <= 0:
-        raise ValueError("margin-capped quantity rounded to zero or has invalid precision")
+    if not isfinite(candidate) or candidate <= 0:
+        raise ValueError("margin-capped quantity rounded to zero")
 
-    # Preserve the precision string returned by CCXT (including trailing
-    # zeroes); converting it to float first would lose the exchange step.
-    # Step down by one displayed decimal unit and re-format until under cap.
-    attempts = 0
-    while candidate * contracts * live_price / lev_value > cap:
-        try:
-            next_raw = Decimal(str(candidate)) - step
-            if next_raw <= 0:
-                raise ValueError("margin-capped quantity rounded below zero")
-            next_formatted = amount_to_precision(float(next_raw))
-            next_candidate = float(next_formatted)
-            next_step = Decimal(1).scaleb(Decimal(str(next_formatted)).as_tuple().exponent)
-        except (InvalidOperation, ValueError, TypeError, OverflowError) as exc:
-            raise ValueError(f"cannot safely step down exchange quantity: {exc}") from exc
-        if not isfinite(next_candidate) or next_candidate >= candidate or next_step <= 0:
-            raise ValueError("exchange precision cannot produce a quantity within approved margin cap")
-        candidate = next_candidate
-        step = next_step
-        attempts += 1
-        if attempts > 1000:
-            raise ValueError("too many precision steps while enforcing margin cap")
-
+    # CCXT precision modes can be decimal places, tick size, or significant
+    # digits. Do not infer a step from a float/string. If formatting crosses
+    # the cap, binary-search the raw amount and retain the largest formatted
+    # exchange quantity whose computed margin is strictly within the cap.
+    if candidate * contracts * live_price / lev_value > cap:
+        low = 0.0
+        high = min(qty, cap_qty)
+        best_quantity = 0.0
+        best_formatted = None
+        for _ in range(80):
+            midpoint = (low + high) / 2.0
+            try:
+                trial_formatted = amount_to_precision(midpoint)
+                trial_quantity = float(trial_formatted)
+            except Exception as exc:
+                raise ValueError(f"cannot search exchange quantity precision: {exc}") from exc
+            if not isfinite(trial_quantity) or trial_quantity < 0:
+                raise ValueError("exchange returned invalid formatted quantity")
+            trial_margin = trial_quantity * contracts * live_price / lev_value
+            if trial_quantity > 0 and trial_margin <= cap:
+                if trial_quantity > best_quantity:
+                    best_quantity = trial_quantity
+                    best_formatted = trial_formatted
+                low = midpoint
+            else:
+                high = midpoint
+        if best_formatted is None:
+            raise ValueError("no positive exchange-formatted quantity fits approved margin cap")
+        candidate = float(best_formatted)
     final_margin = candidate * contracts * live_price / lev_value
     final_notional = candidate * contracts * live_price
     if final_margin > cap:
