@@ -334,6 +334,15 @@ def _find_failed_auction(x: pd.DataFrame, side: str, atr: float, lookback: int =
     return None
 
 
+def _failed_auction_trigger_volume_valid(context: Dict[str, Any], minimum: float = 0.85) -> bool:
+    """Require minimum participation on the final closed trigger candle."""
+    try:
+        ratio = float((context or {}).get("volume_ratio"))
+    except (TypeError, ValueError):
+        return False
+    return math.isfinite(ratio) and ratio >= float(minimum)
+
+
 class ReversalEngine:
     """Sequence-based reversal engine: prior liquidity -> sweep/reclaim -> MSS -> later retest -> trigger.
 
@@ -465,11 +474,7 @@ class ReversalEngine:
         # fills. Require at least baseline participation on the final trigger candle;
         # weak/unknown volume must wait rather than authorize a reversal entry.
         if failed_auction:
-            try:
-                trigger_volume_ratio = float(context.get("volume_ratio"))
-            except (TypeError, ValueError):
-                trigger_volume_ratio = float("nan")
-            if not math.isfinite(trigger_volume_ratio) or trigger_volume_ratio < 0.85:
+            if not _failed_auction_trigger_volume_valid(context):
                 return InstitutionalDecision(
                     DecisionState.WAITING_FOR_CONFIRMATION.value, setup_name, side,
                     "failed_auction_trigger_volume_weak",
