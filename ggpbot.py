@@ -771,7 +771,7 @@ GLOBAL_SCAN_INTERVAL = _env_int_range("GLOBAL_SCAN_INTERVAL", 1200, 300, 86400)
 SCANNER_V2_INTERVAL = GLOBAL_SCAN_INTERVAL  # compatibility alias; the broad scanner runs both RF and V2 once.
 MICRO_SCAN_INTERVAL = 5
 TOP_LIQUID_COUNT = 80
-SCANNER_UNIVERSE_MAX = _env_int_range("SCANNER_UNIVERSE_MAX", 80, 30, 100)
+SCANNER_UNIVERSE_MAX = _env_int_range("SCANNER_UNIVERSE_MAX", 300, 30, 1000)
 INSTITUTIONAL_WATCHLIST_BATCH_SIZE = _env_int_range("INSTITUTIONAL_WATCHLIST_BATCH_SIZE", 12, 4, 24)
 INSTITUTIONAL_WATCHLIST_REFRESH_SECONDS = _env_int_range("INSTITUTIONAL_WATCHLIST_REFRESH_SECONDS", 20, 10, 300)
 INSTITUTIONAL_WATCHLIST_MAX_SYMBOLS = _env_int_range("INSTITUTIONAL_WATCHLIST_MAX_SYMBOLS", 120, 30, 150)
@@ -6634,7 +6634,7 @@ def get_usdt_perp_symbols():
             if "USDT" in s and markets[s].get('swap') and markets[s].get('active'):
                 clean = s.replace(":USDT", "")
                 symbols.append(clean)
-        return symbols[:200]
+        return symbols[:SCANNER_UNIVERSE_MAX]
     except Exception as e:
         log_execution(f"Failed to load markets: {e}", "ERROR")
         return [DEFAULT_SYMBOL]
@@ -6669,7 +6669,7 @@ def scan_market_rf(top_n=40, symbols=None):
         return []
     rf_engine = RFEngine(period=20, multiplier=3.5)
     results = []
-    for sym in symbols[:150]:
+    for sym in symbols[:SCANNER_UNIVERSE_MAX]:
         # Yield immediately if an entry opens while this background scan is active.
         if STATE.get("open") or TRADE_STATE.get("in_position"):
             break
