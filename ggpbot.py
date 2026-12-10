@@ -3351,9 +3351,14 @@ class LiveTradeManager:
                 except Exception:
                     _contract_size = 0.0
                 if _contract_size > 0 and _qty_fee > 0 and _entry_fee_px > 0 and _exit_fee_px > 0:
-                    _estimated_fees = (_entry_fee_px + _exit_fee_px) * _qty_fee * _contract_size * _fee_rate
-                    _net_pnl = _gross_pnl - _estimated_fees
+                    _entry_notional = _entry_fee_px * _qty_fee * _contract_size
+                    _exit_notional = _exit_fee_px * _qty_fee * _contract_size
+                    _estimated_fees = (_entry_notional + _exit_notional) * _fee_rate
+                    _slippage_bps = _env_float_range("LATE_ENTRY_EXIT_SLIPPAGE_BPS", 5.0, 0.0, 100.0)
+                    _estimated_exit_slippage = _exit_notional * (_slippage_bps / 10000.0)
+                    _net_pnl = _gross_pnl - _estimated_fees - _estimated_exit_slippage
                     STATE["late_entry_fee_estimate_usdt"] = _estimated_fees
+                    STATE["late_entry_slippage_estimate_usdt"] = _estimated_exit_slippage
                     STATE["late_entry_net_pnl_is_estimate"] = True
                 else:
                     # Unknown contract metadata means net profit is unproven:
