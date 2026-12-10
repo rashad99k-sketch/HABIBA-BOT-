@@ -62,6 +62,8 @@ def test_sell_entry_is_blocked_when_downtrend_reverses_up_at_authorization():
     assert decision["reason"] == "late_entry_opposing_momentum_at_authorization"
     assert "macd_opposes_trade" in decision["snapshot"]["evidence"]
     assert "tsi_opposes_trade" in decision["snapshot"]["evidence"]
+    assert "macd_crossed_against_position" in decision["snapshot"]["evidence"]
+    assert "tsi_crossed_against_position" in decision["snapshot"]["evidence"]
 
 
 def test_buy_entry_is_blocked_when_uptrend_reverses_down_at_authorization():
@@ -74,8 +76,20 @@ def test_buy_entry_is_blocked_when_uptrend_reverses_down_at_authorization():
 
 
 def test_entry_gate_allows_supportive_momentum():
-    decision = entry_risk_decision(pd.Series(100 * np.exp(np.cumsum(np.full(180, -0.0005) + np.random.default_rng(2).normal(0, 0.0005, 180)))), "SELL")
+    decision = entry_risk_decision(candles(180, trend=-1.0, noise=0.02), "SELL")
     assert decision["blocked"] is False
+
+
+def test_single_oscillator_opposition_without_cross_is_not_a_confirmed_reversal():
+    # A small pullback inside a sustained SELL move may pull one oscillator
+    # against the position; without a confirmed cross in both channels it waits.
+    falling = 100 * np.exp(np.cumsum(np.full(150, -0.0007)))
+    pullback = np.linspace(falling[-1], falling[-1] * 1.003, 5)
+    resumed = np.linspace(pullback[-1], pullback[-1] * 0.998, 25)
+    frame = pd.DataFrame({"close": np.concatenate([falling, pullback, resumed])})
+    snapshot = indicator_snapshot(frame, "SELL")
+    assert snapshot["valid"] is True
+    assert snapshot["late_entry"] is False
 
 
 def test_entry_gate_fails_closed_when_momentum_data_is_unavailable():
