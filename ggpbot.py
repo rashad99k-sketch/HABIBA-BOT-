@@ -6888,6 +6888,8 @@ def scan_market_rf(top_n=40, symbols=None):
     rf_engine = RFEngine(period=20, multiplier=3.5)
     results = []
     for sym in symbols[:150]:
+        if not _scanner_eligibility()[0]:
+            break
         try:
             # Shared 150-bar cache key lets Scanner V2 and RF scanner reuse one OHLCV snapshot.
             df = _get_scanner_frame(sym, 150)
@@ -6951,6 +6953,8 @@ def smart_scanner_v2(symbols=None):
     buy_candidates = []
     sell_candidates = []
     for sym in symbols:
+        if not _scanner_eligibility()[0]:
+            break
         try:
             df = _get_scanner_frame(sym, 150)
             if df is None or len(df) < 100:
