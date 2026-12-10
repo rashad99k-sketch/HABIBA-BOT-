@@ -10695,6 +10695,13 @@ def smart_opportunity_selection():
                 globals()["RECOVERY_BLOCK_ENTRIES"] = True
             else:
                 RORO_ENTRY_AUTHORITY.consume(event_id)
+                # A confirmed non-ambiguous failed attempt closes this exact
+                # failed-auction setup too; retries with a regenerated event_id
+                # must not re-submit the same market event.
+                if (setup == "FAILED_AUCTION_REVERSAL"
+                        and INSTITUTIONAL_TRADE_JOURNAL
+                        and STATE.get("trade_id")):
+                    INSTITUTIONAL_TRADE_JOURNAL.consume_setup(setup_identity, str(STATE["trade_id"]))
                 item["decision_state"] = "REJECTED"
                 item["entry_status"] = "FAILED_CONSUMED"
                 item["event_id"] = None
