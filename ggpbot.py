@@ -3345,7 +3345,6 @@ class LiveTradeManager:
             # round-trip taker fees conservatively; funding/slippage are not guessed.
             _net_pnl = STATE.get("net_unrealized_pnl_usdt")
             if _net_pnl is None:
-                _gross_pnl = safe_float(STATE.get("unrealized_pnl_usdt"), 0.0)
                 _qty_fee = safe_float(STATE.get("remaining_qty"), safe_float(STATE.get("qty"), 0.0))
                 _entry_fee_px = safe_float(STATE.get("entry"), 0.0)
                 _exit_fee_px = safe_float(mark_price, 0.0)
@@ -3357,6 +3356,8 @@ class LiveTradeManager:
                 if _contract_size > 0 and _qty_fee > 0 and _entry_fee_px > 0 and _exit_fee_px > 0:
                     _entry_notional = _entry_fee_px * _qty_fee * _contract_size
                     _exit_notional = _exit_fee_px * _qty_fee * _contract_size
+                    _direction = 1.0 if str(STATE.get("side") or "").upper() == "BUY" else -1.0
+                    _gross_pnl = (_exit_fee_px - _entry_fee_px) * _qty_fee * _contract_size * _direction
                     _estimated_fees = (_entry_notional + _exit_notional) * _fee_rate
                     _slippage_bps = _env_float_range("LATE_ENTRY_EXIT_SLIPPAGE_BPS", 5.0, 0.0, 100.0)
                     _estimated_exit_slippage = _exit_notional * (_slippage_bps / 10000.0)
@@ -3367,6 +3368,7 @@ class LiveTradeManager:
                 else:
                     # Unknown contract metadata means net profit is unproven:
                     # never take a profit on a guessed fee/contract multiplier.
+                    _gross_pnl = safe_float(STATE.get("unrealized_pnl_usdt"), 0.0)
                     _net_pnl = min(_gross_pnl, 0.0)
                     STATE["late_entry_fee_estimate_usdt"] = None
                     STATE["late_entry_net_pnl_is_estimate"] = False
