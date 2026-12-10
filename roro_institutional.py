@@ -461,6 +461,24 @@ class ReversalEngine:
                                          "waiting_for_retest_trigger_close", event_evidence,
                                          ("directional_trigger_pending",), _event_id(symbol, side, setup_name, int(x.timestamp.iloc[sweep_idx])),
                                          int(x.timestamp.iloc[sweep_idx]), level, None, 80.0)
+        # Failed-auction entries are especially vulnerable to late continuation
+        # fills. Require at least baseline participation on the final trigger candle;
+        # weak/unknown volume must wait rather than authorize a reversal entry.
+        if failed_auction:
+            try:
+                trigger_volume_ratio = float(context.get("volume_ratio"))
+            except (TypeError, ValueError):
+                trigger_volume_ratio = float("nan")
+            if not math.isfinite(trigger_volume_ratio) or trigger_volume_ratio < 0.85:
+                return InstitutionalDecision(
+                    DecisionState.WAITING_FOR_CONFIRMATION.value, setup_name, side,
+                    "failed_auction_trigger_volume_weak",
+                    ("failed_auction", "outside_acceptance_failed", "reclaim",
+                     "closed_mss", f"post_mss_retest:{retest_zone}", "directional_trigger"),
+                    ("failed_auction_volume_below_minimum",),
+                    _event_id(symbol, side, setup_name, int(x.timestamp.iloc[sweep_idx])),
+                    int(x.timestamp.iloc[sweep_idx]), level, None, 65.0,
+                )
         stop, stop_reason = StructuralStopLossEngine.calculate(
             side, setup_name, float(last.close), extreme, atr,
             zone_bounds=retest_zone_bounds,
