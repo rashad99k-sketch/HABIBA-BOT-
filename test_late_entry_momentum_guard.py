@@ -1,0 +1,39 @@
+import pandas as pd
+import numpy as np
+
+from late_entry_momentum_guard import indicator_snapshot
+
+
+def candles(n=180, trend=1.0, noise=0.02):
+    rng = np.random.default_rng(42)
+    returns = np.full(n, trend * 0.0005) + rng.normal(0, noise * 0.001, n)
+    close = 100 * np.exp(np.cumsum(returns))
+    return pd.DataFrame({"close": close})
+
+
+def test_insufficient_data_is_fail_safe():
+    result = indicator_snapshot(candles(20), "BUY")
+    assert result["valid"] is False
+    assert result["late_entry"] is False
+
+
+def test_invalid_side_is_not_classified():
+    result = indicator_snapshot(candles(), "HOLD")
+    assert result["valid"] is False
+    assert result["late_entry"] is False
+
+
+def test_indicator_snapshot_has_both_touch_channels():
+    result = indicator_snapshot(candles(), "BUY")
+    assert result["valid"] is True
+    assert isinstance(result["macd_touch"], bool)
+    assert isinstance(result["tsi_touch"], bool)
+    assert isinstance(result["evidence"], list)
+
+
+def test_proximity_alone_is_not_late_entry():
+    # A flat market can bring both lines close together; it must not be enough.
+    frame = pd.DataFrame({"close": np.full(180, 100.0)})
+    result = indicator_snapshot(frame, "BUY")
+    assert result["valid"] is True
+    assert result["late_entry"] is False
