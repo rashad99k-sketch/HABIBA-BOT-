@@ -74,7 +74,7 @@ def test_buy_entry_is_blocked_when_uptrend_reverses_down_at_authorization():
 
 
 def test_entry_gate_allows_supportive_momentum():
-    decision = entry_risk_decision(candles(trend=-1.0), "SELL")
+    decision = entry_risk_decision(pd.Series(100 * np.exp(np.cumsum(np.full(180, -0.0005) + np.random.default_rng(2).normal(0, 0.0005, 180)))), "SELL")
     assert decision["blocked"] is False
 
 
