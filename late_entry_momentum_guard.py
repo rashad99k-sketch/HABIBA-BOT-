@@ -87,9 +87,11 @@ def indicator_snapshot(frame, side):
     late = bool(opposing and corroboration >= 2)
 
     def touched(current_gap, previous_gap, threshold):
-        return (current_gap == 0 or previous_gap == 0 or
-                (current_gap > 0) != (previous_gap > 0) or
-                abs(current_gap) <= threshold)
+        # BUY protection triggers only on/through the bearish side; SELL only
+        # on/through the bullish side. A harmless same-side touch is ignored.
+        if direction == "BUY":
+            return current_gap <= 0 and (previous_gap > 0 or abs(current_gap) <= threshold)
+        return current_gap >= 0 and (previous_gap < 0 or abs(current_gap) <= threshold)
 
     return {
         "valid": True,
