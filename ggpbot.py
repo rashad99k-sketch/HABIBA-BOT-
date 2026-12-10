@@ -6787,14 +6787,20 @@ def _scanner_cache_metrics_snapshot():
         return dict(_SCANNER_CACHE_METRICS)
 
 def _scanner_eligibility():
-    """Return (allowed, reason) for discovery only; never gates live management."""
-    if STATE.get("open") or TRADE_STATE.get("in_position"):
-        return False, "ACTIVE_POSITION"
+    """Allow bounded discovery during a positively reconciled open position.
+
+    This is discovery-only: _entry_authorized_for remains the independent
+    authority that blocks a second entry while exposure is open.
+    """
+    state_open = bool(STATE.get("open"))
+    trade_open = bool(TRADE_STATE.get("in_position"))
     status = str(MEMORY.get("position_status") or "UNKNOWN").upper()
-    if status in {"UNKNOWN", "OPEN_RECOVERY_PENDING", "MULTIPLE_OPEN", "OPEN",
-                  "RECOVERY_PENDING", "UNVERIFIED_CLOSURE", "CLOSURE_UNVERIFIED",
-                  "EXCHANGE_SYNC_FAILED"}:
-        return False, f"POSITION_STATUS_{status}"
+    if state_open or trade_open:
+        if not (state_open and trade_open and status == "OPEN"):
+            return False, "POSITION_STATE_UNVERIFIED"
+        active_position = True
+    else:
+        active_position = False
     blocked_flags = ("execution_unresolved", "recovery_hold", "position_sync_failed",
                      "exchange_sync_uncertain", "close_unverified", "unverified_closure",
                      "open_recovery_pending", "multiple_open")
@@ -6802,6 +6808,12 @@ def _scanner_eligibility():
         return False, "EXCHANGE_STATE_UNCERTAIN"
     if globals().get("RECOVERY_BLOCK_ENTRIES", False):
         return False, "RECOVERY_HOLD"
+    if active_position:
+        return True, "ACTIVE_POSITION_DISCOVERY_ONLY"
+    if status in {"UNKNOWN", "OPEN_RECOVERY_PENDING", "MULTIPLE_OPEN", "OPEN",
+                  "RECOVERY_PENDING", "UNVERIFIED_CLOSURE", "CLOSURE_UNVERIFIED",
+                  "EXCHANGE_SYNC_FAILED"}:
+        return False, f"POSITION_STATUS_{status}"
     return True, "FLAT_RECONCILED"
 
 def _get_scanner_frame(symbol, limit=150):
@@ -6876,9 +6888,6 @@ def scan_market_rf(top_n=40, symbols=None):
     rf_engine = RFEngine(period=20, multiplier=3.5)
     results = []
     for sym in symbols[:150]:
-        # Yield immediately if an entry opens while this background scan is active.
-        if STATE.get("open") or TRADE_STATE.get("in_position"):
-            break
         try:
             # Shared 150-bar cache key lets Scanner V2 and RF scanner reuse one OHLCV snapshot.
             df = _get_scanner_frame(sym, 150)
@@ -6942,8 +6951,6 @@ def smart_scanner_v2(symbols=None):
     buy_candidates = []
     sell_candidates = []
     for sym in symbols:
-        if STATE.get("open") or TRADE_STATE.get("in_position"):
-            break
         try:
             df = _get_scanner_frame(sym, 150)
             if df is None or len(df) < 100:
@@ -10508,10 +10515,13 @@ _last_unified_watchlist_refresh = 0.0
 def refresh_unified_institutional_watchlist(force=False):
     global _last_unified_watchlist_refresh
     now = time.time()
-    if STATE.get("open") or TRADE_STATE.get("in_position") or MEMORY.get("position_status") in {"OPEN", "OPEN_RECOVERY_PENDING", "UNKNOWN", "MULTIPLE_OPEN"}:
-        MEMORY["scanner_mode"] = "ACTIVE_TRADE_MANAGEMENT"
-        MEMORY.setdefault("scanner_suspension_events", 0)
+    allowed, reason = _scanner_eligibility()
+    if not allowed:
+        MEMORY["scanner_mode"] = "ACTIVE_TRADE_MANAGEMENT" if reason == "ACTIVE_POSITION_DISCOVERY_ONLY" else "SUSPENDED"
+        MEMORY["scanner_last_block_reason"] = reason
         return MEMORY.setdefault("watchlist", {})
+    if reason == "ACTIVE_POSITION_DISCOVERY_ONLY":
+        MEMORY["scanner_mode"] = "ACTIVE_TRADE_MANAGEMENT_WITH_DISCOVERY"
     if not force and now - _last_unified_watchlist_refresh < INSTITUTIONAL_WATCHLIST_REFRESH_SECONDS:
         return MEMORY.setdefault("watchlist", {})
     try:
@@ -11022,13 +11032,14 @@ def run_global_discovery_scanner():
                  "universe_limit": SCANNER_UNIVERSE_MAX})
     allowed, reason = _scanner_eligibility()
     if not allowed:
-        MEMORY["scanner_mode"] = "ACTIVE_TRADE_MANAGEMENT" if reason == "ACTIVE_POSITION" else "SUSPENDED"
+        MEMORY["scanner_mode"] = "SUSPENDED"
         MEMORY["scanner_last_block_reason"] = reason
-        meta.update({"state": "PAUSED_FOR_POSITION" if reason == "ACTIVE_POSITION" else "PAUSED",
-                     "reason": reason, "last_completed": time.time()})
+        meta.update({"state": "PAUSED", "reason": reason, "last_completed": time.time()})
         return
-    MEMORY["scanner_mode"] = "MARKET_DISCOVERY"
-    log_execution("[SCANNER_MODE] MARKET_DISCOVERY_ACTIVE", "INFO", debounce_key="scanner_mode_discovery", debounce_sec=60)
+    active_discovery = reason == "ACTIVE_POSITION_DISCOVERY_ONLY"
+    MEMORY["scanner_mode"] = "ACTIVE_TRADE_MANAGEMENT_WITH_DISCOVERY" if active_discovery else "MARKET_DISCOVERY"
+    log_execution("[SCANNER_MODE] DISCOVERY_ACTIVE_DURING_POSITION" if active_discovery else "[SCANNER_MODE] MARKET_DISCOVERY_ACTIVE",
+                  "INFO", debounce_key="scanner_mode_discovery", debounce_sec=60)
     symbols = get_usdt_perp_symbols()[:SCANNER_UNIVERSE_MAX]
     if not symbols:
         meta.update({"state": "NO_SYMBOLS", "last_completed": time.time()})
@@ -11046,9 +11057,9 @@ def run_global_discovery_scanner():
         max_symbols=SCANNER_UNIVERSE_MAX,
         should_stop=lambda: not _scanner_eligibility()[0])
     if cross_stats.get("stopped_early") or not _scanner_eligibility()[0]:
-        MEMORY["scanner_mode"] = "ACTIVE_TRADE_MANAGEMENT"
-        log_execution("[SCANNER_MODE] DISCOVERY_SUSPENDED", "INFO", debounce_key="scanner_mode_suspended", debounce_sec=60)
-        meta.update({"state": "PAUSED_FOR_POSITION", "last_completed": time.time(),
+        MEMORY["scanner_mode"] = "SUSPENDED"
+        log_execution("[SCANNER_MODE] DISCOVERY_SUSPENDED_UNSAFE_STATE", "WARN", debounce_key="scanner_mode_suspended", debounce_sec=60)
+        meta.update({"state": "PAUSED_UNSAFE_STATE", "last_completed": time.time(),
                      "cross_events_detected": int(cross_stats.get("crosses_detected", 0))})
         return
     # Keep one immutable event record per crossover identity. New events are
