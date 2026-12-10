@@ -234,50 +234,6 @@ def test_failed_auction_setup_identity_is_derived_by_production_engine(monkeypat
     assert decision.setup_identity == repeated.setup_identity
 
 
-def test_failed_auction_volume_gate_accepts_threshold_boundary():
-    assert _failed_auction_trigger_volume_valid({"volume_ratio": 0.85}) is True
-    assert _failed_auction_trigger_volume_valid({"volume_ratio": 0.849999}) is False
-
-
-def test_failed_auction_setup_identity_persists_independently_of_event_id(tmp_path):
-    journal = TradeJournal(str(tmp_path / "setup_dedupe.sqlite3"))
-    setup_identity = "link-failed-auction-setup-identity"
-    assert journal.is_event_consumed("attempt-event-1") is False
-    assert journal.consume_setup(setup_identity, "trade-1") is True
-    assert journal.is_setup_consumed(setup_identity) is True
-    # A new authorization event id cannot bypass the same market setup identity.
-    assert journal.is_event_consumed("attempt-event-2") is False
-    assert journal.is_setup_consumed(setup_identity) is True
-    reopened = TradeJournal(str(tmp_path / "setup_dedupe.sqlite3"))
-    assert reopened.is_setup_consumed(setup_identity) is True
-    assert reopened.consume_setup(setup_identity, "trade-2") is False
-
-
-def test_failed_auction_setup_identity_is_derived_by_production_engine(monkeypatch):
-    engine = ReversalEngine()
-    frame = _flat_frame()
-    monkeypatch.setattr("roro_institutional._find_failed_auction", lambda *_a, **_k: {
-        "level": 90.0, "breach_idx": 63, "reclaim_idx": 64, "extreme_idx": 63,
-    })
-    monkeypatch.setattr("roro_institutional._confirmed_pivots", lambda *_a, **_k: ([(20, 95.0)], [(30, 90.0)]))
-    monkeypatch.setattr("roro_institutional._zone_retest_candidates", lambda *_a, **_k: [(89.0, 91.0, "ORDER_BLOCK", None)])
-    frame.loc[65, ["open", "high", "low", "close"]] = [91.0, 96.0, 90.8, 95.5]
-    frame.loc[66, ["open", "high", "low", "close"]] = [95.2, 95.5, 90.5, 91.0]
-    frame.loc[67, ["open", "high", "low", "close"]] = [91.0, 92.0, 90.0, 90.5]
-    frame.loc[68, ["open", "high", "low", "close"]] = [90.4, 91.0, 88.8, 89.0]
-    frame.loc[69, ["open", "high", "low", "close"]] = [89.0, 89.2, 87.5, 88.0]
-    decision = engine.analyze("LINK/USDT:USDT", "BUY", frame, context={
-        "volume_ratio": 1.0, "location_first_required": False,
-    })
-    assert decision.setup_type == "FAILED_AUCTION_REVERSAL"
-    assert decision.setup_identity
-    assert decision.setup_identity == engine.analyze(
-        "LINK/USDT:USDT", "BUY", frame, context={
-            "volume_ratio": 1.0, "location_first_required": False,
-        }
-    ).setup_identity
-
-
 
 def test_setup_dedupe_is_idempotent_after_confirmed_failed_attempt(tmp_path):
     journal = TradeJournal(str(tmp_path / "failed_attempt_setup.sqlite3"))
