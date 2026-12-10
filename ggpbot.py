@@ -10701,7 +10701,9 @@ def smart_opportunity_selection():
                 if (setup == "FAILED_AUCTION_REVERSAL"
                         and INSTITUTIONAL_TRADE_JOURNAL
                         and STATE.get("trade_id")):
-                    INSTITUTIONAL_TRADE_JOURNAL.consume_setup(setup_identity, str(STATE["trade_id"]))
+                    INSTITUTIONAL_TRADE_JOURNAL.consume_setup(
+                        setup_identity, str(STATE.get("trade_id") or f"failed-entry:{event_id}")
+                    )
                 item["decision_state"] = "REJECTED"
                 item["entry_status"] = "FAILED_CONSUMED"
                 item["event_id"] = None
