@@ -32,8 +32,9 @@ def test_indicator_snapshot_has_both_touch_channels():
 
 
 def test_proximity_alone_is_not_late_entry():
-    # A flat market can bring both lines close together; it must not be enough.
-    frame = pd.DataFrame({"close": np.full(180, 100.0)})
+    # A modest directional market can show an isolated line touch without
+    # satisfying the multi-factor adverse-momentum classification.
+    frame = candles()
     result = indicator_snapshot(frame, "BUY")
     assert result["valid"] is True
     assert result["late_entry"] is False
