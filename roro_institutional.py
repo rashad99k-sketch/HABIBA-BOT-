@@ -49,6 +49,7 @@ class InstitutionalDecision:
     invalidation_level: Optional[float] = None
     structural_stop: Optional[float] = None
     score: float = 0.0
+    setup_identity: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -496,6 +497,14 @@ class ReversalEngine:
         else:
             evidence = ("prior_liquidity_pool", "sweep", "reclaim", "closed_mss", f"post_mss_retest:{retest_zone}", "directional_trigger")
         ts = int(x.timestamp.iloc[sweep_idx])
+        # Stable setup identity is independent from event_id, which may change
+        # when zone/retest authorization metadata changes on a later scan.
+        setup_identity = (
+            hashlib.sha256(
+                f"{symbol}|{side}|FAILED_AUCTION_REVERSAL|{int(x.timestamp.iloc[failed_auction['breach_idx']])}|{int(x.timestamp.iloc[failed_auction['reclaim_idx']])}".encode()
+            ).hexdigest()[:24]
+            if failed_auction else ""
+        )
         score = 75.0 + (10.0 if context.get("volume_confirmed") else 0.0) + (5.0 if context.get("order_block") else 0.0)
         location_event_id = (
             _location_event_id(symbol, side, retest_zone, retest_zone_ts, ts)
@@ -504,7 +513,8 @@ class ReversalEngine:
         )
         return InstitutionalDecision(DecisionState.ENTRY_READY.value, setup_name, side,
                                      "reversal_sequence_confirmed", evidence, (),
-                                     location_event_id, ts, level, stop, min(100.0, score))
+                                     location_event_id, ts, level, stop, min(100.0, score),
+                                     setup_identity)
 
 
 class ContinuationEngine:
