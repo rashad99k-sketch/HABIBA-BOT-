@@ -3337,6 +3337,22 @@ class LiveTradeManager:
         # per position. It cannot change entry logic or normal-trade management.
         try:
             _momentum_guard = late_entry_indicator_snapshot(df_live, STATE.get("side"))
+            # Prefer an exchange/account-provided net figure. Otherwise estimate
+            # round-trip taker fees conservatively; funding/slippage are not guessed.
+            _net_pnl = STATE.get("net_unrealized_pnl_usdt")
+            if _net_pnl is None:
+                _gross_pnl = safe_float(STATE.get("unrealized_pnl_usdt"), 0.0)
+                _qty_fee = safe_float(STATE.get("remaining_qty"), safe_float(STATE.get("qty"), 0.0))
+                _entry_fee_px = safe_float(STATE.get("entry"), 0.0)
+                _exit_fee_px = safe_float(mark_price, 0.0)
+                _fee_rate = _env_float_range("BINGX_TAKER_FEE_RATE", 0.0005, 0.0, 0.02)
+                _estimated_fees = (_entry_fee_px + _exit_fee_px) * _qty_fee * _fee_rate
+                _net_pnl = _gross_pnl - _estimated_fees
+                STATE["late_entry_fee_estimate_usdt"] = _estimated_fees
+                STATE["late_entry_net_pnl_is_estimate"] = True
+            else:
+                STATE["late_entry_net_pnl_is_estimate"] = False
+            STATE["late_entry_net_pnl_usdt"] = safe_float(_net_pnl, 0.0)
             if _momentum_guard.get("valid") and not STATE.get("late_entry_guard_evaluated", False):
                 STATE["late_entry_guard_evaluated"] = True
                 STATE["late_entry_guard_snapshot"] = dict(_momentum_guard)
