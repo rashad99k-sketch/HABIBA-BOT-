@@ -10386,6 +10386,9 @@ def _entry_authorized_for(symbol, side, entry_type):
         and isinstance(authorization, dict)
         and authorization.get("authority") == "UNIFIED_WATCHLIST"
         and authorization.get("event_id") == context.get("event_id")
+        and (context.get("setup_type") != "FAILED_AUCTION_REVERSAL"
+             or (context.get("setup_identity")
+                 and authorization.get("setup_identity") == context.get("setup_identity")))
         and authorization.get("symbol") == canonical
         and authorization.get("side") == direction)
 
@@ -10494,6 +10497,36 @@ def smart_opportunity_selection():
             if item.get("decision_state") != "ENTRY_READY":
                 continue
             side = str(item.get("side", "")).upper()
+            # The MACD/TSI late-entry veto is intentionally scoped to the
+            # FAILED_AUCTION_REVERSAL setup under remediation. Other RORO engines
+            # retain their existing entry rules and are not globally throttled.
+            setup = str(item.get("decision_setup_type") or item.get("setup_type", "")).upper()
+            if setup == "FAILED_AUCTION_REVERSAL":
+                try:
+                    from late_entry_momentum_guard import entry_risk_decision
+                    _entry_momentum = entry_risk_decision(closed_df, side)
+                except Exception as _entry_momentum_error:
+                    _entry_momentum = {
+                        "blocked": True,
+                        "reason": "entry_momentum_guard_error",
+                        "snapshot": {},
+                    }
+                    log_execution(
+                        f"[FAILED_AUCTION_MOMENTUM_GUARD] {exchange_sym} {side} evaluation failed: "
+                        f"{type(_entry_momentum_error).__name__}: {_entry_momentum_error}",
+                        "ERROR",
+                    )
+                if _entry_momentum.get("blocked"):
+                    item["decision_state"] = "NO_CHASE"
+                    item["rejection_reason"] = str(_entry_momentum.get("reason") or "failed_auction_late_momentum_block")
+                    item["entry_momentum_snapshot"] = dict(_entry_momentum.get("snapshot") or {})
+                    log_execution(
+                        f"[FAILED_AUCTION_MOMENTUM_BLOCK] {exchange_sym} {side} "
+                        f"reason={item['rejection_reason']} "
+                        f"evidence={','.join(item['entry_momentum_snapshot'].get('evidence') or [])}",
+                        "WARN",
+                    )
+                    continue
             if side not in ("BUY", "SELL"):
                 item["decision_state"] = "REJECTED"
                 item["rejection_reason"] = "no_unambiguous_authorized_side"
@@ -10507,6 +10540,21 @@ def smart_opportunity_selection():
                 item["decision_state"] = "REJECTED"
                 item["rejection_reason"] = "duplicate_event_persisted"
                 continue
+            setup = str(item.get("decision_setup_type") or item.get("setup_type", "")).upper()
+            setup_identity = str(item.get("setup_identity") or "")
+            if setup == "FAILED_AUCTION_REVERSAL":
+                if not setup_identity:
+                    item["decision_state"] = "REJECTED"
+                    item["rejection_reason"] = "failed_auction_setup_identity_missing"
+                    continue
+                if INSTITUTIONAL_TRADE_JOURNAL and INSTITUTIONAL_TRADE_JOURNAL.is_setup_consumed(setup_identity):
+                    item["decision_state"] = "REJECTED"
+                    item["rejection_reason"] = "duplicate_failed_auction_setup"
+                    log_execution(
+                        f"[FAILED_AUCTION_DEDUPE] {exchange_sym} {side} blocked: setup_identity={setup_identity}",
+                        "WARN",
+                    )
+                    continue
             atr_value = compute_atr(closed_df).iloc[-1]
             if not np.isfinite(atr_value) or atr_value <= 0:
                 item["decision_state"] = "REJECTED"
@@ -10587,6 +10635,7 @@ def smart_opportunity_selection():
             _INSTITUTIONAL_ENTRY_CONTEXT = {
                 "setup_type": setup,
                 "event_id": item.get("event_id"),
+                "setup_identity": setup_identity if setup == "FAILED_AUCTION_REVERSAL" else None,
                 "evidence": evidence,
                 "structural_stop": float(sl),
                 "trading_mode": str(item.get("trading_mode") or market_intelligence.get("mode") or "UNCLASSIFIED"),
@@ -10611,6 +10660,7 @@ def smart_opportunity_selection():
                 "entry_type": "RORO_INSTITUTIONAL",
                 "symbol": canonical, "side": side,
                 "authorization": {"authority": "UNIFIED_WATCHLIST", "event_id": event_id,
+                                  "setup_identity": setup_identity if setup == "FAILED_AUCTION_REVERSAL" else None,
                                   "symbol": canonical, "side": side},
             })
             _ENTRY_AUTHORITY_LOCAL.context = dict(_INSTITUTIONAL_ENTRY_CONTEXT)
@@ -10635,6 +10685,8 @@ def smart_opportunity_selection():
                 trade_id = str(STATE.get("trade_id") or "")
                 if INSTITUTIONAL_TRADE_JOURNAL and trade_id:
                     INSTITUTIONAL_TRADE_JOURNAL.consume_event(event_id, trade_id)
+                    if setup == "FAILED_AUCTION_REVERSAL":
+                        INSTITUTIONAL_TRADE_JOURNAL.consume_setup(setup_identity, trade_id)
                 RORO_ENTRY_AUTHORITY.consume(event_id)
                 log_execution(f"[INSTITUTIONAL_ENTRY] {setup} {side} {exchange_sym} event={event_id}", "SUCCESS")
                 return True
@@ -10648,6 +10700,18 @@ def smart_opportunity_selection():
                 globals()["RECOVERY_BLOCK_ENTRIES"] = True
             else:
                 RORO_ENTRY_AUTHORITY.consume(event_id)
+                # A confirmed non-ambiguous failed attempt closes this exact
+                # failed-auction setup too; retries with a regenerated event_id
+                # must not re-submit the same market event.
+                if setup == "FAILED_AUCTION_REVERSAL" and INSTITUTIONAL_TRADE_JOURNAL:
+                    # This branch is reached only after execute_entry returned a
+                    # definitive failure and recovery/ambiguity flags were checked.
+                    # Use a stable synthetic journal reference when no trade row was
+                    # created, so a regenerated event_id cannot retry this setup.
+                    journal_trade_id = str(
+                        STATE.get("trade_id") or f"failed-entry:{setup_identity}"
+                    )
+                    INSTITUTIONAL_TRADE_JOURNAL.consume_setup(setup_identity, journal_trade_id)
                 item["decision_state"] = "REJECTED"
                 item["entry_status"] = "FAILED_CONSUMED"
                 item["event_id"] = None

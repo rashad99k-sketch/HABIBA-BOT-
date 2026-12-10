@@ -21,6 +21,23 @@ def _ema(series, length):
     return series.ewm(span=int(length), adjust=False, min_periods=int(length)).mean()
 
 
+def _has_sustained_opposition(values, adverse_sign, threshold, minimum_bars=2):
+    """Return true only when multiple completed observations materially oppose the trade."""
+    adverse_count = 0
+    valid_count = 0
+    try:
+        for raw in values:
+            value = float(raw)
+            if not math.isfinite(value):
+                continue
+            valid_count += 1
+            if value * float(adverse_sign) > float(threshold):
+                adverse_count += 1
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return valid_count >= int(minimum_bars) and adverse_count >= int(minimum_bars)
+
+
 def indicator_snapshot(frame, side):
     """Return TradingView-matched MACD(12,26,9) and TSI(25,13,13) state."""
     empty = {
@@ -59,35 +76,40 @@ def indicator_snapshot(frame, side):
     price = max(abs(_finite(close.iloc[-1])), 1e-12)
     adverse_sign = -1.0 if direction == "BUY" else 1.0
 
-    macd_adverse = mh * adverse_sign > 0
-    tsi_adverse = gap * adverse_sign > 0
-    macd_slope_adverse = (mh - mph) * adverse_sign > 0
-    tsi_slope_adverse = (gap - prev_gap) * adverse_sign > 0
-    macd_near = abs(mh) / price <= 0.00008
-    tsi_near = abs(gap) <= 1.0
-    macd_converging = abs(mh) < abs(mph)
-    tsi_converging = abs(gap) < abs(prev_gap)
+    # Ignore numerical noise around zero: MACD histogram must exceed 0.008% of
+    # price and TSI must be more than one point beyond its signal to count as
+    # meaningful opposing momentum.
+    macd_threshold = price * 0.00008
+    tsi_threshold = 1.0
+    macd_adverse = mh * adverse_sign > macd_threshold
+    tsi_adverse = gap * adverse_sign > tsi_threshold
+    # A true late/reversal veto requires both independent oscillators to
+    # be on the opposing side on the latest completed candle. Merely slowing,
+    # converging, approaching zero, or one oscillator disagreeing is not enough.
+    macd_crossed_against = bool(macd_adverse and mph * adverse_sign <= macd_threshold)
+    tsi_crossed_against = bool(tsi_adverse and prev_gap * adverse_sign <= tsi_threshold)
+    macd_sustained_adverse = _has_sustained_opposition(
+        hist.iloc[-3:], adverse_sign, macd_threshold, minimum_bars=2
+    )
+    macd_momentum_worsening = (mh - mph) * adverse_sign > 0
     evidence = []
-    for ok, label in (
-        (macd_adverse, "macd_opposes_trade"),
-        (tsi_adverse, "tsi_opposes_trade"),
-        (macd_slope_adverse, "macd_slope_adverse"),
-        (tsi_slope_adverse, "tsi_slope_adverse"),
-        (macd_near or tsi_near, "near_opposing_touch"),
-        (macd_converging or tsi_converging, "lines_converging"),
-    ):
-        if ok:
-            evidence.append(label)
-    # Require independent momentum opposition plus at least two corroborating
-    # conditions. Proximity alone can never classify a healthy trade as late.
-    opposing_count = int(macd_adverse) + int(tsi_adverse)
-    corroboration = sum((macd_slope_adverse, tsi_slope_adverse,
-                         macd_near or tsi_near,
-                         macd_converging or tsi_converging))
-    # Either both independent oscillators oppose the position plus one
-    # corroborating deterioration clue, or one opposes plus two clues.
-    late = bool((opposing_count == 2 and corroboration >= 1) or
-                (opposing_count == 1 and corroboration >= 2))
+    if macd_adverse:
+        evidence.append("macd_opposes_trade")
+    if tsi_adverse:
+        evidence.append("tsi_opposes_trade")
+    if macd_crossed_against:
+        evidence.append("macd_crossed_against_position")
+    if tsi_crossed_against:
+        evidence.append("tsi_crossed_against_position")
+    if macd_sustained_adverse:
+        evidence.append("macd_sustained_opposition")
+    # Persistence alone can describe an old opposing oscillator in a still-valid
+    # trend. Require the latest closed histogram to be worsening as well, unless
+    # MACD and TSI independently oppose the trade at the same time.
+    late = bool(
+        (macd_sustained_adverse and macd_momentum_worsening)
+        or (macd_adverse and tsi_adverse)
+    )
 
     def touched(current_gap, previous_gap, threshold):
         # BUY protection triggers only on/through the bearish side; SELL only
@@ -110,3 +132,26 @@ def indicator_snapshot(frame, side):
         "evidence": evidence,
         "reason": "multi_factor_opposition" if late else "momentum_supportive_or_unclear",
     }
+
+
+
+def entry_risk_decision(frame, side):
+    """Fail closed on unavailable momentum data; block entries with multi-factor
+    MACD/TSI opposition already present at the final authorization candle.
+    This is an entry veto only; it never submits or closes orders.
+    """
+    snapshot = indicator_snapshot(frame, side)
+    if not snapshot.get("valid"):
+        return {
+            "blocked": True,
+            "reason": "entry_momentum_data_unavailable",
+            "snapshot": snapshot,
+        }
+    if snapshot.get("late_entry"):
+        return {
+            "blocked": True,
+            "reason": "late_entry_opposing_momentum_at_authorization",
+            "snapshot": snapshot,
+        }
+    return {"blocked": False, "reason": "momentum_not_classified_as_late_entry",
+            "snapshot": snapshot}

@@ -49,6 +49,7 @@ class InstitutionalDecision:
     invalidation_level: Optional[float] = None
     structural_stop: Optional[float] = None
     score: float = 0.0
+    setup_identity: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -334,6 +335,15 @@ def _find_failed_auction(x: pd.DataFrame, side: str, atr: float, lookback: int =
     return None
 
 
+def _failed_auction_trigger_volume_valid(context: Dict[str, Any], minimum: float = 0.85) -> bool:
+    """Require minimum participation on the final closed trigger candle."""
+    try:
+        ratio = float((context or {}).get("volume_ratio"))
+    except (TypeError, ValueError):
+        return False
+    return math.isfinite(ratio) and ratio >= float(minimum)
+
+
 class ReversalEngine:
     """Sequence-based reversal engine: prior liquidity -> sweep/reclaim -> MSS -> later retest -> trigger.
 
@@ -461,6 +471,20 @@ class ReversalEngine:
                                          "waiting_for_retest_trigger_close", event_evidence,
                                          ("directional_trigger_pending",), _event_id(symbol, side, setup_name, int(x.timestamp.iloc[sweep_idx])),
                                          int(x.timestamp.iloc[sweep_idx]), level, None, 80.0)
+        # Failed-auction entries are especially vulnerable to late continuation
+        # fills. Require at least baseline participation on the final trigger candle;
+        # weak/unknown volume must wait rather than authorize a reversal entry.
+        if failed_auction:
+            if not _failed_auction_trigger_volume_valid(context):
+                return InstitutionalDecision(
+                    DecisionState.WAITING_FOR_CONFIRMATION.value, setup_name, side,
+                    "failed_auction_trigger_volume_weak",
+                    ("failed_auction", "outside_acceptance_failed", "reclaim",
+                     "closed_mss", f"post_mss_retest:{retest_zone}", "directional_trigger"),
+                    ("failed_auction_volume_below_minimum",),
+                    _event_id(symbol, side, setup_name, int(x.timestamp.iloc[sweep_idx])),
+                    int(x.timestamp.iloc[sweep_idx]), level, None, 65.0,
+                )
         stop, stop_reason = StructuralStopLossEngine.calculate(
             side, setup_name, float(last.close), extreme, atr,
             zone_bounds=retest_zone_bounds,
@@ -473,6 +497,14 @@ class ReversalEngine:
         else:
             evidence = ("prior_liquidity_pool", "sweep", "reclaim", "closed_mss", f"post_mss_retest:{retest_zone}", "directional_trigger")
         ts = int(x.timestamp.iloc[sweep_idx])
+        # Stable setup identity is independent from event_id, which may change
+        # when zone/retest authorization metadata changes on a later scan.
+        setup_identity = (
+            hashlib.sha256(
+                f"{symbol}|{side}|FAILED_AUCTION_REVERSAL|{int(x.timestamp.iloc[failed_auction['breach_idx']])}|{int(x.timestamp.iloc[failed_auction['reclaim_idx']])}".encode()
+            ).hexdigest()[:24]
+            if failed_auction else ""
+        )
         score = 75.0 + (10.0 if context.get("volume_confirmed") else 0.0) + (5.0 if context.get("order_block") else 0.0)
         location_event_id = (
             _location_event_id(symbol, side, retest_zone, retest_zone_ts, ts)
@@ -481,7 +513,8 @@ class ReversalEngine:
         )
         return InstitutionalDecision(DecisionState.ENTRY_READY.value, setup_name, side,
                                      "reversal_sequence_confirmed", evidence, (),
-                                     location_event_id, ts, level, stop, min(100.0, score))
+                                     location_event_id, ts, level, stop, min(100.0, score),
+                                     setup_identity)
 
 
 class ContinuationEngine:

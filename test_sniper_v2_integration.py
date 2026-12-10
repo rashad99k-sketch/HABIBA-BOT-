@@ -1,8 +1,15 @@
 """Regression tests for the Sniper V2 integration boundary (no exchange calls)."""
 import math
+import time
 import pandas as pd
 import pytest
 import ggpbot
+import ggp_institutional_bridge as bridge
+import late_entry_momentum_guard
+import roro_institutional as roro
+from roro_confluence import LiquidityEvent
+from roro_institutional import DecisionState, InstitutionalDecision, UnifiedEntryAuthority
+from roro_trade_journal import TradeJournal
 
 
 def _frame(n=20):
@@ -419,6 +426,158 @@ def test_entry_capability_is_bound_to_thread_event_symbol_side_and_setup(monkeyp
         assert not ggpbot._entry_authorized_for(symbol, "BUY", "MANUAL")
         context["setup_type"] = "LEGACY_SNIPER"
         assert not ggpbot._entry_authorized_for(symbol, "BUY", "RORO_INSTITUTIONAL")
+    finally:
+        ggpbot._ENTRY_AUTHORITY_LOCAL.context = None
+
+
+def test_failed_auction_final_authorization_requires_matching_setup_identity():
+    symbol = "LINK/USDT:USDT"
+    canonical = ggpbot.roro_canonical_symbol(symbol)
+    context = {
+        "entry_authority": "UNIFIED_WATCHLIST", "entry_type": "RORO_INSTITUTIONAL",
+        "event_id": "attempt-2", "setup_identity": "same-market-sweep-reclaim",
+        "symbol": canonical, "side": "SELL", "setup_type": "FAILED_AUCTION_REVERSAL",
+        "authorization": {
+            "authority": "UNIFIED_WATCHLIST", "event_id": "attempt-2",
+            "setup_identity": "same-market-sweep-reclaim", "symbol": canonical, "side": "SELL",
+        },
+    }
+    ggpbot._ENTRY_AUTHORITY_LOCAL.context = context
+    try:
+        assert ggpbot._entry_authorized_for(symbol, "SELL", "RORO_INSTITUTIONAL")
+        context["authorization"]["setup_identity"] = "different-sweep-reclaim"
+        assert not ggpbot._entry_authorized_for(symbol, "SELL", "RORO_INSTITUTIONAL")
+        context["authorization"].pop("setup_identity")
+        assert not ggpbot._entry_authorized_for(symbol, "SELL", "RORO_INSTITUTIONAL")
+    finally:
+        ggpbot._ENTRY_AUTHORITY_LOCAL.context = None
+
+
+def test_failed_auction_closed_volume_to_final_attempt_and_setup_dedupe(monkeypatch, tmp_path):
+    # Synthetic closed 15m candles carry a sweep, reclaim, closed MSS, fresh OB
+    # retest, and a later directional trigger. No exchange/client call is made.
+    n = 85
+    timestamps = [1_700_000_000_000 + i * 900_000 for i in range(n)]
+    closes = [100.0 + ((i % 6) - 3) * 0.25 for i in range(n)]
+    frame = pd.DataFrame({
+        "timestamp": timestamps,
+        "open": [value - 0.05 for value in closes],
+        "high": [value + 0.50 for value in closes],
+        "low": [value - 0.50 for value in closes],
+        "close": closes,
+        "volume": [1000.0] * n,
+    })
+    frame.loc[78, ["open", "high", "low", "close"]] = [111.0, 112.0, 110.2, 111.5]
+    frame.loc[79, ["open", "high", "low", "close"]] = [110.5, 111.0, 108.5, 109.5]
+    frame.loc[80, ["open", "high", "low", "close"]] = [96.0, 97.0, 92.0, 94.0]
+    frame.loc[81, ["open", "high", "low", "close"]] = [94.2, 96.0, 93.8, 95.0]
+    frame.loc[82, ["open", "high", "low", "close"]] = [96.0, 97.0, 95.5, 96.0]
+    frame.loc[83, ["open", "high", "low", "close"]] = [100.2, 100.5, 99.0, 99.5]
+    frame.loc[84, ["open", "high", "low", "close"]] = [99.8, 100.0, 97.0, 98.0]
+
+    monkeypatch.setattr(bridge, "classify_liquidity", lambda *_a, **_k: LiquidityEvent())
+    monkeypatch.setattr(bridge, "find_causal_order_block", lambda *_a, **_k: {
+        "low": 99.0, "high": 101.0, "direction": "BEARISH",
+        "zone_definition": "BEARISH_OPEN_TO_HIGH", "strength": 8.0,
+        "distance_atr": 0.2, "impulse_timestamp": timestamps[82],
+        "timestamp": timestamps[82], "valid": True,
+    })
+    monkeypatch.setattr(bridge, "validate_order_block_zone", lambda **_k: {
+        "valid": True, "status": "UNMITIGATED", "fill_pct": 0.0,
+    })
+    monkeypatch.setattr(bridge, "detect_fvg", lambda *_a, **_k: None)
+    monkeypatch.setattr(roro, "_find_failed_auction", lambda *_a, **_k: {
+        "level": 110.0, "breach_idx": 78, "reclaim_idx": 79, "extreme_idx": 78,
+    })
+    monkeypatch.setattr(roro, "_confirmed_pivots", lambda *_a, **_k: (
+        [(20, 105.0)], [(30, 95.0)],
+    ))
+    monkeypatch.setattr(bridge.CONTINUATION, "analyze", lambda _symbol, side, *_a, **_k:
+                        InstitutionalDecision(DecisionState.REJECTED.value, "UNKNOWN", side, "test"))
+
+    # The bridge calculates the ratio using the latest closed trigger candle
+    # divided by the preceding 20 same-frame candles (not a scanner cache/value).
+    frame.loc[84, "volume"] = 516.2
+    weak = bridge.analyze_symbol("LINK/USDT:USDT", "SELL", frame,
+                                 now_ms=int(time.time() * 1000))
+    assert weak["volume_ratio"] == pytest.approx(0.5162)
+    assert weak["reversal"]["reason"] == "failed_auction_trigger_volume_weak"
+    assert weak["decision_state"] != DecisionState.ENTRY_READY.value
+    frame.loc[84, "volume"] = 1000.0
+    discovered = bridge.analyze_symbol("LINK/USDT:USDT", "SELL", frame,
+                                       now_ms=int(time.time() * 1000))
+    assert discovered["volume_ratio"] == pytest.approx(1.0)
+    assert discovered["decision_state"] == DecisionState.ENTRY_READY.value
+    setup_identity = discovered["setup_identity"]
+    assert setup_identity
+
+    # Make the production final-selection function revalidate against the same
+    # closed frame. The mocked execute_entry checks the exact authorization token
+    # and returns a definite failure; it never sends an order.
+    journal = TradeJournal(str(tmp_path / "failed-auction-integration.sqlite3"))
+    monkeypatch.setattr(ggpbot, "INSTITUTIONAL_TRADE_JOURNAL", journal)
+    monkeypatch.setattr(ggpbot, "RORO_ENTRY_AUTHORITY", UnifiedEntryAuthority())
+    monkeypatch.setattr(ggpbot, "MEMORY", {
+        "_unified_watchlist_refresh_ok": True, "position_status": "FLAT",
+        "watchlist": {"LINK": dict(discovered)},
+    })
+    state = dict(ggpbot.STATE)
+    state.update({"open": False, "execution_unresolved": False, "recovery_hold": False})
+    state.pop("trade_id", None)
+    monkeypatch.setattr(ggpbot, "STATE", state)
+    trade_state = dict(ggpbot.TRADE_STATE)
+    trade_state["in_position"] = False
+    monkeypatch.setattr(ggpbot, "TRADE_STATE", trade_state)
+    monkeypatch.setattr(ggpbot, "RECOVERY_BLOCK_ENTRIES", False)
+    monkeypatch.setattr(ggpbot, "daily_loss_cooldown_active", lambda: False)
+    monkeypatch.setattr(ggpbot, "refresh_unified_institutional_watchlist", lambda: None)
+    monkeypatch.setattr(ggpbot, "_integration_fetch_frame", lambda _symbol: frame)
+    monkeypatch.setattr(ggpbot, "roro_validate_closed_frame", lambda data, **_k: data)
+    monkeypatch.setattr(ggpbot, "validate_dataframe", lambda *_a, **_k: True)
+    monkeypatch.setattr(ggpbot, "_enrich_with_existing_gpp_engines", lambda _df, _side, result: result)
+    attempts = []
+
+    def reanalyze(symbol, _df, **_kwargs):
+        result = bridge.analyze_symbol(symbol, "SELL", frame, now_ms=int(time.time() * 1000))
+        result["event_id"] = f"authorization-attempt-{len(attempts) + 1}"
+        return result
+
+    monkeypatch.setattr(ggpbot, "roro_analyze_symbol_both", reanalyze)
+    monkeypatch.setattr(late_entry_momentum_guard, "entry_risk_decision", lambda *_a, **_k: {
+        "blocked": False, "reason": "test-supportive", "snapshot": {},
+    })
+    monkeypatch.setattr(ggpbot, "compute_atr", lambda data: pd.Series([1.0] * len(data)))
+    monkeypatch.setattr(ggpbot, "get_ticker_safe", lambda _symbol: 98.0)
+    monkeypatch.setattr(ggpbot, "validate_location_zone", lambda *_a, **_k: {"valid": True})
+    monkeypatch.setattr(ggpbot, "compute_sl_tp", lambda *_a, **_k: (None, 97.0, 95.0))
+    monkeypatch.setattr(ggpbot, "is_strong_candidate", lambda _item: False)
+
+    def definite_failed_attempt(side, symbol, *_args, **kwargs):
+        auth = ggpbot._get_institutional_entry_context()
+        assert ggpbot._entry_authorized_for(symbol, side, kwargs["entry_type"])
+        assert auth["setup_identity"] == setup_identity
+        assert auth["authorization"]["setup_identity"] == setup_identity
+        attempts.append(auth["event_id"])
+        return False
+
+    monkeypatch.setattr(ggpbot, "execute_entry", definite_failed_attempt)
+    ggpbot._ENTRY_AUTHORITY_LOCAL.context = None
+    try:
+        assert ggpbot.smart_opportunity_selection() is False
+        assert len(attempts) == 1, (ggpbot.MEMORY["watchlist"]["LINK"].get("rejection_reason"),
+                                    ggpbot.MEMORY["watchlist"]["LINK"].get("decision_state"))
+        assert not state.get("trade_id")
+        assert journal.is_setup_consumed(setup_identity)
+        with journal._db() as db:
+            row = db.execute(
+                "SELECT trade_id FROM consumed_setups WHERE setup_identity=?", (setup_identity,)
+            ).fetchone()
+        assert row == (f"failed-entry:{setup_identity}",)
+
+        # A new scanner event_id for the same pattern is rejected by setup identity.
+        ggpbot.MEMORY["watchlist"]["LINK"] = dict(discovered)
+        assert ggpbot.smart_opportunity_selection() is False
+        assert len(attempts) == 1
     finally:
         ggpbot._ENTRY_AUTHORITY_LOCAL.context = None
 
