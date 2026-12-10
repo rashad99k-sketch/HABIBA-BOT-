@@ -246,6 +246,82 @@ def validate_execution_size(
         margin_cap_usdt=margin_cap,
     )
 
+
+def reconcile_execution_quantity(
+    *,
+    quantity: float,
+    price: float,
+    contract_size: float,
+    leverage: int,
+    margin_cap_usdt: float,
+    amount_to_precision,
+    min_amount: float = 0.0,
+    min_cost: float = 0.0,
+) -> tuple[float, float]:
+    """Reduce an exchange-formatted quantity to the approved live-margin cap.
+
+    The callback must be the exchange's own amount_to_precision function.
+    The final margin is checked again after formatting; invalid metadata,
+    unrepresentable quantities, and exchange minimums fail closed.
+    """
+    from decimal import Decimal, InvalidOperation
+
+    qty = _finite_positive(quantity, "quantity")
+    live_price = _finite_positive(price, "price")
+    contracts = _finite_positive(contract_size, "contract_size")
+    cap = _finite_positive(margin_cap_usdt, "margin_cap_usdt")
+    lev_value = _finite_positive(leverage, "leverage")
+    if lev_value != float(POLICY_LEVERAGE):
+        raise ValueError(f"execution requires exactly {POLICY_LEVERAGE}x leverage")
+    minimum_amount = float(min_amount or 0.0)
+    minimum_cost = float(min_cost or 0.0)
+    if not isfinite(minimum_amount) or minimum_amount < 0:
+        raise ValueError("exchange min amount metadata is invalid")
+    if not isfinite(minimum_cost) or minimum_cost < 0:
+        raise ValueError("exchange min cost metadata is invalid")
+    try:
+        cap_qty = cap * lev_value / (live_price * contracts)
+        candidate = float(amount_to_precision(min(qty, cap_qty)))
+    except Exception as exc:
+        raise ValueError(f"cannot format margin-capped quantity: {exc}") from exc
+    if not isfinite(candidate) or candidate <= 0:
+        raise ValueError("margin-capped quantity rounded to zero")
+
+    # amount_to_precision may round to the nearest representable amount.
+    # Step down by the smallest displayed decimal unit until the strict cap
+    # is met. Re-format every candidate through CCXT and verify the result.
+    attempts = 0
+    while candidate * contracts * live_price / lev_value > cap:
+        try:
+            unit = Decimal(str(candidate)).as_tuple().exponent
+            step = Decimal(1).scaleb(unit)
+            next_raw = Decimal(str(candidate)) - step
+            if next_raw <= 0:
+                raise ValueError("margin-capped quantity rounded below zero")
+            next_candidate = float(amount_to_precision(float(next_raw)))
+        except (InvalidOperation, ValueError, TypeError, OverflowError) as exc:
+            raise ValueError(f"cannot safely step down exchange quantity: {exc}") from exc
+        if not isfinite(next_candidate) or next_candidate >= candidate:
+            raise ValueError("exchange precision cannot produce a quantity within approved margin cap")
+        candidate = next_candidate
+        attempts += 1
+        if attempts > 1000:
+            raise ValueError("too many precision steps while enforcing margin cap")
+
+    final_margin = candidate * contracts * live_price / lev_value
+    final_notional = candidate * contracts * live_price
+    if final_margin > cap:
+        raise ValueError("final execution quantity exceeds approved margin cap")
+    if candidate < minimum_amount:
+        raise ValueError(
+            f"margin-capped quantity {candidate:.12g} is below exchange minimum amount {minimum_amount:.12g}"
+        )
+    if final_notional < minimum_cost:
+        raise ValueError(
+            f"margin-capped notional {final_notional:.8f} is below exchange minimum cost {minimum_cost:.8f}"
+        )
+    return candidate, final_margin
+
 def is_strong_candidate(item: Any) -> bool:
     """Require independent structure, volume and causal-zone evidence for strong 60% allocation."""
     if not isinstance(item, dict):
