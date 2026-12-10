@@ -59,13 +59,18 @@ def indicator_snapshot(frame, side):
     price = max(abs(_finite(close.iloc[-1])), 1e-12)
     adverse_sign = -1.0 if direction == "BUY" else 1.0
 
-    macd_adverse = mh * adverse_sign > 0
-    tsi_adverse = gap * adverse_sign > 0
+    # Ignore numerical noise around zero: MACD histogram must exceed 0.008% of
+    # price and TSI must be more than one point beyond its signal to count as
+    # meaningful opposing momentum.
+    macd_threshold = price * 0.00008
+    tsi_threshold = 1.0
+    macd_adverse = mh * adverse_sign > macd_threshold
+    tsi_adverse = gap * adverse_sign > tsi_threshold
     # A true late/reversal veto requires both independent oscillators to
     # be on the opposing side on the latest completed candle. Merely slowing,
     # converging, approaching zero, or one oscillator disagreeing is not enough.
-    macd_crossed_against = bool(macd_adverse and mph * adverse_sign <= 0)
-    tsi_crossed_against = bool(tsi_adverse and prev_gap * adverse_sign <= 0)
+    macd_crossed_against = bool(macd_adverse and mph * adverse_sign <= macd_threshold)
+    tsi_crossed_against = bool(tsi_adverse and prev_gap * adverse_sign <= tsi_threshold)
     evidence = []
     if macd_adverse:
         evidence.append("macd_opposes_trade")
