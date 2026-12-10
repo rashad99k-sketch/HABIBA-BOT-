@@ -110,3 +110,26 @@ def indicator_snapshot(frame, side):
         "evidence": evidence,
         "reason": "multi_factor_opposition" if late else "momentum_supportive_or_unclear",
     }
+
+
+
+def entry_risk_decision(frame, side):
+    """Fail closed on unavailable momentum data; block entries with multi-factor
+    MACD/TSI opposition already present at the final authorization candle.
+    This is an entry veto only; it never submits or closes orders.
+    """
+    snapshot = indicator_snapshot(frame, side)
+    if not snapshot.get("valid"):
+        return {
+            "blocked": True,
+            "reason": "entry_momentum_data_unavailable",
+            "snapshot": snapshot,
+        }
+    if snapshot.get("late_entry"):
+        return {
+            "blocked": True,
+            "reason": "late_entry_opposing_momentum_at_authorization",
+            "snapshot": snapshot,
+        }
+    return {"blocked": False, "reason": "momentum_not_classified_as_late_entry",
+            "snapshot": snapshot}
