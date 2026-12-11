@@ -6123,13 +6123,12 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
     if not PAPER_MODE and MODE_LIVE:
         institutional_ctx = _get_institutional_entry_context()
         if institutional_ctx:
-            # The authorized institutional frame is the validated, closed M15 frame.
-            # Do not let a lower-timeframe setup or reversal label override the
-            # primary trend; MACD and TSI must independently support the same side.
-            primary_timeframe = str(
-                institutional_ctx.get("candle_timeframe") or INTERVAL
-            ).strip().lower()
-            if primary_timeframe not in {"15m", "15min", "15"}:
+            # The authoritative strategy candle interval is the configured exchange
+            # interval; scanner refresh cadence is a separate setting and must never
+            # be treated as evidence that the underlying candles are M15.
+            primary_timeframe = str(INTERVAL).strip().lower()
+            is_primary_m15 = primary_timeframe in {"15m", "15min", "15"}
+            if not is_primary_m15:
                 momentum_gate = {
                     "status": "WAIT",
                     "reason": "PRIMARY_TIMEFRAME_NOT_M15",
