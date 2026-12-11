@@ -102,3 +102,66 @@ def apply_opposing_zone_wait(decision_state: Any, decision_reason: Any, guard: A
     if state == "ENTRY_READY" and isinstance(guard, Mapping) and guard.get("blocked") is True:
         return "WAITING_FOR_CONFIRMATION", str(guard.get("reason") or "WAIT_NEAR_OPPOSING_SUPPORT_RESISTANCE")
     return state, reason
+
+
+def build_location_context(price: Any, atr: Any, support_resistance: Any) -> Dict[str, Any]:
+    """Build compact, display-only support/resistance context for both hypotheses."""
+    try:
+        current, volatility = float(price), float(atr)
+    except (TypeError, ValueError, OverflowError):
+        return {"status": "DATA_UNAVAILABLE", "support": None, "resistance": None}
+    if not (math.isfinite(current) and math.isfinite(volatility) and current > 0 and volatility > 0):
+        return {"status": "DATA_UNAVAILABLE", "support": None, "resistance": None}
+    if not isinstance(support_resistance, Mapping) or support_resistance.get("status") != "VALID":
+        return {"status": "DATA_UNAVAILABLE", "support": None, "resistance": None}
+
+    def nearest(key: str, kind: str):
+        zones = support_resistance.get(key)
+        if not isinstance(zones, (list, tuple)):
+            return None
+        found = []
+        for zone in zones:
+            if not isinstance(zone, Mapping) or str(zone.get("status") or "").upper() != "CONFIRMED":
+                continue
+            try:
+                low, high = float(zone.get("low")), float(zone.get("high"))
+                strength = float(zone.get("strength"))
+                touches = int(zone.get("touches"))
+                reaction = float(zone.get("reaction_atr"))
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if not all(math.isfinite(v) for v in (low, high, strength, reaction)):
+                continue
+            if low <= 0 or high <= low or strength < 5.0 or touches < 2 or reaction < 0.35:
+                continue
+            if kind == "SUPPORT" and current < low:
+                continue
+            if kind == "RESISTANCE" and current > high:
+                continue
+            distance = max(low - current, 0.0, current - high) / volatility
+            if distance <= 1.5:
+                found.append((distance, -strength, zone, low, high, strength, touches, reaction))
+        if not found:
+            return None
+        found.sort(key=lambda row: (row[0], row[1]))
+        best = found[0]
+        return {
+            "type": kind, "low": best[3], "high": best[4],
+            "distance_atr": round(best[0], 3), "strength": best[5],
+            "touches": best[6], "reaction_atr": best[7],
+            "status": "NEARBY" if best[0] > 0.75 else "IMMEDIATE",
+        }
+
+    support = nearest("supports", "SUPPORT")
+    resistance = nearest("resistances", "RESISTANCE")
+    sell_guard = evaluate_opposing_zone_guard("SELL", current, volatility, support_resistance)
+    buy_guard = evaluate_opposing_zone_guard("BUY", current, volatility, support_resistance)
+    return {
+        "status": "VALID",
+        "support": support,
+        "resistance": resistance,
+        "sell_action": "WAIT" if sell_guard.get("blocked") else "CAUTION" if support else "CLEAR",
+        "buy_action": "WAIT" if buy_guard.get("blocked") else "CAUTION" if resistance else "CLEAR",
+        "sell_reason": sell_guard.get("reason"),
+        "buy_reason": buy_guard.get("reason"),
+    }
