@@ -10383,11 +10383,16 @@ def smart_opportunity_selection():
                 except (TypeError, ValueError):
                     continue
         golden = candidate.get("golden_zone") if isinstance(candidate.get("golden_zone"), dict) else {}
+        cross = candidate.get("early_cross") if isinstance(candidate.get("early_cross"), dict) else {}
         location_distance = min(distances) if distances else 999.0
-        location_quality = float(golden.get("score", 0) or 0)
+        location_quality = float((cross.get("zone") or {}).get("quality_score", golden.get("score", 0)) or 0)
         score = float(candidate.get("score", candidate.get("discovery_score", 0)) or 0)
-        # Location proximity and quality lead; score is only the final tie-breaker.
-        return (location_distance <= 1.5, -location_distance, location_quality, score)
+        cross_quality = 1.0 if cross.get("reason") == "EARLY_INSTITUTIONAL_CROSS_CONFIRMED" else 0.0
+        adx_value = safe_float(cross.get("adx", candidate.get("adx")), 0.0)
+        di_spread = safe_float(cross.get("di_spread"), 0.0)
+        # Proximity remains mandatory; accepted early crosses win only after location quality.
+        return (location_distance <= 1.5, cross_quality, -location_distance,
+                location_quality, adx_value, di_spread, score)
 
     ready.sort(key=_location_first_rank, reverse=True)
     # Bound entry revalidation work per loop; the rotating Watchlist analyzes the rest.
@@ -10492,6 +10497,14 @@ def smart_opportunity_selection():
                 continue
 
             setup = str(item.get("decision_setup_type") or item.get("setup_type", "")).upper()
+            early_cross_authorized = (
+                setup == "EARLY_CROSS_CONTINUATION"
+                and isinstance(item.get("early_cross"), dict)
+                and item["early_cross"].get("status") == "ACCEPT"
+                and item["early_cross"].get("reason") == "EARLY_INSTITUTIONAL_CROSS_CONFIRMED"
+                and safe_float(item["early_cross"].get("adx"), 0.0) >= 18.0
+                and safe_float((item["early_cross"].get("zone") or {}).get("quality_score"), 0.0) >= 45.0
+            )
             if not ("REVERSAL" in setup or "CONTINUATION" in setup):
                 item["decision_state"] = "REJECTED"
                 item["rejection_reason"] = "unsupported_setup_type"
