@@ -23,13 +23,15 @@ def _supporting_indicators(frame):
         return pd.Series(np.full(n, value, dtype=float))
     ema10 = series(101.8)
     ema50 = series(101.7)
+    adx = series(25.0)
+    adx.iloc[-3] = 22.0
     ema10.iloc[-2] = 101.6
     ema50.iloc[-2] = 101.7
     return {
         "atr": series(1.0),
         "plus_di": series(30.0),
         "minus_di": series(12.0),
-        "adx": pd.Series(np.r_[np.full(n - 3, 22.0), 25.0, 25.0, 25.0]),
+        "adx": adx,
         "ema9": series(102.0),
         "ema10": ema10,
         "ema50": ema50,
