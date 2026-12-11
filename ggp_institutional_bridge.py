@@ -15,7 +15,7 @@ import pandas as pd
 
 from roro_institutional import (
     ReversalEngine, ContinuationEngine, UnifiedEntryAuthority, DecisionState,
-    StructuralStopLossEngine,
+    StructuralStopLossEngine, InstitutionalDecision,
 )
 from early_cross_authority import evaluate_early_institutional_cross
 import hashlib
