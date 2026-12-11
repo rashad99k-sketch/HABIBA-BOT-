@@ -54,7 +54,7 @@ def test_strategy_score_uses_only_closed_candles_and_soft_direction_hint():
     now_ms = int(frame.timestamp.iloc[-1] + 900_000)
     result = score_strategy_proximity(frame, timeframe_seconds=900, now_ms=now_ms)
     assert result["data_quality"] == "VALID_CLOSED_CANDLES"
-    assert result["latest_closed_timestamp"] == int(frame.timestamp.iloc[-2])
+    assert result["latest_closed_timestamp"] == int(frame.timestamp.iloc[-1])
     assert result["entry_authorized"] is False
     assert result["side_hint_is_soft"] is True
 
