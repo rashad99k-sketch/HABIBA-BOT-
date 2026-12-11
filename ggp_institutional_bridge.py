@@ -17,6 +17,8 @@ from roro_institutional import (
     ReversalEngine, ContinuationEngine, UnifiedEntryAuthority, DecisionState,
     StructuralStopLossEngine,
 )
+from early_cross_authority import evaluate_early_institutional_cross
+import hashlib
 from roro_opportunity_pipeline import validate_closed_frame, classify_regime, confirmed_swings
 from roro_confluence import classify_liquidity, find_causal_order_block, LiquidityEvent
 from ggp_market_intelligence import (build_intelligence_decision, classify_price_pattern,
@@ -525,6 +527,84 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
     rev = REVERSAL.analyze(symbol, side, closed, context=context)
     cont = CONTINUATION.analyze(symbol, side, closed, context=context)
     decision = AUTHORITY.decide(rev, cont, risk_ok=True)
+
+    # Early-cross is a second, evidence-gated path: it can promote a fresh
+    # EMA10/EMA50 transition only when ADX/DI, VWAP, momentum, volume and a
+    # strong nearby institutional zone all agree. It does not replace the
+    # existing reversal/continuation authority when that authority is already ready.
+    early_cross = {"status": "NOT_EVALUATED", "reason": "EXISTING_SETUP_ALREADY_ENTRY_READY"}
+    if decision.state != DecisionState.ENTRY_READY.value:
+        early_zones = []
+        if isinstance(context.get("order_block"), dict):
+            _ob = dict(context["order_block"])
+            _ob.update({
+                "kind": "ORDER_BLOCK",
+                "available_timestamp": _ob.get("impulse_timestamp", _ob.get("timestamp")),
+            })
+            early_zones.append(_ob)
+        if isinstance(context.get("fvg"), dict):
+            _fvg = dict(context["fvg"])
+            _fvg.update({
+                "kind": "FVG", "low": _fvg.get("lower"), "high": _fvg.get("upper"),
+                "available_timestamp": _fvg.get("timestamp"),
+            })
+            early_zones.append(_fvg)
+        _sr = context.get("support_resistance") if isinstance(context.get("support_resistance"), dict) else {}
+        _sr_key = "supports" if side == "BUY" else "resistances"
+        for _sr_zone in _sr.get(_sr_key, []) if isinstance(_sr.get(_sr_key, []), list) else []:
+            if isinstance(_sr_zone, dict):
+                _zone = dict(_sr_zone)
+                _zone.update({
+                    "kind": "SUPPORT" if side == "BUY" else "RESISTANCE",
+                    "available_timestamp": _zone.get("confirmed_at_timestamp"),
+                })
+                early_zones.append(_zone)
+        early_cross = evaluate_early_institutional_cross(
+            closed, side, early_zones, timeframe_seconds=TIMEFRAME_SECONDS, now_ms=now_ms
+        )
+        if early_cross.get("status") == "ACCEPT":
+            _zone = early_cross["zone"]
+            _zone_bounds = (float(_zone["low"]), float(_zone["high"]))
+            _entry_price = float(context["price"])
+            _atr_value = float(context["atr"])
+            _extreme = _zone_bounds[0] if side == "BUY" else _zone_bounds[1]
+            _stop, _stop_reason = StructuralStopLossEngine.calculate(
+                side, "EARLY_CROSS_CONTINUATION", _entry_price, _extreme,
+                _atr_value, zone_bounds=_zone_bounds,
+            )
+            if _stop is not None:
+                _event_raw = f"{canonical_symbol(symbol)}|{side}|EARLY_CROSS|{int(early_cross['cross_timestamp'])}".encode()
+                _event_id = hashlib.sha256(_event_raw).hexdigest()[:24]
+                _evidence = (
+                    "fresh_closed_ema10_ema50_cross",
+                    "ema9_aligned_with_cross",
+                    "session_vwap_directional_acceptance",
+                    f"adx_rising_at_cross:{early_cross['adx']}",
+                    f"directional_di_confirmed:{early_cross['plus_di']:.2f}/{early_cross['minus_di']:.2f}",
+                    "macd_tsi_supporting_at_cross",
+                    f"volume_participation:{early_cross['volume_ratio']}",
+                    f"strong_zone:{_zone['kind']}:{_zone['quality_score']}",
+                    "early_entry_no_chase_passed",
+                )
+                decision = InstitutionalDecision(
+                    state=DecisionState.ENTRY_READY.value,
+                    setup_type="EARLY_CROSS_CONTINUATION",
+                    side=side,
+                    reason="EARLY_INSTITUTIONAL_CROSS_CONFIRMED",
+                    evidence=_evidence,
+                    rejection_reasons=(),
+                    event_id=_event_id,
+                    origin_timestamp=int(early_cross["cross_timestamp"]),
+                    invalidation_level=float(_zone["low"] if side == "BUY" else _zone["high"]),
+                    structural_stop=float(_stop),
+                    score=min(100.0, 65.0 + float(_zone["quality_score"]) * 0.25),
+                )
+                early_cross["stop_reason"] = _stop_reason
+            else:
+                early_cross = {
+                    **early_cross, "status": "WAIT",
+                    "reason": "EARLY_CROSS_STRUCTURAL_STOP_UNAVAILABLE",
+                }
     reg, liq, ob, fvg = context["regime"], context["liquidity"], context["order_block"], context["fvg"]
     ob_state = "UNKNOWN"
     if isinstance(ob, dict):
@@ -625,6 +705,7 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         "entry_zone_low": _intelligence.get("reference_low"),
         "entry_zone_high": _intelligence.get("reference_high"),
         "adx": float(_adx_value) if np.isfinite(_adx_value) else None,
+        "early_cross": early_cross,
         "reversal": _decision_result(rev), "continuation": _decision_result(cont), "entry_status": decision.state,
         "icons": {
             "regime": "📈" if reg.direction == "BULLISH" else "📉" if reg.direction == "BEARISH" else "⚪",
@@ -635,6 +716,7 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             "ob": "🧱" if ob_ok else "⚪", "fvg": "🟪" if fvg_ok else "⚪",
             "golden_zone": "🌟" if golden.get("state") == "GOLDEN_CONFLUENCE" else "🟨" if golden.get("score", 0) >= 35 else "⚪",
             "volume": "📊" if context["volume_confirmed"] else "⚪",
+            "early_cross": "⚡" if early_cross.get("status") == "ACCEPT" else "⚪",
             "setup": "🎯" if decision.state == DecisionState.ENTRY_READY.value else "👁",
             "pullback": "🔄" if any(any(token in str(ev).lower() for token in ("retest", "pullback", "micro_pullback")) for ev in decision.evidence) else "⚪",
             "stop": "🛑" if decision.structural_stop else "⚪",
