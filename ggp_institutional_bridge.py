@@ -617,7 +617,7 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         side, context.get("price"), context.get("atr"), context.get("support_resistance")
     )
     location_context = build_location_context(
-        context.get("price"), context.get("atr"), context.get("support_resistance")
+        context.get("price"), context.get("atr"), context.get("support_resistance"), side=side
     )
     decision_state, decision_reason = apply_opposing_zone_wait(
         decision.state, decision.reason, location_guard
