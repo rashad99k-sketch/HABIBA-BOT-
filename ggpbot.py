@@ -8641,8 +8641,6 @@ function updateUI(d) {{
                 ? `<div style="display:flex;gap:7px;flex-wrap:wrap;margin:7px 0;">${{locationPill("SUPPORT", supportZone, location.sell_action)}}</div>`
                 : resistanceZone
                 ? `<div style="display:flex;gap:7px;flex-wrap:wrap;margin:7px 0;">${{locationPill("RESISTANCE", resistanceZone, location.buy_action)}}</div>`
-                : location.status === "DATA_UNAVAILABLE" && (w.side === "BUY" || w.side === "SELL")
-                ? `<div style="margin:7px 0;padding:7px 9px;border-left:4px solid #64748b;background:rgba(100,116,139,.12);border-radius:5px;color:#cbd5e1;font-size:12px;">⚪ LOCATION DATA UNAVAILABLE · No location safety conclusion</div>`
                 : "";
             let ic = w.icons || {{}};
             let iconRow = [ic.regime || "⚪", ic.structure || "⚪", ic.liquidity || "⚪", ic.sweep || "⚪", ic.failed_auction || "⚪", ic.ob || "⚪", ic.fvg || "⚪", ic.volume || "⚪", ic.smart_money || "⚪", ic.momentum || "⚪", ic.trend || "⚪", ic.setup || "⚪", ic.pullback || "⚪", ic.stop || "⚪"].join(" ");
