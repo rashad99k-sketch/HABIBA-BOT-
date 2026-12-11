@@ -1,4 +1,4 @@
-from opposing_zone_entry_guard import evaluate_opposing_zone_guard, apply_opposing_zone_wait
+from opposing_zone_entry_guard import evaluate_opposing_zone_guard, apply_opposing_zone_wait, build_location_context
 
 
 def _zone(kind="SUPPORT", **overrides):
@@ -85,3 +85,22 @@ def test_location_guard_does_not_change_non_ready_or_clear_decisions():
     assert apply_opposing_zone_wait("ENTRY_READY", "ready", {"blocked": False}) == (
         "ENTRY_READY", "ready"
     )
+
+
+def test_location_context_reports_near_support_and_resistance_for_ui():
+    support = _zone(low=99.8, high=100.2)
+    resistance = _zone("RESISTANCE", low=100.8, high=101.2)
+    result = build_location_context(
+        100.5, 1.0,
+        {"status": "VALID", "supports": [support], "resistances": [resistance]},
+    )
+    assert result["status"] == "VALID"
+    assert result["support"]["type"] == "SUPPORT"
+    assert result["resistance"]["type"] == "RESISTANCE"
+    assert result["sell_action"] == "WAIT"
+    assert result["buy_action"] == "WAIT"
+
+
+def test_location_context_marks_missing_zone_data_as_unavailable():
+    result = build_location_context(100.0, 1.0, {"status": "UNKNOWN"})
+    assert result == {"status": "DATA_UNAVAILABLE", "support": None, "resistance": None}
