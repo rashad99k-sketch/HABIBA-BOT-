@@ -246,6 +246,7 @@ def score_professional_frame(frame: pd.DataFrame, min_dollar_volume: float = 500
         "structure_confirmed": structure_confirmed, "bos_up": bool(bos_up), "bos_down": bool(bos_down),
         "early_cross_candidate": bool(early_cross.get("candidate")),
         "early_cross_side": early_cross.get("side"),
+        "early_cross_timestamp": early_cross.get("cross_timestamp"),
         "early_cross_adx": early_cross.get("adx"),
         "early_cross_di_spread": early_cross.get("di_spread"),
         "early_cross_volume_ratio": early_cross.get("volume_ratio"),
