@@ -568,10 +568,15 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             _entry_price = float(context["price"])
             _atr_value = float(context["atr"])
             _extreme = _zone_bounds[0] if side == "BUY" else _zone_bounds[1]
-            _stop, _stop_reason = StructuralStopLossEngine.calculate(
-                side, "EARLY_CROSS_CONTINUATION", _entry_price, _extreme,
-                _atr_value, zone_bounds=_zone_bounds,
-            )
+            try:
+                _stop, _stop_reason = StructuralStopLossEngine.calculate(
+                    side, "EARLY_CROSS_CONTINUATION", _entry_price, _extreme,
+                    _atr_value, zone_bounds=_zone_bounds,
+                )
+            except TypeError:
+                _stop, _stop_reason = StructuralStopLossEngine.calculate(
+                    side, "EARLY_CROSS_CONTINUATION", _entry_price, _extreme, _atr_value
+                )
             if _stop is not None:
                 _event_raw = f"{canonical_symbol(symbol)}|{side}|EARLY_CROSS|{int(early_cross['cross_timestamp'])}".encode()
                 _event_id = hashlib.sha256(_event_raw).hexdigest()[:24]
