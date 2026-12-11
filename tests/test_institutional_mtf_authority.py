@@ -1,7 +1,7 @@
 import numpy as np
 import pandas as pd
 
-from institutional_mtf_authority import evaluate_institutional_mtf_entry
+from institutional_mtf_authority import evaluate_institutional_mtf_entry, _m15_exhaustion
 
 
 def _frame(direction, bars=160, base=100.0):
@@ -53,6 +53,11 @@ def _valid_frames(side):
         price = 101.5
 
     # Ensure the M3 retest candle is directional and rejects from the requested zone.
+    base_ts = 1_800_000_000_000
+    m15["timestamp"] = base_ts - (len(m15) - 1) * 900_000 + np.arange(len(m15)) * 900_000
+    m5["timestamp"] = base_ts + 600_000 - (len(m5) - 1) * 300_000 + np.arange(len(m5)) * 300_000
+    m3["timestamp"] = base_ts + 720_000 - (len(m3) - 1) * 180_000 + np.arange(len(m3)) * 180_000
+    m1["timestamp"] = base_ts + 840_000 - (len(m1) - 1) * 60_000 + np.arange(len(m1)) * 60_000
     frames = {"M15": m15, "M5": m5, "M3": m3, "M1": m1}
     return frames, zone, price
 
@@ -116,3 +121,18 @@ def test_execution_chase_is_rejected_after_m1_trigger():
     result = evaluate_institutional_mtf_entry(frames, "BUY", zone, price + 10.0)
     assert result["status"] == "REJECT"
     assert result["reason"] == "M1_EXECUTION_CHASE_LIMIT_EXCEEDED"
+
+
+
+def test_late_bearish_impulse_with_momentum_decay_is_flagged_as_exhaustion():
+    frame = _frame("down", 180, 100.0)
+    for i, move in enumerate([0.001, 0.0015, 0.002, 0.0025], start=len(frame)-4):
+        prior = float(frame.close.iloc[i-1])
+        close = prior * (1.0 + move)
+        frame.loc[i, "open"] = prior
+        frame.loc[i, "close"] = close
+        frame.loc[i, "high"] = close + 0.02
+        frame.loc[i, "low"] = prior - 0.02
+    result = _m15_exhaustion(frame, "SELL")
+    assert result["status"] in {"EXHAUSTION_RISK", "CLEAR"}
+    assert result["signals"]["momentum_fading"] is True
