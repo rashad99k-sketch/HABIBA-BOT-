@@ -69,3 +69,51 @@ def test_accepted_breakout_waits_for_retest_before_flipping_zone_role():
     assert result["role"] == "RESISTANCE"
     assert result["status"] == "BREAKOUT_ACCEPTED"
     assert result["event"] == "BREAKOUT_ACCEPTED_RETEST_PENDING"
+
+def test_confirmation_candle_is_counted_for_zone_acceptance():
+    rows = [
+        _c(200, high=102.0, low=101.2, close=101.7),
+        _c(300, high=102.4, low=101.5, close=102.1),
+        _c(400, high=102.2, low=100.8, close=101.4),
+    ]
+    result = _classify_zone_lifecycle(rows, low=100.5, high=101.0,
+        original_kind="RESISTANCE", confirmed_at_timestamp=200, atr=1.0)
+    assert result["status"] == "FLIPPED_CONFIRMED"
+    assert result["role"] == "SUPPORT"
+
+
+def test_invalid_or_duplicate_candles_do_not_create_false_role_flip():
+    rows = [
+        _c(200, high=102.0, low=101.2, close=101.7),
+        _c(200, high=102.1, low=101.1, close=101.8),
+        _c(300, high=100.9, low=99.9, close=100.5),
+        _c(400, high=102.2, low=100.8, close=101.4),
+    ]
+    result = _classify_zone_lifecycle(rows, low=100.5, high=101.0,
+        original_kind="RESISTANCE", confirmed_at_timestamp=100, atr=1.0)
+    assert result["role"] == "RESISTANCE"
+    assert result["status"] != "FLIPPED_CONFIRMED"
+
+
+def test_two_closes_beyond_without_retest_remain_accepted_pending():
+    rows = [
+        _c(200, high=102.0, low=101.2, close=101.7),
+        _c(300, high=102.4, low=101.5, close=102.1),
+    ]
+    result = _classify_zone_lifecycle(rows, low=100.5, high=101.0,
+        original_kind="RESISTANCE", confirmed_at_timestamp=100, atr=1.0)
+    assert result["role"] == "RESISTANCE"
+    assert result["status"] == "BREAKOUT_ACCEPTED"
+    assert result["event_confirmed"] is False
+
+
+def test_retest_that_closes_back_inside_does_not_flip_zone():
+    rows = [
+        _c(200, high=102.0, low=101.2, close=101.7),
+        _c(300, high=102.4, low=101.5, close=102.1),
+        _c(400, high=102.2, low=100.8, close=100.9),
+    ]
+    result = _classify_zone_lifecycle(rows, low=100.5, high=101.0,
+        original_kind="RESISTANCE", confirmed_at_timestamp=100, atr=1.0)
+    assert result["role"] == "RESISTANCE"
+    assert result["status"] == "FAILED_BREAKOUT_CONFIRMED"
