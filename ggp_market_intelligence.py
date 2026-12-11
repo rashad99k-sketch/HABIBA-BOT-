@@ -542,13 +542,17 @@ def build_support_resistance_zones(candles: Sequence[Dict[str, Any]], *,
             strength = min(10.0, 2.0 + min(count, 4) * 1.25
                            + min(reaction, 2.0) * 1.0
                            - min(age, 120) * 0.012)
-            base_status = "BROKEN" if broken else "CONFIRMED" if count >= max(2, int(min_touches)) and reaction >= 0.35 else "DEVELOPING"
+            zone_qualified = count >= max(2, int(min_touches)) and reaction >= 0.35
+            base_status = "BROKEN" if broken else "CONFIRMED" if zone_qualified else "DEVELOPING"
             lifecycle = _classify_zone_lifecycle(
                 normalized, low=float(low), high=float(high), original_kind=kind,
                 confirmed_at_timestamp=int(confirmed_at_ts), atr=float(atr_v),
-            ) if base_status in {"CONFIRMED", "BROKEN"} else {
-                "role": kind, "status": "DEVELOPING", "event": "INSUFFICIENT_ZONE_EVIDENCE",
-                "event_confirmed": False, "reason_codes": ["zone_touch_or_reaction_threshold_not_met"],
+            ) if zone_qualified else {
+                "role": kind,
+                "status": "BROKEN_UNCONFIRMED" if broken else "DEVELOPING",
+                "event": "UNCONFIRMED_ZONE_BREACH" if broken else "INSUFFICIENT_ZONE_EVIDENCE",
+                "event_confirmed": False,
+                "reason_codes": ["zone_touch_or_reaction_threshold_not_met"],
             }
             role = str(lifecycle.get("role") or kind).upper()
             zone = {
