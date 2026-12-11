@@ -29,7 +29,7 @@ def _supporting_indicators(frame):
         "atr": series(1.0),
         "plus_di": series(30.0),
         "minus_di": series(12.0),
-        "adx": series(25.0),
+        "adx": pd.Series(np.r_[np.full(n - 3, 22.0), 25.0, 25.0, 25.0]),
         "ema9": series(102.0),
         "ema10": ema10,
         "ema50": ema50,
