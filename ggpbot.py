@@ -8642,6 +8642,52 @@ function updateUI(d) {{
                 : resistanceZone
                 ? `<div style="display:flex;gap:7px;flex-wrap:wrap;margin:7px 0;">${{locationPill("RESISTANCE", resistanceZone, location.buy_action)}}</div>`
                 : "";
+
+            // Symbol-wide S/R map: display-only and independent of the selected trade side.
+            // Every analyzed Watchlist symbol shows its nearest active support AND resistance.
+            const srMap = w.support_resistance || {{}};
+            const renderSrZones = (zones, kind) => {{
+                const color = kind === "SUPPORT" ? "#22c55e" : "#ef4444";
+                const icon = kind === "SUPPORT" ? "🟢" : "🔴";
+                if (!Array.isArray(zones)) {{
+                    return `<div style="color:#9ca3af;">${{kind}}: DATA UNAVAILABLE</div>`;
+                }}
+                const active = [...zones]
+                    .filter(z => z && ["CONFIRMED", "DEVELOPING"].includes(String(z.status || "").toUpperCase())
+                        && Number.isFinite(Number(z.low)) && Number.isFinite(Number(z.high))
+                        && Number(z.low) > 0 && Number(z.high) > Number(z.low))
+                    .sort((a, b) => {{
+                        const da = Number.isFinite(Number(a.distance_atr)) ? Number(a.distance_atr) : 999;
+                        const db = Number.isFinite(Number(b.distance_atr)) ? Number(b.distance_atr) : 999;
+                        return da - db || (String(a.status).toUpperCase() === "CONFIRMED" ? -1 : 1);
+                    }})
+                    .slice(0, 2);
+                if (!active.length) {{
+                    const unavailable = String(srMap.status || "").toUpperCase() !== "VALID";
+                    return `<div style="color:#9ca3af;">${{icon}} ${{kind}}: ${{unavailable ? "DATA UNAVAILABLE" : "NO ACTIVE ZONE"}}</div>`;
+                }}
+                return active.map(z => {{
+                    const strength = Number(z.strength);
+                    const grade = Number.isFinite(strength) ? (strength >= 7 ? "STRONG" : strength >= 5 ? "MODERATE" : "WEAK") : "UNRATED";
+                    const zoneStatus = String(z.status || "UNKNOWN").toUpperCase();
+                    const distance = Number.isFinite(Number(z.distance_atr)) ? Number(z.distance_atr).toFixed(3) + " ATR" : "n/a";
+                    const touches = Number.isFinite(Number(z.touches)) ? Number(z.touches) : "n/a";
+                    const strengthText = Number.isFinite(strength) ? strength.toFixed(2) + "/10" : "n/a";
+                    return `<div style="padding:5px 7px;border-left:3px solid ${{color}};background:rgba(148,163,184,.07);border-radius:4px;margin-top:4px;">
+                        <b style="color:${{color}};">${{icon}} ${{kind}} · ${{grade}}</b>
+                        <span style="color:#cbd5e1;"> · ${{zoneStatus}}</span><br>
+                        <span>${{Number(z.low).toPrecision(8)}}–${{Number(z.high).toPrecision(8)}} | Strength ${{strengthText}} | Touches ${{touches}} | Distance ${{distance}}</span>
+                    </div>`;
+                }}).join("");
+            }};
+            const srMapHtml = `<div style="margin:7px 0;padding:7px 9px;border:1px solid #26364a;border-radius:6px;background:#0b1421;">
+                <div style="font-weight:bold;color:#cbd5e1;margin-bottom:4px;">🗺 SUPPORT / RESISTANCE MAP · ${{String(srMap.status || "UNKNOWN").toUpperCase()}}</div>
+                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:7px;">
+                    <div>${{renderSrZones(srMap.supports, "SUPPORT")}}</div>
+                    <div>${{renderSrZones(srMap.resistances, "RESISTANCE")}}</div>
+                </div>
+                <small style="color:#94a3b8;">Nearest active zones from closed-candle structure · display only, not an entry signal</small>
+            </div>`;
             let ic = w.icons || {{}};
             let iconRow = [ic.regime || "⚪", ic.structure || "⚪", ic.liquidity || "⚪", ic.sweep || "⚪", ic.failed_auction || "⚪", ic.ob || "⚪", ic.fvg || "⚪", ic.volume || "⚪", ic.smart_money || "⚪", ic.momentum || "⚪", ic.trend || "⚪", ic.setup || "⚪", ic.pullback || "⚪", ic.stop || "⚪"].join(" ");
             let structure = w.market_structure || {{}};
@@ -8666,6 +8712,7 @@ function updateUI(d) {{
             wHtml += `<div style="margin-bottom:10px;border:1px solid #26364a;border-radius:8px;padding:8px;background:#101a29;">
               <div><b>${{sideIcon}} ${{w.symbol || sym}}</b> | ${{w.decision_setup_type || w.setup_type || w.trade_type || "UNCLASSIFIED"}} | Score: ${{w.score ?? w.discovery_score ?? "-"}} | <span style="color:${{stateColor}}">${{state}}</span></div>
               ${{locationHtml}}
+              ${{srMapHtml}}
               <div style="font-size:17px;letter-spacing:2px;margin:4px 0;">${{iconRow}}</div>
               <small>Price: ${{priceText}} | Regime: ${{w.market_regime || "UNKNOWN"}} | Structure: ${{structure.pattern || structure.direction || "UNKNOWN"}} | Liquidity: ${{liq.event || "UNKNOWN"}} / ${{liq.direction || "UNKNOWN"}}</small>
               <br><small>OB: ${{ob.low ?? "?"}}–${{ob.high ?? "?"}} (${{w.order_block_state || "UNKNOWN"}}) | FVG: ${{fvg.lower ?? "?"}}–${{fvg.upper ?? "?"}} (${{fvg.status || "UNKNOWN"}})</small>
