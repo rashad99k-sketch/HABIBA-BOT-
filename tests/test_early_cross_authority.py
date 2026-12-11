@@ -60,7 +60,7 @@ def test_fresh_cross_with_adx_di_vwap_momentum_and_strong_zone_is_accepted(monke
     monkeypatch.setattr(authority, "_indicators", _supporting_indicators)
     monkeypatch.setattr(
         authority, "compute_session_vwap",
-        lambda *args, **kwargs: pd.Series(np.full(len(frame), 100.0)),
+        lambda *args, **kwargs: pd.Series(np.full(len(frame), 101.8)),
     )
     result = authority.evaluate_early_institutional_cross(
         frame, "BUY", _zone(frame), now_ms=int(frame.timestamp.iloc[-1]) + 900_000
