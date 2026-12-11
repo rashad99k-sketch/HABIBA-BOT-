@@ -18,6 +18,7 @@ from roro_institutional import (
     StructuralStopLossEngine, InstitutionalDecision,
 )
 from early_cross_authority import evaluate_early_institutional_cross
+from opposing_zone_entry_guard import evaluate_opposing_zone_guard, apply_opposing_zone_wait
 import hashlib
 from roro_opportunity_pipeline import validate_closed_frame, classify_regime, confirmed_swings
 from roro_confluence import classify_liquidity, find_causal_order_block, LiquidityEvent
@@ -610,6 +611,15 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
                     **early_cross, "status": "WAIT",
                     "reason": "EARLY_CROSS_STRUCTURAL_STOP_UNAVAILABLE",
                 }
+    # Directional location veto: do not short into a confirmed floor or buy into a confirmed ceiling.
+    # This only changes ENTRY_READY to a retained WAIT state; it never creates the opposite trade.
+    location_guard = evaluate_opposing_zone_guard(
+        side, context.get("price"), context.get("atr"), context.get("support_resistance")
+    )
+    decision_state, decision_reason = apply_opposing_zone_wait(
+        decision.state, decision.reason, location_guard
+    )
+
     reg, liq, ob, fvg = context["regime"], context["liquidity"], context["order_block"], context["fvg"]
     ob_state = "UNKNOWN"
     if isinstance(ob, dict):
@@ -690,8 +700,8 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         "side": side, "price": context["price"], "market_regime": reg.state,
         "regime_direction": reg.direction, "market_structure": context["structure"],
         "setup_type": "REVERSAL_ENGINE" if "REVERSAL" in decision.setup_type or decision.setup_type == "FAILED_AUCTION_REVERSAL" else "TREND_CONTINUATION_ENGINE" if "CONTINUATION" in decision.setup_type else "NONE",
-        "decision_setup_type": decision.setup_type, "decision_state": decision.state,
-        "decision_reason": decision.reason, "evidence": d.get("evidence", []),
+        "decision_setup_type": decision.setup_type, "decision_state": decision_state,
+        "decision_reason": decision_reason, "evidence": d.get("evidence", []),
         "rejection_reasons": d.get("rejection_reasons", []), "event_id": decision.event_id,
         "origin_timestamp": decision.origin_timestamp, "structural_stop": decision.structural_stop,
         "invalidation_level": decision.invalidation_level, "score": float(decision.score),
@@ -710,8 +720,8 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         "entry_zone_low": _intelligence.get("reference_low"),
         "entry_zone_high": _intelligence.get("reference_high"),
         "adx": float(_adx_value) if np.isfinite(_adx_value) else None,
-        "early_cross": early_cross,
-        "reversal": _decision_result(rev), "continuation": _decision_result(cont), "entry_status": decision.state,
+        "early_cross": early_cross, "location_guard": location_guard,
+        "reversal": _decision_result(rev), "continuation": _decision_result(cont), "entry_status": decision_state,
         "icons": {
             "regime": "📈" if reg.direction == "BULLISH" else "📉" if reg.direction == "BEARISH" else "⚪",
             "structure": "🧭" if context["structure"].get("confirmed") else "⚪",
@@ -722,10 +732,10 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             "golden_zone": "🌟" if golden.get("state") == "GOLDEN_CONFLUENCE" else "🟨" if golden.get("score", 0) >= 35 else "⚪",
             "volume": "📊" if context["volume_confirmed"] else "⚪",
             "early_cross": "⚡" if early_cross.get("status") == "ACCEPT" else "⚪",
-            "setup": "🎯" if decision.state == DecisionState.ENTRY_READY.value else "👁",
+            "setup": "🎯" if decision_state == DecisionState.ENTRY_READY.value else "👁",
             "pullback": "🔄" if any(any(token in str(ev).lower() for token in ("retest", "pullback", "micro_pullback")) for ev in decision.evidence) else "⚪",
             "stop": "🛑" if decision.structural_stop else "⚪",
-            "status": "✅" if decision.state == DecisionState.ENTRY_READY.value else "🟡" if decision.state.startswith("WAITING") or decision.state == "NO_CHASE" else "⚪",
+            "status": "✅" if decision_state == DecisionState.ENTRY_READY.value else "🟡" if decision_state.startswith("WAITING") or decision_state == "NO_CHASE" else "⚪",
         },
     }
 
