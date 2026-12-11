@@ -77,10 +77,18 @@ def validate_location_zone(
             strength = float(zone.get("strength", 0) or 0)
             if not math.isfinite(strength) or strength < 5.0:
                 return {**result, "reason": "support_resistance_quality_below_threshold"}
+        strength = float(zone.get("strength", 0) or 0) if kind in {"ORDER_BLOCK", "SUPPORT", "RESISTANCE"} else 0.0
+        size_atr = float(zone.get("size_atr", 0) or 0) if kind == "FVG" else 0.0
+        kind_weight = {"ORDER_BLOCK": 30.0, "SUPPORT": 28.0, "RESISTANCE": 28.0, "FVG": 20.0}[kind]
+        quality_score = kind_weight + min(20.0, strength * 1.5) + min(12.0, size_atr * 8.0)
+        quality_score += max(0.0, 12.0 * (1.0 - age_bars / max(1.0, float(max_age_bars))))
+        quality_score -= min(24.0, distance * 16.0)
         return {
             "valid": True, "reason": "location_valid", "kind": kind,
             "low": low, "high": high, "distance_atr": distance,
             "age_bars": age_bars, "available_timestamp": formed_at,
+            "strength": strength, "size_atr": size_atr,
+            "quality_score": round(max(0.0, quality_score), 3),
         }
     except (AttributeError, TypeError, ValueError, OverflowError, ZeroDivisionError):
         return {**result, "reason": "malformed_location_zone"}
