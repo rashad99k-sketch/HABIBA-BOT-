@@ -167,3 +167,30 @@ def test_invalid_location_data_is_distinct_from_non_late_entry():
     }, side="SELL")
     assert unavailable["status"] == "DATA_UNAVAILABLE"
     assert ordinary["status"] == "NOT_LATE_ENTRY"
+
+
+def test_flipped_support_still_blocks_sell_until_reclaimed():
+    flipped_support = _zone(
+        "SUPPORT", status="FLIPPED_CONFIRMED",
+        original_type="RESISTANCE", flip_from="RESISTANCE", flip_to="SUPPORT",
+    )
+    result = evaluate_opposing_zone_guard(
+        "SELL", 100.5, 1.0,
+        {"status": "VALID", "supports": [flipped_support], "resistances": []},
+    )
+    assert result["blocked"] is True
+    assert result["zone_type"] == "SUPPORT"
+
+
+def test_flipped_resistance_still_blocks_buy_until_reclaimed():
+    flipped_resistance = _zone(
+        "RESISTANCE", low=100.8, high=101.2,
+        status="FLIPPED_CONFIRMED", original_type="SUPPORT",
+        flip_from="SUPPORT", flip_to="RESISTANCE",
+    )
+    result = evaluate_opposing_zone_guard(
+        "BUY", 100.4, 1.0,
+        {"status": "VALID", "supports": [], "resistances": [flipped_resistance]},
+    )
+    assert result["blocked"] is True
+    assert result["zone_type"] == "RESISTANCE"
