@@ -304,6 +304,11 @@ def thesis_failure_action(side: str, roe_pct: float, failure_score: float,
         return "EXIT", "structural_invalidation"
     if score >= 70.0:
         return "EXIT", f"confirmed_thesis_failure_{score:.0f}"
+    # A profitable position should not surrender a small gain once two
+    # independent severe signals invalidate its original thesis. This is a
+    # profit-capture exit, not a reaction to one noisy opposing candle.
+    if roe > 0.0 and severe_count >= 2:
+        return "EXIT", "profit_capture_multi_evidence_thesis_failure:" + ",".join(sorted(reasons))
     if score >= 50.0 and severe_count >= 2:
         return "EXIT", "multi_evidence_thesis_failure:" + ",".join(sorted(reasons))
     if score >= 50.0 and roe > 0.0:

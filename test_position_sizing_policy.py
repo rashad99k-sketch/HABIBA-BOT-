@@ -195,6 +195,12 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
     import pandas as pd
     import ggpbot
 
+    # This file verifies sizing behavior only. Keep the new institutional
+    # multi-timeframe gate covered by its dedicated test module.
+    monkeypatch.setattr(
+        ggpbot, "evaluate_institutional_mtf_entry",
+        lambda *args, **kwargs: {"status": "ACCEPT", "reason": "SIZING_TEST_ISOLATION"},
+    )
     logs = []
     monkeypatch.setattr(ggpbot, "PAPER_MODE", True)
     monkeypatch.setattr(ggpbot, "MODE_LIVE", False)

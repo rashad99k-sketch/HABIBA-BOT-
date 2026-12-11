@@ -167,3 +167,19 @@ def test_trend_mode_returns_to_scalp_after_two_closed_candle_confirmations():
         current, RANGE_MODE, pending, count
     )
     assert (current, pending, count, changed) == (RANGE_MODE, RANGE_MODE, 0, True)
+
+
+
+def test_small_positive_profit_is_captured_on_two_independent_severe_warnings():
+    from ggp_profit_brain import thesis_failure_action
+    action, reason = thesis_failure_action(
+        "SELL", 0.35, 45, ["di_flip_bullish", "strong_bullish_candle"]
+    )
+    assert action == "EXIT"
+    assert reason.startswith("profit_capture_multi_evidence_thesis_failure")
+
+
+def test_one_adverse_signal_does_not_close_a_small_positive_trade():
+    from ggp_profit_brain import thesis_failure_action
+    action, reason = thesis_failure_action("SELL", 0.35, 25, ["di_flip_bullish"])
+    assert action == "HOLD"

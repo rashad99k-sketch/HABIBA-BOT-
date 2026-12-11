@@ -205,3 +205,20 @@ def test_central_authority_rejects_non_mapping_zone_without_raising():
     result = validate_location_zone(None, "BUY", 100.0, 1.0, 1_700_000_000_000, 900_000)
     assert result["valid"] is False
     assert result["reason"] == "malformed_location_zone"
+
+
+
+def test_central_location_authority_scores_strong_order_block_above_small_fvg():
+    ob = validate_location_zone({
+        "kind": "ORDER_BLOCK", "low": 99.0, "high": 100.5,
+        "zone_definition": "BULLISH_LOW_TO_OPEN", "strength": 9.0,
+        "available_timestamp": 1_699_999_900_000,
+    }, "BUY", 100.0, 1.0, 1_700_000_000_000, 900_000)
+    fvg = validate_location_zone({
+        "kind": "FVG", "low": 99.0, "high": 100.5,
+        "direction": "BULLISH", "status": "UNFILLED", "size_atr": 0.10,
+        "available_timestamp": 1_699_999_900_000,
+    }, "BUY", 100.0, 1.0, 1_700_000_000_000, 900_000)
+    assert ob["valid"] and fvg["valid"]
+    assert ob["quality_score"] > fvg["quality_score"]
+    assert ob["strength"] == 9.0
