@@ -18,7 +18,7 @@ from roro_institutional import (
     StructuralStopLossEngine, InstitutionalDecision,
 )
 from early_cross_authority import evaluate_early_institutional_cross
-from opposing_zone_entry_guard import evaluate_opposing_zone_guard, apply_opposing_zone_wait
+from opposing_zone_entry_guard import evaluate_opposing_zone_guard, apply_opposing_zone_wait, build_location_context
 import hashlib
 from roro_opportunity_pipeline import validate_closed_frame, classify_regime, confirmed_swings
 from roro_confluence import classify_liquidity, find_causal_order_block, LiquidityEvent
@@ -616,6 +616,9 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
     location_guard = evaluate_opposing_zone_guard(
         side, context.get("price"), context.get("atr"), context.get("support_resistance")
     )
+    location_context = build_location_context(
+        context.get("price"), context.get("atr"), context.get("support_resistance"), side=side
+    )
     decision_state, decision_reason = apply_opposing_zone_wait(
         decision.state, decision.reason, location_guard
     )
@@ -720,7 +723,7 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         "entry_zone_low": _intelligence.get("reference_low"),
         "entry_zone_high": _intelligence.get("reference_high"),
         "adx": float(_adx_value) if np.isfinite(_adx_value) else None,
-        "early_cross": early_cross, "location_guard": location_guard,
+        "early_cross": early_cross, "location_guard": location_guard, "location_context": location_context,
         "reversal": _decision_result(rev), "continuation": _decision_result(cont), "entry_status": decision_state,
         "icons": {
             "regime": "📈" if reg.direction == "BULLISH" else "📉" if reg.direction == "BEARISH" else "⚪",
