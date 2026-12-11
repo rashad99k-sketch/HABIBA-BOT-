@@ -104,7 +104,7 @@ def apply_opposing_zone_wait(decision_state: Any, decision_reason: Any, guard: A
     return state, reason
 
 
-def build_location_context(price: Any, atr: Any, support_resistance: Any) -> Dict[str, Any]:
+def build_location_context(price: Any, atr: Any, support_resistance: Any, side: Any = None) -> Dict[str, Any]:
     """Build compact, display-only support/resistance context for both hypotheses."""
     try:
         current, volatility = float(price), float(atr)
@@ -152,18 +152,23 @@ def build_location_context(price: Any, atr: Any, support_resistance: Any) -> Dic
             "status": "NEARBY" if best[0] > 0.75 else "IMMEDIATE",
         }
 
-    support = nearest("supports", "SUPPORT")
-    resistance = nearest("resistances", "RESISTANCE")
-    sell_guard = evaluate_opposing_zone_guard("SELL", current, volatility, support_resistance)
-    buy_guard = evaluate_opposing_zone_guard("BUY", current, volatility, support_resistance)
+    direction = str(side or "").upper()
+    if direction not in {"BUY", "SELL"}:
+        return {"status": "NOT_LATE_ENTRY", "support": None, "resistance": None}
+    support = nearest("supports", "SUPPORT") if direction == "SELL" else None
+    resistance = nearest("resistances", "RESISTANCE") if direction == "BUY" else None
+    selected_zone = support if direction == "SELL" else resistance
+    if selected_zone is None:
+        return {"status": "NOT_LATE_ENTRY", "support": None, "resistance": None}
+    guard = evaluate_opposing_zone_guard(direction, current, volatility, support_resistance)
+    action = "WAIT" if guard.get("blocked") else "CAUTION"
     return {
-        "status": "VALID",
-        "support": support,
-        "resistance": resistance,
-        "sell_action": "WAIT" if sell_guard.get("blocked") else "CAUTION" if support else "CLEAR",
-        "buy_action": "WAIT" if buy_guard.get("blocked") else "CAUTION" if resistance else "CLEAR",
-        "sell_reason": sell_guard.get("reason"),
-        "buy_reason": buy_guard.get("reason"),
+        "status": "VALID", "candidate_side": direction,
+        "support": support, "resistance": resistance,
+        "sell_action": action if direction == "SELL" else "NOT_APPLICABLE",
+        "buy_action": action if direction == "BUY" else "NOT_APPLICABLE",
+        "sell_reason": guard.get("reason") if direction == "SELL" else None,
+        "buy_reason": guard.get("reason") if direction == "BUY" else None,
     }
 
 
