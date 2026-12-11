@@ -374,8 +374,8 @@ def _classify_zone_lifecycle(rows: Sequence[Dict[str, Any]], *, low: float, high
     except (TypeError, ValueError, OverflowError):
         zone_low = zone_high = volatility = 0.0
         confirmed_ts = 0
-    if (kind not in {"SUPPORT", "RESISTANCE"} or not math.isfinite(volatility)
-            or volatility <= 0 or not math.isfinite(zone_low) or not math.isfinite(zone_high)
+    if (kind not in {"SUPPORT", "RESISTANCE"} or not isfinite(volatility)
+            or volatility <= 0 or not isfinite(zone_low) or not isfinite(zone_high)
             or zone_low <= 0 or zone_high <= zone_low):
         return {"role": kind, "status": "UNKNOWN", "event": "DATA_UNAVAILABLE",
                 "event_confirmed": False, "reason_codes": ["invalid_zone_lifecycle_inputs"]}
@@ -390,7 +390,7 @@ def _classify_zone_lifecycle(rows: Sequence[Dict[str, Any]], *, low: float, high
             o, h, l, c = (float(row[k]) for k in ("open", "high", "low", "close"))
         except (KeyError, TypeError, ValueError, OverflowError):
             continue
-        if ts < confirmed_ts or not all(math.isfinite(v) for v in (o, h, l, c)):
+        if ts < confirmed_ts or not all(isfinite(v) for v in (o, h, l, c)):
             continue
         if l <= 0 or h < max(o, c, l) or l > min(o, c, h):
             continue
