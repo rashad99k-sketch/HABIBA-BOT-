@@ -110,7 +110,7 @@ def _select_zone(
                 base = 25.0 + min(25.0, size_atr * 25.0)
             elif kind in {"SUPPORT", "RESISTANCE"}:
                 strength = float(raw.get("strength", 0) or 0)
-                if (kind != expected_sr or str(raw.get("status") or "").upper() != "CONFIRMED"
+                if (kind != expected_sr or str(raw.get("status") or "").upper() not in {"CONFIRMED", "FLIPPED_CONFIRMED", "FAILED_BREAKOUT_CONFIRMED"}
                         or strength < 5.0):
                     continue
                 base = 32.0 + min(25.0, strength * 2.5)
