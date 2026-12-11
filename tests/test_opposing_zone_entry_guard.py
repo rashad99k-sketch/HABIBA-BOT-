@@ -1,4 +1,9 @@
-from opposing_zone_entry_guard import (evaluate_opposing_zone_guard, apply_opposing_zone_wait,\n    build_location_context, is_late_entry_location_candidate)
+from opposing_zone_entry_guard import (
+    evaluate_opposing_zone_guard,
+    apply_opposing_zone_wait,
+    build_location_context,
+    is_late_entry_location_candidate,
+)
 
 
 def _zone(kind="SUPPORT", **overrides):
@@ -87,18 +92,32 @@ def test_location_guard_does_not_change_non_ready_or_clear_decisions():
     )
 
 
-def test_location_context_reports_near_support_and_resistance_for_ui():
+def test_location_context_reports_only_the_opposing_zone_for_sell_ui():
     support = _zone(low=99.8, high=100.2)
     resistance = _zone("RESISTANCE", low=100.8, high=101.2)
     result = build_location_context(
         100.5, 1.0,
         {"status": "VALID", "supports": [support], "resistances": [resistance]},
+        side="SELL",
     )
     assert result["status"] == "VALID"
+    assert result["candidate_side"] == "SELL"
     assert result["support"]["type"] == "SUPPORT"
-    assert result["resistance"]["type"] == "RESISTANCE"
+    assert result["resistance"] is None
     assert result["sell_action"] == "WAIT"
-    assert result["buy_action"] == "WAIT"
+    assert result["buy_action"] == "NOT_APPLICABLE"
+
+    buy_result = build_location_context(
+        100.5, 1.0,
+        {"status": "VALID", "supports": [support], "resistances": [resistance]},
+        side="BUY",
+    )
+    assert buy_result["status"] == "VALID"
+    assert buy_result["candidate_side"] == "BUY"
+    assert buy_result["support"] is None
+    assert buy_result["resistance"]["type"] == "RESISTANCE"
+    assert buy_result["buy_action"] == "WAIT"
+    assert buy_result["sell_action"] == "NOT_APPLICABLE"
 
 
 def test_location_context_marks_missing_zone_data_as_unavailable():
