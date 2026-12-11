@@ -6554,15 +6554,16 @@ def _get_scanner_frame(symbol, limit=150):
 def get_usdt_perp_symbols():
     try:
         ex.load_markets()
-        markets = ex.markets
-        symbols = []
-        for s in markets:
-            if "USDT" in s and markets[s].get('swap') and markets[s].get('active'):
-                clean = s.replace(":USDT", "")
-                symbols.append(clean)
-        return symbols[:200]
+        symbols, stats = _rank_active_usdt_perpetuals(
+            ex, limit=max(200, SCANNER_UNIVERSE_MAX),
+            min_quote_volume=_env_float_range("SCANNER_MIN_24H_QUOTE_VOLUME", 250000.0, 0.0, 1000000000.0),
+            cache_seconds=_env_float_range("SCANNER_UNIVERSE_CACHE_SECONDS", 180.0, 30.0, 900.0),
+        )
+        MEMORY["scanner_universe"] = {**stats, "updated_at": time.time()}
+        # Keep the existing CCXT-compatible symbol form expected by all scanners.
+        return [symbol.replace(":USDT", "") for symbol in symbols[:200]]
     except Exception as e:
-        log_execution(f"Failed to load markets: {e}", "ERROR")
+        log_execution(f"Failed to rank USDT perpetual markets: {e}", "ERROR")
         return [DEFAULT_SYMBOL]
 
 def rf_proximity_score(rf, adx_val, vol_ok, rsi_val, atr_pct):
@@ -9972,6 +9973,7 @@ from ggp_institutional_bridge import (
     merge_candidates as roro_merge_candidates, AUTHORITY as RORO_ENTRY_AUTHORITY,
 )
 from ggp_discovery_scanner import professional_lightweight_scan as _professional_lightweight_scan
+from ggp_strategy_proximity import rank_active_usdt_perpetuals as _rank_active_usdt_perpetuals, strategy_proximity_scan as _strategy_proximity_scan
 from roro_confluence import ema9_vwap_proximity as _roro_ema9_vwap_proximity, timeframe_seconds as _roro_timeframe_seconds
 try:
     from roro_resource_manager import ResourceManager
@@ -10635,8 +10637,6 @@ def run_global_discovery_scanner():
         meta.update({"state": "PAUSED_FOR_POSITION", "last_completed": time.time()})
         return
     symbols = get_usdt_perp_symbols()[:SCANNER_UNIVERSE_MAX]
-    with _SCANNER_FRAME_CACHE_LOCK:
-        _SCANNER_FRAME_CACHE.clear()
     if not symbols:
         meta.update({"state": "NO_SYMBOLS", "last_completed": time.time()})
         return
@@ -10664,6 +10664,29 @@ def run_global_discovery_scanner():
          "side_hint_is_soft": True}
         for row in pro_candidates
     ]
+
+    # Strategy-proximity discovery deliberately admits PREPARING setups before a cross.
+    # It is a ranking feed only; the institutional Watchlist still validates both sides.
+    proximity_started = time.time()
+    proximity_candidates, proximity_stats = _strategy_proximity_scan(
+        symbols=symbols,
+        fetch_frame=lambda symbol: _get_scanner_frame(symbol, 150),
+        timeframe_seconds=timeframe_seconds,
+        top_n=min(40, SCANNER_UNIVERSE_MAX),
+        max_symbols=SCANNER_UNIVERSE_MAX,
+        min_adx=18.0,
+        should_stop=lambda: bool(STATE.get("open") or TRADE_STATE.get("in_position")),
+    )
+    MEMORY["strategy_proximity_candidates"] = proximity_candidates
+    MEMORY["strategy_proximity_scanner"] = {
+        "state": "IDLE", "last_started": proximity_started, "last_completed": time.time(),
+        "symbols_scanned": int(proximity_stats.get("total", 0)),
+        "valid_data": int(proximity_stats.get("valid_data", 0)),
+        "qualified": int(proximity_stats.get("qualified", 0)),
+        "selected": len(proximity_candidates), "stats": proximity_stats,
+        "duration_seconds": round(time.time() - proximity_started, 2),
+        "role": "DISCOVERY_ONLY_WATCHLIST_ANALYZES_BOTH_SIDES",
+    }
     MEMORY["professional_scanner"] = {
         "state": "IDLE", "last_started": pro_started, "last_completed": time.time(),
         "symbols_scanned": int(pro_stats.get("total", 0)),
@@ -10718,6 +10741,7 @@ def run_global_discovery_scanner():
     seen = set()
     for source_name, source_rows in (
         ("professional", MEMORY.get("professional_scan_candidates", [])),
+        ("strategy_proximity", MEMORY.get("strategy_proximity_candidates", [])),
         ("scanner_v2_buy", MEMORY.get("scanner_v2_buy", [])),
         ("scanner_v2_sell", MEMORY.get("scanner_v2_sell", [])),
         ("radar", radar_candidates),
@@ -10746,6 +10770,8 @@ def run_global_discovery_scanner():
     meta.update({
         "state": "IDLE", "last_completed": time.time(), "symbols_scanned": len(symbols),
         "professional_candidates": len(pro_candidates), "professional_valid_data": pro_stats.get("valid_data", 0),
+        "strategy_proximity_candidates": len(proximity_candidates),
+        "strategy_proximity_valid_data": proximity_stats.get("valid_data", 0),
         "rf_candidates": len(rf_candidates),
         "buy_candidates": len(MEMORY.get("scanner_v2_buy", [])),
         "sell_candidates": len(MEMORY.get("scanner_v2_sell", [])),
