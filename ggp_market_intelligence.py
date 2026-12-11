@@ -420,6 +420,15 @@ def _classify_zone_lifecycle(rows: Sequence[Dict[str, Any]], *, low: float, high
                 "reason_codes": ["close_outside_zone", "close_reentered_zone", "next_close_held_inside"],
             }
 
+    if any(outside(row) for row in post):
+        return {
+            "role": kind, "status": "BREAKOUT_PENDING_CONFIRMATION",
+            "event": "SINGLE_CLOSE_OUTSIDE_ZONE",
+            "event_confirmed": False,
+            "event_timestamp": int(next(row["timestamp"] for row in reversed(post) if outside(row))),
+            "reason_codes": ["one_close_outside_zone", "two_close_acceptance_not_confirmed"],
+        }
+
     last = post[-1] if post else None
     if last is not None and (
         (kind == "RESISTANCE" and last["high"] > high and last["close"] <= high)
