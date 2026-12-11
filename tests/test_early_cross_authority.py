@@ -79,7 +79,7 @@ def test_cross_is_not_authorized_when_adx_is_below_18(monkeypatch):
     monkeypatch.setattr(authority, "_indicators", lambda _: indicators)
     monkeypatch.setattr(
         authority, "compute_session_vwap",
-        lambda *args, **kwargs: pd.Series(np.full(len(frame), 100.0)),
+        lambda *args, **kwargs: pd.Series(np.full(len(frame), 101.8)),
     )
     result = authority.evaluate_early_institutional_cross(
         frame, "BUY", _zone(frame), now_ms=int(frame.timestamp.iloc[-1]) + 900_000
@@ -96,7 +96,7 @@ def test_cross_is_not_authorized_without_directional_di_dominance(monkeypatch):
     monkeypatch.setattr(authority, "_indicators", lambda _: indicators)
     monkeypatch.setattr(
         authority, "compute_session_vwap",
-        lambda *args, **kwargs: pd.Series(np.full(len(frame), 100.0)),
+        lambda *args, **kwargs: pd.Series(np.full(len(frame), 101.8)),
     )
     result = authority.evaluate_early_institutional_cross(
         frame, "BUY", _zone(frame), now_ms=int(frame.timestamp.iloc[-1]) + 900_000
@@ -110,7 +110,7 @@ def test_cross_requires_a_nearby_strong_directional_zone(monkeypatch):
     monkeypatch.setattr(authority, "_indicators", _supporting_indicators)
     monkeypatch.setattr(
         authority, "compute_session_vwap",
-        lambda *args, **kwargs: pd.Series(np.full(len(frame), 100.0)),
+        lambda *args, **kwargs: pd.Series(np.full(len(frame), 101.8)),
     )
     result = authority.evaluate_early_institutional_cross(
         frame, "BUY", [], now_ms=int(frame.timestamp.iloc[-1]) + 900_000
