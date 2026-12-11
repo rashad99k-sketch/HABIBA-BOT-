@@ -9,7 +9,8 @@ def _trend_frame(direction: str, bars: int = 160) -> pd.DataFrame:
     drift = 0.0015 if direction == "up" else -0.0015
     # Small deterministic oscillation preserves a realistic non-flat series
     # while keeping the terminal trend and momentum unambiguous.
-    close = 100.0 * np.exp(drift * x + 0.00015 * np.sin(x / 2.7))
+    phase = 0.0 if direction == "up" else np.pi
+    close = 100.0 * np.exp(drift * x + 0.005 * np.sin(x / 2.7 + phase))
     return pd.DataFrame({"close": close})
 
 
