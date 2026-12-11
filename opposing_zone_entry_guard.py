@@ -42,7 +42,7 @@ def evaluate_opposing_zone_guard(
 
     candidates = []
     for zone in zones:
-        if not isinstance(zone, Mapping) or str(zone.get("status") or "").upper() != "CONFIRMED":
+        if not isinstance(zone, Mapping) or str(zone.get("status") or "").upper() not in {"CONFIRMED", "FLIPPED_CONFIRMED", "FAILED_BREAKOUT_CONFIRMED"}:
             continue
         try:
             low, high = float(zone.get("low")), float(zone.get("high"))
@@ -126,7 +126,7 @@ def build_location_context(price: Any, atr: Any, support_resistance: Any, side: 
             return None
         found = []
         for zone in zones:
-            if not isinstance(zone, Mapping) or str(zone.get("status") or "").upper() != "CONFIRMED":
+            if not isinstance(zone, Mapping) or str(zone.get("status") or "").upper() not in {"CONFIRMED", "FLIPPED_CONFIRMED", "FAILED_BREAKOUT_CONFIRMED"}:
                 continue
             try:
                 low, high = float(zone.get("low")), float(zone.get("high"))
@@ -196,7 +196,7 @@ def is_late_entry_location_candidate(side: Any, price: Any, atr: Any, support_re
     if not isinstance(zones, (list, tuple)):
         return False
     for zone in zones:
-        if not isinstance(zone, Mapping) or str(zone.get("status") or "").upper() != "CONFIRMED":
+        if not isinstance(zone, Mapping) or str(zone.get("status") or "").upper() not in {"CONFIRMED", "FLIPPED_CONFIRMED", "FAILED_BREAKOUT_CONFIRMED"}:
             continue
         try:
             low, high = float(zone.get("low")), float(zone.get("high"))
