@@ -1,0 +1,265 @@
+"""Early institutional EMA10/EMA50 cross authority.
+
+Pure closed-candle analysis only. It never fetches market data or submits orders.
+A fresh cross is eligible only when session VWAP, EMA9 alignment, ADX/+DI/-DI,
+momentum, participation, and a nearby validated institutional zone agree.
+"""
+from __future__ import annotations
+
+import math
+from typing import Any, Dict, Iterable, Mapping
+
+import numpy as np
+import pandas as pd
+
+from roro_confluence import compute_session_vwap
+
+
+_REQUIRED = {"timestamp", "open", "high", "low", "close", "volume"}
+MIN_BARS = 110
+ADX_PERIOD = 14
+MAX_CROSS_AGE_BARS = 1
+MAX_EXTENSION_ATR = 0.75
+MAX_ZONE_DISTANCE_ATR = 1.25
+
+
+def _finite(value: Any) -> bool:
+    try:
+        return math.isfinite(float(value))
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def _wilder(series: pd.Series, period: int = ADX_PERIOD) -> pd.Series:
+    return series.ewm(alpha=1.0 / period, adjust=False, min_periods=period).mean()
+
+
+def _indicators(frame: pd.DataFrame) -> Dict[str, pd.Series]:
+    high, low, close = frame.high, frame.low, frame.close
+    previous_close = close.shift(1)
+    tr = pd.concat([
+        high - low, (high - previous_close).abs(), (low - previous_close).abs()
+    ], axis=1).max(axis=1)
+    up, down = high.diff(), -low.diff()
+    plus_dm = up.where((up > down) & (up > 0), 0.0)
+    minus_dm = down.where((down > up) & (down > 0), 0.0)
+    atr = _wilder(tr)
+    plus_di = 100.0 * _wilder(plus_dm) / atr.replace(0.0, np.nan)
+    minus_di = 100.0 * _wilder(minus_dm) / atr.replace(0.0, np.nan)
+    dx = 100.0 * (plus_di - minus_di).abs() / (plus_di + minus_di).replace(0.0, np.nan)
+    adx = _wilder(dx)
+    ema9 = close.ewm(span=9, adjust=False).mean()
+    ema10 = close.ewm(span=10, adjust=False).mean()
+    ema50 = close.ewm(span=50, adjust=False).mean()
+    macd = close.ewm(span=12, adjust=False).mean() - close.ewm(span=26, adjust=False).mean()
+    macd_signal = macd.ewm(span=9, adjust=False).mean()
+    histogram = macd - macd_signal
+    momentum = close.diff()
+    tsi_num = momentum.ewm(span=25, adjust=False).mean().ewm(span=13, adjust=False).mean()
+    tsi_den = momentum.abs().ewm(span=25, adjust=False).mean().ewm(span=13, adjust=False).mean()
+    tsi = 100.0 * tsi_num / tsi_den.replace(0.0, np.nan)
+    tsi_signal = tsi.ewm(span=7, adjust=False).mean()
+    delta = close.diff()
+    gain = delta.clip(lower=0).ewm(alpha=1.0 / 14, adjust=False, min_periods=14).mean()
+    loss = (-delta.clip(upper=0)).ewm(alpha=1.0 / 14, adjust=False, min_periods=14).mean()
+    rs = gain / loss.replace(0.0, np.nan)
+    rsi = 100.0 - (100.0 / (1.0 + rs))
+    volume_base = frame.volume.shift(1).rolling(20, min_periods=10).mean()
+    volume_ratio = frame.volume / volume_base.replace(0.0, np.nan)
+    return {
+        "atr": atr, "plus_di": plus_di, "minus_di": minus_di, "adx": adx,
+        "ema9": ema9, "ema10": ema10, "ema50": ema50,
+        "macd": macd, "macd_signal": macd_signal, "histogram": histogram,
+        "tsi": tsi, "tsi_signal": tsi_signal, "rsi": rsi,
+        "volume_ratio": volume_ratio,
+    }
+
+
+def _select_zone(
+    zones: Iterable[Mapping[str, Any]], side: str, price: float, atr: float
+) -> Dict[str, Any] | None:
+    expected = "BULLISH" if side == "BUY" else "BEARISH"
+    expected_sr = "SUPPORT" if side == "BUY" else "RESISTANCE"
+    scored = []
+    for raw in zones or []:
+        if not isinstance(raw, Mapping):
+            continue
+        try:
+            kind = str(raw.get("kind") or "").upper()
+            low = float(raw.get("low"))
+            high = float(raw.get("high"))
+            if not (0 < low < high and _finite(low) and _finite(high)):
+                continue
+            distance = max(low - price, 0.0, price - high) / atr
+            if distance > MAX_ZONE_DISTANCE_ATR:
+                continue
+            if kind == "ORDER_BLOCK":
+                definition = str(raw.get("zone_definition") or "").upper()
+                direction = str(raw.get("direction") or "").upper()
+                expected_definition = "BULLISH_LOW_TO_OPEN" if side == "BUY" else "BEARISH_OPEN_TO_HIGH"
+                strength = float(raw.get("strength", 0) or 0)
+                if (definition != expected_definition and direction != expected) or strength < 5.0:
+                    continue
+                base = 35.0 + min(25.0, strength * 2.5)
+            elif kind == "FVG":
+                size_atr = float(raw.get("size_atr", 0) or 0)
+                if (str(raw.get("direction") or "").upper() != expected
+                        or str(raw.get("status") or "").upper() not in {"UNFILLED", "PARTIALLY_FILLED"}
+                        or size_atr < 0.08):
+                    continue
+                base = 25.0 + min(25.0, size_atr * 25.0)
+            elif kind in {"SUPPORT", "RESISTANCE"}:
+                strength = float(raw.get("strength", 0) or 0)
+                if (kind != expected_sr or str(raw.get("status") or "").upper() != "CONFIRMED"
+                        or strength < 5.0):
+                    continue
+                base = 32.0 + min(25.0, strength * 2.5)
+            else:
+                continue
+            score = base + max(0.0, 20.0 * (1.0 - distance / MAX_ZONE_DISTANCE_ATR))
+            scored.append((score, distance, raw, low, high, kind))
+        except (TypeError, ValueError, OverflowError):
+            continue
+    if not scored:
+        return None
+    scored.sort(key=lambda row: (row[0], -row[1]), reverse=True)
+    best = scored[0]
+    confluence = sum(
+        1 for row in scored[1:]
+        if max(best[3], row[3]) <= min(best[4], row[4]) + atr * 0.15
+    )
+    best_score = min(100.0, best[0] + min(15.0, confluence * 7.5))
+    if best_score < 45.0:
+        return None
+    return {
+        "kind": best[5], "low": best[3], "high": best[4],
+        "distance_atr": round(best[1], 3),
+        "quality_score": round(best_score, 2),
+        "confluence_count": confluence,
+        "available_timestamp": raw.get("available_timestamp", raw.get("timestamp")),
+    }
+
+
+def evaluate_early_institutional_cross(
+    frame: Any,
+    side: str,
+    zones: Iterable[Mapping[str, Any]],
+    timeframe_seconds: int = 900,
+    now_ms: int | None = None,
+) -> Dict[str, Any]:
+    """Accept only a fresh EMA10/EMA50 cross with aligned EMA9, VWAP, ADX/DI and zone."""
+    direction = str(side or "").strip().upper()
+    if direction not in {"BUY", "SELL"}:
+        return {"status": "REJECT", "reason": "INVALID_ENTRY_SIDE"}
+    if not isinstance(frame, pd.DataFrame) or not _REQUIRED.issubset(frame.columns):
+        return {"status": "WAIT", "reason": "CROSS_OHLCV_UNAVAILABLE"}
+    x = frame.loc[:, sorted(_REQUIRED)].copy()
+    for col in _REQUIRED:
+        x[col] = pd.to_numeric(x[col], errors="coerce")
+    x = x.dropna().sort_values("timestamp").drop_duplicates("timestamp").reset_index(drop=True)
+    if len(x) < MIN_BARS or (x.volume < 0).any():
+        return {"status": "WAIT", "reason": "CROSS_INSUFFICIENT_CLOSED_HISTORY"}
+    duration_ms = int(timeframe_seconds) * 1000
+    now_value = int(now_ms if now_ms is not None else __import__("time").time() * 1000)
+    x = x[x.timestamp + duration_ms <= now_value].reset_index(drop=True)
+    if len(x) < MIN_BARS:
+        return {"status": "WAIT", "reason": "CROSS_CLOSED_HISTORY_UNAVAILABLE"}
+    vwap = compute_session_vwap(x, timeframe_seconds=timeframe_seconds, now_ms=now_value)
+    if vwap is None or len(vwap) != len(x):
+        return {"status": "WAIT", "reason": "SESSION_VWAP_UNAVAILABLE"}
+    ind = _indicators(x)
+    cross_idx = None
+    search_start = max(1, len(x) - MAX_CROSS_AGE_BARS - 1)
+    for idx in range(len(x) - 1, search_start - 1, -1):
+        previous_gap = float(ind["ema10"].iloc[idx - 1] - ind["ema50"].iloc[idx - 1])
+        current_gap = float(ind["ema10"].iloc[idx] - ind["ema50"].iloc[idx])
+        crossed = previous_gap <= 0 < current_gap if direction == "BUY" else previous_gap >= 0 > current_gap
+        if crossed:
+            cross_idx = idx
+            break
+    if cross_idx is None:
+        return {"status": "WAIT", "reason": "NO_FRESH_EMA10_EMA50_CROSS"}
+    i, last = cross_idx, len(x) - 1
+    needed = ["atr", "plus_di", "minus_di", "adx", "ema9", "ema10", "ema50",
+              "macd", "macd_signal", "histogram", "tsi", "tsi_signal", "rsi", "volume_ratio"]
+    if any(not _finite(ind[key].iloc[j]) for key in needed for j in {i, max(0, i - 2), last}):
+        return {"status": "WAIT", "reason": "CROSS_INDICATOR_WARMUP"}
+    atr = float(ind["atr"].iloc[i])
+    if atr <= 0:
+        return {"status": "WAIT", "reason": "CROSS_ATR_INVALID"}
+    px = float(x.close.iloc[last])
+    vwap_cross = float(vwap.iloc[i])
+    vwap_now = float(vwap.iloc[last])
+    ema9_cross = float(ind["ema9"].iloc[i])
+    ema10_cross = float(ind["ema10"].iloc[i])
+    ema50_cross = float(ind["ema50"].iloc[i])
+    adx_cross, adx_old, adx_now = (float(ind["adx"].iloc[j]) for j in (i, i - 2, last))
+    plus_cross, minus_cross = float(ind["plus_di"].iloc[i]), float(ind["minus_di"].iloc[i])
+    plus_now, minus_now = float(ind["plus_di"].iloc[last]), float(ind["minus_di"].iloc[last])
+    if direction == "BUY":
+        ema_aligned = ema9_cross > ema10_cross > ema50_cross
+        vwap_aligned = float(x.close.iloc[i]) > vwap_cross and px > vwap_now
+        di_aligned = plus_cross > minus_cross and plus_now > minus_now
+        macd_aligned = ind["macd"].iloc[i] > ind["macd_signal"].iloc[i] and ind["histogram"].iloc[i] > 0
+        tsi_aligned = ind["tsi"].iloc[i] > ind["tsi_signal"].iloc[i] and ind["tsi"].iloc[i] > 0
+        rsi_ok = 50.0 <= float(ind["rsi"].iloc[i]) <= 72.0
+        histogram_growing = ind["histogram"].iloc[i] >= ind["histogram"].iloc[i - 1]
+    else:
+        ema_aligned = ema9_cross < ema10_cross < ema50_cross
+        vwap_aligned = float(x.close.iloc[i]) < vwap_cross and px < vwap_now
+        di_aligned = minus_cross > plus_cross and minus_now > plus_now
+        macd_aligned = ind["macd"].iloc[i] < ind["macd_signal"].iloc[i] and ind["histogram"].iloc[i] < 0
+        tsi_aligned = ind["tsi"].iloc[i] < ind["tsi_signal"].iloc[i] and ind["tsi"].iloc[i] < 0
+        rsi_ok = 28.0 <= float(ind["rsi"].iloc[i]) <= 50.0
+        histogram_growing = ind["histogram"].iloc[i] <= ind["histogram"].iloc[i - 1]
+    adx_supported = adx_cross >= 18.0 and adx_cross > adx_old and adx_now >= 18.0
+    di_spread = abs(plus_cross - minus_cross)
+    di_supported = di_aligned and di_spread >= 3.0
+    if not adx_supported:
+        return {"status": "WAIT", "reason": "ADX_NOT_SUPPORTING_AT_CROSS",
+                "adx_at_cross": round(adx_cross, 3), "adx_two_bars_before": round(adx_old, 3)}
+    if not di_supported:
+        return {"status": "WAIT", "reason": "DIRECTIONAL_DI_NOT_CONFIRMED_AT_CROSS",
+                "plus_di": round(plus_cross, 3), "minus_di": round(minus_cross, 3)}
+    if not ema_aligned or not vwap_aligned:
+        return {"status": "WAIT", "reason": "EMA9_OR_SESSION_VWAP_NOT_ALIGNED_AT_CROSS"}
+    if not macd_aligned or not tsi_aligned or not histogram_growing:
+        return {"status": "WAIT", "reason": "MACD_TSI_MOMENTUM_NOT_SUPPORTING_AT_CROSS"}
+    if not rsi_ok:
+        return {"status": "WAIT", "reason": "RSI_EXHAUSTION_OR_MOMENTUM_NOT_CONFIRMED"}
+    volume_ratio = float(ind["volume_ratio"].iloc[i])
+    if volume_ratio < 0.90:
+        return {"status": "WAIT", "reason": "CROSS_VOLUME_PARTICIPATION_WEAK",
+                "volume_ratio": round(volume_ratio, 3)}
+    extension_ema = abs(px - float(ind["ema10"].iloc[last])) / atr
+    extension_vwap = abs(px - vwap_now) / atr
+    if max(extension_ema, extension_vwap) > MAX_EXTENSION_ATR:
+        return {"status": "REJECT", "reason": "EARLY_CROSS_ALREADY_EXTENDED",
+                "extension_ema_atr": round(extension_ema, 3),
+                "extension_vwap_atr": round(extension_vwap, 3)}
+    zone = _select_zone(zones, direction, px, atr)
+    if zone is None:
+        return {"status": "WAIT", "reason": "NO_STRONG_DIRECTIONAL_INSTITUTIONAL_ZONE"}
+    cross_ts = int(x.timestamp.iloc[i])
+    zone_ts = zone.get("available_timestamp")
+    if zone_ts is not None:
+        try:
+            if int(zone_ts) > cross_ts:
+                return {"status": "WAIT", "reason": "ZONE_NOT_KNOWN_AT_CROSS"}
+        except (TypeError, ValueError, OverflowError):
+            return {"status": "WAIT", "reason": "ZONE_TIMESTAMP_INVALID"}
+    return {
+        "status": "ACCEPT", "reason": "EARLY_INSTITUTIONAL_CROSS_CONFIRMED",
+        "side": direction, "cross_timestamp": cross_ts,
+        "cross_age_bars": int(last - i), "price": px, "atr": atr,
+        "ema9": round(ema9_cross, 10), "ema10": round(ema10_cross, 10),
+        "ema50": round(ema50_cross, 10), "session_vwap": round(vwap_cross, 10),
+        "adx": round(adx_cross, 3), "adx_rising": True,
+        "plus_di": round(plus_cross, 3), "minus_di": round(minus_cross, 3),
+        "di_spread": round(di_spread, 3), "macd": "SUPPORTING", "tsi": "SUPPORTING",
+        "rsi": round(float(ind["rsi"].iloc[i]), 2),
+        "volume_ratio": round(volume_ratio, 3),
+        "extension_ema_atr": round(extension_ema, 3),
+        "extension_vwap_atr": round(extension_vwap, 3),
+        "zone": zone,
+    }
