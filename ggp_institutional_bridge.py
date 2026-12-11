@@ -316,6 +316,7 @@ def merge_candidates(memory: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     merged: Dict[str, Dict[str, Any]] = {}
     sources = (
         ("professional_scan_candidates", memory.get("professional_scan_candidates", []), None),
+        ("strategy_proximity_candidates", memory.get("strategy_proximity_candidates", []), None),
         ("rf_watchlist", memory.get("rf_watchlist", []), None),
         ("scanner_v2_buy", memory.get("scanner_v2_buy", []), "BUY"),
         ("scanner_v2_sell", memory.get("scanner_v2_sell", []), "SELL"),
