@@ -1,4 +1,4 @@
-"""Fail-closed entry-location guard for nearby opposing support/resistance."""
+"""Entry-location wait guard for nearby opposing support/resistance."""
 from __future__ import annotations
 
 import math
@@ -93,3 +93,12 @@ def evaluate_opposing_zone_guard(
         "age_bars": best[2],
         "max_distance_atr": float(max_distance_atr),
     }
+
+
+def apply_opposing_zone_wait(decision_state: Any, decision_reason: Any, guard: Any):
+    """Downgrade ENTRY_READY to a retained WAIT state when location conflicts."""
+    state = str(decision_state or "")
+    reason = str(decision_reason or "")
+    if state == "ENTRY_READY" and isinstance(guard, Mapping) and guard.get("blocked") is True:
+        return "WAITING_FOR_CONFIRMATION", str(guard.get("reason") or "WAIT_NEAR_OPPOSING_SUPPORT_RESISTANCE")
+    return state, reason
