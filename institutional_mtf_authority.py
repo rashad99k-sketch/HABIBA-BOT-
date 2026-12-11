@@ -277,6 +277,14 @@ def evaluate_institutional_mtf_entry(
     if m3.get("status") != "ACCEPT":
         return {"status": m3["status"], "reason": m3["reason"],
                 "m15": m15, "m5": m5, "m3": m3}
+    try:
+        zone_timestamp = int(zone.get("available_timestamp"))
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return {"status": "WAIT", "reason": "INSTITUTIONAL_ZONE_TIMESTAMP_UNAVAILABLE",
+                "m15": m15, "m5": m5, "m3": m3}
+    if zone_timestamp <= 0 or int(m3["timestamp"]) <= zone_timestamp:
+        return {"status": "WAIT", "reason": "M3_RETEST_PRECEDES_KNOWN_INSTITUTIONAL_ZONE",
+                "m15": m15, "m5": m5, "m3": m3}
     if int(m3["timestamp"]) <= int(m5["timestamp"]):
         return {"status": "WAIT", "reason": "M3_RETEST_PRECEDES_M5_STRUCTURE",
                 "m15": m15, "m5": m5, "m3": m3}
