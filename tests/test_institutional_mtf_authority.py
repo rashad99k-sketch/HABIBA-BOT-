@@ -22,7 +22,7 @@ def _frame(direction, bars=160, base=100.0):
 
 def _valid_frames(side):
     down = side == "SELL"
-    m15 = _frame("down" if down else "up", 180, 100.0)
+    m15 = _frame("down" if down else "up", 160, 100.0)
     m5 = _frame("down" if down else "up", 100, 100.0)
     # Force a fresh closed directional BOS with meaningful displacement/volume.
     prior_low = float(m5.low.iloc[-21:-1].min())
