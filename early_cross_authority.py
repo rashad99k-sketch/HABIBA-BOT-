@@ -136,7 +136,7 @@ def _select_zone(
         "distance_atr": round(best[1], 3),
         "quality_score": round(best_score, 2),
         "confluence_count": confluence,
-        "available_timestamp": raw.get("available_timestamp", raw.get("timestamp")),
+        "available_timestamp": best[2].get("available_timestamp", best[2].get("timestamp")),
     }
 
 
