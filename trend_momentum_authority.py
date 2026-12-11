@@ -98,7 +98,6 @@ def evaluate_trend_momentum_gate(frame: Any, side: str) -> Dict[str, Any]:
         macd_support = (
             float(macd_line.iloc[-1]) > float(macd_signal.iloc[-1])
             and float(histogram.iloc[-1]) > 0
-            and float(histogram.iloc[-1]) > float(histogram.iloc[-2])
         )
         macd_opposed = (
             float(macd_line.iloc[-1]) < float(macd_signal.iloc[-1])
@@ -119,7 +118,6 @@ def evaluate_trend_momentum_gate(frame: Any, side: str) -> Dict[str, Any]:
         macd_support = (
             float(macd_line.iloc[-1]) < float(macd_signal.iloc[-1])
             and float(histogram.iloc[-1]) < 0
-            and float(histogram.iloc[-1]) < float(histogram.iloc[-2])
         )
         macd_opposed = (
             float(macd_line.iloc[-1]) > float(macd_signal.iloc[-1])
