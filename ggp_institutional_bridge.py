@@ -675,6 +675,24 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
     """Rotate all discovery sources in bounded batches and analyze both BUY/SELL."""
     out = memory.setdefault("watchlist", {})
     items = merge_candidates(memory)
+    # Quarantine a rejected setup for its analyzed closed-candle identity. A fresh
+    # candle creates a new identity and can be evaluated; stale repeats cannot churn.
+    rejected_setups = memory.setdefault("watchlist_rejections", {})
+    now = time.time()
+    for rejected_key, rejected_value in list(rejected_setups.items()):
+        if not isinstance(rejected_value, dict) or float(rejected_value.get("until", 0) or 0) <= now:
+            rejected_setups.pop(rejected_key, None)
+
+    def _setup_identity(symbol_key, candidate):
+        event = candidate.get("latest_closed_timestamp") or candidate.get("cross_event_id") or candidate.get("event_id")
+        return f"{symbol_key}:{event}" if event is not None else symbol_key
+
+    items = {
+        key: item for key, item in items.items()
+        if _setup_identity(key, item) not in rejected_setups
+    }
+    memory["unified_watchlist_suppressed_count"] = max(0, len(merge_candidates(memory)) - len(items))
+
     def candidate_rank(pair):
         key, item = pair
         prior = out.get(key, {}) if isinstance(out.get(key), dict) else {}
@@ -790,6 +808,18 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
         best["analysis_priority_score"] = round(_decision_priority(best)[0] * 10
             + float(best.get("score", 0) or 0) * 0.25
             + float((best.get("golden_zone") or {}).get("score", 0) or 0) * 0.15, 2)
+        identity = _setup_identity(key, candidate)
+        if best.get("decision_state") in {
+            DecisionState.REJECTED.value, DecisionState.INVALIDATED.value, DecisionState.EXPIRED.value,
+        }:
+            rejected_setups[identity] = {
+                "until": time.time() + 1800.0,
+                "state": best.get("decision_state"),
+                "reason": best.get("decision_reason"),
+                "rejected_at": time.time(),
+            }
+        else:
+            rejected_setups.pop(identity, None)
         out[key] = {**previous, **best}
     now = time.time()
     protected = {"ENTRY_READY", "WAITING_FOR_RETEST", "WAITING_FOR_CONFIRMATION", "NO_CHASE"}
