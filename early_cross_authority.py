@@ -242,12 +242,15 @@ def evaluate_early_institutional_cross(
         return {"status": "WAIT", "reason": "NO_STRONG_DIRECTIONAL_INSTITUTIONAL_ZONE"}
     cross_ts = int(x.timestamp.iloc[i])
     zone_ts = zone.get("available_timestamp")
-    if zone_ts is not None:
-        try:
-            if int(zone_ts) > cross_ts:
-                return {"status": "WAIT", "reason": "ZONE_NOT_KNOWN_AT_CROSS"}
-        except (TypeError, ValueError, OverflowError):
+    if zone_ts is None:
+        return {"status": "WAIT", "reason": "ZONE_TIMESTAMP_UNAVAILABLE"}
+    try:
+        if int(zone_ts) <= 0:
             return {"status": "WAIT", "reason": "ZONE_TIMESTAMP_INVALID"}
+        if int(zone_ts) > cross_ts:
+            return {"status": "WAIT", "reason": "ZONE_NOT_KNOWN_AT_CROSS"}
+    except (TypeError, ValueError, OverflowError):
+        return {"status": "WAIT", "reason": "ZONE_TIMESTAMP_INVALID"}
     return {
         "status": "ACCEPT", "reason": "EARLY_INSTITUTIONAL_CROSS_CONFIRMED",
         "side": direction, "cross_timestamp": cross_ts,
