@@ -55,7 +55,7 @@ def test_single_close_beyond_zone_does_not_confirm_a_role_flip():
     result = _classify_zone_lifecycle(rows, low=100.0, high=101.0,
         original_kind="RESISTANCE", confirmed_at_timestamp=100, atr=1.0)
     assert result["role"] == "RESISTANCE"
-    assert result["status"] == "ACTIVE"
+    assert result["status"] == "BREAKOUT_PENDING_CONFIRMATION"
     assert result["event_confirmed"] is False
 
 
