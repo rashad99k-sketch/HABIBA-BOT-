@@ -334,6 +334,15 @@ def _find_failed_auction(x: pd.DataFrame, side: str, atr: float, lookback: int =
     return None
 
 
+def _failed_auction_trigger_volume_valid(context: Dict[str, Any], minimum: float = 0.85) -> bool:
+    """Require minimum participation on the final closed failed-auction trigger candle."""
+    try:
+        ratio = float((context or {}).get("volume_ratio"))
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return math.isfinite(ratio) and ratio >= float(minimum)
+
+
 class ReversalEngine:
     """Sequence-based reversal engine: prior liquidity -> sweep/reclaim -> MSS -> later retest -> trigger.
 
@@ -461,6 +470,18 @@ class ReversalEngine:
                                          "waiting_for_retest_trigger_close", event_evidence,
                                          ("directional_trigger_pending",), _event_id(symbol, side, setup_name, int(x.timestamp.iloc[sweep_idx])),
                                          int(x.timestamp.iloc[sweep_idx]), level, None, 80.0)
+        # Failed-auction reversal must show participation on the final closed trigger.
+        # Missing or weak volume waits; it never upgrades a low-participation candle.
+        if failed_auction and not _failed_auction_trigger_volume_valid(context):
+            return InstitutionalDecision(
+                DecisionState.WAITING_FOR_CONFIRMATION.value, setup_name, side,
+                "failed_auction_trigger_volume_weak",
+                ("failed_auction", "outside_acceptance_failed", "reclaim", "closed_mss",
+                 f"post_mss_retest:{retest_zone}", "directional_trigger"),
+                ("failed_auction_volume_below_minimum",),
+                _event_id(symbol, side, setup_name, int(x.timestamp.iloc[sweep_idx])),
+                int(x.timestamp.iloc[sweep_idx]), level, None, 82.0,
+            )
         stop, stop_reason = StructuralStopLossEngine.calculate(
             side, setup_name, float(last.close), extreme, atr,
             zone_bounds=retest_zone_bounds,
