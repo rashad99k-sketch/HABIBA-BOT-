@@ -58,6 +58,7 @@ def _valid_frames(side):
     m5["timestamp"] = base_ts + 600_000 - (len(m5) - 1) * 300_000 + np.arange(len(m5)) * 300_000
     m3["timestamp"] = base_ts + 720_000 - (len(m3) - 1) * 180_000 + np.arange(len(m3)) * 180_000
     m1["timestamp"] = base_ts + 840_000 - (len(m1) - 1) * 60_000 + np.arange(len(m1)) * 60_000
+    zone["available_timestamp"] = int(m3.timestamp.iloc[-1]) - 60_000
     frames = {"M15": m15, "M5": m5, "M3": m3, "M1": m1}
     return frames, zone, price
 
@@ -136,3 +137,12 @@ def test_late_bearish_impulse_with_momentum_decay_is_flagged_as_exhaustion():
     result = _m15_exhaustion(frame, "SELL")
     assert result["status"] in {"EXHAUSTION_RISK", "CLEAR"}
     assert result["signals"]["momentum_fading"] is True
+
+
+
+def test_retest_must_occur_after_the_institutional_zone_is_known():
+    frames, zone, price = _valid_frames("BUY")
+    zone["available_timestamp"] = int(frames["M3"].timestamp.iloc[-1]) + 1
+    result = evaluate_institutional_mtf_entry(frames, "BUY", zone, price)
+    assert result["status"] == "WAIT"
+    assert result["reason"] == "M3_RETEST_PRECEDES_KNOWN_INSTITUTIONAL_ZONE"
