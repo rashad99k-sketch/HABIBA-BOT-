@@ -54,6 +54,84 @@ def _atr(frame: pd.DataFrame, period: int = 14) -> float:
     return float(value) if _finite(value) and float(value) > 0 else float("nan")
 
 
+def _m15_exhaustion(frame: pd.DataFrame, side: str) -> Dict[str, Any]:
+    """Block only when several independent signs show a mature impulse is fading."""
+    high, low, close, open_ = frame.high, frame.low, frame.close, frame.open
+    previous = close.shift(1)
+    tr = pd.concat([high-low, (high-previous).abs(), (low-previous).abs()], axis=1).max(axis=1)
+    up, down = high.diff(), -low.diff()
+    plus_dm = up.where((up > down) & (up > 0), 0.0)
+    minus_dm = down.where((down > up) & (down > 0), 0.0)
+    alpha = 1.0 / 14.0
+    atr = tr.ewm(alpha=alpha, adjust=False, min_periods=14).mean()
+    plus_di = 100.0 * plus_dm.ewm(alpha=alpha, adjust=False, min_periods=14).mean() / atr.replace(0, float("nan"))
+    minus_di = 100.0 * minus_dm.ewm(alpha=alpha, adjust=False, min_periods=14).mean() / atr.replace(0, float("nan"))
+    dx = 100.0 * (plus_di-minus_di).abs() / (plus_di+minus_di).replace(0, float("nan"))
+    adx = dx.ewm(alpha=alpha, adjust=False, min_periods=14).mean()
+    macd = close.ewm(span=12, adjust=False).mean() - close.ewm(span=26, adjust=False).mean()
+    macd_signal = macd.ewm(span=9, adjust=False).mean()
+    hist = macd - macd_signal
+    momentum = close.diff()
+    tsi_num = momentum.ewm(span=25, adjust=False).mean().ewm(span=13, adjust=False).mean()
+    tsi_den = momentum.abs().ewm(span=25, adjust=False).mean().ewm(span=13, adjust=False).mean()
+    tsi = 100.0 * tsi_num / tsi_den.replace(0, float("nan"))
+    tsi_signal = tsi.ewm(span=7, adjust=False).mean()
+    values = [atr.iloc[-1], adx.iloc[-1], adx.iloc[-3],
+              plus_di.iloc[-1], plus_di.iloc[-3], minus_di.iloc[-1], minus_di.iloc[-3],
+              hist.iloc[-1], hist.iloc[-2], hist.iloc[-3],
+              tsi.iloc[-1], tsi.iloc[-2], tsi.iloc[-3], tsi_signal.iloc[-1]]
+    if not all(_finite(value) for value in values):
+        return {"status": "WAIT", "reason": "M15_EXHAUSTION_DATA_UNAVAILABLE"}
+    volatility = float(atr.iloc[-1])
+    adx_now, adx_old = float(adx.iloc[-1]), float(adx.iloc[-3])
+    tsi_rising = float(tsi.iloc[-1]) > float(tsi.iloc[-2]) > float(tsi.iloc[-3])
+    tsi_falling = float(tsi.iloc[-1]) < float(tsi.iloc[-2]) < float(tsi.iloc[-3])
+    hist_rising = float(hist.iloc[-1]) > float(hist.iloc[-2]) > float(hist.iloc[-3])
+    hist_falling = float(hist.iloc[-1]) < float(hist.iloc[-2]) < float(hist.iloc[-3])
+    ema50 = close.ewm(span=50, adjust=False).mean().iloc[-1]
+    if side == "SELL":
+        spread_now = float(minus_di.iloc[-1] - plus_di.iloc[-1])
+        spread_old = float(minus_di.iloc[-3] - plus_di.iloc[-3])
+        momentum_fading = (hist_rising and tsi_rising) or (
+            float(tsi.iloc[-1]) > float(tsi_signal.iloc[-1]) and float(tsi.iloc[-1]) < 0
+        )
+        pressure_fading = adx_now >= 25.0 and adx_now < adx_old and spread_now < spread_old
+        extreme = float(low.iloc[-30:].min())
+        distance = (float(close.iloc[-1]) - extreme) / volatility
+        extension = (float(ema50) - float(close.iloc[-1])) / volatility
+        counter = float(close.iloc[-1]) > float(open_.iloc[-1]) and (
+            float(close.iloc[-1]) - float(open_.iloc[-1]) >= 0.30 * volatility
+        )
+    else:
+        spread_now = float(plus_di.iloc[-1] - minus_di.iloc[-1])
+        spread_old = float(plus_di.iloc[-3] - minus_di.iloc[-3])
+        momentum_fading = (hist_falling and tsi_falling) or (
+            float(tsi.iloc[-1]) < float(tsi_signal.iloc[-1]) and float(tsi.iloc[-1]) > 0
+        )
+        pressure_fading = adx_now >= 25.0 and adx_now < adx_old and spread_now < spread_old
+        extreme = float(high.iloc[-30:].max())
+        distance = (extreme - float(close.iloc[-1])) / volatility
+        extension = (float(close.iloc[-1]) - float(ema50)) / volatility
+        counter = float(close.iloc[-1]) < float(open_.iloc[-1]) and (
+            float(open_.iloc[-1]) - float(close.iloc[-1]) >= 0.30 * volatility
+        )
+    terminal_rejection = extension >= 1.0 and distance <= 0.65 and counter
+    flags = {
+        "momentum_fading": bool(momentum_fading),
+        "adx_di_pressure_fading": bool(pressure_fading),
+        "terminal_extension_rejection": bool(terminal_rejection),
+    }
+    active = sum(flags.values())
+    return {
+        "status": "EXHAUSTION_RISK" if active >= 2 else "CLEAR",
+        "reason": "MULTI_SIGNAL_LATE_TREND_EXHAUSTION" if active >= 2 else "NO_MULTI_SIGNAL_EXHAUSTION",
+        "signals": flags, "active_signals": int(active),
+        "adx": round(adx_now, 3), "adx_delta_2_bars": round(adx_now-adx_old, 3),
+        "di_spread": round(spread_now, 3), "di_spread_delta_2_bars": round(spread_now-spread_old, 3),
+        "extension_atr": round(extension, 3), "distance_from_30bar_extreme_atr": round(distance, 3),
+    }
+
+
 def _m5_structure(frame: pd.DataFrame, side: str) -> Dict[str, Any]:
     atr = _atr(frame)
     if not _finite(atr):
@@ -181,13 +259,29 @@ def evaluate_institutional_mtf_entry(
         return {"status": m15.get("status", "WAIT"),
                 "reason": f"M15_{m15.get('reason', 'AUTHORITY_NOT_ACCEPTED')}",
                 "m15": m15}
+    exhaustion = _m15_exhaustion(cleaned["M15"], direction)
+    if exhaustion.get("status") == "WAIT":
+        return {"status": "WAIT", "reason": exhaustion.get("reason"), "m15": m15,
+                "exhaustion": exhaustion}
+    if exhaustion.get("status") == "EXHAUSTION_RISK":
+        return {"status": "REJECT", "reason": "M15_LATE_TREND_EXHAUSTION",
+                "m15": m15, "exhaustion": exhaustion}
     m5 = _m5_structure(cleaned["M5"], direction)
     if m5.get("status") != "ACCEPT":
         return {"status": m5["status"], "reason": m5["reason"],
                 "m15": m15, "m5": m5}
+    if int(cleaned["M15"].timestamp.iloc[-1]) > int(m5["timestamp"]):
+        return {"status": "WAIT", "reason": "MTF_CANDLE_SEQUENCE_INVALID",
+                "m15": m15, "m5": m5}
     m3 = _m3_retest(cleaned["M3"], direction, zone_low, zone_high)
     if m3.get("status") != "ACCEPT":
         return {"status": m3["status"], "reason": m3["reason"],
+                "m15": m15, "m5": m5, "m3": m3}
+    if int(m3["timestamp"]) <= int(m5["timestamp"]):
+        return {"status": "WAIT", "reason": "M3_RETEST_PRECEDES_M5_STRUCTURE",
+                "m15": m15, "m5": m5, "m3": m3}
+    if int(cleaned["M1"].timestamp.iloc[-1]) <= int(m3["timestamp"]):
+        return {"status": "WAIT", "reason": "M1_TRIGGER_NOT_AFTER_M3_RETEST",
                 "m15": m15, "m5": m5, "m3": m3}
     m1 = _m1_trigger(cleaned["M1"], direction, m3, reference_price)
     if m1.get("status") != "ACCEPT":
@@ -195,7 +289,7 @@ def evaluate_institutional_mtf_entry(
                 "m15": m15, "m5": m5, "m3": m3, "m1": m1}
     return {
         "status": "ACCEPT", "reason": "INSTITUTIONAL_M15_M5_M3_M1_CONFIRMED",
-        "side": direction, "m15": m15, "m5": m5, "m3": m3, "m1": m1,
+        "side": direction, "m15": m15, "exhaustion": exhaustion, "m5": m5, "m3": m3, "m1": m1,
         "closed_timestamps": {
             label: int(cleaned[label].timestamp.iloc[-1])
             for label in ("M15", "M5", "M3", "M1")
