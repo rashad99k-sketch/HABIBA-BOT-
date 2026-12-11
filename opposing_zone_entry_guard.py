@@ -117,6 +117,8 @@ def build_location_context(price: Any, atr: Any, support_resistance: Any, side: 
     direction = str(side or "").upper()
     if direction not in {"BUY", "SELL"}:
         return {"status": "NOT_LATE_ENTRY", "support": None, "resistance": None}
+    if not is_late_entry_location_candidate(direction, current, volatility, support_resistance):
+        return {"status": "NOT_LATE_ENTRY", "support": None, "resistance": None}
 
     def nearest(key: str, kind: str):
         zones = support_resistance.get(key)
@@ -131,11 +133,13 @@ def build_location_context(price: Any, atr: Any, support_resistance: Any, side: 
                 strength = float(zone.get("strength"))
                 touches = int(zone.get("touches"))
                 reaction = float(zone.get("reaction_atr"))
+                age = int(zone.get("age_bars"))
             except (TypeError, ValueError, OverflowError):
                 continue
             if not all(math.isfinite(v) for v in (low, high, strength, reaction)):
                 continue
-            if low <= 0 or high <= low or strength < 5.0 or touches < 2 or reaction < 0.35:
+            if (low <= 0 or high <= low or strength < 5.0 or touches < 2
+                    or reaction < 0.35 or age < 0 or age > 48):
                 continue
             if kind == "SUPPORT" and current < low:
                 continue
