@@ -9615,8 +9615,16 @@ def sniper_engine_v2():
             if INSTITUTIONAL_TRADE_JOURNAL and INSTITUTIONAL_TRADE_JOURNAL.is_event_consumed(event_id):
                 log_execution(f"[SNIPER_V2] {key} blocked: duplicate_RORO_event={event_id}", "WARN")
                 continue
-            if "REVERSAL" not in setup and setup != "FAILED_AUCTION_REVERSAL":
-                log_execution(f"[SNIPER_V2] {key} blocked: RORO_setup_not_reversal ({setup})", "INFO")
+            early_cross_authorized = (
+                setup == "EARLY_CROSS_CONTINUATION"
+                and isinstance(authority.get("early_cross"), dict)
+                and authority["early_cross"].get("status") == "ACCEPT"
+                and authority["early_cross"].get("reason") == "EARLY_INSTITUTIONAL_CROSS_CONFIRMED"
+                and safe_float(authority["early_cross"].get("adx"), 0.0) >= 18.0
+                and safe_float((authority["early_cross"].get("zone") or {}).get("quality_score"), 0.0) >= 45.0
+            )
+            if "REVERSAL" not in setup and setup != "FAILED_AUCTION_REVERSAL" and not early_cross_authorized:
+                log_execution(f"[SNIPER_V2] {key} blocked: RORO_setup_not_supported ({setup})", "INFO")
                 continue
             structural_stop = authority.get("structural_stop")
             if structural_stop is None or not np.isfinite(float(structural_stop)):
