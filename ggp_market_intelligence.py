@@ -426,12 +426,12 @@ def _classify_zone_lifecycle(rows: Sequence[Dict[str, Any]], *, low: float, high
         or (kind == "SUPPORT" and last["low"] < low and last["close"] >= low)
     ):
         return {
-            "role": kind, "status": "WICK_REJECTION",
+            "role": kind, "status": "CONFIRMED",
             "event": "RESISTANCE_WICK_REJECTION" if kind == "RESISTANCE" else "SUPPORT_WICK_REJECTION",
             "event_confirmed": False, "event_timestamp": int(last["timestamp"]),
             "reason_codes": ["wick_through_without_close_acceptance"],
         }
-    return {"role": kind, "status": "ACTIVE", "event": "NO_RECENT_TEST",
+    return {"role": kind, "status": "CONFIRMED", "event": "NO_RECENT_TEST",
             "event_confirmed": False, "reason_codes": ["no_recent_zone_interaction"]}
 
 
