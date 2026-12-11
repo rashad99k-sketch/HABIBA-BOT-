@@ -324,14 +324,21 @@ def merge_candidates(memory: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
         ("top_candidates", memory.get("top_candidates", []), None),
         ("candidates", memory.get("candidates", []), None),
         ("roro_watchlist", memory.get("roro_watchlist", {}), None),
+        # Keep reserved candidates in the analysis queue even when a transient
+        # discovery feed rotates them out. This is monitoring continuity only;
+        # it never creates an ENTRY_READY state or an execution authorization.
         ("unified_watchlist_active", [
             item for item in memory.get("watchlist", {}).values()
-            if isinstance(item, dict) and item.get("decision_state") in {
-                DecisionState.ENTRY_READY.value,
-                DecisionState.WAITING_FOR_RETEST.value,
-                DecisionState.WAITING_FOR_CONFIRMATION.value,
-                "NO_CHASE",
-            }
+            if isinstance(item, dict) and (
+                item.get("monitoring_active") is True
+                or item.get("decision_state") in {
+                    DecisionState.ENTRY_READY.value,
+                    DecisionState.WAITING_FOR_RETEST.value,
+                    DecisionState.WAITING_FOR_CONFIRMATION.value,
+                    "NO_CHASE", "DISCOVERED", "APPROACHING_CROSS",
+                    "SETUP_FORMING", "CROSS_CONFIRMED", "MONITORING",
+                }
+            )
         ], None),
     )
     for source, values, implied_side in sources:
@@ -783,7 +790,21 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
                 previous.get("data_unavailable_since", best.get("data_unavailable_since", time.time())) or time.time()
             )
             best["last_successful_analysis_at"] = previous.get("last_successful_analysis_at")
-        best["first_seen"] = previous.get("first_seen", time.time())
+        now_ts = time.time()
+        best["first_seen"] = previous.get("first_seen", now_ts)
+        best["monitoring_active"] = best.get("decision_state") not in {
+            DecisionState.REJECTED.value, DecisionState.INVALIDATED.value,
+            DecisionState.EXPIRED.value,
+        }
+        best["monitoring_since"] = previous.get("monitoring_since", now_ts)
+        best["monitoring_updated_at"] = now_ts
+        best["monitoring_status"] = (
+            "READY" if best.get("decision_state") == DecisionState.ENTRY_READY.value
+            else "MONITORING" if best["monitoring_active"] else "INACTIVE"
+        )
+        best["icons"] = dict(best.get("icons") or {})
+        best["icons"]["setup"] = "🎯" if best["monitoring_status"] == "READY" else "👁"
+        best["icons"]["status"] = "✅" if best["monitoring_status"] == "READY" else "👁"
         best["discovery_sources"] = list(candidate.get("sources", []))
         best["discovery_score"] = float(candidate.get("score", 0) or 0)
         best["analysis_priority_score"] = round(_decision_priority(best)[0] * 10
@@ -799,6 +820,9 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
         terminal = value.get("decision_state") in {
             DecisionState.REJECTED.value, DecisionState.INVALIDATED.value, DecisionState.EXPIRED.value,
         }
+        # Terminal decisions are removed immediately. Non-terminal reserved
+        # candidates survive temporary source-feed rotation, but not indefinitely:
+        # data outages expire after 30m and inactive stale rows after 30m.
         if terminal or (unavailable_age > 1800) or (age > 1800 and value.get("decision_state") not in protected):
             out.pop(key, None)
     memory["unified_watchlist_last_update"] = now
