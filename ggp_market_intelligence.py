@@ -357,6 +357,84 @@ def build_scalp_target(side, entry_price, opposing_pool_level,
 
 
 
+def _classify_zone_lifecycle(rows: Sequence[Dict[str, Any]], *, low: float, high: float,
+                               original_kind: str, confirmed_at_timestamp: int,
+                               atr: float) -> Dict[str, Any]:
+    """Classify a confirmed S/R zone's latest closed-candle interaction.
+
+    A role flip requires two consecutive closes beyond the zone AND a later
+    successful retest from the other side. A wick or one close never flips a zone.
+    """
+    kind = str(original_kind or "").upper()
+    if kind not in {"SUPPORT", "RESISTANCE"} or atr <= 0:
+        return {"role": kind, "status": "UNKNOWN", "event": "DATA_UNAVAILABLE",
+                "event_confirmed": False, "reason_codes": ["invalid_zone_lifecycle_inputs"]}
+    post = [r for r in rows if int(r["timestamp"]) > int(confirmed_at_timestamp)]
+    tolerance = max(0.08 * atr, (high - low) * 0.20)
+    outside = (lambda r: r["close"] > high) if kind == "RESISTANCE" else (lambda r: r["close"] < low)
+
+    # Search for the most recent two-candle acceptance beyond the original boundary.
+    acceptance_start = None
+    for i in range(len(post) - 1):
+        if outside(post[i]) and outside(post[i + 1]):
+            acceptance_start = i
+    if acceptance_start is not None:
+        accepted_at = int(post[acceptance_start + 1]["timestamp"])
+        after_acceptance = post[acceptance_start + 2:]
+        if kind == "RESISTANCE":
+            retest = next((r for r in after_acceptance
+                           if r["low"] <= high + tolerance and r["close"] >= high), None)
+            new_role = "SUPPORT"
+        else:
+            retest = next((r for r in after_acceptance
+                           if r["high"] >= low - tolerance and r["close"] <= low), None)
+            new_role = "RESISTANCE"
+        if retest is not None:
+            return {
+                "role": new_role, "status": "FLIPPED_CONFIRMED",
+                "event": "RESISTANCE_TURNED_SUPPORT" if kind == "RESISTANCE" else "SUPPORT_TURNED_RESISTANCE",
+                "event_confirmed": True, "event_timestamp": int(retest["timestamp"]),
+                "breakout_timestamp": accepted_at, "flip_from": kind, "flip_to": new_role,
+                "reason_codes": ["two_closed_candle_acceptance", "post_acceptance_retest_held"],
+            }
+        return {
+            "role": kind, "status": "BREAKOUT_ACCEPTED",
+            "event": "BREAKOUT_ACCEPTED_RETEST_PENDING",
+            "event_confirmed": False, "event_timestamp": accepted_at,
+            "reason_codes": ["two_closed_candle_acceptance", "awaiting_retest_before_role_flip"],
+        }
+
+    # A failed breakout requires a close outside, a re-entry, then another
+    # distinct closed candle holding inside the zone.
+    for i in range(max(0, len(post) - 5), len(post) - 2):
+        breached = outside(post[i])
+        if not breached:
+            continue
+        reentered = not outside(post[i + 1])
+        held_inside = not outside(post[i + 2])
+        if reentered and held_inside:
+            return {
+                "role": kind, "status": "FAILED_BREAKOUT_CONFIRMED",
+                "event": "RESISTANCE_REJECTION" if kind == "RESISTANCE" else "SUPPORT_DEFENSE",
+                "event_confirmed": True, "event_timestamp": int(post[i + 2]["timestamp"]),
+                "reason_codes": ["close_outside_zone", "close_reentered_zone", "next_close_held_inside"],
+            }
+
+    last = post[-1] if post else None
+    if last is not None and (
+        (kind == "RESISTANCE" and last["high"] > high and last["close"] <= high)
+        or (kind == "SUPPORT" and last["low"] < low and last["close"] >= low)
+    ):
+        return {
+            "role": kind, "status": "WICK_REJECTION",
+            "event": "RESISTANCE_WICK_REJECTION" if kind == "RESISTANCE" else "SUPPORT_WICK_REJECTION",
+            "event_confirmed": False, "event_timestamp": int(last["timestamp"]),
+            "reason_codes": ["wick_through_without_close_acceptance"],
+        }
+    return {"role": kind, "status": "ACTIVE", "event": "NO_RECENT_TEST",
+            "event_confirmed": False, "reason_codes": ["no_recent_zone_interaction"]}
+
+
 def build_support_resistance_zones(candles: Sequence[Dict[str, Any]], *,
                                    price: Any, atr: Any,
                                    lookback: int = 120, pivot_span: int = 2,
@@ -451,29 +529,67 @@ def build_support_resistance_zones(candles: Sequence[Dict[str, Any]], *,
                         reactions.append(max(0.0, level - min(x["low"] for x in future)) / atr_v)
             reaction = sum(reactions) / len(reactions) if reactions else 0.0
             age = len(normalized) - 1 - last_idx
-            distance = (current - center) / atr_v if kind == "SUPPORT" else (center - current) / atr_v
-            if distance < -0.10:
-                continue
+            signed_distance = (current - center) / atr_v if kind == "SUPPORT" else (center - current) / atr_v
             strength = min(10.0, 2.0 + min(count, 4) * 1.25
                            + min(reaction, 2.0) * 1.0
                            - min(age, 120) * 0.012)
-            status = "BROKEN" if broken else "CONFIRMED" if count >= max(2, int(min_touches)) and reaction >= 0.35 else "DEVELOPING"
-            zones.append({
-                "type": kind, "low": round(float(low), 12), "high": round(float(high), 12),
+            base_status = "BROKEN" if broken else "CONFIRMED" if count >= max(2, int(min_touches)) and reaction >= 0.35 else "DEVELOPING"
+            lifecycle = _classify_zone_lifecycle(
+                normalized, low=float(low), high=float(high), original_kind=kind,
+                confirmed_at_timestamp=int(confirmed_at_ts), atr=float(atr_v),
+            ) if base_status in {"CONFIRMED", "BROKEN"} else {
+                "role": kind, "status": "DEVELOPING", "event": "INSUFFICIENT_ZONE_EVIDENCE",
+                "event_confirmed": False, "reason_codes": ["zone_touch_or_reaction_threshold_not_met"],
+            }
+            role = str(lifecycle.get("role") or kind).upper()
+            zone = {
+                "type": role, "original_type": kind,
+                "low": round(float(low), 12), "high": round(float(high), 12),
                 "level": round(float(center), 12), "touches": count,
-                "reaction_atr": round(float(reaction), 3), "distance_atr": round(float(max(0.0, distance)), 3),
+                "reaction_atr": round(float(reaction), 3), "distance_atr": round(float(abs(signed_distance)), 3),
+                "signed_distance_atr": round(float(signed_distance), 3),
                 "age_bars": age, "strength": round(float(max(0.0, strength)), 2),
-                "status": status, "last_pivot_timestamp": int(last_ts),
+                "status": str(lifecycle.get("status") or base_status),
+                "last_pivot_timestamp": int(last_ts),
                 "confirmed_at_timestamp": int(confirmed_at_ts),
-            })
-        zones.sort(key=lambda z: (z["status"] == "CONFIRMED", z["strength"], -z["distance_atr"]), reverse=True)
+                "event": lifecycle.get("event", "NO_RECENT_TEST"),
+                "event_confirmed": bool(lifecycle.get("event_confirmed", False)),
+                "event_timestamp": lifecycle.get("event_timestamp"),
+                "breakout_timestamp": lifecycle.get("breakout_timestamp"),
+                "flip_from": lifecycle.get("flip_from"),
+                "flip_to": lifecycle.get("flip_to"),
+                "reason_codes": list(lifecycle.get("reason_codes") or []),
+            }
+            zones.append(zone)
+        zones.sort(key=lambda z: (
+            z.get("status") in {"CONFIRMED", "ACTIVE", "FLIPPED_CONFIRMED", "FAILED_BREAKOUT_CONFIRMED"},
+            z.get("strength", 0.0), -z.get("distance_atr", 999.0)
+        ), reverse=True)
         return zones[:max(1, int(max_zones))]
 
-    supports = make_zones(lows, "SUPPORT")
-    resistances = make_zones(highs, "RESISTANCE")
-    return {"status": "VALID", "supports": supports, "resistances": resistances,
+    raw_supports = make_zones(lows, "SUPPORT")
+    raw_resistances = make_zones(highs, "RESISTANCE")
+    # Role changes are derived from closed-candle acceptance plus a later retest.
+    # Re-bucket flipped zones so the Watchlist and opposing-zone guard see the
+    # current structural role, while retaining original_type/flip_from metadata.
+    supports = [z for z in raw_supports + raw_resistances if z.get("type") == "SUPPORT"]
+    resistances = [z for z in raw_supports + raw_resistances if z.get("type") == "RESISTANCE"]
+    supports.sort(key=lambda z: (z.get("distance_atr", 999.0), -z.get("strength", 0.0)))
+    resistances.sort(key=lambda z: (z.get("distance_atr", 999.0), -z.get("strength", 0.0)))
+    zone_events = [
+        {"type": z.get("type"), "original_type": z.get("original_type"),
+         "event": z.get("event"), "status": z.get("status"),
+         "low": z.get("low"), "high": z.get("high"),
+         "event_timestamp": z.get("event_timestamp"),
+         "event_confirmed": z.get("event_confirmed")}
+        for z in supports + resistances
+        if z.get("event") not in {"NO_RECENT_TEST", "INSUFFICIENT_ZONE_EVIDENCE"}
+    ]
+    return {"status": "VALID", "supports": supports[:max(1, int(max_zones))],
+            "resistances": resistances[:max(1, int(max_zones))],
+            "events": zone_events, "timeframe": "M15",
             "tolerance": round(float(tolerance), 12), "atr": round(float(atr_v), 12),
-            "source": "CONFIRMED_SWINGS_CLUSTERED_CLOSED_CANDLES"}
+            "source": "CONFIRMED_SWINGS_CLUSTERED_CLOSED_CANDLES_WITH_ROLE_FLIP"}
 
 
 def validate_order_block_zone(*, side: str, zone: Dict[str, Any],
