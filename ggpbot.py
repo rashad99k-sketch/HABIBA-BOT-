@@ -8659,7 +8659,9 @@ function updateUI(d) {{
                     .sort((a, b) => {{
                         const da = Number.isFinite(Number(a.distance_atr)) ? Number(a.distance_atr) : 999;
                         const db = Number.isFinite(Number(b.distance_atr)) ? Number(b.distance_atr) : 999;
-                        return da - db || (String(a.status).toUpperCase() === "CONFIRMED" ? -1 : 1);
+                        const sa = String(a.status).toUpperCase() === "CONFIRMED" ? 0 : 1;
+                        const sb = String(b.status).toUpperCase() === "CONFIRMED" ? 0 : 1;
+                        return da - db || sa - sb;
                     }})
                     .slice(0, 2);
                 if (!active.length) {{
