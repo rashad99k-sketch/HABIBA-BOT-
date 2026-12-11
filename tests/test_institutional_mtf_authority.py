@@ -2,6 +2,7 @@ import numpy as np
 import pandas as pd
 
 from institutional_mtf_authority import evaluate_institutional_mtf_entry, _m15_exhaustion
+from roro_institutional import _failed_auction_trigger_volume_valid
 
 
 def _frame(direction, bars=160, base=100.0):
@@ -146,3 +147,12 @@ def test_retest_must_occur_after_the_institutional_zone_is_known():
     result = evaluate_institutional_mtf_entry(frames, "BUY", zone, price)
     assert result["status"] == "WAIT"
     assert result["reason"] == "M3_RETEST_PRECEDES_KNOWN_INSTITUTIONAL_ZONE"
+
+
+
+def test_failed_auction_requires_final_trigger_volume_participation():
+    assert _failed_auction_trigger_volume_valid({"volume_ratio": 0.85}) is True
+    assert _failed_auction_trigger_volume_valid({"volume_ratio": 1.20}) is True
+    assert _failed_auction_trigger_volume_valid({"volume_ratio": 0.84}) is False
+    assert _failed_auction_trigger_volume_valid({}) is False
+    assert _failed_auction_trigger_volume_valid({"volume_ratio": float("nan")}) is False
