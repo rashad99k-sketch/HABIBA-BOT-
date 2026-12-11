@@ -452,7 +452,7 @@ def _build_context(df: pd.DataFrame, side: str) -> Dict[str, Any]:
     sr = support_resistance if isinstance(support_resistance, dict) else {}
     sr_candidates = sr.get("supports" if side == "BUY" else "resistances", [])
     sr_aligned_zone = next((z for z in sr_candidates
-                            if isinstance(z, dict) and z.get("status") == "CONFIRMED"
+                            if isinstance(z, dict) and z.get("status") in {"CONFIRMED", "FLIPPED_CONFIRMED", "FAILED_BREAKOUT_CONFIRMED"}
                             and float(z.get("distance_atr", 999) if z.get("distance_atr") is not None else 999) <= 1.5
                             and float(z.get("strength", 0) or 0) >= 5.0), None)
     sr_aligned = sr_aligned_zone is not None
