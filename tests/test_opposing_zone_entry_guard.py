@@ -1,4 +1,4 @@
-from opposing_zone_entry_guard import evaluate_opposing_zone_guard
+from opposing_zone_entry_guard import evaluate_opposing_zone_guard, apply_opposing_zone_wait
 
 
 def _zone(kind="SUPPORT", **overrides):
@@ -68,3 +68,20 @@ def test_unknown_zone_data_does_not_invent_a_block():
     result = evaluate_opposing_zone_guard("BUY", 100.0, 1.0, {"status": "UNKNOWN"})
     assert result["blocked"] is False
     assert result["status"] == "DATA_UNAVAILABLE"
+
+
+def test_blocked_entry_ready_becomes_waiting_for_confirmation():
+    state, reason = apply_opposing_zone_wait(
+        "ENTRY_READY", "original_setup_ready", {"blocked": True, "reason": "SELL_TOO_CLOSE_TO_CONFIRMED_SUPPORT"}
+    )
+    assert state == "WAITING_FOR_CONFIRMATION"
+    assert reason == "SELL_TOO_CLOSE_TO_CONFIRMED_SUPPORT"
+
+
+def test_location_guard_does_not_change_non_ready_or_clear_decisions():
+    assert apply_opposing_zone_wait("WAITING_FOR_RETEST", "existing_wait", {"blocked": True}) == (
+        "WAITING_FOR_RETEST", "existing_wait"
+    )
+    assert apply_opposing_zone_wait("ENTRY_READY", "ready", {"blocked": False}) == (
+        "ENTRY_READY", "ready"
+    )
