@@ -5862,7 +5862,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
     mtf_zone = institutional_entry_ctx.get("mtf_zone")
     mtf_recheck = evaluate_institutional_mtf_entry(
         mtf_frames, side, mtf_zone,
-        reference_price=safe_float(institutional_entry_ctx.get("mtf_reference_price"), price),
+        reference_price=safe_float(price, 0.0),
     )
     if mtf_recheck.get("status") != "ACCEPT":
         log_execution(
