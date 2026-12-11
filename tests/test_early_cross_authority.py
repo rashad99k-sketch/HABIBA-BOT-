@@ -1,0 +1,193 @@
+import numpy as np
+import pandas as pd
+
+import early_cross_authority as authority
+from early_cross_ranking import rank_early_cross_candidate
+from early_cross_guard import is_authorized_early_cross
+
+
+def _frame(bars=120):
+    ts = 1_800_000_000_000 + np.arange(bars) * 900_000
+    close = np.linspace(100.0, 102.0, bars)
+    return pd.DataFrame({
+        "timestamp": ts,
+        "open": close - 0.05,
+        "high": close + 0.10,
+        "low": close - 0.10,
+        "close": close,
+        "volume": np.full(bars, 100.0),
+    })
+
+
+def _supporting_indicators(frame):
+    n = len(frame)
+    def series(value):
+        return pd.Series(np.full(n, value, dtype=float))
+    ema10 = series(101.8)
+    ema50 = series(101.7)
+    adx = series(25.0)
+    adx.iloc[-3] = 22.0
+    ema10.iloc[-2] = 101.6
+    ema50.iloc[-2] = 101.7
+    return {
+        "atr": series(1.0),
+        "plus_di": series(30.0),
+        "minus_di": series(12.0),
+        "adx": adx,
+        "ema9": series(102.0),
+        "ema10": ema10,
+        "ema50": ema50,
+        "macd": series(1.2),
+        "macd_signal": series(1.0),
+        "histogram": series(0.2),
+        "tsi": series(18.0),
+        "tsi_signal": series(12.0),
+        "rsi": series(60.0),
+        "volume_ratio": series(1.2),
+    }
+
+
+def _zone(frame):
+    return [{
+        "kind": "ORDER_BLOCK",
+        "low": 101.0,
+        "high": 101.4,
+        "strength": 9.0,
+        "direction": "BULLISH",
+        "zone_definition": "BULLISH_LOW_TO_OPEN",
+        "available_timestamp": int(frame.timestamp.iloc[-2]),
+    }]
+
+
+def test_fresh_cross_with_adx_di_vwap_momentum_and_strong_zone_is_accepted(monkeypatch):
+    frame = _frame()
+    monkeypatch.setattr(authority, "_indicators", _supporting_indicators)
+    monkeypatch.setattr(
+        authority, "compute_session_vwap",
+        lambda *args, **kwargs: pd.Series(np.full(len(frame), 101.8)),
+    )
+    result = authority.evaluate_early_institutional_cross(
+        frame, "BUY", _zone(frame), now_ms=int(frame.timestamp.iloc[-1]) + 900_000
+    )
+    assert result["status"] == "ACCEPT", result
+    assert result["reason"] == "EARLY_INSTITUTIONAL_CROSS_CONFIRMED"
+    assert result["adx"] >= 18
+    assert result["plus_di"] > result["minus_di"]
+    assert result["zone"]["kind"] == "ORDER_BLOCK"
+
+
+def test_cross_is_not_authorized_when_adx_is_below_18(monkeypatch):
+    frame = _frame()
+    indicators = _supporting_indicators(frame)
+    indicators["adx"].iloc[-1] = 17.9
+    monkeypatch.setattr(authority, "_indicators", lambda _: indicators)
+    monkeypatch.setattr(
+        authority, "compute_session_vwap",
+        lambda *args, **kwargs: pd.Series(np.full(len(frame), 101.8)),
+    )
+    result = authority.evaluate_early_institutional_cross(
+        frame, "BUY", _zone(frame), now_ms=int(frame.timestamp.iloc[-1]) + 900_000
+    )
+    assert result["status"] == "WAIT"
+    assert result["reason"] == "ADX_NOT_SUPPORTING_AT_CROSS"
+
+
+def test_cross_is_not_authorized_without_directional_di_dominance(monkeypatch):
+    frame = _frame()
+    indicators = _supporting_indicators(frame)
+    indicators["plus_di"].iloc[-1] = 10.0
+    indicators["minus_di"].iloc[-1] = 30.0
+    monkeypatch.setattr(authority, "_indicators", lambda _: indicators)
+    monkeypatch.setattr(
+        authority, "compute_session_vwap",
+        lambda *args, **kwargs: pd.Series(np.full(len(frame), 101.8)),
+    )
+    result = authority.evaluate_early_institutional_cross(
+        frame, "BUY", _zone(frame), now_ms=int(frame.timestamp.iloc[-1]) + 900_000
+    )
+    assert result["status"] == "WAIT"
+    assert result["reason"] == "DIRECTIONAL_DI_NOT_CONFIRMED_AT_CROSS"
+
+
+def test_cross_requires_a_nearby_strong_directional_zone(monkeypatch):
+    frame = _frame()
+    monkeypatch.setattr(authority, "_indicators", _supporting_indicators)
+    monkeypatch.setattr(
+        authority, "compute_session_vwap",
+        lambda *args, **kwargs: pd.Series(np.full(len(frame), 101.8)),
+    )
+    result = authority.evaluate_early_institutional_cross(
+        frame, "BUY", [], now_ms=int(frame.timestamp.iloc[-1]) + 900_000
+    )
+    assert result["status"] == "WAIT"
+    assert result["reason"] == "NO_STRONG_DIRECTIONAL_INSTITUTIONAL_ZONE"
+
+
+def test_old_or_missing_cross_does_not_authorize(monkeypatch):
+    frame = _frame()
+    indicators = _supporting_indicators(frame)
+    monkeypatch.setattr(
+        authority, "compute_session_vwap",
+        lambda *args, **kwargs: pd.Series(np.full(len(frame), 101.8)),
+    )
+    indicators["ema10"].iloc[-2] = 101.8
+    indicators["ema50"].iloc[-2] = 101.7
+    monkeypatch.setattr(authority, "_indicators", lambda _: indicators)
+    result = authority.evaluate_early_institutional_cross(
+        frame, "BUY", _zone(frame), now_ms=int(frame.timestamp.iloc[-1]) + 900_000
+    )
+    assert result["status"] == "WAIT"
+    assert result["reason"] == "NO_FRESH_EMA10_EMA50_CROSS"
+
+
+def _accepted_cross():
+    return {
+        "status": "ACCEPT", "reason": "EARLY_INSTITUTIONAL_CROSS_CONFIRMED",
+        "side": "BUY", "cross_timestamp": 1_800_000_000_000,
+        "cross_age_bars": 0, "adx": 25.0, "adx_rising": True, "di_spread": 18.0,
+        "zone": {"quality_score": 80.0, "available_timestamp": 1_799_999_000_000},
+    }
+
+
+def test_early_cross_guard_requires_complete_authority_evidence():
+    proof = _accepted_cross()
+    assert is_authorized_early_cross("EARLY_CROSS_CONTINUATION", proof)
+    assert not is_authorized_early_cross("EARLY_CROSS_CONTINUATION", {**proof, "adx": 17.99})
+    assert not is_authorized_early_cross("EARLY_CROSS_CONTINUATION", {**proof, "adx_rising": False})
+    assert not is_authorized_early_cross("EARLY_CROSS_CONTINUATION", {**proof, "cross_age_bars": 2})
+    assert not is_authorized_early_cross(
+        "EARLY_CROSS_CONTINUATION",
+        {**proof, "zone": {**proof["zone"], "available_timestamp": proof["cross_timestamp"] + 1}},
+    )
+    assert not is_authorized_early_cross("TREND_CONTINUATION_RETEST", proof)
+
+
+def test_opportunity_ranking_prefers_near_strong_zone_before_cross_strength():
+    near_non_cross = {
+        "side": "BUY", "price": 100.0, "atr": 1.0, "score": 88.0,
+        "order_block": {"valid": True, "distance_atr": 0.15, "strength": 8.0},
+        "golden_zone": {"score": 90.0},
+    }
+    cross_far = {
+        "side": "BUY", "price": 100.0, "atr": 1.0, "score": 99.0,
+        "early_cross": {"status": "ACCEPT", "reason": "EARLY_INSTITUTIONAL_CROSS_CONFIRMED",
+                        "adx": 32, "di_spread": 25, "zone": {"quality_score": 98}},
+        "order_block": {"valid": True, "distance_atr": 1.40, "strength": 9.0},
+    }
+    assert rank_early_cross_candidate(near_non_cross) > rank_early_cross_candidate(cross_far)
+
+
+def test_opportunity_ranking_prefers_better_zone_quality_before_adx():
+    weaker = {
+        "side": "BUY", "price": 100.0, "atr": 1.0,
+        "order_block": {"valid": True, "distance_atr": 0.2, "strength": 8.0},
+        "early_cross": {"status": "ACCEPT", "reason": "EARLY_INSTITUTIONAL_CROSS_CONFIRMED",
+                        "adx": 25, "di_spread": 12, "zone": {"quality_score": 60}},
+    }
+    stronger = {
+        "side": "BUY", "price": 100.0, "atr": 1.0,
+        "order_block": {"valid": True, "distance_atr": 0.2, "strength": 8.0},
+        "early_cross": {"status": "ACCEPT", "reason": "EARLY_INSTITUTIONAL_CROSS_CONFIRMED",
+                        "adx": 35, "di_spread": 25, "zone": {"quality_score": 85}},
+    }
+    assert rank_early_cross_candidate(stronger) > rank_early_cross_candidate(weaker)

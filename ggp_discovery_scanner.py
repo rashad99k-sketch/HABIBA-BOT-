@@ -13,6 +13,8 @@ import time
 import numpy as np
 import pandas as pd
 
+from roro_confluence import compute_session_vwap
+
 REQUIRED = ("timestamp", "open", "high", "low", "close", "volume")
 
 
@@ -40,6 +42,74 @@ def _atr_series(x: pd.DataFrame, period: int = 14) -> pd.Series:
     return tr.rolling(period, min_periods=period).mean()
 
 
+def _early_cross_discovery(x: pd.DataFrame, timeframe_seconds: int = 900) -> Dict[str, Any]:
+    """Discovery-only fresh EMA10/EMA50 cross with VWAP, ADX and DI alignment."""
+    empty = {"candidate": False, "side": "NEUTRAL", "adx": None, "di_spread": None}
+    if not isinstance(x, pd.DataFrame) or len(x) < 110:
+        return empty
+    try:
+        now_ms = int(x.timestamp.iloc[-1]) + int(timeframe_seconds) * 1000
+        vwap = compute_session_vwap(x, timeframe_seconds=timeframe_seconds, now_ms=now_ms)
+        if vwap is None or len(vwap) != len(x):
+            return empty
+        close, high, low = x.close, x.high, x.low
+        ema9 = close.ewm(span=9, adjust=False).mean()
+        ema10 = close.ewm(span=10, adjust=False).mean()
+        ema50 = close.ewm(span=50, adjust=False).mean()
+        up, down = high.diff(), -low.diff()
+        plus_dm = up.where((up > down) & (up > 0), 0.0)
+        minus_dm = down.where((down > up) & (down > 0), 0.0)
+        prev = close.shift(1)
+        tr = pd.concat([high-low, (high-prev).abs(), (low-prev).abs()], axis=1).max(axis=1)
+        atr = tr.ewm(alpha=1/14, adjust=False, min_periods=14).mean()
+        plus_di = 100.0 * plus_dm.ewm(alpha=1/14, adjust=False, min_periods=14).mean() / atr.replace(0, np.nan)
+        minus_di = 100.0 * minus_dm.ewm(alpha=1/14, adjust=False, min_periods=14).mean() / atr.replace(0, np.nan)
+        dx = 100.0 * (plus_di-minus_di).abs() / (plus_di+minus_di).replace(0, np.nan)
+        adx = dx.ewm(alpha=1/14, adjust=False, min_periods=14).mean()
+        last = len(x) - 1
+        cross_idx = None
+        for idx in (last, last - 1):
+            previous_gap = float(ema10.iloc[idx-1] - ema50.iloc[idx-1])
+            current_gap = float(ema10.iloc[idx] - ema50.iloc[idx])
+            crossed = previous_gap <= 0 < current_gap if current_gap > 0 else previous_gap >= 0 > current_gap
+            if crossed:
+                cross_idx = idx
+                break
+        if cross_idx is None:
+            return empty
+        idx = cross_idx
+        values = [vwap.iloc[idx], vwap.iloc[last], ema9.iloc[idx], ema10.iloc[idx],
+                  ema50.iloc[idx], ema9.iloc[last], ema10.iloc[last], ema50.iloc[last],
+                  adx.iloc[idx], adx.iloc[idx-2], adx.iloc[last], plus_di.iloc[idx],
+                  minus_di.iloc[idx], plus_di.iloc[last], minus_di.iloc[last],
+                  atr.iloc[idx], x.volume.iloc[idx]]
+        if not all(np.isfinite(float(value)) for value in values):
+            return empty
+        side = "BUY" if ema10.iloc[idx] > ema50.iloc[idx] else "SELL"
+        if side == "BUY":
+            aligned = (ema9.iloc[idx] > ema10.iloc[idx] > ema50.iloc[idx]
+                       and ema9.iloc[last] > ema10.iloc[last] > ema50.iloc[last]
+                       and close.iloc[idx] > vwap.iloc[idx] and close.iloc[last] > vwap.iloc[last])
+            di_ok = plus_di.iloc[idx] > minus_di.iloc[idx] and plus_di.iloc[last] > minus_di.iloc[last]
+        else:
+            aligned = (ema9.iloc[idx] < ema10.iloc[idx] < ema50.iloc[idx]
+                       and ema9.iloc[last] < ema10.iloc[last] < ema50.iloc[last]
+                       and close.iloc[idx] < vwap.iloc[idx] and close.iloc[last] < vwap.iloc[last])
+            di_ok = minus_di.iloc[idx] > plus_di.iloc[idx] and minus_di.iloc[last] > plus_di.iloc[last]
+        volume_base = float(x.volume.iloc[max(0, idx-20):idx].mean())
+        volume_ratio = float(x.volume.iloc[idx]) / volume_base if volume_base > 0 else 0.0
+        adx_ok = (float(adx.iloc[idx]) >= 18.0
+                  and float(adx.iloc[idx]) > float(adx.iloc[idx-2])
+                  and float(adx.iloc[last]) >= 18.0)
+        spread = abs(float(plus_di.iloc[idx]) - float(minus_di.iloc[idx]))
+        if not (aligned and di_ok and adx_ok and spread >= 3.0 and volume_ratio >= 0.90):
+            return empty
+        return {"candidate": True, "side": side, "adx": round(float(adx.iloc[idx]), 3),
+                "di_spread": round(spread, 3), "volume_ratio": round(volume_ratio, 3),
+                "cross_timestamp": int(x.timestamp.iloc[idx])}
+    except Exception:
+        return empty
+
 def _confirmed_pivots(x: pd.DataFrame, left_right: int = 2) -> Tuple[List[Tuple[int, float]], List[Tuple[int, float]]]:
     highs: List[Tuple[int, float]] = []
     lows: List[Tuple[int, float]] = []
@@ -63,7 +133,7 @@ def _nearest_confirmed_zone_distance(x: pd.DataFrame, price: float, atr: float) 
     return abs(price - level) / max(price, 1e-12), kind
 
 
-def score_professional_frame(frame: pd.DataFrame, min_dollar_volume: float = 500_000.0) -> Dict[str, Any]:
+def score_professional_frame(frame: pd.DataFrame, min_dollar_volume: float = 500_000.0, timeframe_seconds: int = 900) -> Dict[str, Any]:
     """Score one already-closed OHLCV frame on a transparent 0-10 scale."""
     x = frame.copy() if isinstance(frame, pd.DataFrame) else pd.DataFrame()
     result: Dict[str, Any] = {
@@ -86,6 +156,10 @@ def score_professional_frame(frame: pd.DataFrame, min_dollar_volume: float = 500
     score = 0.0
     reasons: List[str] = []
     failed: List[str] = []
+    early_cross = _early_cross_discovery(x, timeframe_seconds=timeframe_seconds)
+    if early_cross.get("candidate"):
+        score += 3.0
+        reasons.append(f"fresh_institutional_ema_cross_{str(early_cross.get('side')).lower()}")
     atr_pct = atr / price * 100.0
     atr_baseline = float(atr_s.iloc[-21:-1].mean()) if len(atr_s) >= 21 else atr
     atr_ratio = atr / atr_baseline if atr_baseline > 0 else 1.0
@@ -157,7 +231,8 @@ def score_professional_frame(frame: pd.DataFrame, min_dollar_volume: float = 500
         failed.append("market_structure_signal")
 
     score = round(min(10.0, score), 2)
-    side_hint = "BUY" if bos_up or bullish and mom5 > 0 else "SELL" if bos_down or bearish and mom5 < 0 else "NEUTRAL"
+    side_hint = (str(early_cross.get("side")) if early_cross.get("candidate") else
+                 "BUY" if bos_up or bullish and mom5 > 0 else "SELL" if bos_down or bearish and mom5 < 0 else "NEUTRAL")
     result.update({
         "score": score, "side_hint": side_hint, "reasons": reasons, "failed_features": failed,
         "data_quality": "VALID_CLOSED_CANDLES", "price": price, "atr": atr,
@@ -169,6 +244,12 @@ def score_professional_frame(frame: pd.DataFrame, min_dollar_volume: float = 500
         "zone_distance_pct": round(zone_distance * 100.0, 4) if zone_distance is not None else None,
         "zone_kind": zone_kind, "ema20": ema20, "ema50": ema50,
         "structure_confirmed": structure_confirmed, "bos_up": bool(bos_up), "bos_down": bool(bos_down),
+        "early_cross_candidate": bool(early_cross.get("candidate")),
+        "early_cross_side": early_cross.get("side"),
+        "early_cross_timestamp": early_cross.get("cross_timestamp"),
+        "early_cross_adx": early_cross.get("adx"),
+        "early_cross_di_spread": early_cross.get("di_spread"),
+        "early_cross_volume_ratio": early_cross.get("volume_ratio"),
         "latest_closed_timestamp": int(x.timestamp.iloc[-1]),
     })
     return result
@@ -202,7 +283,7 @@ def professional_lightweight_scan(
         try:
             raw = fetch_frame(symbol)
             closed = _valid_closed_frame(raw, timeframe_seconds, now_ms=now_ms)
-            scored = score_professional_frame(closed)
+            scored = score_professional_frame(closed, timeframe_seconds=timeframe_seconds)
             if scored.get("data_quality") != "VALID_CLOSED_CANDLES":
                 stats["data_error"] += 1
                 reason = str(scored.get("data_quality", "invalid_data"))
@@ -216,9 +297,11 @@ def professional_lightweight_scan(
             reason = f"{type(exc).__name__}:{str(exc)[:80]}"
             stats["data_error_reasons"][reason] = stats["data_error_reasons"].get(reason, 0) + 1
 
-    rows.sort(key=lambda item: (float(item.get("score", 0) or 0), bool(item.get("volume_confirmed")),
+    rows.sort(key=lambda item: (bool(item.get("early_cross_candidate")),
+                                float(item.get("score", 0) or 0), bool(item.get("volume_confirmed")),
                                 bool(item.get("structure_confirmed"))), reverse=True)
-    qualified = [row for row in rows if float(row.get("score", 0) or 0) >= float(min_score)]
+    qualified = [row for row in rows if (bool(row.get("early_cross_candidate"))
+                or float(row.get("score", 0) or 0) >= float(min_score))]
     low = [row for row in rows if float(row.get("score", 0) or 0) < float(min_score)]
     selected = qualified[:max(0, int(top_n))]
     for row in rows:

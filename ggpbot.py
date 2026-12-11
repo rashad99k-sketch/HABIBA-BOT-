@@ -9615,8 +9615,16 @@ def sniper_engine_v2():
             if INSTITUTIONAL_TRADE_JOURNAL and INSTITUTIONAL_TRADE_JOURNAL.is_event_consumed(event_id):
                 log_execution(f"[SNIPER_V2] {key} blocked: duplicate_RORO_event={event_id}", "WARN")
                 continue
-            if "REVERSAL" not in setup and setup != "FAILED_AUCTION_REVERSAL":
-                log_execution(f"[SNIPER_V2] {key} blocked: RORO_setup_not_reversal ({setup})", "INFO")
+            early_cross_authorized = (
+                setup == "EARLY_CROSS_CONTINUATION"
+                and isinstance(authority.get("early_cross"), dict)
+                and authority["early_cross"].get("status") == "ACCEPT"
+                and authority["early_cross"].get("reason") == "EARLY_INSTITUTIONAL_CROSS_CONFIRMED"
+                and safe_float(authority["early_cross"].get("adx"), 0.0) >= 18.0
+                and safe_float((authority["early_cross"].get("zone") or {}).get("quality_score"), 0.0) >= 45.0
+            )
+            if "REVERSAL" not in setup and setup != "FAILED_AUCTION_REVERSAL" and not early_cross_authorized:
+                log_execution(f"[SNIPER_V2] {key} blocked: RORO_setup_not_supported ({setup})", "INFO")
                 continue
             structural_stop = authority.get("structural_stop")
             if structural_stop is None or not np.isfinite(float(structural_stop)):
@@ -10301,7 +10309,7 @@ def _entry_authorized_for(symbol, side, entry_type):
     authorization = context.get("authorization")
     allowed = {"LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL",
                "EXHAUSTION_REVERSAL", "TREND_CONTINUATION_RETEST",
-               "ACCEPTANCE_CONTINUATION"}
+               "ACCEPTANCE_CONTINUATION", "EARLY_CROSS_CONTINUATION"}
     try:
         canonical = roro_canonical_symbol(symbol)
     except Exception:
@@ -10338,58 +10346,8 @@ def smart_opportunity_selection():
     watchlist = MEMORY.get("watchlist", {})
     ready = [(sym, item) for sym, item in watchlist.items()
              if isinstance(item, dict) and item.get("decision_state") == "ENTRY_READY"]
-    def _location_first_rank(pair):
-        _, candidate = pair
-        side_value = str(candidate.get("side") or "").upper()
-        price_value = safe_float(candidate.get("price"), 0.0)
-        market_intel = candidate.get("market_intelligence") if isinstance(candidate.get("market_intelligence"), dict) else {}
-        atr_value = safe_float(candidate.get("atr"), 0.0)
-        if atr_value <= 0 and price_value > 0:
-            # The bridge exposes ATR as a percentage in its internal intelligence
-            # snapshot; convert it only for ranking, never for entry authorization.
-            atr_pct = safe_float(market_intel.get("volatility_atr"), 0.0)
-            atr_value = price_value * atr_pct / 100.0 if atr_pct > 0 else 0.0
-        distances = []
-        ob = candidate.get("order_block")
-        if isinstance(ob, dict) and ob.get("valid", True):
-            try:
-                distance = float(ob.get("distance_atr"))
-                if math.isfinite(distance) and distance >= 0 and float(ob.get("strength", 0) or 0) >= 5.0:
-                    distances.append(distance)
-            except (TypeError, ValueError):
-                pass
-        fvg = candidate.get("fvg")
-        if isinstance(fvg, dict):
-            try:
-                expected = "BULLISH" if side_value == "BUY" else "BEARISH"
-                low, high = float(fvg.get("lower")), float(fvg.get("upper"))
-                if (str(fvg.get("direction") or "").upper() == expected
-                        and str(fvg.get("status") or "").upper() in ("UNFILLED", "PARTIALLY_FILLED")
-                        and float(fvg.get("size_atr", 0) or 0) >= 0.08
-                        and atr_value > 0 and price_value > 0 and 0 < low < high):
-                    distances.append(max(low - price_value, 0.0, price_value - high) / atr_value)
-            except (TypeError, ValueError):
-                pass
-        sr = candidate.get("support_resistance")
-        if isinstance(sr, dict):
-            key = "supports" if side_value == "BUY" else "resistances"
-            for zone in sr.get(key, []):
-                if not isinstance(zone, dict) or str(zone.get("status") or "").upper() != "CONFIRMED":
-                    continue
-                try:
-                    distance = float(zone.get("distance_atr"))
-                    if math.isfinite(distance) and distance >= 0 and float(zone.get("strength", 0) or 0) >= 5.0:
-                        distances.append(distance)
-                except (TypeError, ValueError):
-                    continue
-        golden = candidate.get("golden_zone") if isinstance(candidate.get("golden_zone"), dict) else {}
-        location_distance = min(distances) if distances else 999.0
-        location_quality = float(golden.get("score", 0) or 0)
-        score = float(candidate.get("score", candidate.get("discovery_score", 0)) or 0)
-        # Location proximity and quality lead; score is only the final tie-breaker.
-        return (location_distance <= 1.5, -location_distance, location_quality, score)
-
-    ready.sort(key=_location_first_rank, reverse=True)
+    from early_cross_ranking import rank_early_cross_candidate
+    ready.sort(key=lambda pair: rank_early_cross_candidate(pair[1]), reverse=True)
     # Bound entry revalidation work per loop; the rotating Watchlist analyzes the rest.
     for canonical, item in ready[:8]:
         try:
@@ -10492,7 +10450,9 @@ def smart_opportunity_selection():
                 continue
 
             setup = str(item.get("decision_setup_type") or item.get("setup_type", "")).upper()
-            if not ("REVERSAL" in setup or "CONTINUATION" in setup):
+            from early_cross_guard import is_authorized_early_cross
+            early_cross_authorized = is_authorized_early_cross(setup, item.get("early_cross"))
+            if not ("REVERSAL" in setup or "CONTINUATION" in setup or early_cross_authorized):
                 item["decision_state"] = "REJECTED"
                 item["rejection_reason"] = "unsupported_setup_type"
                 continue
@@ -10659,9 +10619,28 @@ def run_global_discovery_scanner():
         should_stop=lambda: bool(STATE.get("open") or TRADE_STATE.get("in_position")),
     )
     MEMORY["professional_scan_candidates"] = [
-        {**row, "score": round(float(row.get("score", 0) or 0) * 10.0, 2),
-         "side": row.get("side_hint", "NEUTRAL"), "source": "professional_lightweight_scan",
-         "side_hint_is_soft": True}
+        {
+            **row,
+            "score": round(float(row.get("score", 0) or 0) * 10.0, 2),
+            "side": row.get("side_hint", "NEUTRAL"),
+            "source": "professional_lightweight_scan",
+            "side_hint_is_soft": True,
+            "cross_event_id": (
+                f"{roro_canonical_symbol(row.get('symbol'))}|{row.get('early_cross_side')}|"
+                f"EMA10_EMA50|{int(row.get('early_cross_timestamp') or 0)}"
+                if row.get("early_cross_candidate") and row.get("early_cross_timestamp")
+                else None
+            ),
+            "discovery_metadata": {
+                "early_cross_candidate": bool(row.get("early_cross_candidate")),
+                "side": row.get("early_cross_side"),
+                "cross_timestamp": row.get("early_cross_timestamp"),
+                "adx": row.get("early_cross_adx"),
+                "di_spread": row.get("early_cross_di_spread"),
+                "volume_ratio": row.get("early_cross_volume_ratio"),
+                "role": "DISCOVERY_ONLY_NOT_AUTHORIZATION",
+            },
+        }
         for row in pro_candidates
     ]
 

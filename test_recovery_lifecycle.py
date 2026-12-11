@@ -1200,3 +1200,16 @@ def test_sync_position_state_resolves_pending_close_by_client_id(monkeypatch):
     assert result == (99.0, 1.0, 5.0, 20.0)
     assert calls == [("BNB/USDT:USDT", 1.0)]
     assert ggpbot.STATE["execution_unresolved"] is False
+
+
+def test_exchange_reconcile_lock_reports_busy_without_releasing_owner_lock():
+    sync = ggpbot._exchange_sync
+    lock = sync._reconcile_lock
+    assert lock.acquire(blocking=False) is True
+    try:
+        assert sync.reconcile("BNB/USDT:USDT", ggpbot.STATE, force=True) == "BUSY"
+        assert lock.locked() is True
+    finally:
+        lock.release()
+    assert lock.acquire(blocking=False) is True
+    lock.release()
