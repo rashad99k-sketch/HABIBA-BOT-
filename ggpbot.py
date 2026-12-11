@@ -10564,7 +10564,38 @@ def smart_opportunity_selection():
             # MTF authorization is deliberately deferred until a candidate is already
             # ENTRY_READY and has a fresh actionable institutional zone. This keeps
             # lower-timeframe BingX requests bounded instead of multiplying scanner load.
-            best_zone = min(actionable_locations, key=lambda row: float(row.get("distance_atr", 999.0)))
+            # Rank validated zones by institutional quality first, not proximity alone.
+            # Overlapping independent zones add confluence; distance and freshness
+            # remain explicit components of the base quality score.
+            for _zone in actionable_locations:
+                _center = (float(_zone["low"]) + float(_zone["high"])) / 2.0
+                _half_width = max((float(_zone["high"]) - float(_zone["low"])) / 2.0, float(atr_value) * 0.05)
+                _confluence = 0
+                for _other in actionable_locations:
+                    if _other is _zone:
+                        continue
+                    _other_center = (float(_other["low"]) + float(_other["high"])) / 2.0
+                    _other_half = max((float(_other["high"]) - float(_other["low"])) / 2.0, float(atr_value) * 0.05)
+                    if abs(_center - _other_center) <= (_half_width + _other_half + float(atr_value) * 0.15):
+                        _confluence += 1
+                _zone["confluence_count"] = _confluence
+                _zone["selection_score"] = round(
+                    float(_zone.get("quality_score", 0.0)) + min(12.0, _confluence * 6.0), 3
+                )
+            best_zone = max(
+                actionable_locations,
+                key=lambda row: (
+                    float(row.get("selection_score", row.get("quality_score", 0.0))),
+                    -float(row.get("distance_atr", 999.0)),
+                    -float(row.get("age_bars", 999.0)),
+                ),
+            )
+            log_execution(
+                f"[ZONE_AUTHORITY] {exchange_sym} {side} selected={best_zone.get('kind')} "
+                f"quality={best_zone.get('quality_score')} confluence={best_zone.get('confluence_count')} "
+                f"distance_atr={best_zone.get('distance_atr')}",
+                "INFO", debounce_key=f"zone_authority:{exchange_sym}:{side}", debounce_sec=20,
+            )
             mtf_frames = {"M15": closed_df}
             for _tf in ("5m", "3m", "1m"):
                 _tf_frame = _fetch_entry_mtf_frame(exchange_sym, _tf, 120)
