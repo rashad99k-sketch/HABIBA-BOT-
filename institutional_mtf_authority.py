@@ -167,20 +167,36 @@ def _m3_retest(frame: pd.DataFrame, side: str, zone_low: float,
     if not _finite(atr):
         return {"status": "WAIT", "reason": "M3_ATR_UNAVAILABLE"}
     midpoint = (zone_low + zone_high) / 2.0
+    latest = frame.iloc[-1]
+    # A close decisively through the far edge invalidates the setup; do not
+    # reuse an older wick rejection after the zone has already failed.
+    invalidation_buffer = 0.10 * atr
+    if side == "BUY" and float(latest.close) < zone_low - invalidation_buffer:
+        return {"status": "REJECT", "reason": "M3_SUPPORT_ZONE_CLOSED_THROUGH"}
+    if side == "SELL" and float(latest.close) > zone_high + invalidation_buffer:
+        return {"status": "REJECT", "reason": "M3_RESISTANCE_ZONE_CLOSED_THROUGH"}
     start = max(0, len(frame) - 6)
+    base_volume = float(frame.volume.iloc[-21:-1].mean())
     for i in range(len(frame) - 1, start - 1, -1):
         candle = frame.iloc[i]
         touched = float(candle.low) <= zone_high and float(candle.high) >= zone_low
         body = abs(float(candle.close) - float(candle.open))
+        volume_ratio = float(candle.volume) / base_volume if base_volume > 0 else 0.0
         if side == "BUY":
             wick = min(float(candle.open), float(candle.close)) - float(candle.low)
             rejected = (float(candle.close) > float(candle.open)
                         and float(candle.close) >= midpoint
+                        and float(candle.close) > float(frame.close.iloc[i-1])
+                        and body >= 0.15 * atr
+                        and volume_ratio >= 0.85
                         and wick >= max(body * 0.35, atr * 0.08))
         else:
             wick = float(candle.high) - max(float(candle.open), float(candle.close))
             rejected = (float(candle.close) < float(candle.open)
                         and float(candle.close) <= midpoint
+                        and float(candle.close) < float(frame.close.iloc[i-1])
+                        and body >= 0.15 * atr
+                        and volume_ratio >= 0.85
                         and wick >= max(body * 0.35, atr * 0.08))
         if touched and rejected:
             return {
@@ -188,6 +204,7 @@ def _m3_retest(frame: pd.DataFrame, side: str, zone_low: float,
                 "timestamp": int(candle.timestamp), "retest_high": float(candle.high),
                 "retest_low": float(candle.low), "zone_low": zone_low,
                 "zone_high": zone_high, "wick_atr": round(wick / atr, 3),
+                "body_atr": round(body / atr, 3), "volume_ratio": round(volume_ratio, 3),
             }
     return {"status": "WAIT", "reason": "M3_CONFIRMED_ZONE_RETEST_REJECTION_MISSING"}
 
