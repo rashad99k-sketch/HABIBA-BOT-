@@ -1,0 +1,34 @@
+from __future__ import annotations
+
+from typing import Any, Mapping
+import math
+
+
+def is_authorized_early_cross(setup: str, early_cross: Any) -> bool:
+    """Fail-closed proof check for EARLY_CROSS_CONTINUATION only."""
+    if str(setup or "").strip().upper() != "EARLY_CROSS_CONTINUATION":
+        return False
+    if not isinstance(early_cross, Mapping):
+        return False
+    zone = early_cross.get("zone")
+    if not isinstance(zone, Mapping):
+        return False
+    try:
+        adx = float(early_cross.get("adx"))
+        quality = float(zone.get("quality_score"))
+        cross_ts = int(early_cross.get("cross_timestamp"))
+        zone_ts = int(zone.get("available_timestamp"))
+    except (TypeError, ValueError, OverflowError):
+        return False
+    if not (math.isfinite(adx) and math.isfinite(quality)):
+        return False
+    return bool(
+        early_cross.get("status") == "ACCEPT"
+        and early_cross.get("reason") == "EARLY_INSTITUTIONAL_CROSS_CONFIRMED"
+        and early_cross.get("side") in {"BUY", "SELL"}
+        and adx >= 18.0
+        and early_cross.get("adx_rising") is True
+        and quality >= 45.0
+        and cross_ts > 0 and zone_ts > 0 and zone_ts <= cross_ts
+        and int(early_cross.get("cross_age_bars", 999)) <= 1
+    )
