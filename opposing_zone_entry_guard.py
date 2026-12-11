@@ -165,3 +165,45 @@ def build_location_context(price: Any, atr: Any, support_resistance: Any) -> Dic
         "sell_reason": sell_guard.get("reason"),
         "buy_reason": buy_guard.get("reason"),
     }
+
+
+def is_late_entry_location_candidate(side: Any, price: Any, atr: Any, support_resistance: Any,
+                                    *, max_distance_atr: float = 1.5) -> bool:
+    """Return true only when this side faces a nearby confirmed opposing S/R zone.
+
+    This is a narrow presentation scope for late/poor-location candidates; it does
+    not change trade authorization or create an opposite-side signal.
+    """
+    try:
+        direction, current, volatility = str(side or "").upper(), float(price), float(atr)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    if direction not in {"BUY", "SELL"} or not math.isfinite(current) or not math.isfinite(volatility) or current <= 0 or volatility <= 0:
+        return False
+    if not isinstance(support_resistance, Mapping) or support_resistance.get("status") != "VALID":
+        return False
+    key = "supports" if direction == "SELL" else "resistances"
+    zones = support_resistance.get(key)
+    if not isinstance(zones, (list, tuple)):
+        return False
+    for zone in zones:
+        if not isinstance(zone, Mapping) or str(zone.get("status") or "").upper() != "CONFIRMED":
+            continue
+        try:
+            low, high = float(zone.get("low")), float(zone.get("high"))
+            strength, reaction = float(zone.get("strength")), float(zone.get("reaction_atr"))
+            touches, age = int(zone.get("touches")), int(zone.get("age_bars"))
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if not all(math.isfinite(v) for v in (low, high, strength, reaction)):
+            continue
+        if low <= 0 or high <= low or strength < 5.0 or reaction < 0.35 or touches < 2 or age < 0 or age > 48:
+            continue
+        if direction == "SELL" and current < low:
+            continue
+        if direction == "BUY" and current > high:
+            continue
+        distance = max(low - current, 0.0, current - high) / volatility
+        if distance <= float(max_distance_atr):
+            return True
+    return False
