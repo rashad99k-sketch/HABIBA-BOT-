@@ -8653,7 +8653,7 @@ function updateUI(d) {{
                     return `<div style="color:#9ca3af;">${{kind}}: DATA UNAVAILABLE</div>`;
                 }}
                 const active = [...zones]
-                    .filter(z => z && ["CONFIRMED", "DEVELOPING", "ACTIVE", "FLIPPED_CONFIRMED", "FAILED_BREAKOUT_CONFIRMED", "BREAKOUT_ACCEPTED", "WICK_REJECTION"].includes(String(z.status || "").toUpperCase())
+                    .filter(z => z && ["CONFIRMED", "DEVELOPING", "ACTIVE", "FLIPPED_CONFIRMED", "FAILED_BREAKOUT_CONFIRMED", "BREAKOUT_ACCEPTED", "BREAKOUT_PENDING_CONFIRMATION", "WICK_REJECTION"].includes(String(z.status || "").toUpperCase())
                         && Number.isFinite(Number(z.low)) && Number.isFinite(Number(z.high))
                         && Number(z.low) > 0 && Number(z.high) > Number(z.low))
                     .sort((a, b) => {{
