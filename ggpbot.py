@@ -8616,8 +8616,13 @@ function updateUI(d) {{
                 (String(state).startsWith("WAITING") || state === "NO_CHASE" ? "#f1c40f" :
                 (state === "INVALIDATED" || state === "REJECTED" ? "#e74c3c" : "#95a5a6"));
             let location = w.location_context || {{}};
-            let supportZone = location.support || null;
-            let resistanceZone = location.resistance || null;
+            // Only late/poor-location candidates receive this warning strip.
+            // Opposite-side opportunity cards are not labelled as the active setup's warning.
+            let lateLocationCandidate = location.status === "VALID" &&
+                ((w.side === "SELL" && location.candidate_side === "SELL" && location.support) ||
+                 (w.side === "BUY" && location.candidate_side === "BUY" && location.resistance));
+            let supportZone = lateLocationCandidate && w.side === "SELL" ? location.support : null;
+            let resistanceZone = lateLocationCandidate && w.side === "BUY" ? location.resistance : null;
             const fmtZone = z => z ? `${{Number(z.low).toPrecision(8)}}–${{Number(z.high).toPrecision(8)}} · ${{z.distance_atr}} ATR` : "No confirmed zone nearby";
             const locationPill = (kind, zone, action) => {{
                 if (!zone) return "";
@@ -8632,14 +8637,11 @@ function updateUI(d) {{
                     <span>${{fmtZone(zone)}} | Strength ${{zone.strength}}/10 | Touches ${{zone.touches}}</span>
                 </div>`;
             }};
-            let locationHtml = (supportZone || resistanceZone)
-                ? `<div style="display:flex;gap:7px;flex-wrap:wrap;margin:7px 0;">
-                    ${{locationPill("SUPPORT", supportZone, location.sell_action)}}
-                    ${{locationPill("RESISTANCE", resistanceZone, location.buy_action)}}
-                   </div>`
-                : `<div style="margin:7px 0;padding:7px 9px;border-left:4px solid #64748b;background:rgba(100,116,139,.12);border-radius:5px;color:#cbd5e1;font-size:12px;">
-                    ⚪ LOCATION: ${{location.status === "VALID" ? "No confirmed opposing zone within 1.5 ATR" : "Zone data unavailable"}}
-                   </div>`;
+            let locationHtml = supportZone
+                ? `<div style="display:flex;gap:7px;flex-wrap:wrap;margin:7px 0;">${{locationPill("SUPPORT", supportZone, location.sell_action)}}</div>`
+                : resistanceZone
+                ? `<div style="display:flex;gap:7px;flex-wrap:wrap;margin:7px 0;">${{locationPill("RESISTANCE", resistanceZone, location.buy_action)}}</div>`
+                : "";
             let ic = w.icons || {{}};
             let iconRow = [ic.regime || "⚪", ic.structure || "⚪", ic.liquidity || "⚪", ic.sweep || "⚪", ic.failed_auction || "⚪", ic.ob || "⚪", ic.fvg || "⚪", ic.volume || "⚪", ic.smart_money || "⚪", ic.momentum || "⚪", ic.trend || "⚪", ic.setup || "⚪", ic.pullback || "⚪", ic.stop || "⚪"].join(" ");
             let structure = w.market_structure || {{}};
