@@ -2,6 +2,8 @@ import numpy as np
 import pandas as pd
 
 import early_cross_authority as authority
+from early_cross_ranking import rank_early_cross_candidate
+from early_cross_guard import is_authorized_early_cross
 
 
 def _frame(bars=120):
@@ -136,3 +138,56 @@ def test_old_or_missing_cross_does_not_authorize(monkeypatch):
     )
     assert result["status"] == "WAIT"
     assert result["reason"] == "NO_FRESH_EMA10_EMA50_CROSS"
+
+
+def _accepted_cross():
+    return {
+        "status": "ACCEPT", "reason": "EARLY_INSTITUTIONAL_CROSS_CONFIRMED",
+        "side": "BUY", "cross_timestamp": 1_800_000_000_000,
+        "cross_age_bars": 0, "adx": 25.0, "adx_rising": True, "di_spread": 18.0,
+        "zone": {"quality_score": 80.0, "available_timestamp": 1_799_999_000_000},
+    }
+
+
+def test_early_cross_guard_requires_complete_authority_evidence():
+    proof = _accepted_cross()
+    assert is_authorized_early_cross("EARLY_CROSS_CONTINUATION", proof)
+    assert not is_authorized_early_cross("EARLY_CROSS_CONTINUATION", {**proof, "adx": 17.99})
+    assert not is_authorized_early_cross("EARLY_CROSS_CONTINUATION", {**proof, "adx_rising": False})
+    assert not is_authorized_early_cross("EARLY_CROSS_CONTINUATION", {**proof, "cross_age_bars": 2})
+    assert not is_authorized_early_cross(
+        "EARLY_CROSS_CONTINUATION",
+        {**proof, "zone": {**proof["zone"], "available_timestamp": proof["cross_timestamp"] + 1}},
+    )
+    assert not is_authorized_early_cross("TREND_CONTINUATION_RETEST", proof)
+
+
+def test_opportunity_ranking_prefers_near_strong_zone_before_cross_strength():
+    near_non_cross = {
+        "side": "BUY", "price": 100.0, "atr": 1.0, "score": 88.0,
+        "order_block": {"valid": True, "distance_atr": 0.15, "strength": 8.0},
+        "golden_zone": {"score": 90.0},
+    }
+    cross_far = {
+        "side": "BUY", "price": 100.0, "atr": 1.0, "score": 99.0,
+        "early_cross": {"status": "ACCEPT", "reason": "EARLY_INSTITUTIONAL_CROSS_CONFIRMED",
+                        "adx": 32, "di_spread": 25, "zone": {"quality_score": 98}},
+        "order_block": {"valid": True, "distance_atr": 1.40, "strength": 9.0},
+    }
+    assert rank_early_cross_candidate(near_non_cross) > rank_early_cross_candidate(cross_far)
+
+
+def test_opportunity_ranking_prefers_better_zone_quality_before_adx():
+    weaker = {
+        "side": "BUY", "price": 100.0, "atr": 1.0,
+        "order_block": {"valid": True, "distance_atr": 0.2, "strength": 8.0},
+        "early_cross": {"status": "ACCEPT", "reason": "EARLY_INSTITUTIONAL_CROSS_CONFIRMED",
+                        "adx": 25, "di_spread": 12, "zone": {"quality_score": 60}},
+    }
+    stronger = {
+        "side": "BUY", "price": 100.0, "atr": 1.0,
+        "order_block": {"valid": True, "distance_atr": 0.2, "strength": 8.0},
+        "early_cross": {"status": "ACCEPT", "reason": "EARLY_INSTITUTIONAL_CROSS_CONFIRMED",
+                        "adx": 35, "di_spread": 25, "zone": {"quality_score": 85}},
+    }
+    assert rank_early_cross_candidate(stronger) > rank_early_cross_candidate(weaker)
