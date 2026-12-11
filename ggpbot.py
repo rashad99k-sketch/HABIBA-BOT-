@@ -8653,7 +8653,7 @@ function updateUI(d) {{
                     return `<div style="color:#9ca3af;">${{kind}}: DATA UNAVAILABLE</div>`;
                 }}
                 const active = [...zones]
-                    .filter(z => z && ["CONFIRMED", "DEVELOPING"].includes(String(z.status || "").toUpperCase())
+                    .filter(z => z && ["CONFIRMED", "DEVELOPING", "ACTIVE", "FLIPPED_CONFIRMED", "FAILED_BREAKOUT_CONFIRMED", "BREAKOUT_ACCEPTED", "WICK_REJECTION"].includes(String(z.status || "").toUpperCase())
                         && Number.isFinite(Number(z.low)) && Number.isFinite(Number(z.high))
                         && Number(z.low) > 0 && Number(z.high) > Number(z.low))
                     .sort((a, b) => {{
@@ -8672,13 +8672,17 @@ function updateUI(d) {{
                     const strength = Number(z.strength);
                     const grade = Number.isFinite(strength) ? (strength >= 7 ? "STRONG" : strength >= 5 ? "MODERATE" : "WEAK") : "UNRATED";
                     const zoneStatus = String(z.status || "UNKNOWN").toUpperCase();
+                    const eventLabel = String(z.event || "NO_RECENT_TEST").replaceAll("_", " ");
+                    const flipLabel = z.flip_from && z.flip_to ? `${{z.flip_from}} → ${{z.flip_to}}` : "";
+                    const eventColor = z.event_confirmed === true ? "#fbbf24" : "#94a3b8";
                     const distance = Number.isFinite(Number(z.distance_atr)) ? Number(z.distance_atr).toFixed(3) + " ATR" : "n/a";
                     const touches = Number.isFinite(Number(z.touches)) ? Number(z.touches) : "n/a";
                     const strengthText = Number.isFinite(strength) ? strength.toFixed(2) + "/10" : "n/a";
                     return `<div style="padding:5px 7px;border-left:3px solid ${{color}};background:rgba(148,163,184,.07);border-radius:4px;margin-top:4px;">
                         <b style="color:${{color}};">${{icon}} ${{kind}} · ${{grade}}</b>
                         <span style="color:#cbd5e1;"> · ${{zoneStatus}}</span><br>
-                        <span>${{Number(z.low).toPrecision(8)}}–${{Number(z.high).toPrecision(8)}} | Strength ${{strengthText}} | Touches ${{touches}} | Distance ${{distance}}</span>
+                        <span>${{Number(z.low).toPrecision(8)}}–${{Number(z.high).toPrecision(8)}} | Strength ${{strengthText}} | Touches ${{touches}} | Distance ${{distance}}</span><br>
+                        <small style="color:${{eventColor}};">Event: ${{eventLabel}}${{flipLabel ? " · " + flipLabel : ""}}${{z.event_confirmed === true ? " · CONFIRMED" : ""}}</small>
                     </div>`;
                 }}).join("");
             }};
