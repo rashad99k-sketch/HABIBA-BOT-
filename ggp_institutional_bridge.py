@@ -18,7 +18,7 @@ from roro_institutional import (
     StructuralStopLossEngine, InstitutionalDecision,
 )
 from early_cross_authority import evaluate_early_institutional_cross
-from opposing_zone_entry_guard import evaluate_opposing_zone_guard
+from opposing_zone_entry_guard import evaluate_opposing_zone_guard, apply_opposing_zone_wait
 import hashlib
 from roro_opportunity_pipeline import validate_closed_frame, classify_regime, confirmed_swings
 from roro_confluence import classify_liquidity, find_causal_order_block, LiquidityEvent
@@ -616,11 +616,9 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
     location_guard = evaluate_opposing_zone_guard(
         side, context.get("price"), context.get("atr"), context.get("support_resistance")
     )
-    decision_state = decision.state
-    decision_reason = decision.reason
-    if decision.state == DecisionState.ENTRY_READY.value and location_guard.get("blocked") is True:
-        decision_state = "WAITING_FOR_CONFIRMATION"
-        decision_reason = str(location_guard.get("reason") or "WAIT_NEAR_OPPOSING_SUPPORT_RESISTANCE")
+    decision_state, decision_reason = apply_opposing_zone_wait(
+        decision.state, decision.reason, location_guard
+    )
 
     reg, liq, ob, fvg = context["regime"], context["liquidity"], context["order_block"], context["fvg"]
     ob_state = "UNKNOWN"
