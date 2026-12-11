@@ -122,6 +122,10 @@ def test_cross_requires_a_nearby_strong_directional_zone(monkeypatch):
 def test_old_or_missing_cross_does_not_authorize(monkeypatch):
     frame = _frame()
     indicators = _supporting_indicators(frame)
+    monkeypatch.setattr(
+        authority, "compute_session_vwap",
+        lambda *args, **kwargs: pd.Series(np.full(len(frame), 101.8)),
+    )
     indicators["ema10"].iloc[-2] = 101.8
     indicators["ema50"].iloc[-2] = 101.7
     monkeypatch.setattr(authority, "_indicators", lambda _: indicators)
