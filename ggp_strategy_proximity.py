@@ -40,7 +40,7 @@ def rank_active_usdt_perpetuals(exchange: Any, limit: int = 200,
     for symbol, market in markets.items():
         if not isinstance(market, dict):
             continue
-        if market.get("active") is False or not market.get("swap"):
+        if not market.get("active") or not market.get("swap"):
             continue
         quote = str(market.get("quote") or "").upper()
         settle = str(market.get("settle") or "").upper()
