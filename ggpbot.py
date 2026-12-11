@@ -6126,7 +6126,19 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             # The authorized institutional frame is the validated, closed M15 frame.
             # Do not let a lower-timeframe setup or reversal label override the
             # primary trend; MACD and TSI must independently support the same side.
-            momentum_gate = evaluate_trend_momentum_gate(df, side)
+            primary_timeframe = str(
+                institutional_ctx.get("candle_timeframe") or INTERVAL
+            ).strip().lower()
+            if primary_timeframe not in {"15m", "15min", "15"}:
+                momentum_gate = {
+                    "status": "WAIT",
+                    "reason": "PRIMARY_TIMEFRAME_NOT_M15",
+                    "trend": "UNKNOWN",
+                    "macd": "UNKNOWN",
+                    "tsi": "UNKNOWN",
+                }
+            else:
+                momentum_gate = evaluate_trend_momentum_gate(df, side)
             gate_status = str(momentum_gate.get("status", "WAIT")).upper()
             log_execution(
                 f"[TREND_MOMENTUM_GATE] {symbol} {side} status={gate_status} "
