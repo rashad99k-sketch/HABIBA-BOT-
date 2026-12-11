@@ -139,3 +139,12 @@ def test_late_entry_candidate_scope_uses_only_confirmed_opposing_zones():
     assert is_late_entry_location_candidate("SELL", 100.5, 1.0, zones)
     assert not is_late_entry_location_candidate("BUY", 100.5, 1.0, zones)
     assert not is_late_entry_location_candidate("SELL", 102.0, 1.0, zones)
+
+
+def test_invalid_location_data_is_distinct_from_non_late_entry():
+    unavailable = build_location_context(100.0, 1.0, {"status": "UNKNOWN"}, side="SELL")
+    ordinary = build_location_context(102.0, 1.0, {
+        "status": "VALID", "supports": [_zone()], "resistances": []
+    }, side="SELL")
+    assert unavailable["status"] == "DATA_UNAVAILABLE"
+    assert ordinary["status"] == "NOT_LATE_ENTRY"
