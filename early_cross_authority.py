@@ -159,6 +159,12 @@ def evaluate_early_institutional_cross(
     x = x.dropna().sort_values("timestamp").drop_duplicates("timestamp").reset_index(drop=True)
     if len(x) < MIN_BARS or (x.volume < 0).any():
         return {"status": "WAIT", "reason": "CROSS_INSUFFICIENT_CLOSED_HISTORY"}
+    if ((x[["open", "high", "low", "close"]] <= 0).any().any()
+            or (x.high < x[["open", "close", "low"]].max(axis=1)).any()
+            or (x.low > x[["open", "close", "high"]].min(axis=1)).any()):
+        return {"status": "WAIT", "reason": "CROSS_INVALID_OHLCV"}
+    if int(timeframe_seconds) <= 0:
+        return {"status": "WAIT", "reason": "CROSS_INVALID_TIMEFRAME"}
     duration_ms = int(timeframe_seconds) * 1000
     now_value = int(now_ms if now_ms is not None else __import__("time").time() * 1000)
     x = x[x.timestamp + duration_ms <= now_value].reset_index(drop=True)
@@ -197,21 +203,37 @@ def evaluate_early_institutional_cross(
     plus_cross, minus_cross = float(ind["plus_di"].iloc[i]), float(ind["minus_di"].iloc[i])
     plus_now, minus_now = float(ind["plus_di"].iloc[last]), float(ind["minus_di"].iloc[last])
     if direction == "BUY":
-        ema_aligned = ema9_cross > ema10_cross > ema50_cross
+        ema_aligned = (ema9_cross > ema10_cross > ema50_cross
+                       and ind["ema9"].iloc[last] > ind["ema10"].iloc[last] > ind["ema50"].iloc[last])
         vwap_aligned = float(x.close.iloc[i]) > vwap_cross and px > vwap_now
         di_aligned = plus_cross > minus_cross and plus_now > minus_now
-        macd_aligned = ind["macd"].iloc[i] > ind["macd_signal"].iloc[i] and ind["histogram"].iloc[i] > 0
-        tsi_aligned = ind["tsi"].iloc[i] > ind["tsi_signal"].iloc[i] and ind["tsi"].iloc[i] > 0
+        macd_aligned = (
+            ind["macd"].iloc[i] > ind["macd_signal"].iloc[i] and ind["histogram"].iloc[i] > 0
+            and ind["macd"].iloc[last] > ind["macd_signal"].iloc[last] and ind["histogram"].iloc[last] > 0
+        )
+        tsi_aligned = (
+            ind["tsi"].iloc[i] > ind["tsi_signal"].iloc[i] and ind["tsi"].iloc[i] > 0
+            and ind["tsi"].iloc[last] > ind["tsi_signal"].iloc[last] and ind["tsi"].iloc[last] > 0
+        )
         rsi_ok = 50.0 <= float(ind["rsi"].iloc[i]) <= 72.0
-        histogram_growing = ind["histogram"].iloc[i] >= ind["histogram"].iloc[i - 1]
+        histogram_growing = (ind["histogram"].iloc[i] >= ind["histogram"].iloc[i - 1]
+                             and ind["histogram"].iloc[last] >= ind["histogram"].iloc[last - 1])
     else:
-        ema_aligned = ema9_cross < ema10_cross < ema50_cross
+        ema_aligned = (ema9_cross < ema10_cross < ema50_cross
+                       and ind["ema9"].iloc[last] < ind["ema10"].iloc[last] < ind["ema50"].iloc[last])
         vwap_aligned = float(x.close.iloc[i]) < vwap_cross and px < vwap_now
         di_aligned = minus_cross > plus_cross and minus_now > plus_now
-        macd_aligned = ind["macd"].iloc[i] < ind["macd_signal"].iloc[i] and ind["histogram"].iloc[i] < 0
-        tsi_aligned = ind["tsi"].iloc[i] < ind["tsi_signal"].iloc[i] and ind["tsi"].iloc[i] < 0
+        macd_aligned = (
+            ind["macd"].iloc[i] < ind["macd_signal"].iloc[i] and ind["histogram"].iloc[i] < 0
+            and ind["macd"].iloc[last] < ind["macd_signal"].iloc[last] and ind["histogram"].iloc[last] < 0
+        )
+        tsi_aligned = (
+            ind["tsi"].iloc[i] < ind["tsi_signal"].iloc[i] and ind["tsi"].iloc[i] < 0
+            and ind["tsi"].iloc[last] < ind["tsi_signal"].iloc[last] and ind["tsi"].iloc[last] < 0
+        )
         rsi_ok = 28.0 <= float(ind["rsi"].iloc[i]) <= 50.0
-        histogram_growing = ind["histogram"].iloc[i] <= ind["histogram"].iloc[i - 1]
+        histogram_growing = (ind["histogram"].iloc[i] <= ind["histogram"].iloc[i - 1]
+                             and ind["histogram"].iloc[last] <= ind["histogram"].iloc[last - 1])
     adx_supported = adx_cross >= 18.0 and adx_cross > adx_old and adx_now >= 18.0
     di_spread = abs(plus_cross - minus_cross)
     di_supported = di_aligned and di_spread >= 3.0
@@ -228,7 +250,8 @@ def evaluate_early_institutional_cross(
     if not rsi_ok:
         return {"status": "WAIT", "reason": "RSI_EXHAUSTION_OR_MOMENTUM_NOT_CONFIRMED"}
     volume_ratio = float(ind["volume_ratio"].iloc[i])
-    if volume_ratio < 0.90:
+    current_volume_ratio = float(ind["volume_ratio"].iloc[last])
+    if volume_ratio < 0.90 or current_volume_ratio < 0.70:
         return {"status": "WAIT", "reason": "CROSS_VOLUME_PARTICIPATION_WEAK",
                 "volume_ratio": round(volume_ratio, 3)}
     extension_ema = abs(px - float(ind["ema10"].iloc[last])) / atr
