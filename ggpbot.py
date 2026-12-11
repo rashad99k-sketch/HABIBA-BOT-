@@ -89,6 +89,7 @@ from ggp_market_intelligence import (
 from ggp_institutional_bridge import build_liquidity_pools
 from location_authority import validate_location_zone
 from trend_momentum_authority import evaluate_trend_momentum_gate
+from institutional_mtf_authority import evaluate_institutional_mtf_entry
 
 # Observational only: all routine trade-management decisions still come from
 # TradeManagementBoard / LiveTradeManager. This bounded feed never sends orders.
@@ -5857,6 +5858,22 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         return False
     trade_id = uuid.uuid4().hex
     institutional_entry_ctx = _get_institutional_entry_context()
+    mtf_frames = institutional_entry_ctx.get("mtf_frames")
+    mtf_zone = institutional_entry_ctx.get("mtf_zone")
+    mtf_recheck = evaluate_institutional_mtf_entry(
+        mtf_frames, side, mtf_zone,
+        reference_price=safe_float(institutional_entry_ctx.get("mtf_reference_price"), price),
+    )
+    if mtf_recheck.get("status") != "ACCEPT":
+        log_execution(
+            f"[ENTRY_MTF_AUTHORITY_REJECT] {symbol} {side} "
+            f"status={mtf_recheck.get('status')} reason={mtf_recheck.get('reason')}; no order submitted",
+            "WARN",
+            debounce_key=f"entry_mtf_authority:{symbol}:{side}:{mtf_recheck.get('reason')}",
+            debounce_sec=10,
+        )
+        return False
+    institutional_entry_ctx["mtf_entry_authority"] = mtf_recheck
     entry_spread_pct = safe_float(institutional_entry_ctx.get("spread_pct"), 0.0) or 0.0
     entry_liquidity_quality = str(institutional_entry_ctx.get("liquidity_quality") or "UNKNOWN")
     entry_orderbook_depth = safe_float(institutional_entry_ctx.get("orderbook_depth_usdt"), 0.0) or 0.0
@@ -10115,6 +10132,52 @@ def daily_loss_cooldown_active():
 def _integration_fetch_frame(symbol):
     return _get_scanner_frame(roro_exchange_symbol(symbol), 150)
 
+
+# Lower-timeframe data is fetched only for the top two final ENTRY_READY candidates.
+# Short per-timeframe TTLs bound BingX traffic while ensuring M1 execution data refreshes.
+_ENTRY_MTF_FRAME_CACHE = {}
+_ENTRY_MTF_FRAME_CACHE_LOCK = threading.RLock()
+_ENTRY_MTF_FRAME_CACHE_TTL = {"5m": 20.0, "3m": 12.0, "1m": 5.0}
+
+
+def _fetch_entry_mtf_frame(symbol, timeframe, limit=120):
+    tf = str(timeframe).strip().lower()
+    if tf not in _ENTRY_MTF_FRAME_CACHE_TTL:
+        return None
+    try:
+        normalized = normalize_symbol(symbol)
+        key = f"{normalized}|{tf}|{int(limit)}"
+        now_mono = time.monotonic()
+        with _ENTRY_MTF_FRAME_CACHE_LOCK:
+            cached = _ENTRY_MTF_FRAME_CACHE.get(key)
+            if cached and now_mono - cached[0] <= _ENTRY_MTF_FRAME_CACHE_TTL[tf]:
+                return cached[1].copy()
+        rows = safe_api_call(ex.fetch_ohlcv, normalized, tf, limit=int(limit))
+        if not rows or len(rows) < 100:
+            return None
+        frame = pd.DataFrame(rows, columns=["timestamp", "open", "high", "low", "close", "volume"])
+        for column in ("timestamp", "open", "high", "low", "close", "volume"):
+            frame[column] = pd.to_numeric(frame[column], errors="coerce")
+        frame = frame.dropna().sort_values("timestamp").drop_duplicates("timestamp").reset_index(drop=True)
+        duration_ms = int(_timeframe_seconds(tf) * 1000)
+        now_ms = int(time.time() * 1000)
+        closed = frame[frame.timestamp + duration_ms <= now_ms].reset_index(drop=True)
+        if len(closed) < 60 or not validate_dataframe(closed, 60):
+            return None
+        with _ENTRY_MTF_FRAME_CACHE_LOCK:
+            _ENTRY_MTF_FRAME_CACHE[key] = (time.monotonic(), closed.copy())
+            if len(_ENTRY_MTF_FRAME_CACHE) > 400:
+                oldest = sorted(_ENTRY_MTF_FRAME_CACHE.items(), key=lambda item: item[1][0])
+                for old_key, _ in oldest[:max(1, len(_ENTRY_MTF_FRAME_CACHE) - 400)]:
+                    _ENTRY_MTF_FRAME_CACHE.pop(old_key, None)
+        return closed
+    except Exception as exc:
+        log_execution(
+            f"[MTF_DATA] {symbol} {tf} unavailable: {type(exc).__name__}: {exc}",
+            "WARN", debounce_key=f"mtf_fetch:{symbol}:{tf}", debounce_sec=20,
+        )
+        return None
+
 # Per-symbol stateful trend/context engines. Keeping these instances separate avoids
 # one asset's trend state leaking into another asset's Watchlist decision.
 _WATCHLIST_TREND_ENGINES = {}
@@ -10391,7 +10454,7 @@ def smart_opportunity_selection():
 
     ready.sort(key=_location_first_rank, reverse=True)
     # Bound entry revalidation work per loop; the rotating Watchlist analyzes the rest.
-    for canonical, item in ready[:8]:
+    for canonical, item in ready[:2]:
         try:
             side = str(item.get("side", "")).upper()
             if side not in ("BUY", "SELL"):
@@ -10491,6 +10554,40 @@ def smart_opportunity_selection():
                 )
                 continue
 
+            # MTF authorization is deliberately deferred until a candidate is already
+            # ENTRY_READY and has a fresh actionable institutional zone. This keeps
+            # lower-timeframe BingX requests bounded instead of multiplying scanner load.
+            best_zone = min(actionable_locations, key=lambda row: float(row.get("distance_atr", 999.0)))
+            mtf_frames = {"M15": closed_df}
+            for _tf in ("5m", "3m", "1m"):
+                _tf_frame = _fetch_entry_mtf_frame(exchange_sym, _tf, 120)
+                if _tf_frame is None:
+                    break
+                mtf_frames[{"5m": "M5", "3m": "M3", "1m": "M1"}[_tf]] = _tf_frame
+            if len(mtf_frames) != 4:
+                item["decision_state"] = "WAITING_FOR_CONFIRMATION"
+                item["rejection_reason"] = "MTF_CLOSED_DATA_UNAVAILABLE"
+                item["mtf_entry_authority"] = {"status": "WAIT", "reason": "MTF_CLOSED_DATA_UNAVAILABLE"}
+                continue
+            mtf_authority = evaluate_institutional_mtf_entry(
+                mtf_frames, side, best_zone, reference_price=price,
+            )
+            item["mtf_entry_authority"] = mtf_authority
+            if mtf_authority.get("status") != "ACCEPT":
+                item["decision_state"] = (
+                    "NO_CHASE" if mtf_authority.get("reason") == "M1_EXECUTION_CHASE_LIMIT_EXCEEDED"
+                    else "WAITING_FOR_CONFIRMATION"
+                )
+                item["rejection_reason"] = str(mtf_authority.get("reason") or "MTF_AUTHORITY_NOT_ACCEPTED")
+                log_execution(
+                    f"[MTF_ENTRY_BLOCK] {exchange_sym} {side} status={mtf_authority.get('status')} "
+                    f"reason={mtf_authority.get('reason')}",
+                    "WARN",
+                    debounce_key=f"mtf_entry_block:{exchange_sym}:{side}:{mtf_authority.get('reason')}",
+                    debounce_sec=15,
+                )
+                continue
+
             setup = str(item.get("decision_setup_type") or item.get("setup_type", "")).upper()
             if not ("REVERSAL" in setup or "CONTINUATION" in setup):
                 item["decision_state"] = "REJECTED"
@@ -10533,6 +10630,10 @@ def smart_opportunity_selection():
                 "closed_candle_frame": closed_df.copy(),
                 "closed_candle_source": "UNIFIED_WATCHLIST_AUTHORIZED_FRAME",
                 "closed_candle_timestamp": int(closed_df["timestamp"].iloc[-1]),
+                "mtf_frames": {key: value.copy() for key, value in mtf_frames.items()},
+                "mtf_zone": {"low": float(best_zone["low"]), "high": float(best_zone["high"])},
+                "mtf_reference_price": float(price),
+                "mtf_entry_authority": dict(mtf_authority),
             }
             _INSTITUTIONAL_ENTRY_CONTEXT.update({
                 "entry_authority": "UNIFIED_WATCHLIST",
