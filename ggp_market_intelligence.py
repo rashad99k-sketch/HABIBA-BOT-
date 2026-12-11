@@ -360,35 +360,70 @@ def build_scalp_target(side, entry_price, opposing_pool_level,
 def _classify_zone_lifecycle(rows: Sequence[Dict[str, Any]], *, low: float, high: float,
                                original_kind: str, confirmed_at_timestamp: int,
                                atr: float) -> Dict[str, Any]:
-    """Classify a confirmed S/R zone's latest closed-candle interaction.
+    """Classify a confirmed S/R zone using closed candles only.
 
-    A role flip requires two consecutive closes beyond the zone AND a later
-    successful retest from the other side. A wick or one close never flips a zone.
+    The confirmation candle is included (it is the first candle on which the
+    confirmed zone is knowable). A flip needs two consecutive closes beyond
+    the far boundary followed by a later retest that closes on the new side.
     """
     kind = str(original_kind or "").upper()
-    if kind not in {"SUPPORT", "RESISTANCE"} or atr <= 0:
+    try:
+        zone_low, zone_high = float(low), float(high)
+        volatility = float(atr)
+        confirmed_ts = int(confirmed_at_timestamp)
+    except (TypeError, ValueError, OverflowError):
+        zone_low = zone_high = volatility = 0.0
+        confirmed_ts = 0
+    if (kind not in {"SUPPORT", "RESISTANCE"} or not math.isfinite(volatility)
+            or volatility <= 0 or not math.isfinite(zone_low) or not math.isfinite(zone_high)
+            or zone_low <= 0 or zone_high <= zone_low):
         return {"role": kind, "status": "UNKNOWN", "event": "DATA_UNAVAILABLE",
                 "event_confirmed": False, "reason_codes": ["invalid_zone_lifecycle_inputs"]}
-    post = [r for r in rows if int(r["timestamp"]) > int(confirmed_at_timestamp)]
-    tolerance = max(0.08 * atr, (high - low) * 0.20)
-    outside = (lambda r: r["close"] > high) if kind == "RESISTANCE" else (lambda r: r["close"] < low)
 
-    # Search for the most recent two-candle acceptance beyond the original boundary.
-    acceptance_start = None
-    for i in range(len(post) - 1):
-        if outside(post[i]) and outside(post[i + 1]):
-            acceptance_start = i
-    if acceptance_start is not None:
-        accepted_at = int(post[acceptance_start + 1]["timestamp"])
-        after_acceptance = post[acceptance_start + 2:]
+    # Deduplicate and validate the timestamped, already-closed candle sequence.
+    normalized = []
+    for row in rows or []:
+        if not isinstance(row, Mapping):
+            continue
+        try:
+            ts = int(row["timestamp"])
+            o, h, l, c = (float(row[k]) for k in ("open", "high", "low", "close"))
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+        if ts < confirmed_ts or not all(math.isfinite(v) for v in (o, h, l, c)):
+            continue
+        if l <= 0 or h < max(o, c, l) or l > min(o, c, h):
+            continue
+        normalized.append({"timestamp": ts, "open": o, "high": h, "low": l, "close": c})
+    normalized.sort(key=lambda r: r["timestamp"])
+    post = []
+    for row in normalized:
+        if post and row["timestamp"] == post[-1]["timestamp"]:
+            post[-1] = row
+        else:
+            post.append(row)
+
+    tolerance = max(0.08 * volatility, (zone_high - zone_low) * 0.20)
+    outside = (lambda r: r["close"] > zone_high) if kind == "RESISTANCE" else (lambda r: r["close"] < zone_low)
+    new_role = "SUPPORT" if kind == "RESISTANCE" else "RESISTANCE"
+
+    # Find the latest accepted breakout. The retest must occur strictly after
+    # the second acceptance close; merely touching the boundary is insufficient.
+    accepted_pairs = [
+        i for i in range(len(post) - 1)
+        if outside(post[i]) and outside(post[i + 1])
+        and (i == 0 or not outside(post[i - 1]))
+    ]
+    if accepted_pairs:
+        start = accepted_pairs[-1]
+        accepted_at = int(post[start + 1]["timestamp"])
+        after_acceptance = post[start + 2:]
         if kind == "RESISTANCE":
             retest = next((r for r in after_acceptance
-                           if r["low"] <= high + tolerance and r["close"] >= high), None)
-            new_role = "SUPPORT"
+                           if r["low"] <= zone_high + tolerance and r["close"] >= zone_high), None)
         else:
             retest = next((r for r in after_acceptance
-                           if r["high"] >= low - tolerance and r["close"] <= low), None)
-            new_role = "RESISTANCE"
+                           if r["high"] >= zone_low - tolerance and r["close"] <= zone_low), None)
         if retest is not None:
             return {
                 "role": new_role, "status": "FLIPPED_CONFIRMED",
@@ -401,18 +436,16 @@ def _classify_zone_lifecycle(rows: Sequence[Dict[str, Any]], *, low: float, high
             "role": kind, "status": "BREAKOUT_ACCEPTED",
             "event": "BREAKOUT_ACCEPTED_RETEST_PENDING",
             "event_confirmed": False, "event_timestamp": accepted_at,
+            "breakout_timestamp": accepted_at,
             "reason_codes": ["two_closed_candle_acceptance", "awaiting_retest_before_role_flip"],
         }
 
-    # A failed breakout requires a close outside, a re-entry, then another
-    # distinct closed candle holding inside the zone.
+    # Failed breakout: one close outside, then a later close back inside, then
+    # another closed candle that remains inside. This does not change zone role.
     for i in range(max(0, len(post) - 5), len(post) - 2):
-        breached = outside(post[i])
-        if not breached:
+        if not outside(post[i]):
             continue
-        reentered = not outside(post[i + 1])
-        held_inside = not outside(post[i + 2])
-        if reentered and held_inside:
+        if not outside(post[i + 1]) and not outside(post[i + 2]):
             return {
                 "role": kind, "status": "FAILED_BREAKOUT_CONFIRMED",
                 "event": "RESISTANCE_REJECTION" if kind == "RESISTANCE" else "SUPPORT_DEFENSE",
@@ -420,19 +453,28 @@ def _classify_zone_lifecycle(rows: Sequence[Dict[str, Any]], *, low: float, high
                 "reason_codes": ["close_outside_zone", "close_reentered_zone", "next_close_held_inside"],
             }
 
-    if any(outside(row) for row in post):
+    outside_rows = [row for row in post if outside(row)]
+    if outside_rows:
+        last_outside = outside_rows[-1]
+        if len(post) >= 2 and outside(post[-2]) and outside(post[-1]):
+            return {
+                "role": kind, "status": "BREAKOUT_ACCEPTED",
+                "event": "BREAKOUT_ACCEPTED_RETEST_PENDING",
+                "event_confirmed": False, "event_timestamp": int(last_outside["timestamp"]),
+                "breakout_timestamp": int(last_outside["timestamp"]),
+                "reason_codes": ["two_closed_candle_acceptance", "awaiting_retest_before_role_flip"],
+            }
         return {
             "role": kind, "status": "BREAKOUT_PENDING_CONFIRMATION",
             "event": "SINGLE_CLOSE_OUTSIDE_ZONE",
-            "event_confirmed": False,
-            "event_timestamp": int(next(row["timestamp"] for row in reversed(post) if outside(row))),
+            "event_confirmed": False, "event_timestamp": int(last_outside["timestamp"]),
             "reason_codes": ["one_close_outside_zone", "two_close_acceptance_not_confirmed"],
         }
 
     last = post[-1] if post else None
     if last is not None and (
-        (kind == "RESISTANCE" and last["high"] > high and last["close"] <= high)
-        or (kind == "SUPPORT" and last["low"] < low and last["close"] >= low)
+        (kind == "RESISTANCE" and last["high"] > zone_high and last["close"] <= zone_high)
+        or (kind == "SUPPORT" and last["low"] < zone_low and last["close"] >= zone_low)
     ):
         return {
             "role": kind, "status": "CONFIRMED",
