@@ -66,26 +66,41 @@ def _early_cross_discovery(x: pd.DataFrame, timeframe_seconds: int = 900) -> Dic
         minus_di = 100.0 * minus_dm.ewm(alpha=1/14, adjust=False, min_periods=14).mean() / atr.replace(0, np.nan)
         dx = 100.0 * (plus_di-minus_di).abs() / (plus_di+minus_di).replace(0, np.nan)
         adx = dx.ewm(alpha=1/14, adjust=False, min_periods=14).mean()
-        idx = len(x) - 1
-        previous_gap = float(ema10.iloc[idx-1] - ema50.iloc[idx-1])
-        current_gap = float(ema10.iloc[idx] - ema50.iloc[idx])
-        side = "BUY" if previous_gap <= 0 < current_gap else "SELL" if previous_gap >= 0 > current_gap else ""
-        if not side:
+        last = len(x) - 1
+        cross_idx = None
+        for idx in (last, last - 1):
+            previous_gap = float(ema10.iloc[idx-1] - ema50.iloc[idx-1])
+            current_gap = float(ema10.iloc[idx] - ema50.iloc[idx])
+            crossed = previous_gap <= 0 < current_gap if current_gap > 0 else previous_gap >= 0 > current_gap
+            if crossed:
+                cross_idx = idx
+                break
+        if cross_idx is None:
             return empty
-        values = [vwap.iloc[idx], ema9.iloc[idx], ema10.iloc[idx], ema50.iloc[idx],
-                  adx.iloc[idx], adx.iloc[idx-2], plus_di.iloc[idx], minus_di.iloc[idx],
+        idx = cross_idx
+        values = [vwap.iloc[idx], vwap.iloc[last], ema9.iloc[idx], ema10.iloc[idx],
+                  ema50.iloc[idx], ema9.iloc[last], ema10.iloc[last], ema50.iloc[last],
+                  adx.iloc[idx], adx.iloc[idx-2], adx.iloc[last], plus_di.iloc[idx],
+                  minus_di.iloc[idx], plus_di.iloc[last], minus_di.iloc[last],
                   atr.iloc[idx], x.volume.iloc[idx]]
         if not all(np.isfinite(float(value)) for value in values):
             return empty
+        side = "BUY" if ema10.iloc[idx] > ema50.iloc[idx] else "SELL"
         if side == "BUY":
-            aligned = ema9.iloc[idx] > ema10.iloc[idx] > ema50.iloc[idx] and close.iloc[idx] > vwap.iloc[idx]
-            di_ok = plus_di.iloc[idx] > minus_di.iloc[idx]
+            aligned = (ema9.iloc[idx] > ema10.iloc[idx] > ema50.iloc[idx]
+                       and ema9.iloc[last] > ema10.iloc[last] > ema50.iloc[last]
+                       and close.iloc[idx] > vwap.iloc[idx] and close.iloc[last] > vwap.iloc[last])
+            di_ok = plus_di.iloc[idx] > minus_di.iloc[idx] and plus_di.iloc[last] > minus_di.iloc[last]
         else:
-            aligned = ema9.iloc[idx] < ema10.iloc[idx] < ema50.iloc[idx] and close.iloc[idx] < vwap.iloc[idx]
-            di_ok = minus_di.iloc[idx] > plus_di.iloc[idx]
+            aligned = (ema9.iloc[idx] < ema10.iloc[idx] < ema50.iloc[idx]
+                       and ema9.iloc[last] < ema10.iloc[last] < ema50.iloc[last]
+                       and close.iloc[idx] < vwap.iloc[idx] and close.iloc[last] < vwap.iloc[last])
+            di_ok = minus_di.iloc[idx] > plus_di.iloc[idx] and minus_di.iloc[last] > plus_di.iloc[last]
         volume_base = float(x.volume.iloc[max(0, idx-20):idx].mean())
         volume_ratio = float(x.volume.iloc[idx]) / volume_base if volume_base > 0 else 0.0
-        adx_ok = float(adx.iloc[idx]) >= 18.0 and float(adx.iloc[idx]) > float(adx.iloc[idx-2])
+        adx_ok = (float(adx.iloc[idx]) >= 18.0
+                  and float(adx.iloc[idx]) > float(adx.iloc[idx-2])
+                  and float(adx.iloc[last]) >= 18.0)
         spread = abs(float(plus_di.iloc[idx]) - float(minus_di.iloc[idx]))
         if not (aligned and di_ok and adx_ok and spread >= 3.0 and volume_ratio >= 0.90):
             return empty
@@ -94,7 +109,6 @@ def _early_cross_discovery(x: pd.DataFrame, timeframe_seconds: int = 900) -> Dic
                 "cross_timestamp": int(x.timestamp.iloc[idx])}
     except Exception:
         return empty
-
 
 def _confirmed_pivots(x: pd.DataFrame, left_right: int = 2) -> Tuple[List[Tuple[int, float]], List[Tuple[int, float]]]:
     highs: List[Tuple[int, float]] = []
