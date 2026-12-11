@@ -8615,6 +8615,31 @@ function updateUI(d) {{
             let stateColor = state === "ENTRY_READY" || state === "CONFIRMED" ? "#2ecc71" :
                 (String(state).startsWith("WAITING") || state === "NO_CHASE" ? "#f1c40f" :
                 (state === "INVALIDATED" || state === "REJECTED" ? "#e74c3c" : "#95a5a6"));
+            let location = w.location_context || {{}};
+            let supportZone = location.support || null;
+            let resistanceZone = location.resistance || null;
+            const fmtZone = z => z ? `${Number(z.low).toPrecision(8)}–${Number(z.high).toPrecision(8)} · ${z.distance_atr} ATR` : "No confirmed zone nearby";
+            const locationPill = (kind, zone, action) => {{
+                if (!zone) return "";
+                const isWait = action === "WAIT";
+                const color = kind === "SUPPORT" ? "#22c55e" : "#ef4444";
+                const bg = kind === "SUPPORT" ? "rgba(34,197,94,.12)" : "rgba(239,68,68,.12)";
+                const title = kind === "SUPPORT" ? "SUPPORT NEARBY" : "RESISTANCE NEARBY";
+                const direction = kind === "SUPPORT" ? "SELL" : "BUY";
+                const actionText = isWait ? `${direction} PAUSED` : `${direction} CAUTION`;
+                return `<div style="flex:1;min-width:220px;padding:7px 9px;border-left:4px solid ${color};background:${bg};border-radius:5px;color:#e5e7eb;font-size:12px;">
+                    <b style="color:${color}">${kind === "SUPPORT" ? "🟢" : "🔴"} ${title} · ${actionText}</b><br>
+                    <span>${fmtZone(zone)} | Strength ${zone.strength}/10 | Touches ${zone.touches}</span>
+                </div>`;
+            }};
+            let locationHtml = (supportZone || resistanceZone)
+                ? `<div style="display:flex;gap:7px;flex-wrap:wrap;margin:7px 0;">
+                    ${locationPill("SUPPORT", supportZone, location.sell_action)}
+                    ${locationPill("RESISTANCE", resistanceZone, location.buy_action)}
+                   </div>`
+                : `<div style="margin:7px 0;padding:7px 9px;border-left:4px solid #64748b;background:rgba(100,116,139,.12);border-radius:5px;color:#cbd5e1;font-size:12px;">
+                    ⚪ LOCATION: ${location.status === "VALID" ? "No confirmed opposing zone within 1.5 ATR" : "Zone data unavailable"}
+                   </div>`;
             let ic = w.icons || {{}};
             let iconRow = [ic.regime || "⚪", ic.structure || "⚪", ic.liquidity || "⚪", ic.sweep || "⚪", ic.failed_auction || "⚪", ic.ob || "⚪", ic.fvg || "⚪", ic.volume || "⚪", ic.smart_money || "⚪", ic.momentum || "⚪", ic.trend || "⚪", ic.setup || "⚪", ic.pullback || "⚪", ic.stop || "⚪"].join(" ");
             let structure = w.market_structure || {{}};
@@ -8638,6 +8663,7 @@ function updateUI(d) {{
             let quality = w.data_quality || "UNKNOWN";
             wHtml += `<div style="margin-bottom:10px;border:1px solid #26364a;border-radius:8px;padding:8px;background:#101a29;">
               <div><b>${{sideIcon}} ${{w.symbol || sym}}</b> | ${{w.decision_setup_type || w.setup_type || w.trade_type || "UNCLASSIFIED"}} | Score: ${{w.score ?? w.discovery_score ?? "-"}} | <span style="color:${{stateColor}}">${{state}}</span></div>
+              ${{locationHtml}}
               <div style="font-size:17px;letter-spacing:2px;margin:4px 0;">${{iconRow}}</div>
               <small>Price: ${{priceText}} | Regime: ${{w.market_regime || "UNKNOWN"}} | Structure: ${{structure.pattern || structure.direction || "UNKNOWN"}} | Liquidity: ${{liq.event || "UNKNOWN"}} / ${{liq.direction || "UNKNOWN"}}</small>
               <br><small>OB: ${{ob.low ?? "?"}}–${{ob.high ?? "?"}} (${{w.order_block_state || "UNKNOWN"}}) | FVG: ${{fvg.lower ?? "?"}}–${{fvg.upper ?? "?"}} (${{fvg.status || "UNKNOWN"}})</small>
