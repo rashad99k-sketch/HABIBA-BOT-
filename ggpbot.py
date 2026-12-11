@@ -10554,6 +10554,13 @@ def smart_opportunity_selection():
                 )
                 continue
 
+            # The discovery frame must truly be M15; never relabel another interval as M15.
+            if str(INTERVAL).strip().lower() not in {"15m", "15min", "15"}:
+                item["decision_state"] = "WAITING_FOR_CONFIRMATION"
+                item["rejection_reason"] = "PRIMARY_TIMEFRAME_NOT_M15"
+                item["mtf_entry_authority"] = {"status": "WAIT", "reason": "PRIMARY_TIMEFRAME_NOT_M15"}
+                continue
+
             # MTF authorization is deliberately deferred until a candidate is already
             # ENTRY_READY and has a fresh actionable institutional zone. This keeps
             # lower-timeframe BingX requests bounded instead of multiplying scanner load.
