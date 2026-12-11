@@ -114,6 +114,9 @@ def build_location_context(price: Any, atr: Any, support_resistance: Any, side: 
         return {"status": "DATA_UNAVAILABLE", "support": None, "resistance": None}
     if not isinstance(support_resistance, Mapping) or support_resistance.get("status") != "VALID":
         return {"status": "DATA_UNAVAILABLE", "support": None, "resistance": None}
+    direction = str(side or "").upper()
+    if direction not in {"BUY", "SELL"}:
+        return {"status": "NOT_LATE_ENTRY", "support": None, "resistance": None}
 
     def nearest(key: str, kind: str):
         zones = support_resistance.get(key)
@@ -152,9 +155,6 @@ def build_location_context(price: Any, atr: Any, support_resistance: Any, side: 
             "status": "NEARBY" if best[0] > 0.75 else "IMMEDIATE",
         }
 
-    direction = str(side or "").upper()
-    if direction not in {"BUY", "SELL"}:
-        return {"status": "NOT_LATE_ENTRY", "support": None, "resistance": None}
     support = nearest("supports", "SUPPORT") if direction == "SELL" else None
     resistance = nearest("resistances", "RESISTANCE") if direction == "BUY" else None
     selected_zone = support if direction == "SELL" else resistance
