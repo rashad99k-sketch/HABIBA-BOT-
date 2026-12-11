@@ -1,4 +1,4 @@
-from opposing_zone_entry_guard import evaluate_opposing_zone_guard, apply_opposing_zone_wait, build_location_context
+from opposing_zone_entry_guard import (evaluate_opposing_zone_guard, apply_opposing_zone_wait,\n    build_location_context, is_late_entry_location_candidate)
 
 
 def _zone(kind="SUPPORT", **overrides):
@@ -104,3 +104,38 @@ def test_location_context_reports_near_support_and_resistance_for_ui():
 def test_location_context_marks_missing_zone_data_as_unavailable():
     result = build_location_context(100.0, 1.0, {"status": "UNKNOWN"})
     assert result == {"status": "DATA_UNAVAILABLE", "support": None, "resistance": None}
+
+
+def test_location_context_is_scoped_to_candidate_side_and_late_zone_only():
+    support = _zone(low=99.8, high=100.2)
+    resistance = _zone("RESISTANCE", low=100.8, high=101.2)
+    zones = {"status": "VALID", "supports": [support], "resistances": [resistance]}
+
+    sell = build_location_context(100.5, 1.0, zones, side="SELL")
+    assert sell["status"] == "VALID"
+    assert sell["candidate_side"] == "SELL"
+    assert sell["support"]["type"] == "SUPPORT"
+    assert sell["resistance"] is None
+
+    buy = build_location_context(100.5, 1.0, zones, side="BUY")
+    assert buy["status"] == "VALID"
+    assert buy["candidate_side"] == "BUY"
+    assert buy["support"] is None
+    assert buy["resistance"]["type"] == "RESISTANCE"
+
+
+def test_location_context_is_not_rendered_for_candidates_without_opposing_zone():
+    support = _zone(low=99.8, high=100.2)
+    result = build_location_context(
+        102.0, 1.0, {"status": "VALID", "supports": [support], "resistances": []}, side="SELL"
+    )
+    assert result["status"] == "NOT_LATE_ENTRY"
+    assert result["support"] is None
+
+
+def test_late_entry_candidate_scope_uses_only_confirmed_opposing_zones():
+    support = _zone(low=99.8, high=100.2)
+    zones = {"status": "VALID", "supports": [support], "resistances": []}
+    assert is_late_entry_location_candidate("SELL", 100.5, 1.0, zones)
+    assert not is_late_entry_location_candidate("BUY", 100.5, 1.0, zones)
+    assert not is_late_entry_location_candidate("SELL", 102.0, 1.0, zones)
