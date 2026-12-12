@@ -258,6 +258,7 @@ def test_opposing_macd_tsi_cross_inside_cross_to_retest_path_blocks_entry(monkey
     # candle aligned, but inject an opposing momentum state in between.
     indicators["ema9"].iloc[-4] = 101.7
     indicators["ema9"].iloc[-3] = 102.0
+    indicators["adx"].iloc[-5] = 22.0
     indicators["ema9"].iloc[-2] = 102.0
     indicators["ema9"].iloc[-1] = 102.0
     indicators["macd"].iloc[-2] = 0.8
