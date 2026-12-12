@@ -418,20 +418,54 @@ def _classify_zone_lifecycle(rows: Sequence[Dict[str, Any]], *, low: float, high
         start = accepted_pairs[-1]
         accepted_at = int(post[start + 1]["timestamp"])
         after_acceptance = post[start + 2:]
+
+        # Retest can confirm a role flip only when its close holds on the new side.
         if kind == "RESISTANCE":
-            retest = next((r for r in after_acceptance
-                           if r["low"] <= zone_high + tolerance and r["close"] >= zone_high), None)
+            held_retest = next((r for r in after_acceptance
+                                if r["low"] <= zone_high + tolerance and r["close"] >= zone_high), None)
+            failed_retests = [r for r in after_acceptance
+                              if r["low"] <= zone_high + tolerance and r["close"] < zone_high]
         else:
-            retest = next((r for r in after_acceptance
-                           if r["high"] >= zone_low - tolerance and r["close"] <= zone_low), None)
-        if retest is not None:
+            held_retest = next((r for r in after_acceptance
+                                if r["high"] >= zone_low - tolerance and r["close"] <= zone_low), None)
+            failed_retests = [r for r in after_acceptance
+                              if r["high"] >= zone_low - tolerance and r["close"] > zone_low]
+
+        if held_retest is not None:
             return {
                 "role": new_role, "status": "FLIPPED_CONFIRMED",
                 "event": "RESISTANCE_TURNED_SUPPORT" if kind == "RESISTANCE" else "SUPPORT_TURNED_RESISTANCE",
-                "event_confirmed": True, "event_timestamp": int(retest["timestamp"]),
+                "event_confirmed": True, "event_timestamp": int(held_retest["timestamp"]),
                 "breakout_timestamp": accepted_at, "flip_from": kind, "flip_to": new_role,
                 "reason_codes": ["two_closed_candle_acceptance", "post_acceptance_retest_held"],
             }
+
+        if failed_retests:
+            failed_at = failed_retests[-1]
+            later = [r for r in after_acceptance if int(r["timestamp"]) > int(failed_at["timestamp"])]
+            held_inside = None
+            if kind == "RESISTANCE":
+                held_inside = next((r for r in later if r["close"] < zone_high), None)
+            else:
+                held_inside = next((r for r in later if r["close"] > zone_low), None)
+            if held_inside is not None:
+                return {
+                    "role": kind, "status": "FAILED_BREAKOUT_CONFIRMED",
+                    "event": "RESISTANCE_REJECTION" if kind == "RESISTANCE" else "SUPPORT_DEFENSE",
+                    "event_confirmed": True, "event_timestamp": int(held_inside["timestamp"]),
+                    "breakout_timestamp": accepted_at,
+                    "reason_codes": ["two_close_breakout_acceptance", "failed_retest_back_inside",
+                                     "next_closed_candle_held_inside"],
+                }
+            return {
+                "role": kind, "status": "FAILED_BREAKOUT_PENDING_CONFIRMATION",
+                "event": "BREAKOUT_RETEST_FAILED_CONFIRMATION_PENDING",
+                "event_confirmed": False, "event_timestamp": int(failed_at["timestamp"]),
+                "breakout_timestamp": accepted_at,
+                "reason_codes": ["two_close_breakout_acceptance", "retest_closed_back_inside",
+                                 "awaiting_next_close_to_confirm_failure"],
+            }
+
         return {
             "role": kind, "status": "BREAKOUT_ACCEPTED",
             "event": "BREAKOUT_ACCEPTED_RETEST_PENDING",
