@@ -445,9 +445,9 @@ def _classify_zone_lifecycle(rows: Sequence[Dict[str, Any]], *, low: float, high
             later = [r for r in after_acceptance if int(r["timestamp"]) > int(failed_at["timestamp"])]
             held_inside = None
             if kind == "RESISTANCE":
-                held_inside = next((r for r in later if r["close"] < zone_high), None)
+                held_inside = next((r for r in later if r["close"] <= zone_high), None)
             else:
-                held_inside = next((r for r in later if r["close"] > zone_low), None)
+                held_inside = next((r for r in later if r["close"] >= zone_low), None)
             if held_inside is not None:
                 return {
                     "role": kind, "status": "FAILED_BREAKOUT_CONFIRMED",
