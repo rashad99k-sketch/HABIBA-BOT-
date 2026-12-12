@@ -143,7 +143,9 @@ def test_central_location_authority_rejects_future_timestamp():
 def test_central_location_authority_accepts_confirmed_aligned_support():
     result = validate_location_zone({
         "kind": "SUPPORT", "low": 99.0, "high": 100.5,
-        "status": "CONFIRMED", "strength": 6.0,
+        "status": "CONFIRMED", "strength": 78.0,
+        "reaction_atr": 0.8, "touches": 3,
+        "tradeability": "HIGH_QUALITY", "quality": "STRONG",
         "available_timestamp": 1_699_999_100_000,
     }, "BUY", 100.0, 1.0, 1_700_000_000_000, 900_000)
     assert result["valid"] is True
