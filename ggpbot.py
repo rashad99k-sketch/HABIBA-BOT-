@@ -2411,7 +2411,7 @@ class InstitutionalTradeBrain:
 from enum import Enum as PyEnum
 from ggp_profit_brain import (classify_profit_mode, advance_profit_mode, range_target_price, target_reached,
                               select_range_target_pct, tp2_reassessment, thesis_failure_action,
-                              adaptive_trail_multiplier, ema_trend_context, adaptive_range_target_price,
+                              adaptive_trail_multiplier, ema_trend_context, adaptive_range_target_price, momentum_reversal_should_exit,
                               RANGE_MODE, TREND_MODE, STANDARD_MODE)
 
 class TradeDecisionType(PyEnum):
@@ -2569,8 +2569,8 @@ class TradeManagementBoard:
         # The new EMA9/VWAP strategy feeds its closed-candle momentum state into
         # this sole management authority. Never act on missing/stale indicator data.
         strategy_momentum = ctx.get("strategy_momentum") if isinstance(ctx.get("strategy_momentum"), dict) else {}
-        if (ctx.get("strategy_momentum_enabled") and strategy_momentum.get("status") == "READY"
-                and strategy_momentum.get("reversal_confirmed") and roe > 0.25):
+        if momentum_reversal_should_exit(
+                profit_mode, bool(ctx.get("strategy_momentum_enabled")), strategy_momentum, roe):
             return decision(
                 TradeDecisionType.FULL_CLOSE,
                 "EMA9_VWAP_MACD_TSI_RSI_CONFIRMED_PROFIT_REVERSAL",
@@ -2650,9 +2650,20 @@ class TradeManagementBoard:
         # continuation/structure has failed, close the remaining runner strictly.
         if tp1_hit and not tp2_hit and remaining > 0:
             tp2_price = safe_float(ctx.get("tp2_price"), 0.0)
-            if ctx.get("tp2_decision") == "CLOSE":
-                return decision(TradeDecisionType.FULL_CLOSE,
-                                str(ctx.get("tp2_decision_reason") or "tp2_remote_and_continuation_weak"),
+            tp2_reason = str(ctx.get("tp2_decision_reason") or "tp2_remote_and_continuation_weak")
+            trend_hold_valid = (
+                profit_mode == TREND_MODE
+                and not bool(ctx.get("structure_broken", False))
+                and safe_float(ctx.get("adx"), 0.0) >= 18.0
+                and continuation >= 0.55
+                and ((side == "BUY" and safe_float(ctx.get("di_plus"), 0.0) > safe_float(ctx.get("di_minus"), 0.0))
+                     or (side == "SELL" and safe_float(ctx.get("di_minus"), 0.0) > safe_float(ctx.get("di_plus"), 0.0)))
+            )
+            # A brief continuation dip must not liquidate a verified trend runner.
+            # Structural invalidation and the fixed TP2 price remain authoritative.
+            if ctx.get("tp2_decision") == "CLOSE" and not (
+                    trend_hold_valid and tp2_reason == "tp2_remote_and_continuation_weak"):
+                return decision(TradeDecisionType.FULL_CLOSE, tp2_reason,
                                 close_reason="TP2_ADAPTIVE_STRICT_EXIT")
             if tp2_price > 0 and target_reached(side, current, tp2_price):
                 return decision(TradeDecisionType.FULL_CLOSE, "TP2_FINAL_50_PERCENT_RUNNER_TARGET",
@@ -3650,7 +3661,7 @@ class LiveTradeManager:
                 "trend_expansion": bool(momentum.get("trend_expansion", False)),
             }
             candidate_mode, candidate_reason, candidate_evidence = classify_profit_mode(mode_context)
-            current_mode = str(STATE.get("profit_mode") or RANGE_MODE)
+            current_mode = str(STATE.get("profit_mode") or STANDARD_MODE)
             last_mode_ts = safe_float(STATE.get("profit_mode_last_candle_ts"), 0.0)
             if closed_candle_ts > last_mode_ts:
                 STATE["profit_mode_last_candle_ts"] = closed_candle_ts
@@ -5394,7 +5405,7 @@ STATE = {
     "peak_roe": 0.0,
     "peak_drawdown_roe": 0.0,
     "ema_profit_state": "INSUFFICIENT_DATA",
-    "profit_mode": RANGE_MODE, "profit_mode_reason": "new_trade_starts_in_scalp", "profit_mode_evidence": [],
+    "profit_mode": STANDARD_MODE, "profit_mode_reason": "awaiting_confirmed_market_regime", "profit_mode_evidence": [],
     "profit_mode_candidate": None, "profit_mode_candidate_count": 0, "profit_mode_last_candle_ts": 0.0,
     "range_target_price": 0.0, "range_target_move_pct": 0.0, "range_target_reason": "",
 
@@ -7995,7 +8006,7 @@ def finalize_trade_with_reality(symbol, close_reason=None):
                   "trail_stop": 0.0, "be_done": False, "close_verified": False,
                   "execution_unresolved": unresolved_execution,
                   "close_reconciliation_required": close_reconciliation_required,
-                  "recovery_hold": recovery_hold_active, "profit_mode": RANGE_MODE, "range_target_price": 0.0,
+                  "recovery_hold": recovery_hold_active, "profit_mode": STANDARD_MODE, "range_target_price": 0.0,
                   "range_target_move_pct": 0.0, "tp1_filled_qty": 0.0, "tp2_filled_qty": 0.0,
                   "last_close_verified": False, "last_close_order_id": None,
                   "last_close_filled_qty": 0.0, "last_close_realized_pnl": 0.0,
