@@ -212,7 +212,7 @@ def test_continuation_can_use_persistent_macd_tsi_support_without_synchronous_cr
     assert result["macd"] == "SUPPORTING"
     assert result["tsi"] == "SUPPORTING"
     assert result["status"] == "ACCEPT"
-    assert result["reason"] == "M15_CONTINUATION_STRUCTURE_MOMENTUM_CONFIRMED"
+    assert result["reason"] == "M15_CONTINUATION_STRUCTURE_WITH_PERSISTENT_MOMENTUM"
 
 
 def test_continuation_rejects_if_either_momentum_indicator_opposes(monkeypatch):
@@ -282,7 +282,7 @@ def test_continuation_accepts_choch_as_structural_break_evidence(monkeypatch):
         frame, "BUY", setup_type="TREND_CONTINUATION_RETEST", evidence=evidence
     )
     assert result["status"] == "ACCEPT"
-    assert result["reason"] == "M15_CONTINUATION_STRUCTURE_MOMENTUM_CONFIRMED"
+    assert result["reason"] == "M15_CONTINUATION_STRUCTURE_WITH_PERSISTENT_MOMENTUM"
 
 
 def test_setup_engine_aliases_select_structural_momentum_policies(monkeypatch):
