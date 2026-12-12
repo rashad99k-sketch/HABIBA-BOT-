@@ -1171,7 +1171,9 @@ def test_periodic_exchange_reconcile_resolves_pending_close_by_client_id(monkeyp
         qty=1.0, entry_price=100.0, side="SELL", mark_price=99.0,
         unrealized_pnl=1.0, margin=5.0, roe_pct=20.0, liquidation_price=150.0,
     )
-    sync = ggpbot._exchange_sync
+    # Use an isolated service; the production singleton is concurrently polled by
+    # ExchangeReconciliationSupervisor and must not race this deterministic test.
+    sync = ggpbot.ExchangeSyncService(ggpbot._event_bus)
     monkeypatch.setattr(sync, "fetch_live_snapshot", lambda symbol: snap)
     monkeypatch.setattr(sync, "last_fetch_status", "OPEN", raising=False)
     monkeypatch.setattr(sync, "_last_reconcile", 0.0, raising=False)
@@ -1203,7 +1205,8 @@ def test_sync_position_state_resolves_pending_close_by_client_id(monkeypatch):
 
 
 def test_exchange_reconcile_lock_reports_busy_without_releasing_owner_lock():
-    sync = ggpbot._exchange_sync
+    # Keep the lock assertion independent of the global supervisor thread.
+    sync = ggpbot.ExchangeSyncService(ggpbot._event_bus)
     lock = sync._reconcile_lock
     assert lock.acquire(blocking=False) is True
     try:
