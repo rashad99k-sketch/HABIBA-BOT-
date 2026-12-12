@@ -249,3 +249,36 @@ def test_structural_setup_with_missing_momentum_impulse_waits(monkeypatch):
     )
     assert result["status"] == "WAIT"
     assert result["reason"] == "CONTINUATION_MOMENTUM_HAS_NO_FRESH_IMPULSE"
+
+
+def test_continuation_accepts_choch_as_structural_break_evidence(monkeypatch):
+    import trend_momentum_authority as authority
+    frame = _trend_frame("up")
+    tsi = pd.Series(np.linspace(-3.0, 2.0, len(frame)))
+    signal = tsi - 0.15
+    monkeypatch.setattr(authority, "_tsi", lambda _close: (tsi, signal))
+    monkeypatch.setattr(authority, "_cross_age", lambda _spread, _sign: None)
+    monkeypatch.setattr(authority, "_expanding_now", lambda _series, _sign: True)
+    evidence = ["BULLISH_CHOCH", "displacement", "PULLBACK:ORDER_BLOCK",
+                "post_retest_trigger", "trend_ema20_ema50_alignment"]
+    result = evaluate_trend_momentum_gate(
+        frame, "BUY", setup_type="TREND_CONTINUATION_RETEST", evidence=evidence
+    )
+    assert result["status"] == "ACCEPT"
+    assert result["reason"] == "M15_CONTINUATION_STRUCTURE_MOMENTUM_CONFIRMED"
+
+
+def test_setup_engine_aliases_select_structural_momentum_policies(monkeypatch):
+    import trend_momentum_authority as authority
+    frame = _trend_frame("up")
+    tsi = pd.Series(np.linspace(-3.0, 2.0, len(frame)))
+    signal = tsi - 0.15
+    monkeypatch.setattr(authority, "_tsi", lambda _close: (tsi, signal))
+    monkeypatch.setattr(authority, "_cross_age", lambda _spread, _sign: None)
+    monkeypatch.setattr(authority, "_expanding_now", lambda _series, _sign: True)
+    evidence = _continuation_evidence()
+    result = evaluate_trend_momentum_gate(
+        frame, "BUY", setup_type="TREND_CONTINUATION_ENGINE", evidence=evidence
+    )
+    assert result["momentum_mode"] == "STRUCTURAL_CONTINUATION"
+    assert result["status"] == "ACCEPT"
