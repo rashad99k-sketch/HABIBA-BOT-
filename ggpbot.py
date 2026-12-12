@@ -3303,10 +3303,12 @@ class LiveTradeManager:
             # Refresh exchange liquidation data before any recovery/native-SL gate.
             # The guard is independent of strategy/profit management and only uses
             # a fresh BingX snapshot plus the immutable native stop installed at entry.
+            liquidation_check_allowed = True
             if now - self.last_position_sync_ts >= 10:
-                self.exchange_sync.reconcile(symbol, STATE)
+                reconcile_status = self.exchange_sync.reconcile(symbol, STATE)
                 self.last_position_sync_ts = now
-            if _liquidation_precedes_native_stop(symbol, now):
+                liquidation_check_allowed = reconcile_status == "OPEN"
+            if liquidation_check_allowed and _liquidation_precedes_native_stop(symbol, now):
                 self._log_live_status()
                 return
             if not PAPER_MODE and (STATE.get("recovery_hold") or not STATE.get("native_sl_verified")):
