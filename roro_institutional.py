@@ -74,6 +74,22 @@ def _event_id(symbol: str, side: str, setup: str, ts: Any) -> str:
     return hashlib.sha256(raw).hexdigest()[:24]
 
 
+# On M15, a retest may authorize only an immediate/near-immediate trigger.
+# Index distance 1 means the trigger is the very next closed candle.
+MAX_RETEST_TO_TRIGGER_BARS = 2
+
+
+def _retest_is_fresh(retest_idx: int, latest_idx: int,
+                     max_age_bars: int = MAX_RETEST_TO_TRIGGER_BARS) -> bool:
+    """Return whether a closed-candle retest is recent enough to authorize a trigger."""
+    try:
+        age = int(latest_idx) - int(retest_idx)
+        limit = int(max_age_bars)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return limit >= 1 and 1 <= age <= limit
+
+
 def _location_event_id(symbol: str, side: str, zone_name: str,
                        zone_timestamp: Any, structure_timestamp: Any) -> str:
     """Deduplicate one structural event at one zone, but allow a genuinely new BOS/sweep."""
@@ -441,8 +457,6 @@ class ReversalEngine:
                     retest_zone_ts = available_ts
                     retest_zone_bounds = (float(zlow), float(zhigh))
                     break
-            if retest_idx is not None:
-                break
         if retest_idx is None:
             state = DecisionState.WAITING_FOR_RETEST.value
             missing = ("post_mss_retest_pending",)
@@ -451,6 +465,15 @@ class ReversalEngine:
                                          event_evidence, missing,
                                          _event_id(symbol, side, setup_name, int(x.timestamp.iloc[sweep_idx])),
                                          int(x.timestamp.iloc[sweep_idx]), level, None, 65.0)
+        if not _retest_is_fresh(retest_idx, len(x) - 1):
+            return InstitutionalDecision(
+                DecisionState.EXPIRED.value, setup_name, side,
+                "retest_expired_new_liquidity_event_required",
+                ("closed_mss", f"retest:{retest_zone}"),
+                ("retest_to_trigger_window_exceeded",),
+                _event_id(symbol, side, setup_name, int(x.timestamp.iloc[sweep_idx])),
+                int(x.timestamp.iloc[sweep_idx]), level, None, 0.0,
+            )
         last = x.iloc[-1]; retest = x.iloc[retest_idx]
         if side == "BUY":
             trigger = float(last.close) > float(retest.high) and float(last.close) > float(last.open)
@@ -564,8 +587,6 @@ class ContinuationEngine:
                     retest_zone_ts = available_ts
                     retest_zone_bounds = (float(zlow), float(zhigh))
                     break
-            if retest_idx is not None:
-                break
         if retest_idx is None and not context.get("location_first_required"):
             # Legacy micro-pullback fallback remains available only outside strict location-first mode.
             begin = max(bos_idx + 1, len(x) - 4)
@@ -576,6 +597,15 @@ class ContinuationEngine:
                 trigger = (float(last.close) > float(x.high.iloc[-2]) and float(last.close) > float(last.open)) if bullish else (float(last.close) < float(x.low.iloc[-2]) and float(last.close) < float(last.open))
                 if counter and protected and trigger:
                     retest_idx, pullback_type, retest_zone = len(x) - 2, "MICRO_PULLBACK", "MICRO_STRUCTURE"
+        if retest_idx is not None and not _retest_is_fresh(retest_idx, len(x) - 1):
+            return InstitutionalDecision(
+                DecisionState.EXPIRED.value, "TREND_CONTINUATION_RETEST", side,
+                "retest_expired_new_bos_and_retest_required",
+                (bos_name, f"{pullback_type}:{retest_zone}"),
+                ("retest_to_trigger_window_exceeded",),
+                _event_id(symbol, side, "TREND_CONTINUATION_RETEST", int(x.timestamp.iloc[bos_idx])),
+                int(x.timestamp.iloc[bos_idx]), broken_level, None, 0.0,
+            )
         if retest_idx is None:
             # Measure distance from the causal zone and the broken structure. A trend
             # setup remains alive, but the engine must not chase an extended move.

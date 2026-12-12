@@ -158,3 +158,13 @@ def test_active_candidate_is_reanalyzed_in_both_directions_without_scanner_feed(
     assert ("ETH/USDT:USDT", "BUY") in calls
     assert ("ETH/USDT:USDT", "SELL") in calls
     assert memory["watchlist"]["ETH"]["decision_state"] == DecisionState.WAITING_FOR_RETEST.value
+
+
+def test_retest_freshness_allows_only_nearby_closed_candle_trigger():
+    from roro_institutional import _retest_is_fresh
+
+    assert _retest_is_fresh(10, 11) is True  # immediate next candle
+    assert _retest_is_fresh(10, 12) is True  # one intervening closed candle
+    assert _retest_is_fresh(10, 13) is False  # stale trigger window
+    assert _retest_is_fresh(12, 12) is False  # trigger cannot be the retest candle
+    assert _retest_is_fresh(13, 12) is False  # invalid ordering
