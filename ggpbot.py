@@ -5845,6 +5845,10 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
     if not _entry_authorized_for(symbol, side, entry_type):
         log_execution(f"[ENTRY_AUTHORITY_REJECT] {symbol} {side}: Unified Watchlist institutional capability required", "ERROR")
         return False
+    proof_ok, proof_reason = _final_entry_proof(_get_institutional_entry_context(), side)
+    if not proof_ok:
+        log_execution(f"[ENTRY_FINAL_PROOF_REJECT] {symbol} {side}: {proof_reason}", "WARN")
+        return False
     if daily_loss_cooldown_active():
         log_execution(f"[ENTRY_BLOCKED] drawdown cooldown active; {symbol} {side} rejected", "WARN",
                       debounce_key=f"loss_cooldown_entry:{symbol}", debounce_sec=15)
@@ -6161,7 +6165,9 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 }
             else:
                 momentum_gate = evaluate_trend_momentum_gate(
-                    df, side, setup_type=setup, evidence=evidence
+                    df, side, setup_type=setup, evidence=evidence,
+                    cross_timestamp=(institutional_entry_ctx.get("early_cross") or {}).get("cross_timestamp")
+                    if setup == "EARLY_CROSS_CONTINUATION" else None,
                 )
             gate_status = str(momentum_gate.get("status", "WAIT")).upper()
             log_execution(
@@ -10429,6 +10435,55 @@ def _entry_authorized_for(symbol, side, entry_type):
         and authorization.get("side") == direction)
 
 
+def _final_entry_proof(context: dict, side: str, now_ms: int | None = None):
+    """Last strategy proof: fresh event identity plus a still-valid closed retest."""
+    if not context.get("final_entry_proof_required"):
+        return True, "legacy_context_not_subject_to_final_proof"
+    evidence = {str(item).strip().lower() for item in context.get("evidence", [])}
+    frame = context.get("closed_candle_frame")
+    if frame is None or getattr(frame, "empty", True) or "timestamp" not in frame.columns:
+        return False, "closed_candle_frame_missing"
+    try:
+        latest_ts = int(pd.to_numeric(frame["timestamp"], errors="coerce").dropna().iloc[-1])
+        timeframe_ms = int(context.get("timeframe_ms") or 900_000)
+    except (TypeError, ValueError, OverflowError, IndexError):
+        return False, "closed_candle_timestamp_invalid"
+    if latest_ts <= 0 or timeframe_ms <= 0:
+        return False, "closed_candle_timestamp_invalid"
+    setup = str(context.get("setup_type") or "").upper()
+    early = context.get("early_cross") if isinstance(context.get("early_cross"), dict) else {}
+    if setup == "EARLY_CROSS_CONTINUATION":
+        cross_id = str(context.get("cross_event_id") or early.get("cross_event_id") or "")
+        try:
+            cross_ts = int(early.get("cross_timestamp"))
+            retest_ts = int(early.get("retest_timestamp"))
+            age = int(early.get("cross_age_bars"))
+        except (TypeError, ValueError, OverflowError):
+            return False, "cross_or_retest_timestamp_missing"
+        if (early.get("status") != "ACCEPT"
+                or early.get("reason") != "EARLY_INSTITUTIONAL_CROSS_CONFIRMED"
+                or not cross_id or early.get("retest_confirmed") is not True
+                or f"cross_event_id:{cross_id}".lower() not in evidence
+                or f"retest_confirmed:{retest_ts}".lower() not in evidence
+                or not (0 < cross_ts <= retest_ts <= latest_ts)
+                or latest_ts - retest_ts > 2 * timeframe_ms
+                or age > 2):
+            return False, "cross_or_retest_stale_or_unproven"
+        return True, "fresh_cross_and_retest_proven"
+    has_retest = any(token in item for item in evidence
+                     for token in ("post_mss_retest:", "retest:", "pullback:", "micro_pullback:"))
+    try:
+        retest_ts = int(context.get("retest_timestamp"))
+    except (TypeError, ValueError, OverflowError):
+        retest_ts = 0
+    if not has_retest:
+        return False, "retest_evidence_missing"
+    if (not context.get("event_id") or retest_ts <= 0 or retest_ts > latest_ts
+            or latest_ts - retest_ts > 2 * timeframe_ms):
+        return False, "retest_stale_at_final_authorization"
+    return True, "fresh_retest_proven"
+
+
 def smart_opportunity_selection():
     """Unified Watchlist -> institutional engines -> one existing GGP execution path."""
     global _INSTITUTIONAL_ENTRY_CONTEXT
@@ -10578,7 +10633,13 @@ def smart_opportunity_selection():
             _INSTITUTIONAL_ENTRY_CONTEXT = {
                 "setup_type": setup,
                 "event_id": item.get("event_id"),
+                "origin_timestamp": item.get("origin_timestamp"),
                 "evidence": evidence,
+                "early_cross": dict(item.get("early_cross") or {}),
+                "cross_event_id": item.get("cross_event_id") or (item.get("early_cross") or {}).get("cross_event_id"),
+                "retest_timestamp": int((item.get("early_cross") or {}).get("retest_timestamp") or closed_df["timestamp"].iloc[-1]),
+                "timeframe_ms": int(timeframe_ms),
+                "final_entry_proof_required": True,
                 "structural_stop": float(sl),
                 "trading_mode": str(item.get("trading_mode") or market_intelligence.get("mode") or "UNCLASSIFIED"),
                 "entry_behavior": str(item.get("entry_behavior") or market_intelligence.get("entry_behavior") or "WAIT_FOR_STRUCTURE"),
