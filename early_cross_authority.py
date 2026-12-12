@@ -372,7 +372,7 @@ def evaluate_early_institutional_cross(
         "status": "ACCEPT", "reason": "EARLY_INSTITUTIONAL_CROSS_CONFIRMED",
         "side": direction, "cross_timestamp": cross_ts,
         "cross_event_id": cross_event_id, "retest_timestamp": retest_ts,
-        "retest_confirmed": True,
+        "retest_confirmed": True, "momentum_path_confirmed": True,
         "cross_age_bars": int(last - i), "price": px, "atr": atr,
         "retest_close": retest_close,
         "retest_rejection_wick": round(
