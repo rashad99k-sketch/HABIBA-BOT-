@@ -110,10 +110,13 @@ def _select_zone(
                 base = 25.0 + min(25.0, size_atr * 25.0)
             elif kind in {"SUPPORT", "RESISTANCE"}:
                 strength = float(raw.get("strength", 0) or 0)
-                if (kind != expected_sr or str(raw.get("status") or "").upper() != "CONFIRMED"
-                        or strength < 5.0):
+                tradeability = str(raw.get("tradeability") or "").upper()
+                if (kind != expected_sr
+                        or str(raw.get("status") or "").upper() not in {"CONFIRMED", "FLIPPED_CONFIRMED"}
+                        or tradeability in {"CONSUMED_OR_DAMAGED", "LOW_QUALITY", "OBSERVE_ONLY", "WAIT_BREAKOUT_OR_RETEST"}
+                        or strength < 55.0):
                     continue
-                base = 32.0 + min(25.0, strength * 2.5)
+                base = 32.0 + min(25.0, strength * 0.25)
             else:
                 continue
             score = base + max(0.0, 20.0 * (1.0 - distance / MAX_ZONE_DISTANCE_ATR))

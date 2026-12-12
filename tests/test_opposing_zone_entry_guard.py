@@ -167,3 +167,67 @@ def test_invalid_location_data_is_distinct_from_non_late_entry():
     }, side="SELL")
     assert unavailable["status"] == "DATA_UNAVAILABLE"
     assert ordinary["status"] == "NOT_LATE_ENTRY"
+
+
+def test_flipped_support_still_blocks_sell_until_reclaimed():
+    flipped_support = _zone(
+        "SUPPORT", status="FLIPPED_CONFIRMED",
+        original_type="RESISTANCE", flip_from="RESISTANCE", flip_to="SUPPORT",
+    )
+    result = evaluate_opposing_zone_guard(
+        "SELL", 100.5, 1.0,
+        {"status": "VALID", "supports": [flipped_support], "resistances": []},
+    )
+    assert result["blocked"] is True
+    assert result["zone_type"] == "SUPPORT"
+
+
+def test_flipped_resistance_still_blocks_buy_until_reclaimed():
+    flipped_resistance = _zone(
+        "RESISTANCE", low=100.8, high=101.2,
+        status="FLIPPED_CONFIRMED", original_type="SUPPORT",
+        flip_from="SUPPORT", flip_to="RESISTANCE",
+    )
+    result = evaluate_opposing_zone_guard(
+        "BUY", 100.4, 1.0,
+        {"status": "VALID", "supports": [], "resistances": [flipped_resistance]},
+    )
+    assert result["blocked"] is True
+    assert result["zone_type"] == "RESISTANCE"
+
+def test_guard_ignores_consumed_or_damaged_zone_even_when_historically_strong():
+    consumed = _zone(
+        strength=86.0, tradeability="CONSUMED_OR_DAMAGED",
+        interaction_tests=6, failed_holds=2,
+    )
+    result = evaluate_opposing_zone_guard(
+        "SELL", 100.5, 1.0,
+        {"status": "VALID", "supports": [consumed], "resistances": []},
+    )
+    assert result["blocked"] is False
+    assert result["status"] == "CLEAR"
+
+
+def test_guard_ignores_low_quality_and_observe_only_zones():
+    weak = _zone(strength=42.0, tradeability="LOW_QUALITY")
+    developing = _zone(tradeability="OBSERVE_ONLY")
+    result = evaluate_opposing_zone_guard(
+        "SELL", 100.5, 1.0,
+        {"status": "VALID", "supports": [weak, developing], "resistances": []},
+    )
+    assert result["blocked"] is False
+
+
+def test_guard_reports_quality_metrics_for_tradeable_zone():
+    valid = _zone(
+        strength=78.0, tradeability="HIGH_QUALITY",
+        defense_ratio=0.9, deepest_penetration_atr=0.06,
+        interaction_tests=2, defended_tests=2,
+    )
+    result = evaluate_opposing_zone_guard(
+        "SELL", 100.5, 1.0,
+        {"status": "VALID", "supports": [valid], "resistances": []},
+    )
+    assert result["blocked"] is True
+    assert result["strength"] == 78.0
+    assert result["tradeability"] == "HIGH_QUALITY"

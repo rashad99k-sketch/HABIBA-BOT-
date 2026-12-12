@@ -42,7 +42,10 @@ def evaluate_opposing_zone_guard(
 
     candidates = []
     for zone in zones:
-        if not isinstance(zone, Mapping) or str(zone.get("status") or "").upper() != "CONFIRMED":
+        if not isinstance(zone, Mapping) or str(zone.get("status") or "").upper() not in {"CONFIRMED", "FLIPPED_CONFIRMED", "FAILED_BREAKOUT_CONFIRMED"}:
+            continue
+        tradeability = str(zone.get("tradeability") or "").upper()
+        if tradeability in {"CONSUMED_OR_DAMAGED", "LOW_QUALITY", "OBSERVE_ONLY", "WAIT_BREAKOUT_OR_RETEST"}:
             continue
         try:
             low, high = float(zone.get("low")), float(zone.get("high"))
@@ -91,6 +94,10 @@ def evaluate_opposing_zone_guard(
         "reaction_atr": best[7],
         "touches": best[8],
         "age_bars": best[2],
+        "tradeability": str(best[3].get("tradeability") or "UNRATED").upper(),
+        "quality": str(best[3].get("quality") or "UNRATED").upper(),
+        "defense_ratio": best[3].get("defense_ratio"),
+        "deepest_penetration_atr": best[3].get("deepest_penetration_atr"),
         "max_distance_atr": float(max_distance_atr),
     }
 
@@ -126,7 +133,7 @@ def build_location_context(price: Any, atr: Any, support_resistance: Any, side: 
             return None
         found = []
         for zone in zones:
-            if not isinstance(zone, Mapping) or str(zone.get("status") or "").upper() != "CONFIRMED":
+            if not isinstance(zone, Mapping) or str(zone.get("status") or "").upper() not in {"CONFIRMED", "FLIPPED_CONFIRMED", "FAILED_BREAKOUT_CONFIRMED"}:
                 continue
             try:
                 low, high = float(zone.get("low")), float(zone.get("high"))
@@ -196,7 +203,7 @@ def is_late_entry_location_candidate(side: Any, price: Any, atr: Any, support_re
     if not isinstance(zones, (list, tuple)):
         return False
     for zone in zones:
-        if not isinstance(zone, Mapping) or str(zone.get("status") or "").upper() != "CONFIRMED":
+        if not isinstance(zone, Mapping) or str(zone.get("status") or "").upper() not in {"CONFIRMED", "FLIPPED_CONFIRMED", "FAILED_BREAKOUT_CONFIRMED"}:
             continue
         try:
             low, high = float(zone.get("low")), float(zone.get("high"))

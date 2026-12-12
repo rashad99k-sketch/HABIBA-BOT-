@@ -235,8 +235,10 @@ def _zone_retest_candidates(context: Dict[str, Any], fallback_level: float, atr:
                     strength = float(zone.get("strength", 0) or 0)
                     distance = float(zone.get("distance_atr", float("inf")))
                     available_ts = int(zone["confirmed_at_timestamp"])
-                    if (zone_type != expected_type or status != "CONFIRMED"
-                            or not (0 < low < high) or strength < 5.0
+                    tradeability = str(zone.get("tradeability") or "").upper()
+                    if (zone_type != expected_type or status not in {"CONFIRMED", "FLIPPED_CONFIRMED"}
+                            or tradeability in {"CONSUMED_OR_DAMAGED", "LOW_QUALITY", "OBSERVE_ONLY", "WAIT_BREAKOUT_OR_RETEST"}
+                            or not (0 < low < high) or strength < 55.0
                             or not math.isfinite(distance) or distance > 1.5
                             or available_ts <= 0):
                         continue

@@ -8653,15 +8653,22 @@ function updateUI(d) {{
                     return `<div style="color:#9ca3af;">${{kind}}: DATA UNAVAILABLE</div>`;
                 }}
                 const active = [...zones]
-                    .filter(z => z && ["CONFIRMED", "DEVELOPING"].includes(String(z.status || "").toUpperCase())
+                    .filter(z => z && ["CONFIRMED", "DEVELOPING", "ACTIVE", "FLIPPED_CONFIRMED", "FAILED_BREAKOUT_CONFIRMED", "BREAKOUT_ACCEPTED", "BREAKOUT_PENDING_CONFIRMATION", "BROKEN_UNCONFIRMED", "WICK_REJECTION"].includes(String(z.status || "").toUpperCase())
                         && Number.isFinite(Number(z.low)) && Number.isFinite(Number(z.high))
                         && Number(z.low) > 0 && Number(z.high) > Number(z.low))
                     .sort((a, b) => {{
+                        const priority = z => {{
+                            const status = String(z.status || "").toUpperCase();
+                            return ["CONFIRMED", "FLIPPED_CONFIRMED", "FAILED_BREAKOUT_CONFIRMED"].includes(status) ? 0
+                                : status === "DEVELOPING" ? 1
+                                : ["BREAKOUT_ACCEPTED", "BREAKOUT_PENDING_CONFIRMATION", "BROKEN_UNCONFIRMED"].includes(status) ? 2 : 3;
+                        }};
+                        const pa = priority(a), pb = priority(b);
                         const da = Number.isFinite(Number(a.distance_atr)) ? Number(a.distance_atr) : 999;
                         const db = Number.isFinite(Number(b.distance_atr)) ? Number(b.distance_atr) : 999;
-                        const sa = String(a.status).toUpperCase() === "CONFIRMED" ? 0 : 1;
-                        const sb = String(b.status).toUpperCase() === "CONFIRMED" ? 0 : 1;
-                        return da - db || sa - sb;
+                        const qa = Number.isFinite(Number(a.strength)) ? Number(a.strength) : 0;
+                        const qb = Number.isFinite(Number(b.strength)) ? Number(b.strength) : 0;
+                        return pa - pb || da - db || qb - qa;
                     }})
                     .slice(0, 2);
                 if (!active.length) {{
@@ -8670,15 +8677,21 @@ function updateUI(d) {{
                 }}
                 return active.map(z => {{
                     const strength = Number(z.strength);
-                    const grade = Number.isFinite(strength) ? (strength >= 7 ? "STRONG" : strength >= 5 ? "MODERATE" : "WEAK") : "UNRATED";
+                    const grade = Number.isFinite(strength) ? (strength >= 75 ? "STRONG" : strength >= 55 ? "MODERATE" : "WEAK") : "UNRATED";
+                    const tradeability = String(z.tradeability || "UNRATED").replaceAll("_", " ");
                     const zoneStatus = String(z.status || "UNKNOWN").toUpperCase();
+                    const eventLabel = String(z.event || "NO_RECENT_TEST").replaceAll("_", " ");
+                    const flipLabel = z.flip_from && z.flip_to ? `${{z.flip_from}} → ${{z.flip_to}}` : "";
+                    const eventColor = z.event_confirmed === true ? "#fbbf24" : "#94a3b8";
                     const distance = Number.isFinite(Number(z.distance_atr)) ? Number(z.distance_atr).toFixed(3) + " ATR" : "n/a";
                     const touches = Number.isFinite(Number(z.touches)) ? Number(z.touches) : "n/a";
                     const strengthText = Number.isFinite(strength) ? strength.toFixed(2) + "/10" : "n/a";
                     return `<div style="padding:5px 7px;border-left:3px solid ${{color}};background:rgba(148,163,184,.07);border-radius:4px;margin-top:4px;">
                         <b style="color:${{color}};">${{icon}} ${{kind}} · ${{grade}}</b>
                         <span style="color:#cbd5e1;"> · ${{zoneStatus}}</span><br>
-                        <span>${{Number(z.low).toPrecision(8)}}–${{Number(z.high).toPrecision(8)}} | Strength ${{strengthText}} | Touches ${{touches}} | Distance ${{distance}}</span>
+                        <span>${{Number(z.low).toPrecision(8)}}–${{Number(z.high).toPrecision(8)}} | Strength ${{strengthText}} | Touches ${{touches}} | Distance ${{distance}}</span><br>
+                        <small style="color:${{eventColor}};">Quality: ${{grade}} · ${{Number.isFinite(strength) ? strength.toFixed(1) : "n/a"}}/100 · ${{tradeability}}</small><br>
+                        <small style="color:${{eventColor}};">Event: ${{eventLabel}}${{flipLabel ? " · " + flipLabel : ""}}${{z.event_confirmed === true ? " · CONFIRMED" : ""}}</small>
                     </div>`;
                 }}).join("");
             }};

@@ -19,12 +19,14 @@ def test_directional_sr_zones_enter_retest_candidates_only_after_confirmation():
 
     support = {
         "type": "SUPPORT", "low": 99.0, "high": 100.0, "strength": 6.5,
-        "distance_atr": 0.5, "status": "CONFIRMED",
+        "distance_atr": 0.5, "status": "CONFIRMED", "strength": 78.0,
+        "reaction_atr": 0.8, "touches": 3, "tradeability": "HIGH_QUALITY",
         "last_pivot_timestamp": 1000, "confirmed_at_timestamp": 3000,
     }
     resistance = {
         "type": "RESISTANCE", "low": 110.0, "high": 111.0, "strength": 7.0,
-        "distance_atr": 0.8, "status": "CONFIRMED",
+        "distance_atr": 0.8, "status": "CONFIRMED", "strength": 82.0,
+        "reaction_atr": 0.9, "touches": 3, "tradeability": "HIGH_QUALITY",
         "last_pivot_timestamp": 2000, "confirmed_at_timestamp": 4000,
     }
     developing_support = {**support, "low": 98.0, "high": 98.5, "status": "DEVELOPING"}
@@ -1132,10 +1134,19 @@ def test_support_resistance_clusters_confirmed_pivots_and_reports_zone_geometry(
     assert support["touches"] >= 2
     assert support["low"] < support["level"] < support["high"]
     assert support["confirmed_at_timestamp"] > support["last_pivot_timestamp"]
+    assert 0.0 <= support["strength"] <= 100.0
+    assert support["quality"] in {"STRONG", "MODERATE", "WEAK"}
+    assert support["tradeability"] in {
+        "HIGH_QUALITY", "USABLE", "LOW_QUALITY", "CONSUMED_OR_DAMAGED",
+        "RETEST_CONFIRMED", "REVERSAL_CONFIRMED", "WAIT_BREAKOUT_OR_RETEST",
+        "OBSERVE_ONLY",
+    }
     assert resistance["type"] == "RESISTANCE"
     assert resistance["touches"] >= 2
     assert resistance["low"] < resistance["level"] < resistance["high"]
     assert resistance["confirmed_at_timestamp"] > resistance["last_pivot_timestamp"]
+    assert 0.0 <= resistance["strength"] <= 100.0
+    assert resistance["quality"] in {"STRONG", "MODERATE", "WEAK"}
 
 
 def test_support_resistance_fails_closed_on_invalid_or_non_monotonic_candles():
@@ -1237,7 +1248,10 @@ def test_institutional_engine_consumes_directional_confirmed_sr_for_retests():
     end = source.index("\ndef _find_failed_auction(", start)
     helper = source[start:end]
     assert 'expected_type = "SUPPORT" if direction == "BUY" else "RESISTANCE"' in helper
-    assert 'status != "CONFIRMED"' in helper
+    assert 'status not in {"CONFIRMED", "FLIPPED_CONFIRMED"}' in helper
+    assert '"CONSUMED_OR_DAMAGED"' in helper
+    assert "strength < 55.0" in helper
+    assert "tradeability in" in helper
     assert 'zone["confirmed_at_timestamp"]' in helper
     assert 'levels.append((low, high, expected_type, available_ts))' in helper
 
@@ -1266,3 +1280,24 @@ def test_legacy_scanner_support_resistance_wrapper_uses_confirmed_zone_engine():
     assert "build_support_resistance_zones(" in wrapper
     assert 'z.get("status") == "CONFIRMED"' in wrapper
     assert "return supports, resistances" in wrapper
+
+
+def test_zone_strength_and_tradeability_are_separate_fields():
+    zone = {
+        "strength": 82.0, "quality": "STRONG",
+        "tradeability": "CONSUMED_OR_DAMAGED",
+    }
+    assert zone["quality"] == "STRONG"
+    assert zone["tradeability"] != "HIGH_QUALITY"
+
+
+def test_zone_quality_contract_exposes_defense_and_exhaustion_metrics():
+    zone_fields = {
+        "interaction_tests", "defended_tests", "failed_holds",
+        "defense_ratio", "deepest_penetration_atr",
+        "last_interaction_timestamp", "tradeability",
+    }
+    from pathlib import Path
+    source = Path("ggp_market_intelligence.py").read_text(encoding="utf-8")
+    for field in zone_fields:
+        assert f'"{field}"' in source

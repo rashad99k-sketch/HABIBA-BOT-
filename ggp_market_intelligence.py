@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, asdict
 from enum import Enum
 from math import isfinite
-from typing import Any, Dict, Optional, Sequence, Tuple
+from typing import Any, Dict, Mapping, Optional, Sequence, Tuple
 
 
 class TradingMode(str, Enum):
@@ -357,18 +357,211 @@ def build_scalp_target(side, entry_price, opposing_pool_level,
 
 
 
+def _classify_zone_lifecycle(rows: Sequence[Dict[str, Any]], *, low: float, high: float,
+                               original_kind: str, confirmed_at_timestamp: int,
+                               atr: float) -> Dict[str, Any]:
+    """Classify a confirmed S/R zone using closed candles only.
+
+    The confirmation candle is included (it is the first candle on which the
+    confirmed zone is knowable). A flip needs two consecutive closes beyond
+    the far boundary followed by a later retest that closes on the new side.
+    """
+    kind = str(original_kind or "").upper()
+    try:
+        zone_low, zone_high = float(low), float(high)
+        volatility = float(atr)
+        confirmed_ts = int(confirmed_at_timestamp)
+    except (TypeError, ValueError, OverflowError):
+        zone_low = zone_high = volatility = 0.0
+        confirmed_ts = 0
+    if (kind not in {"SUPPORT", "RESISTANCE"} or not isfinite(volatility)
+            or volatility <= 0 or not isfinite(zone_low) or not isfinite(zone_high)
+            or zone_low <= 0 or zone_high <= zone_low):
+        return {"role": kind, "status": "UNKNOWN", "event": "DATA_UNAVAILABLE",
+                "event_confirmed": False, "reason_codes": ["invalid_zone_lifecycle_inputs"]}
+
+    # Deduplicate and validate the timestamped, already-closed candle sequence.
+    normalized = []
+    for row in rows or []:
+        if not isinstance(row, Mapping):
+            continue
+        try:
+            ts = int(row["timestamp"])
+            o, h, l, c = (float(row[k]) for k in ("open", "high", "low", "close"))
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+        if ts < confirmed_ts or not all(isfinite(v) for v in (o, h, l, c)):
+            continue
+        if l <= 0 or h < max(o, c, l) or l > min(o, c, h):
+            continue
+        normalized.append({"timestamp": ts, "open": o, "high": h, "low": l, "close": c})
+    normalized.sort(key=lambda r: r["timestamp"])
+    post = []
+    for row in normalized:
+        if post and row["timestamp"] == post[-1]["timestamp"]:
+            post[-1] = row
+        else:
+            post.append(row)
+
+    tolerance = max(0.08 * volatility, (zone_high - zone_low) * 0.20)
+    outside = (lambda r: r["close"] > zone_high) if kind == "RESISTANCE" else (lambda r: r["close"] < zone_low)
+    new_role = "SUPPORT" if kind == "RESISTANCE" else "RESISTANCE"
+
+    # Find the latest accepted breakout. The retest must occur strictly after
+    # the second acceptance close; merely touching the boundary is insufficient.
+    accepted_pairs = [
+        i for i in range(len(post) - 1)
+        if outside(post[i]) and outside(post[i + 1])
+        and (i == 0 or not outside(post[i - 1]))
+    ]
+    if accepted_pairs:
+        start = accepted_pairs[-1]
+        accepted_at = int(post[start + 1]["timestamp"])
+        after_acceptance = post[start + 2:]
+
+        # Retest can confirm a role flip only when its close holds on the new side.
+        if kind == "RESISTANCE":
+            held_retest = next((r for r in after_acceptance
+                                if r["low"] <= zone_high + tolerance and r["close"] >= zone_high), None)
+            failed_retests = [r for r in after_acceptance
+                              if r["low"] <= zone_high + tolerance and r["close"] < zone_high]
+        else:
+            held_retest = next((r for r in after_acceptance
+                                if r["high"] >= zone_low - tolerance and r["close"] <= zone_low), None)
+            failed_retests = [r for r in after_acceptance
+                              if r["high"] >= zone_low - tolerance and r["close"] > zone_low]
+
+        if held_retest is not None:
+            return {
+                "role": new_role, "status": "FLIPPED_CONFIRMED",
+                "event": "RESISTANCE_TURNED_SUPPORT" if kind == "RESISTANCE" else "SUPPORT_TURNED_RESISTANCE",
+                "event_confirmed": True, "event_timestamp": int(held_retest["timestamp"]),
+                "breakout_timestamp": accepted_at, "flip_from": kind, "flip_to": new_role,
+                "reason_codes": ["two_closed_candle_acceptance", "post_acceptance_retest_held"],
+            }
+
+        if failed_retests:
+            failed_at = failed_retests[0]
+            later = [r for r in after_acceptance if int(r["timestamp"]) > int(failed_at["timestamp"])]
+            held_inside = None
+            if kind == "RESISTANCE":
+                held_inside = next((r for r in later if r["close"] <= zone_high), None)
+            else:
+                held_inside = next((r for r in later if r["close"] >= zone_low), None)
+            if held_inside is not None:
+                return {
+                    "role": kind, "status": "FAILED_BREAKOUT_CONFIRMED",
+                    "event": "RESISTANCE_REJECTION" if kind == "RESISTANCE" else "SUPPORT_DEFENSE",
+                    "event_confirmed": True, "event_timestamp": int(held_inside["timestamp"]),
+                    "breakout_timestamp": accepted_at,
+                    "reason_codes": ["two_close_breakout_acceptance", "failed_retest_back_inside",
+                                     "next_closed_candle_held_inside"],
+                }
+
+            # A retest candle that closes back through the boundary is the
+            # first failure signal. The next *closed* candle confirms failure
+            # by remaining on the original side; it need not touch the zone
+            # again. Keep the original role because the accepted breakout did
+            # not survive its first retest.
+            if later:
+                latest = later[-1]
+                remains_inside = (
+                    latest["close"] <= zone_high if kind == "RESISTANCE"
+                    else latest["close"] >= zone_low
+                )
+                retest_failure_ts = int(failed_at["timestamp"])
+                later_confirmation = next(
+                    (r for r in later
+                     if int(r["timestamp"]) > retest_failure_ts
+                     and (r["close"] <= zone_high if kind == "RESISTANCE"
+                          else r["close"] >= zone_low)),
+                    None,
+                )
+                if later_confirmation is not None:
+                    return {
+                        "role": kind, "status": "FAILED_BREAKOUT_CONFIRMED",
+                        "event": "RESISTANCE_REJECTION" if kind == "RESISTANCE" else "SUPPORT_DEFENSE",
+                        "event_confirmed": True,
+                        "event_timestamp": int(later_confirmation["timestamp"]),
+                        "breakout_timestamp": accepted_at,
+                        "reason_codes": ["two_close_breakout_acceptance", "retest_closed_back_inside",
+                                         "subsequent_closed_candle_held_original_side"],
+                    }
+
+            return {
+                "role": kind, "status": "FAILED_BREAKOUT_PENDING_CONFIRMATION",
+                "event": "BREAKOUT_RETEST_FAILED_CONFIRMATION_PENDING",
+                "event_confirmed": False, "event_timestamp": int(failed_at["timestamp"]),
+                "breakout_timestamp": accepted_at,
+                "reason_codes": ["two_close_breakout_acceptance", "retest_closed_back_inside",
+                                 "awaiting_next_close_to_confirm_failure"],
+            }
+
+        return {
+            "role": kind, "status": "BREAKOUT_ACCEPTED",
+            "event": "BREAKOUT_ACCEPTED_RETEST_PENDING",
+            "event_confirmed": False, "event_timestamp": accepted_at,
+            "breakout_timestamp": accepted_at,
+            "reason_codes": ["two_closed_candle_acceptance", "awaiting_retest_before_role_flip"],
+        }
+
+    # Failed breakout: one close outside, then a later close back inside, then
+    # another closed candle that remains inside. This does not change zone role.
+    for i in range(max(0, len(post) - 5), len(post) - 2):
+        if not outside(post[i]):
+            continue
+        if not outside(post[i + 1]) and not outside(post[i + 2]):
+            return {
+                "role": kind, "status": "FAILED_BREAKOUT_CONFIRMED",
+                "event": "RESISTANCE_REJECTION" if kind == "RESISTANCE" else "SUPPORT_DEFENSE",
+                "event_confirmed": True, "event_timestamp": int(post[i + 2]["timestamp"]),
+                "reason_codes": ["close_outside_zone", "close_reentered_zone", "next_close_held_inside"],
+            }
+
+    outside_rows = [row for row in post if outside(row)]
+    if outside_rows:
+        last_outside = outside_rows[-1]
+        if len(post) >= 2 and outside(post[-2]) and outside(post[-1]):
+            return {
+                "role": kind, "status": "BREAKOUT_ACCEPTED",
+                "event": "BREAKOUT_ACCEPTED_RETEST_PENDING",
+                "event_confirmed": False, "event_timestamp": int(last_outside["timestamp"]),
+                "breakout_timestamp": int(last_outside["timestamp"]),
+                "reason_codes": ["two_closed_candle_acceptance", "awaiting_retest_before_role_flip"],
+            }
+        return {
+            "role": kind, "status": "BREAKOUT_PENDING_CONFIRMATION",
+            "event": "SINGLE_CLOSE_OUTSIDE_ZONE",
+            "event_confirmed": False, "event_timestamp": int(last_outside["timestamp"]),
+            "reason_codes": ["one_close_outside_zone", "two_close_acceptance_not_confirmed"],
+        }
+
+    last = post[-1] if post else None
+    if last is not None and (
+        (kind == "RESISTANCE" and last["high"] > zone_high and last["close"] <= zone_high)
+        or (kind == "SUPPORT" and last["low"] < zone_low and last["close"] >= zone_low)
+    ):
+        return {
+            "role": kind, "status": "CONFIRMED",
+            "event": "RESISTANCE_WICK_REJECTION" if kind == "RESISTANCE" else "SUPPORT_WICK_REJECTION",
+            "event_confirmed": False, "event_timestamp": int(last["timestamp"]),
+            "reason_codes": ["wick_through_without_close_acceptance"],
+        }
+    return {"role": kind, "status": "CONFIRMED", "event": "NO_RECENT_TEST",
+            "event_confirmed": False, "reason_codes": ["no_recent_zone_interaction"]}
+
+
 def build_support_resistance_zones(candles: Sequence[Dict[str, Any]], *,
                                    price: Any, atr: Any,
                                    lookback: int = 120, pivot_span: int = 2,
                                    cluster_atr: float = 0.22,
                                    min_touches: int = 2,
                                    max_zones: int = 6) -> Dict[str, Any]:
-    """Build confirmed, clustered support/resistance zones from closed OHLC candles.
+    """Build M15 support/resistance zones with separate quality and lifecycle.
 
-    A pivot is usable only after pivot_span right-side candles exist. Nearby
-    pivots are clustered using ATR-scaled tolerance. A zone is actionable only
-    after repeated pivot tests, a measurable reaction, and no subsequent close
-    through its far boundary. This is descriptive market structure, not a signal.
+    Zone strength measures historical evidence. Tradeability measures whether
+    the zone is currently usable: a strong but repeatedly consumed or broken
+    level is not automatically a good entry location.
     """
     current, atr_v = _num(price), _num(atr)
     if current is None or current <= 0 or atr_v is None or atr_v <= 0:
@@ -409,6 +602,7 @@ def build_support_resistance_zones(candles: Sequence[Dict[str, Any]], *,
 
     tolerance = max(atr_v * max(0.05, float(cluster_atr)), current * 0.0002)
     pad = max(atr_v * 0.06, current * 0.00005)
+    recent_window = min(48, max(12, len(normalized) // 2))
 
     def make_zones(pivots, kind):
         groups = []
@@ -423,6 +617,7 @@ def build_support_resistance_zones(candles: Sequence[Dict[str, Any]], *,
                 groups.append([pivot])
             else:
                 placed.append(pivot)
+
         zones = []
         for group in groups:
             count = len(group)
@@ -432,48 +627,163 @@ def build_support_resistance_zones(candles: Sequence[Dict[str, Any]], *,
             low = max(1e-12, max(raw_low - pad, center - half_cap))
             high = min(raw_high + pad, center + half_cap)
             last_idx, _, last_ts = group[-1]
-            # A pivot is only knowable after the configured right-side candles close.
             confirmed_at_ts = normalized[last_idx + span]["timestamp"]
-            later = normalized[last_idx + 1:]
-            if kind == "SUPPORT":
-                broken = any(x["close"] < low for x in later)
-                reactions = []
-                for idx, level, _ in group:
-                    future = normalized[idx + 1:min(idx + 7, len(normalized))]
-                    if future:
-                        reactions.append(max(0.0, max(x["high"] for x in future) - level) / atr_v)
-            else:
-                broken = any(x["close"] > high for x in later)
-                reactions = []
-                for idx, level, _ in group:
-                    future = normalized[idx + 1:min(idx + 7, len(normalized))]
-                    if future:
-                        reactions.append(max(0.0, level - min(x["low"] for x in future)) / atr_v)
+            after = normalized[last_idx + span + 1:]
+            before_confirm = normalized[max(0, last_idx - recent_window):last_idx]
+
+            # Measure reaction after each pivot with a bounded 6-bar response.
+            reactions = []
+            for idx, level, _ in group:
+                future = normalized[idx + 1:min(idx + 7, len(normalized))]
+                if future:
+                    move = (max(x["high"] for x in future) - level) if kind == "SUPPORT" else (level - min(x["low"] for x in future))
+                    reactions.append(max(0.0, move) / atr_v)
             reaction = sum(reactions) / len(reactions) if reactions else 0.0
+
+            # Count distinct post-formation tests, their wick penetration, and
+            # failed holds. Repeated taps consume resting liquidity and reduce
+            # tradeability even when the level remains structurally relevant.
+            tests = 0
+            defended = 0
+            failed_holds = 0
+            deepest_penetration = 0.0
+            last_interaction_ts = None
+            for candle in after:
+                intersects = candle["low"] <= high and candle["high"] >= low
+                if not intersects:
+                    if kind == "SUPPORT" and candle["close"] < low:
+                        failed_holds += 1
+                    elif kind == "RESISTANCE" and candle["close"] > high:
+                        failed_holds += 1
+                    continue
+                tests += 1
+                last_interaction_ts = int(candle["timestamp"])
+                if kind == "SUPPORT":
+                    penetration = max(0.0, low - candle["low"]) / atr_v
+                    held = candle["close"] >= low
+                else:
+                    penetration = max(0.0, candle["high"] - high) / atr_v
+                    held = candle["close"] <= high
+                deepest_penetration = max(deepest_penetration, penetration)
+                if held:
+                    defended += 1
+                else:
+                    failed_holds += 1
+
             age = len(normalized) - 1 - last_idx
-            distance = (current - center) / atr_v if kind == "SUPPORT" else (center - current) / atr_v
-            if distance < -0.10:
-                continue
-            strength = min(10.0, 2.0 + min(count, 4) * 1.25
-                           + min(reaction, 2.0) * 1.0
-                           - min(age, 120) * 0.012)
-            status = "BROKEN" if broken else "CONFIRMED" if count >= max(2, int(min_touches)) and reaction >= 0.35 else "DEVELOPING"
-            zones.append({
-                "type": kind, "low": round(float(low), 12), "high": round(float(high), 12),
+            age_decay = min(1.0, age / 120.0)
+            touch_score = min(2.0, count) / 2.0 * 20.0
+            reaction_score = min(2.0, reaction) / 2.0 * 25.0
+            recency_score = max(0.0, 15.0 * (1.0 - age_decay))
+            defense_ratio = defended / max(1, tests)
+            defense_score = defense_ratio * 15.0
+            penalties = min(25.0, max(0, tests - 2) * 4.0 + failed_holds * 6.0
+                            + max(0.0, deepest_penetration - 0.12) * 20.0)
+            strength_score = max(0.0, min(100.0,
+                touch_score + reaction_score + recency_score + defense_score - penalties))
+
+            # A zone needs repeat pivot evidence and a measurable move away.
+            qualified = count >= max(2, int(min_touches)) and reaction >= 0.35
+            lifecycle = _classify_zone_lifecycle(
+                normalized, low=float(low), high=float(high), original_kind=kind,
+                confirmed_at_timestamp=int(confirmed_at_ts), atr=float(atr_v),
+            ) if qualified else {
+                "role": kind,
+                "status": "BROKEN_UNCONFIRMED" if failed_holds else "DEVELOPING",
+                "event": "UNCONFIRMED_ZONE_BREACH" if failed_holds else "INSUFFICIENT_ZONE_EVIDENCE",
+                "event_confirmed": False,
+                "reason_codes": ["zone_touch_or_reaction_threshold_not_met"],
+            }
+            role = str(lifecycle.get("role") or kind).upper()
+            status = str(lifecycle.get("status") or "UNKNOWN")
+
+            # Strength and current eligibility are intentionally independent.
+            if status in {"BROKEN_UNCONFIRMED", "BREAKOUT_PENDING_CONFIRMATION", "BREAKOUT_ACCEPTED"}:
+                tradeability = "WAIT_BREAKOUT_OR_RETEST"
+            elif status == "FLIPPED_CONFIRMED":
+                tradeability = "RETEST_CONFIRMED"
+            elif status == "FAILED_BREAKOUT_CONFIRMED":
+                tradeability = "REVERSAL_CONFIRMED"
+            elif not qualified:
+                tradeability = "OBSERVE_ONLY"
+            elif tests >= 5 or failed_holds >= 2 or deepest_penetration >= 0.50:
+                tradeability = "CONSUMED_OR_DAMAGED"
+            elif strength_score >= 75 and tests <= 2:
+                tradeability = "HIGH_QUALITY"
+            elif strength_score >= 55:
+                tradeability = "USABLE"
+            else:
+                tradeability = "LOW_QUALITY"
+
+            # Only same-side zones ahead of the current price are entry references.
+            signed_distance = (current - center) / atr_v if role == "SUPPORT" else (center - current) / atr_v
+            zone = {
+                "type": role, "original_type": kind,
+                "low": round(float(low), 12), "high": round(float(high), 12),
                 "level": round(float(center), 12), "touches": count,
-                "reaction_atr": round(float(reaction), 3), "distance_atr": round(float(max(0.0, distance)), 3),
-                "age_bars": age, "strength": round(float(max(0.0, strength)), 2),
-                "status": status, "last_pivot_timestamp": int(last_ts),
+                "pivot_touches": count, "interaction_tests": tests,
+                "defended_tests": defended, "failed_holds": failed_holds,
+                "defense_ratio": round(float(defense_ratio), 3),
+                "reaction_atr": round(float(reaction), 3),
+                "deepest_penetration_atr": round(float(deepest_penetration), 3),
+                "distance_atr": round(float(abs(signed_distance)), 3),
+                "signed_distance_atr": round(float(signed_distance), 3),
+                "age_bars": age, "strength": round(float(strength_score), 2),
+                "quality": ("STRONG" if strength_score >= 75 else "MODERATE" if strength_score >= 55 else "WEAK"),
+                "tradeability": tradeability,
+                "status": status,
+                "last_pivot_timestamp": int(last_ts),
                 "confirmed_at_timestamp": int(confirmed_at_ts),
-            })
-        zones.sort(key=lambda z: (z["status"] == "CONFIRMED", z["strength"], -z["distance_atr"]), reverse=True)
+                "last_interaction_timestamp": last_interaction_ts,
+                "event": lifecycle.get("event", "NO_RECENT_TEST"),
+                "event_confirmed": bool(lifecycle.get("event_confirmed", False)),
+                "event_timestamp": lifecycle.get("event_timestamp"),
+                "breakout_timestamp": lifecycle.get("breakout_timestamp"),
+                "flip_from": lifecycle.get("flip_from"),
+                "flip_to": lifecycle.get("flip_to"),
+                "reason_codes": list(lifecycle.get("reason_codes") or []),
+            }
+            zones.append(zone)
+
+        priority = {
+            "FLIPPED_CONFIRMED": 0, "FAILED_BREAKOUT_CONFIRMED": 1,
+            "CONFIRMED": 2, "DEVELOPING": 3,
+            "BREAKOUT_ACCEPTED": 4, "BREAKOUT_PENDING_CONFIRMATION": 5,
+            "BROKEN_UNCONFIRMED": 6,
+        }
+        zones.sort(key=lambda z: (
+            priority.get(z.get("status"), 9),
+            -z.get("strength", 0.0),
+            z.get("distance_atr", 999.0),
+        ))
         return zones[:max(1, int(max_zones))]
 
-    supports = make_zones(lows, "SUPPORT")
-    resistances = make_zones(highs, "RESISTANCE")
-    return {"status": "VALID", "supports": supports, "resistances": resistances,
+    raw_supports = make_zones(lows, "SUPPORT")
+    raw_resistances = make_zones(highs, "RESISTANCE")
+    all_zones = raw_supports + raw_resistances
+    supports = [z for z in all_zones if z.get("type") == "SUPPORT"]
+    resistances = [z for z in all_zones if z.get("type") == "RESISTANCE"]
+    supports.sort(key=lambda z: (
+        z.get("distance_atr", 999.0), -z.get("strength", 0.0)
+    ))
+    resistances.sort(key=lambda z: (
+        z.get("distance_atr", 999.0), -z.get("strength", 0.0)
+    ))
+    zone_events = [
+        {"type": z.get("type"), "original_type": z.get("original_type"),
+         "event": z.get("event"), "status": z.get("status"),
+         "tradeability": z.get("tradeability"), "strength": z.get("strength"),
+         "low": z.get("low"), "high": z.get("high"),
+         "event_timestamp": z.get("event_timestamp"),
+         "event_confirmed": z.get("event_confirmed")}
+        for z in all_zones
+        if z.get("event") not in {"NO_RECENT_TEST", "INSUFFICIENT_ZONE_EVIDENCE"}
+    ]
+    return {"status": "VALID", "supports": supports[:max(1, int(max_zones))],
+            "resistances": resistances[:max(1, int(max_zones))],
+            "events": zone_events, "timeframe": "M15",
             "tolerance": round(float(tolerance), 12), "atr": round(float(atr_v), 12),
-            "source": "CONFIRMED_SWINGS_CLUSTERED_CLOSED_CANDLES"}
+            "source": "M15_INSTITUTIONAL_ZONE_QUALITY_AND_LIFECYCLE"}
 
 
 def validate_order_block_zone(*, side: str, zone: Dict[str, Any],
