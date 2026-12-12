@@ -58,7 +58,7 @@ def _indicators(frame: pd.DataFrame) -> Dict[str, pd.Series]:
     tsi_num = momentum.ewm(span=25, adjust=False).mean().ewm(span=13, adjust=False).mean()
     tsi_den = momentum.abs().ewm(span=25, adjust=False).mean().ewm(span=13, adjust=False).mean()
     tsi = 100.0 * tsi_num / tsi_den.replace(0.0, np.nan)
-    tsi_signal = tsi.ewm(span=7, adjust=False).mean()
+    tsi_signal = tsi.ewm(span=13, adjust=False).mean()
     delta = close.diff()
     gain = delta.clip(lower=0).ewm(alpha=1.0 / 14, adjust=False, min_periods=14).mean()
     loss = (-delta.clip(upper=0)).ewm(alpha=1.0 / 14, adjust=False, min_periods=14).mean()
