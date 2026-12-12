@@ -134,6 +134,8 @@ def evaluate_trend_momentum_gate(
     )
 
     setup = str(setup_type or "").strip().upper()
+    setup = {"REVERSAL_ENGINE": "LIQUIDITY_SWEEP_REVERSAL",
+             "TREND_CONTINUATION_ENGINE": "TREND_CONTINUATION_RETEST"}.get(setup, setup)
     evidence_items = [
         str(item).strip().lower() for item in (evidence or [])
         if isinstance(item, (str, int, float))
@@ -152,7 +154,7 @@ def evaluate_trend_momentum_gate(
                 and "outside_acceptance_failed" in evidence_items)
         )
     )
-    has_bos = any("bos" in item for item in evidence_items)
+    has_bos = any("bos" in item or "choch" in item for item in evidence_items)
     has_retest = any(
         token in item for item in evidence_items
         for token in ("retest:", "pullback:", "micro_pullback:")
