@@ -19,12 +19,14 @@ def test_directional_sr_zones_enter_retest_candidates_only_after_confirmation():
 
     support = {
         "type": "SUPPORT", "low": 99.0, "high": 100.0, "strength": 6.5,
-        "distance_atr": 0.5, "status": "CONFIRMED",
+        "distance_atr": 0.5, "status": "CONFIRMED", "strength": 78.0,
+        "reaction_atr": 0.8, "touches": 3, "tradeability": "HIGH_QUALITY",
         "last_pivot_timestamp": 1000, "confirmed_at_timestamp": 3000,
     }
     resistance = {
         "type": "RESISTANCE", "low": 110.0, "high": 111.0, "strength": 7.0,
-        "distance_atr": 0.8, "status": "CONFIRMED",
+        "distance_atr": 0.8, "status": "CONFIRMED", "strength": 82.0,
+        "reaction_atr": 0.9, "touches": 3, "tradeability": "HIGH_QUALITY",
         "last_pivot_timestamp": 2000, "confirmed_at_timestamp": 4000,
     }
     developing_support = {**support, "low": 98.0, "high": 98.5, "status": "DEVELOPING"}
