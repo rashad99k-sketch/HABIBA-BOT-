@@ -183,6 +183,10 @@ def test_board_trend_ride_keeps_two_stage_tp1_tp2_policy():
         "profit_mode": TREND_MODE, "scalp_single_exit_enabled": False,
         "tp1_hit": False, "tp2_hit": False, "tp1_price": 101.0,
         "tp2_price": 104.0,
+        "synthetic_sl": 95.0, "trail_stop": 0.0,
+        "thesis_failure_score": 0.0, "thesis_failure_reasons": [],
+        "continuation_probability": 0.80, "trade_state": "TREND_RIDE",
+        "strategy_momentum_enabled": False,
     })
     assert decision.action == TradeDecisionType.PARTIAL_CLOSE
     assert decision.params["target_remaining_qty"] == 1.0
