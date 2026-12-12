@@ -337,6 +337,43 @@ def _find_failed_auction(x: pd.DataFrame, side: str, atr: float, lookback: int =
     return None
 
 
+def _is_rejection_confirmation(candle: Any, side: str, zone_low: float, zone_high: float) -> bool:
+    """A closed retest candle may itself confirm rejection without a later-bar chase."""
+    try:
+        o, h, lo, close = map(float, (
+            candle.open, candle.high, candle.low, candle.close
+        ))
+        zlow, zhigh = float(zone_low), float(zone_high)
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return False
+    if not all(math.isfinite(v) for v in (o, h, lo, close, zlow, zhigh)):
+        return False
+    candle_range = h - lo
+    if candle_range <= 0 or not (0 < zlow < zhigh):
+        return False
+    body = abs(close - o)
+    direction = str(side or "").upper()
+    if direction == "BUY":
+        rejection_wick = min(o, close) - lo
+        close_location = (close - lo) / candle_range
+        return bool(
+            close > o
+            and rejection_wick >= max(body * 0.5, candle_range * 0.20)
+            and close_location >= 0.65
+            and close > (zlow + zhigh) / 2.0
+        )
+    if direction == "SELL":
+        rejection_wick = h - max(o, close)
+        close_location = (h - close) / candle_range
+        return bool(
+            close < o
+            and rejection_wick >= max(body * 0.5, candle_range * 0.20)
+            and close_location >= 0.65
+            and close < (zlow + zhigh) / 2.0
+        )
+    return False
+
+
 class ReversalEngine:
     """Sequence-based reversal engine: prior liquidity -> sweep/reclaim -> MSS -> later retest -> trigger.
 
@@ -416,7 +453,8 @@ class ReversalEngine:
                                          "waiting_for_closed_mss_after_liquidity_event", event_evidence, ("closed_mss_pending",),
                                          _event_id(symbol, side, setup_name, int(x.timestamp.iloc[sweep_idx])),
                                          int(x.timestamp.iloc[sweep_idx]), level, None, 35.0)
-        # A retest must occur on a candle AFTER the MSS candle, followed by a later trigger candle.
+        # A prior retest may be followed by a breakout trigger, or the latest
+        # closed candle may itself prove a strong rejection from the validated zone.
         zones = _zone_retest_candidates(context, float(structural_level), atr, side)
         if context.get("location_first_required") and not zones:
             return InstitutionalDecision(
@@ -428,19 +466,24 @@ class ReversalEngine:
                 int(x.timestamp.iloc[sweep_idx]), level, None, 60.0,
             )
         retest_idx = None; retest_zone = ""; retest_zone_ts = None; retest_zone_bounds = None
-        for r in range(bos_idx + 1, len(x) - 1):
+        for r in range(bos_idx + 1, len(x)):
             candle = x.iloc[r]
             candle_ts = int(candle.timestamp)
             for zlow, zhigh, zname, available_ts in zones:
                 if available_ts is not None and candle_ts <= int(available_ts):
-                    continue  # prevent using a zone that formed after the alleged retest
+                    continue  # prevent using a zone before it became knowable
                 touched = float(candle.low) <= zhigh + 0.15 * atr and float(candle.high) >= zlow - 0.15 * atr
                 held = float(candle.close) > zlow if side == "BUY" else float(candle.close) < zhigh
-                if touched and held:
-                    retest_idx, retest_zone = r, zname
-                    retest_zone_ts = available_ts
-                    retest_zone_bounds = (float(zlow), float(zhigh))
-                    break
+                if not (touched and held):
+                    continue
+                # Do not call a mere touch a retest confirmation on the current bar.
+                # It must show directional body, rejection wick and a strong close.
+                if r == len(x) - 1 and not _is_rejection_confirmation(candle, side, zlow, zhigh):
+                    continue
+                retest_idx, retest_zone = r, zname
+                retest_zone_ts = available_ts
+                retest_zone_bounds = (float(zlow), float(zhigh))
+                break
             if retest_idx is not None:
                 break
         if retest_idx is None:
@@ -452,11 +495,21 @@ class ReversalEngine:
                                          _event_id(symbol, side, setup_name, int(x.timestamp.iloc[sweep_idx])),
                                          int(x.timestamp.iloc[sweep_idx]), level, None, 65.0)
         last = x.iloc[-1]; retest = x.iloc[retest_idx]
+        same_bar_rejection = (
+            retest_idx == len(x) - 1 and retest_zone_bounds is not None
+            and _is_rejection_confirmation(
+                last, side, retest_zone_bounds[0], retest_zone_bounds[1]
+            )
+        )
         if side == "BUY":
-            trigger = float(last.close) > float(retest.high) and float(last.close) > float(last.open)
+            trigger = same_bar_rejection or (
+                float(last.close) > float(retest.high) and float(last.close) > float(last.open)
+            )
             extreme = min(sweep_extreme, float(retest.low))
         else:
-            trigger = float(last.close) < float(retest.low) and float(last.close) < float(last.open)
+            trigger = same_bar_rejection or (
+                float(last.close) < float(retest.low) and float(last.close) < float(last.open)
+            )
             extreme = max(sweep_extreme, float(retest.high))
         if not trigger:
             event_evidence = ("failed_auction", "outside_acceptance_failed", "reclaim", "closed_mss", f"retest:{retest_zone}") if failed_auction else ("sweep", "reclaim", "closed_mss", f"retest:{retest_zone}")
@@ -551,7 +604,7 @@ class ContinuationEngine:
             # Strict location-first mode must retest an actual validated OB/FVG/SR zone.
             zones.insert(0, (float(causal_level), float(causal_level), "CAUSAL_LEVEL", int(x.timestamp.iloc[bos_idx])))
         retest_idx = None; pullback_type = None; retest_zone = None; retest_zone_ts = None; retest_zone_bounds = None
-        for r in range(bos_idx + 1, len(x) - 1):
+        for r in range(bos_idx + 1, len(x)):
             candle = x.iloc[r]
             candle_ts = int(candle.timestamp)
             for zlow, zhigh, zname, available_ts in zones:
@@ -559,11 +612,14 @@ class ContinuationEngine:
                     continue  # no look-ahead: OB/FVG must exist before price retests it
                 touches = float(candle.low) <= zhigh + 0.20 * atr and float(candle.high) >= zlow - 0.20 * atr
                 holds = float(candle.close) > zlow if bullish else float(candle.close) < zhigh
-                if touches and holds:
-                    retest_idx, pullback_type, retest_zone = r, "RETEST" if zname == "BOS_LEVEL" else "PULLBACK", zname
-                    retest_zone_ts = available_ts
-                    retest_zone_bounds = (float(zlow), float(zhigh))
-                    break
+                if not (touches and holds):
+                    continue
+                if r == len(x) - 1 and not _is_rejection_confirmation(candle, side, zlow, zhigh):
+                    continue
+                retest_idx, pullback_type, retest_zone = r, "RETEST" if zname == "BOS_LEVEL" else "PULLBACK", zname
+                retest_zone_ts = available_ts
+                retest_zone_bounds = (float(zlow), float(zhigh))
+                break
             if retest_idx is not None:
                 break
         if retest_idx is None and not context.get("location_first_required"):
@@ -600,11 +656,21 @@ class ContinuationEngine:
                                          _event_id(symbol, side, "TREND_CONTINUATION_RETEST", int(x.timestamp.iloc[bos_idx])),
                                          int(x.timestamp.iloc[bos_idx]), broken_level, None, 60.0)
         retest = x.iloc[retest_idx]
+        same_bar_rejection = (
+            retest_idx == len(x) - 1 and retest_zone_bounds is not None
+            and _is_rejection_confirmation(
+                last, side, retest_zone_bounds[0], retest_zone_bounds[1]
+            )
+        )
         if bullish:
-            trigger = float(last.close) > float(retest.high) and float(last.close) > float(last.open)
+            trigger = same_bar_rejection or (
+                float(last.close) > float(retest.high) and float(last.close) > float(last.open)
+            )
             extreme = min(float(retest.low), float(x.low.iloc[bos_idx]))
         else:
-            trigger = float(last.close) < float(retest.low) and float(last.close) < float(last.open)
+            trigger = same_bar_rejection or (
+                float(last.close) < float(retest.low) and float(last.close) < float(last.open)
+            )
             extreme = max(float(retest.high), float(x.high.iloc[bos_idx]))
         if not trigger:
             return InstitutionalDecision(DecisionState.WAITING_FOR_CONFIRMATION.value, "TREND_CONTINUATION_RETEST", side,
