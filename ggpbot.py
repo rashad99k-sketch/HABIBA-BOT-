@@ -6356,7 +6356,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 estimated_stop_loss / margin * 100.0 if margin > 0 else 0.0
             ),
             "trade_type": trade_type, "entry_type": entry_type, "be_done": False,
-            "strategy_momentum_enabled": bool(institutional_entry_ctx.get("early_cross") or institutional_entry_ctx.get("setup_type") in {"EARLY_CROSS_CONTINUATION", "TREND_CONTINUATION_RETEST", "LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL"}),
+            "strategy_momentum_enabled": bool(institutional_entry_ctx.get("early_cross") or institutional_entry_ctx.get("setup_type") in {"EARLY_CROSS_CONTINUATION", "TREND_CONTINUATION_RETEST", "LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL", "EXHAUSTION_REVERSAL", "ACCEPTANCE_CONTINUATION"}),
             "strategy_momentum": {"status": "WAITING", "reversal_confirmed": False},
             "zone_event": "INSIDE_ZONE" if safe_float(institutional_entry_ctx.get("entry_zone_low"), 0.0) > 0 else "INSUFFICIENT_DATA",
             "zone_event_last_candle_ts": 0.0,
@@ -6482,7 +6482,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 estimated_stop_loss / margin * 100.0 if margin > 0 else 0.0
             ),
             "trade_type": trade_type, "entry_type": entry_type, "be_done": False,
-            "strategy_momentum_enabled": bool(institutional_entry_ctx.get("early_cross") or institutional_entry_ctx.get("setup_type") in {"EARLY_CROSS_CONTINUATION", "TREND_CONTINUATION_RETEST", "LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL"}),
+            "strategy_momentum_enabled": bool(institutional_entry_ctx.get("early_cross") or institutional_entry_ctx.get("setup_type") in {"EARLY_CROSS_CONTINUATION", "TREND_CONTINUATION_RETEST", "LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL", "EXHAUSTION_REVERSAL", "ACCEPTANCE_CONTINUATION"}),
             "strategy_momentum": {"status": "WAITING", "reversal_confirmed": False},
             "zone_event": "INSIDE_ZONE" if safe_float(institutional_entry_ctx.get("entry_zone_low"), 0.0) > 0 else "INSUFFICIENT_DATA",
             "zone_event_last_candle_ts": 0.0,
