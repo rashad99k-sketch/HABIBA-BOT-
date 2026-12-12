@@ -457,6 +457,37 @@ def _classify_zone_lifecycle(rows: Sequence[Dict[str, Any]], *, low: float, high
                     "reason_codes": ["two_close_breakout_acceptance", "failed_retest_back_inside",
                                      "next_closed_candle_held_inside"],
                 }
+
+            # A retest candle that closes back through the boundary is the
+            # first failure signal. The next *closed* candle confirms failure
+            # by remaining on the original side; it need not touch the zone
+            # again. Keep the original role because the accepted breakout did
+            # not survive its first retest.
+            if later:
+                latest = later[-1]
+                remains_inside = (
+                    latest["close"] <= zone_high if kind == "RESISTANCE"
+                    else latest["close"] >= zone_low
+                )
+                retest_failure_ts = int(failed_at["timestamp"])
+                later_confirmation = next(
+                    (r for r in later
+                     if int(r["timestamp"]) > retest_failure_ts
+                     and (r["close"] <= zone_high if kind == "RESISTANCE"
+                          else r["close"] >= zone_low)),
+                    None,
+                )
+                if later_confirmation is not None:
+                    return {
+                        "role": kind, "status": "FAILED_BREAKOUT_CONFIRMED",
+                        "event": "RESISTANCE_REJECTION" if kind == "RESISTANCE" else "SUPPORT_DEFENSE",
+                        "event_confirmed": True,
+                        "event_timestamp": int(later_confirmation["timestamp"]),
+                        "breakout_timestamp": accepted_at,
+                        "reason_codes": ["two_close_breakout_acceptance", "retest_closed_back_inside",
+                                         "subsequent_closed_candle_held_original_side"],
+                    }
+
             return {
                 "role": kind, "status": "FAILED_BREAKOUT_PENDING_CONFIRMATION",
                 "event": "BREAKOUT_RETEST_FAILED_CONFIRMATION_PENDING",
