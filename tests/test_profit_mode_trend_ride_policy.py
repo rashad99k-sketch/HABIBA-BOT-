@@ -136,3 +136,53 @@ def test_trend_runner_tp2_grace_requires_directional_di_alignment():
         TREND_MODE, "tp2_remote_and_continuation_weak", "SELL", False,
         25.0, 0.40, 30.0, 10.0,
     )
+
+
+
+def test_board_range_scalp_closes_full_position_once_at_verified_target():
+    from ggpbot import TradeManagementBoard, TradeDecisionType
+    board = TradeManagementBoard()
+    decision = board.evaluate({
+        "side": "BUY", "entry": 100.0, "current_price": 100.75,
+        "remaining_qty": 2.0, "initial_qty": 2.0, "roe": 0.75,
+        "profit_mode": RANGE_MODE, "scalp_single_exit_enabled": True,
+        "scalp_target_status": "VALID", "scalp_target_price": 100.75,
+        "range_target_price": 100.75, "tp1_hit": False, "tp2_hit": False,
+    })
+    assert decision.action == TradeDecisionType.FULL_CLOSE
+    assert decision.params["close_reason"] == "RANGE_SCALP_TARGET"
+    assert decision.params["qty_to_close"] == 2.0
+
+
+def test_board_range_scalp_does_not_close_without_valid_target_or_positive_profit():
+    from ggpbot import TradeManagementBoard, TradeDecisionType
+    board = TradeManagementBoard()
+    base = {
+        "side": "BUY", "entry": 100.0, "current_price": 100.80,
+        "remaining_qty": 2.0, "initial_qty": 2.0, "roe": 0.80,
+        "profit_mode": RANGE_MODE, "scalp_single_exit_enabled": True,
+        "scalp_target_status": "UNKNOWN", "scalp_target_price": 0.0,
+        "range_target_price": 0.0,
+    }
+    decision = board.evaluate(base)
+    assert decision.action == TradeDecisionType.HOLD
+    base.update({
+        "scalp_target_status": "VALID", "scalp_target_price": 100.75,
+        "range_target_price": 100.75, "current_price": 100.75, "roe": -0.10,
+    })
+    decision = board.evaluate(base)
+    assert decision.action == TradeDecisionType.HOLD
+
+
+def test_board_trend_ride_keeps_two_stage_tp1_tp2_policy():
+    from ggpbot import TradeManagementBoard, TradeDecisionType
+    board = TradeManagementBoard()
+    decision = board.evaluate({
+        "side": "BUY", "entry": 100.0, "current_price": 101.0,
+        "remaining_qty": 2.0, "initial_qty": 2.0, "roe": 5.0,
+        "profit_mode": TREND_MODE, "scalp_single_exit_enabled": False,
+        "tp1_hit": False, "tp2_hit": False, "tp1_price": 101.0,
+        "tp2_price": 104.0,
+    })
+    assert decision.action == TradeDecisionType.PARTIAL_CLOSE
+    assert decision.params["target_remaining_qty"] == 1.0
