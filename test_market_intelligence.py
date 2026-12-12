@@ -1248,7 +1248,9 @@ def test_institutional_engine_consumes_directional_confirmed_sr_for_retests():
     end = source.index("\ndef _find_failed_auction(", start)
     helper = source[start:end]
     assert 'expected_type = "SUPPORT" if direction == "BUY" else "RESISTANCE"' in helper
-    assert 'status != "CONFIRMED"' in helper
+    assert 'status not in {"CONFIRMED", "FLIPPED_CONFIRMED"}' in helper
+    assert '"CONSUMED_OR_DAMAGED"' in helper
+    assert "strength < 55.0" in helper
     assert 'zone["confirmed_at_timestamp"]' in helper
     assert 'levels.append((low, high, expected_type, available_ts))' in helper
 
