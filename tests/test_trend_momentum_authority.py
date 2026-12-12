@@ -83,6 +83,24 @@ def test_onset_expansion_needs_only_one_confirming_closed_bar():
     assert not _expanding_now(pd.Series([0.01, -0.01]), 1)
 
 
+def test_fresh_paired_cross_accepts_at_onset(monkeypatch):
+    import trend_momentum_authority as authority
+
+    x = np.arange(180, dtype=float)
+    close = 100.0 * np.exp(0.00002 * x * x / 180.0)
+    frame = pd.DataFrame({"close": close})
+    tsi = pd.Series(np.linspace(-2.0, 2.0, len(frame)))
+    signal = pd.Series(np.zeros(len(frame)))
+    monkeypatch.setattr(authority, "_tsi", lambda _close: (tsi, signal))
+    monkeypatch.setattr(authority, "_cross_age", lambda _spread, _sign: 0)
+
+    result = evaluate_trend_momentum_gate(frame, "BUY")
+    assert result["status"] == "ACCEPT"
+    assert result["reason"] == "M15_FRESH_MACD_TSI_CROSS_ONSET"
+    assert result["fresh_cross_pair"] is True
+    assert result["momentum_onset"] is True
+
+
 def test_no_closed_data_waits():
     result = evaluate_trend_momentum_gate(None, "BUY")
     assert result["status"] == "WAIT"
