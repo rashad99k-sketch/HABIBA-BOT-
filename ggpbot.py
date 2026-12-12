@@ -3072,6 +3072,58 @@ def _closed_candle_frame(df, timeframe=None):
     return frame
 
 
+def _liquidation_precedes_native_stop(symbol, now=None):
+    """Close only when a fresh BingX liquidation price is on the loss path before the native SL."""
+    if PAPER_MODE or not STATE.get("open") or str(STATE.get("current_symbol") or "") != str(symbol or ""):
+        return False
+    now = time.time() if now is None else float(now)
+    try:
+        liquidation = safe_float(STATE.get("liquidation_price"), 0.0)
+        entry = safe_float(STATE.get("entry"), 0.0)
+        side = str(STATE.get("side") or "").upper()
+        # Compare against the immutable exchange-native SL, never the moving synthetic/BE/trailing stop.
+        stop = safe_float(STATE.get("native_sl_original_price"), safe_float(STATE.get("sl"), 0.0))
+        updated_at = safe_float(STATE.get("liquidation_price_updated_at"), 0.0)
+        if (liquidation <= 0 or entry <= 0 or stop <= 0 or updated_at <= 0
+                or now - updated_at > 15 or now < updated_at - 1):
+            return False
+        if side == "BUY":
+            valid_geometry = stop < entry and liquidation < entry
+            danger = valid_geometry and liquidation >= stop
+        elif side == "SELL":
+            valid_geometry = stop > entry and liquidation > entry
+            danger = valid_geometry and liquidation <= stop
+        else:
+            return False
+        if not danger:
+            return False
+        log_execution(
+            f"[LIQUIDATION_GUARD] DANGER {symbol} {side}: liquidation={liquidation:.12g} "
+            f"reaches before/equal native_SL={stop:.12g}; closing verified reduceOnly",
+            "CRITICAL", debounce_key=f"liquidation_guard_{symbol}_{side}", debounce_sec=2
+        )
+        closed = _verified_market_reduce_impl(
+            symbol, close_reason="LIQUIDATION_PRECEDES_NATIVE_STOP_LOSS"
+        )
+        if not closed:
+            log_execution(
+                f"[LIQUIDATION_GUARD] Close not verified for {symbol}; existing execution reconciliation remains authoritative",
+                "ERROR", debounce_key=f"liquidation_guard_close_unverified_{symbol}", debounce_sec=5
+            )
+            return False
+        log_execution(
+            f"[LIQUIDATION_GUARD] VERIFIED CLOSE {symbol} {side}: liquidation={liquidation:.12g} native_SL={stop:.12g}",
+            "SUCCESS"
+        )
+        return True
+    except Exception as exc:
+        log_execution(
+            f"[LIQUIDATION_GUARD] check failed for {symbol}: {type(exc).__name__}: {exc}",
+            "ERROR", debounce_key=f"liquidation_guard_error_{symbol}", debounce_sec=15
+        )
+        return False
+
+
 # ========== LIVE TRADE MANAGER WITH NEW BOARD ==========
 class LiveTradeManager:
     def __init__(self, event_bus, exchange_sync, recovery_guard):
@@ -3247,15 +3299,20 @@ class LiveTradeManager:
             log_execution(f"[EXECUTION_UNRESOLVED] {symbol}: management actions paused until exchange order outcome is reconciled", "ERROR",
                           debounce_key=f"execution_unresolved_{symbol}", debounce_sec=30)
             return
-        if not PAPER_MODE and (STATE.get("recovery_hold") or not STATE.get("native_sl_verified")):
-            log_execution(f"[MANAGEMENT_BLOCKED] {symbol}: Recovery Hold / Native SL verification is not complete; no TP or synthetic close actions", "CRITICAL",
-                          debounce_key=f"management_protection_gate_{symbol}", debounce_sec=30)
-            return
         with _TRADE_LOCK:
-            # Position reconciliation every 10 seconds
+            # Refresh exchange liquidation data before any recovery/native-SL gate.
+            # The guard is independent of strategy/profit management and only uses
+            # a fresh BingX snapshot plus the immutable native stop installed at entry.
             if now - self.last_position_sync_ts >= 10:
                 self.exchange_sync.reconcile(symbol, STATE)
                 self.last_position_sync_ts = now
+            if _liquidation_precedes_native_stop(symbol, now):
+                self._log_live_status()
+                return
+            if not PAPER_MODE and (STATE.get("recovery_hold") or not STATE.get("native_sl_verified")):
+                log_execution(f"[MANAGEMENT_BLOCKED] {symbol}: Recovery Hold / Native SL verification is not complete; no TP or synthetic close actions", "CRITICAL",
+                              debounce_key=f"management_protection_gate_{symbol}", debounce_sec=30)
+                return
             # Execute management decision
             self._apply_management(symbol, now)
         self._log_live_status()
@@ -11515,6 +11572,7 @@ def _apply_open_snapshot(symbol, snap):
         STATE["leverage"] = snap.leverage
         STATE["mark_price"] = snap.mark_price
         STATE["liquidation_price"] = snap.liquidation_price
+        STATE["liquidation_price_updated_at"] = snap.updated_at
         STATE["exchange_state"] = "OPEN"
     MEMORY["position_status"] = "OPEN"
     MEMORY["current_position"] = {"symbol": symbol, "side": snap.side, "qty": snap.qty,
