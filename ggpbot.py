@@ -8677,7 +8677,8 @@ function updateUI(d) {{
                 }}
                 return active.map(z => {{
                     const strength = Number(z.strength);
-                    const grade = Number.isFinite(strength) ? (strength >= 7 ? "STRONG" : strength >= 5 ? "MODERATE" : "WEAK") : "UNRATED";
+                    const grade = Number.isFinite(strength) ? (strength >= 75 ? "STRONG" : strength >= 55 ? "MODERATE" : "WEAK") : "UNRATED";
+                    const tradeability = String(z.tradeability || "UNRATED").replaceAll("_", " ");
                     const zoneStatus = String(z.status || "UNKNOWN").toUpperCase();
                     const eventLabel = String(z.event || "NO_RECENT_TEST").replaceAll("_", " ");
                     const flipLabel = z.flip_from && z.flip_to ? `${{z.flip_from}} → ${{z.flip_to}}` : "";
@@ -8689,6 +8690,7 @@ function updateUI(d) {{
                         <b style="color:${{color}};">${{icon}} ${{kind}} · ${{grade}}</b>
                         <span style="color:#cbd5e1;"> · ${{zoneStatus}}</span><br>
                         <span>${{Number(z.low).toPrecision(8)}}–${{Number(z.high).toPrecision(8)}} | Strength ${{strengthText}} | Touches ${{touches}} | Distance ${{distance}}</span><br>
+                        <small style="color:${{eventColor}};">Quality: ${{grade}} · ${{Number.isFinite(strength) ? strength.toFixed(1) : "n/a"}}/100 · ${{tradeability}}</small><br>
                         <small style="color:${{eventColor}};">Event: ${{eventLabel}}${{flipLabel ? " · " + flipLabel : ""}}${{z.event_confirmed === true ? " · CONFIRMED" : ""}}</small>
                     </div>`;
                 }}).join("");
