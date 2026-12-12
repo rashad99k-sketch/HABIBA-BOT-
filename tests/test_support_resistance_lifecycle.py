@@ -126,7 +126,7 @@ def test_retest_failure_is_confirmed_only_after_next_closed_candle_holds_inside(
         _c(200, high=102.0, low=101.2, close=101.7),
         _c(300, high=102.4, low=101.5, close=102.1),
         _c(400, high=102.2, low=100.8, close=100.9),
-        _c(500, high=101.0, low=100.2, close=100.7),
+        _c(500, high=100.9, low=100.2, close=100.7),
     ]
     result = _classify_zone_lifecycle(rows, low=100.5, high=101.0,
         original_kind="RESISTANCE", confirmed_at_timestamp=100, atr=1.0)
