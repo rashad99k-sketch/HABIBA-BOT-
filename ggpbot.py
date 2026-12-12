@@ -6541,6 +6541,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "trade_id": trade_id,
             "profit_mode": STANDARD_MODE, "profit_mode_reason": "awaiting_confirmed_market_regime", "profit_mode_evidence": [],
             "profit_mode_candidate": None, "profit_mode_candidate_count": 0, "profit_mode_last_candle_ts": 0.0,
+            "scalp_single_exit_enabled": False,
             "range_target_price": 0.0, "range_target_move_pct": 0.0, "range_target_reason": "",
             "opposing_liquidity_status": "UNKNOWN", "opposing_liquidity_level": 0.0,
             "opposing_liquidity_distance_pct": 0.0, "opposing_liquidity_timestamp": 0.0,
@@ -6677,6 +6678,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "execution_unresolved": bool(order.get("protection_unverified", False)),
             "profit_mode": STANDARD_MODE, "profit_mode_reason": "awaiting_confirmed_market_regime", "profit_mode_evidence": [],
             "profit_mode_candidate": None, "profit_mode_candidate_count": 0, "profit_mode_last_candle_ts": 0.0,
+            "scalp_single_exit_enabled": False,
             "range_target_price": 0.0, "range_target_move_pct": 0.0, "range_target_reason": "",
             "opposing_liquidity_status": "UNKNOWN", "opposing_liquidity_level": 0.0,
             "opposing_liquidity_distance_pct": 0.0, "opposing_liquidity_timestamp": 0.0,
@@ -8028,7 +8030,7 @@ def finalize_trade_with_reality(symbol, close_reason=None):
                   "trail_stop": 0.0, "be_done": False, "close_verified": False,
                   "execution_unresolved": unresolved_execution,
                   "close_reconciliation_required": close_reconciliation_required,
-                  "recovery_hold": recovery_hold_active, "profit_mode": STANDARD_MODE, "range_target_price": 0.0,
+                  "recovery_hold": recovery_hold_active, "profit_mode": STANDARD_MODE, "scalp_single_exit_enabled": False, "range_target_price": 0.0,
                   "range_target_move_pct": 0.0, "tp1_filled_qty": 0.0, "tp2_filled_qty": 0.0,
                   "last_close_verified": False, "last_close_order_id": None,
                   "last_close_filled_qty": 0.0, "last_close_realized_pnl": 0.0,
@@ -12237,7 +12239,8 @@ def startup_trade_recovery():
                       "exchange_qty": remaining_qty, "synthetic_sl": sl, "sl": sl,
                       "tp1_price": tp1, "tp2_price": tp2, "exchange_state": "OPEN",
                       "recovery_hold": False, "execution_unresolved": False,
-                      "close_reconciliation_required": False, "close_verified": False})
+                      "close_reconciliation_required": False, "close_verified": False,
+                      "scalp_single_exit_enabled": bool(saved.get("scalp_single_exit_enabled", False))})
         paper["position"] = {"side": side, "entry": entry, "qty": initial_qty,
                              "remaining_qty": remaining_qty, "recovered": True, "trade_id": trade_id}
         TRADE_STATE.update({"in_position": True, "symbol": symbol, "side": side,
