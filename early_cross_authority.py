@@ -284,13 +284,32 @@ def evaluate_early_institutional_cross(
         line = max(float(ind["ema9"].iloc[j]), float(vwap.iloc[j])) if direction == "BUY" else min(float(ind["ema9"].iloc[j]), float(vwap.iloc[j]))
         body = abs(float(candle.close) - float(candle.open))
         candle_range = max(float(candle.high) - float(candle.low), 1e-12)
+        zone_low, zone_high = float(zone["low"]), float(zone["high"])
+        tolerance = RETEST_TOLERANCE_ATR * atr
         if direction == "BUY":
-            touched = float(candle.low) <= float(_zone_high := zone["high"]) + RETEST_TOLERANCE_ATR * atr and float(candle.low) <= line + RETEST_TOLERANCE_ATR * atr
-            confirmed = float(candle.close) > float(candle.open) and float(candle.close) > line
+            # A valid support retest must interact with the zone and EMA9/VWAP,
+            # reject without materially breaking the zone, then close above it.
+            touched = (
+                zone_low - tolerance <= float(candle.low) <= zone_high + tolerance
+                and float(candle.low) <= line + tolerance
+            )
+            confirmed = (
+                float(candle.close) > float(candle.open)
+                and float(candle.close) > line
+                and float(candle.close) > zone_high
+            )
             rejection_wick = min(float(candle.open), float(candle.close)) - float(candle.low)
         else:
-            touched = float(candle.high) >= float(_zone_low := zone["low"]) - RETEST_TOLERANCE_ATR * atr and float(candle.high) >= line - RETEST_TOLERANCE_ATR * atr
-            confirmed = float(candle.close) < float(candle.open) and float(candle.close) < line
+            # Mirror the same rule for resistance; no deep penetration accepted.
+            touched = (
+                zone_low - tolerance <= float(candle.high) <= zone_high + tolerance
+                and float(candle.high) >= line - tolerance
+            )
+            confirmed = (
+                float(candle.close) < float(candle.open)
+                and float(candle.close) < line
+                and float(candle.close) < zone_low
+            )
             rejection_wick = float(candle.high) - max(float(candle.open), float(candle.close))
         if touched and confirmed and rejection_wick >= max(body * 0.5, candle_range * 0.12):
             retest_idx = j
@@ -300,6 +319,29 @@ def evaluate_early_institutional_cross(
                 "cross_timestamp": int(x.timestamp.iloc[i]),
                 "cross_age_bars": int(last - i)}
     retest_ts = int(x.timestamp.iloc[retest_idx])
+    # Momentum must remain directionally aligned from the cross through the
+    # actual retest candle; a temporary opposing MACD/TSI cross invalidates it.
+    path = range(i, retest_idx + 1)
+    if direction == "BUY":
+        momentum_path_ok = all(
+            float(ind["macd"].iloc[k]) > float(ind["macd_signal"].iloc[k])
+            and float(ind["histogram"].iloc[k]) > 0
+            and float(ind["tsi"].iloc[k]) > float(ind["tsi_signal"].iloc[k])
+            and float(ind["tsi"].iloc[k]) > 0
+            for k in path
+        )
+    else:
+        momentum_path_ok = all(
+            float(ind["macd"].iloc[k]) < float(ind["macd_signal"].iloc[k])
+            and float(ind["histogram"].iloc[k]) < 0
+            and float(ind["tsi"].iloc[k]) < float(ind["tsi_signal"].iloc[k])
+            and float(ind["tsi"].iloc[k]) < 0
+            for k in path
+        )
+    if not momentum_path_ok:
+        return {"status": "WAIT", "reason": "MACD_TSI_OPPOSING_CROSS_DURING_RETEST"}
+    retest_close = float(x.close.iloc[retest_idx])
+    retest_ts = int(x.timestamp.iloc[retest_idx])
     cross_event_id = f"{direction}:EMA9_SESSION_VWAP:{int(x.timestamp.iloc[i])}:RETEST:{retest_ts}"
     return {
         "status": "ACCEPT", "reason": "EARLY_INSTITUTIONAL_CROSS_CONFIRMED",
@@ -307,6 +349,13 @@ def evaluate_early_institutional_cross(
         "cross_event_id": cross_event_id, "retest_timestamp": retest_ts,
         "retest_confirmed": True,
         "cross_age_bars": int(last - i), "price": px, "atr": atr,
+        "retest_close": retest_close,
+        "retest_rejection_wick": round(
+            (min(float(x.open.iloc[retest_idx]), retest_close) - float(x.low.iloc[retest_idx]))
+            if direction == "BUY"
+            else (float(x.high.iloc[retest_idx]) - max(float(x.open.iloc[retest_idx]), retest_close)),
+            10,
+        ),
         "ema9": round(ema9_cross, 10), "ema10": round(ema10_cross, 10),
         "ema50": round(ema50_cross, 10), "session_vwap": round(vwap_cross, 10),
         "adx": round(adx_cross, 3), "adx_rising": True,
