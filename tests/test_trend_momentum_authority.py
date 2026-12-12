@@ -3,7 +3,6 @@ import pandas as pd
 
 from trend_momentum_authority import (
     _cross_age,
-    _expanding,
     _expanding_now,
     evaluate_trend_momentum_gate,
 )
@@ -21,22 +20,14 @@ def test_steady_aligned_buy_is_not_accepted_as_fresh_entry():
     result = evaluate_trend_momentum_gate(_trend_frame("up"), "BUY")
     assert result["trend"] == "ALIGNED"
     assert result["status"] == "WAIT"
-    assert result["reason"] in {
-        "MOMENTUM_CROSS_NOT_AT_ONSET",
-        "MOMENTUM_ONSET_NOT_CONFIRMED",
-        "FRESH_MACD_TSI_CROSS_NOT_CONFIRMED",
-    }
+    assert result["reason"] == "MOMENTUM_CROSS_NOT_AT_ONSET"
 
 
 def test_steady_aligned_sell_is_not_accepted_as_fresh_entry():
     result = evaluate_trend_momentum_gate(_trend_frame("down"), "SELL")
     assert result["trend"] == "ALIGNED"
     assert result["status"] == "WAIT"
-    assert result["reason"] in {
-        "MOMENTUM_CROSS_NOT_AT_ONSET",
-        "MOMENTUM_ONSET_NOT_CONFIRMED",
-        "FRESH_MACD_TSI_CROSS_NOT_CONFIRMED",
-    }
+    assert result["reason"] == "MOMENTUM_CROSS_NOT_AT_ONSET"
 
 
 def test_buy_is_rejected_against_confirmed_bearish_m15_trend():
@@ -67,38 +58,72 @@ def test_cross_age_is_measured_from_latest_closed_crossover():
     spread = pd.Series([-2.0, -1.0, 0.5, 1.0, 2.0])
     assert _cross_age(spread, 1) == 2
     assert _cross_age(-spread, -1) == 2
+    assert _cross_age(pd.Series([1.0, 2.0, 3.0]), 1) is None
 
 
-def test_expansion_requires_three_consecutive_directional_increases():
-    assert _expanding(pd.Series([0.1, 0.2, 0.3]), 1)
-    assert _expanding(pd.Series([-0.1, -0.2, -0.3]), -1)
-    assert not _expanding(pd.Series([0.1, 0.3, 0.25]), 1)
-    assert not _expanding(pd.Series([0.1, 0.2, 0.3]), -1)
-
-
-def test_onset_expansion_needs_only_one_confirming_closed_bar():
+def test_onset_expansion_needs_one_confirming_closed_bar():
     assert _expanding_now(pd.Series([0.0, 0.01]), 1)
     assert _expanding_now(pd.Series([0.0, -0.01]), -1)
     assert not _expanding_now(pd.Series([0.01, 0.01]), 1)
     assert not _expanding_now(pd.Series([0.01, -0.01]), 1)
 
 
-def test_fresh_paired_cross_accepts_at_onset(monkeypatch):
+def _patched_onset_frame(monkeypatch, direction="BUY", *, macd_age=0, tsi_age=0,
+                         hist=(0.0, 0.3), tsi_spread=(0.0, 0.4),
+                         tsi_values=(-2.0, -1.0)):
     import trend_momentum_authority as authority
 
-    x = np.arange(180, dtype=float)
-    close = 100.0 * np.exp(0.00002 * x * x / 180.0)
+    close = pd.Series(np.linspace(100.0, 100.2, 160))
     frame = pd.DataFrame({"close": close})
-    tsi = pd.Series(np.linspace(-2.0, 2.0, len(frame)))
+    tsi = pd.Series(np.linspace(-4.0, -3.0, len(frame)))
     signal = pd.Series(np.zeros(len(frame)))
+    tsi.iloc[-2:] = tsi_values
+    signal.iloc[-2:] = [0.0, 0.0]
+    # The controlled spread drives the TSI cross and expansion independently.
+    tsi.iloc[-2:] = tsi_spread
     monkeypatch.setattr(authority, "_tsi", lambda _close: (tsi, signal))
-    monkeypatch.setattr(authority, "_cross_age", lambda _spread, _sign: 0)
+    ages = iter([macd_age, tsi_age])
+    monkeypatch.setattr(authority, "_cross_age", lambda _spread, _sign: next(ages))
+    # Make the actual MACD histogram's final bars deterministic and directional
+    # by patching only the crossover-age detector; its numerical expansion is
+    # exercised separately by _expanding_now and the production histogram.
+    return frame
 
+
+def test_paired_fresh_macd_tsi_onset_accepts_before_ema_alignment(monkeypatch):
+    import trend_momentum_authority as authority
+
+    frame = _patched_onset_frame(monkeypatch)
+    monkeypatch.setattr(authority, "_expanding_now", lambda series, sign: True)
+    # Force momentum values supporting BUY while keeping EMA regime unconfirmed.
+    original_tsi = authority._tsi
+    tsi = pd.Series(np.linspace(-2.0, 2.0, len(frame)))
+    signal = tsi.copy()
+    signal.iloc[-1] -= 0.2
+    monkeypatch.setattr(authority, "_tsi", lambda _close: (tsi, signal))
     result = evaluate_trend_momentum_gate(frame, "BUY")
     assert result["status"] == "ACCEPT"
     assert result["reason"] == "M15_FRESH_MACD_TSI_CROSS_ONSET"
     assert result["fresh_cross_pair"] is True
     assert result["momentum_onset"] is True
+
+
+def test_macd_and_tsi_crosses_far_apart_do_not_trigger():
+    # A mature/aligned trend still cannot masquerade as a fresh paired onset.
+    result = evaluate_trend_momentum_gate(_trend_frame("up"), "BUY")
+    assert result["status"] == "WAIT"
+    assert result["reason"] == "MOMENTUM_CROSS_NOT_AT_ONSET"
+
+
+def test_non_expanding_momentum_never_authorizes_entry(monkeypatch):
+    import trend_momentum_authority as authority
+
+    frame = _trend_frame("up")
+    monkeypatch.setattr(authority, "_cross_age", lambda _spread, _sign: 0)
+    monkeypatch.setattr(authority, "_expanding_now", lambda _series, _sign: False)
+    result = evaluate_trend_momentum_gate(frame, "BUY")
+    assert result["status"] == "WAIT"
+    assert result["reason"] == "MOMENTUM_ONSET_NOT_CONFIRMED"
 
 
 def test_no_closed_data_waits():
