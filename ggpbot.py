@@ -6138,7 +6138,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                     ev.startswith("post_mss_retest:") for ev in evidence
                 )
             elif setup in ("TREND_CONTINUATION_ENGINE", "TREND_CONTINUATION_RETEST"):
-                has_bos = any("bos" in ev for ev in evidence)
+                has_bos = any("bos" in ev or "choch" in ev for ev in evidence)
                 has_displacement = any("displacement" in ev for ev in evidence)
                 has_retest = any(token in ev for ev in evidence for token in ("retest:", "pullback:", "micro_pullback:"))
                 has_trigger = any("post_retest_trigger" in ev for ev in evidence)
