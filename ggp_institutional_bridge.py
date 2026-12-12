@@ -19,6 +19,7 @@ from roro_institutional import (
 )
 from early_cross_authority import evaluate_early_institutional_cross
 from opposing_zone_entry_guard import evaluate_opposing_zone_guard, apply_opposing_zone_wait, build_location_context
+from institutional_zone_retest_gate import evaluate_institutional_zone_retest
 import hashlib
 from roro_opportunity_pipeline import validate_closed_frame, classify_regime, confirmed_swings
 from roro_confluence import classify_liquidity, find_causal_order_block, LiquidityEvent
@@ -626,6 +627,17 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         decision.state, decision.reason, location_guard
     )
 
+    # Mandatory final location authorization shared by every strategy path.
+    zone_retest_gate = evaluate_institutional_zone_retest(
+        side, closed, context.get("price"), context.get("atr"),
+        order_block=context.get("order_block"),
+        fvg=context.get("fvg"),
+        support_resistance=context.get("support_resistance"),
+    )
+    if decision_state == DecisionState.ENTRY_READY.value and not zone_retest_gate.get("allowed"):
+        decision_state = DecisionState.WAITING_FOR_RETEST.value
+        decision_reason = str(zone_retest_gate.get("reason") or "WAITING_FOR_ZONE_RETEST_AND_REJECTION")
+
     reg, liq, ob, fvg = context["regime"], context["liquidity"], context["order_block"], context["fvg"]
     ob_state = "UNKNOWN"
     if isinstance(ob, dict):
@@ -735,6 +747,7 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             else "⚪ RANGE / NO TRADE"
         ),
         "location_guard": location_guard, "location_context": location_context,
+        "zone_retest_gate": zone_retest_gate,
         "reversal": _decision_result(rev), "continuation": _decision_result(cont), "entry_status": decision_state,
         "icons": {
             "regime": "📈" if reg.direction == "BULLISH" else "📉" if reg.direction == "BEARISH" else "⚪",
