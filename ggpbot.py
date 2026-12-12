@@ -3078,6 +3078,8 @@ def _liquidation_precedes_native_stop(symbol, now=None):
         return False
     now = time.time() if now is None else float(now)
     try:
+        if STATE.get("execution_unresolved") or STATE.get("close_reconciliation_required"):
+            return False
         liquidation = safe_float(STATE.get("liquidation_price"), 0.0)
         entry = safe_float(STATE.get("entry"), 0.0)
         side = str(STATE.get("side") or "").upper()
@@ -3303,11 +3305,28 @@ class LiveTradeManager:
             # Refresh exchange liquidation data before any recovery/native-SL gate.
             # The guard is independent of strategy/profit management and only uses
             # a fresh BingX snapshot plus the immutable native stop installed at entry.
-            liquidation_check_allowed = True
+            # Always obtain a fresh BingX position snapshot before a liquidation decision.
+            # Do not use cached liquidation values; retain the normal 10s reconciliation cadence.
+            liquidation_check_allowed = False
+            try:
+                snap = self.exchange_sync.fetch_live_snapshot(symbol)
+                fetch_status = getattr(self.exchange_sync, "last_fetch_status", "UNKNOWN")
+                if fetch_status == "OPEN" and snap is not None:
+                    _apply_open_snapshot(symbol, snap)
+                    self.current_snapshot = snap
+                    liquidation_check_allowed = True
+                elif fetch_status == "FLAT":
+                    _clear_confirmed_flat(symbol, reason="LIQUIDATION_GUARD_CONFIRMED_FLAT")
+                    return
+            except Exception as exc:
+                log_execution(
+                    f"[LIQUIDATION_GUARD] fresh BingX read failed for {symbol}: {type(exc).__name__}: {exc}",
+                    "WARN", debounce_key=f"liquidation_guard_fetch_{symbol}", debounce_sec=10
+                )
             if now - self.last_position_sync_ts >= 10:
                 reconcile_status = self.exchange_sync.reconcile(symbol, STATE)
                 self.last_position_sync_ts = now
-                liquidation_check_allowed = reconcile_status == "OPEN"
+                liquidation_check_allowed = liquidation_check_allowed and reconcile_status == "OPEN"
             if liquidation_check_allowed and _liquidation_precedes_native_stop(symbol, now):
                 self._log_live_status()
                 return
