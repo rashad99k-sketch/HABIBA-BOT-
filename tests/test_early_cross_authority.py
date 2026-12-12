@@ -168,7 +168,7 @@ def _accepted_cross():
         "status": "ACCEPT", "reason": "EARLY_INSTITUTIONAL_CROSS_CONFIRMED",
         "side": "BUY", "cross_timestamp": 1_800_000_000_000,
         "retest_timestamp": 1_800_000_000_000 + 900_000,
-        "retest_confirmed": True,
+        "retest_confirmed": True, "momentum_path_confirmed": True,
         "cross_age_bars": 0, "adx": 25.0, "adx_rising": True, "di_spread": 18.0,
         "zone": {"quality_score": 80.0, "available_timestamp": 1_799_999_000_000},
     }
@@ -180,6 +180,9 @@ def test_early_cross_guard_requires_complete_authority_evidence():
     assert not is_authorized_early_cross("EARLY_CROSS_CONTINUATION", {**proof, "adx": 17.99})
     assert not is_authorized_early_cross("EARLY_CROSS_CONTINUATION", {**proof, "adx_rising": False})
     assert not is_authorized_early_cross("EARLY_CROSS_CONTINUATION", {**proof, "cross_age_bars": 3})
+    assert not is_authorized_early_cross(
+        "EARLY_CROSS_CONTINUATION", {**proof, "momentum_path_confirmed": False}
+    )
     assert not is_authorized_early_cross(
         "EARLY_CROSS_CONTINUATION",
         {**proof, "zone": {**proof["zone"], "available_timestamp": proof["cross_timestamp"] + 1}},
