@@ -4,6 +4,7 @@ import pandas as pd
 from trend_momentum_authority import (
     _cross_age,
     _expanding,
+    _expanding_now,
     evaluate_trend_momentum_gate,
 )
 
@@ -21,9 +22,8 @@ def test_steady_aligned_buy_is_not_accepted_as_fresh_entry():
     assert result["trend"] == "ALIGNED"
     assert result["status"] == "WAIT"
     assert result["reason"] in {
-        "MOMENTUM_CROSS_TOO_OLD_LATE_ENTRY",
-        "MOMENTUM_NOT_EXPANDING_LATE_ENTRY",
-        "MACD_TSI_CROSS_TIMING_MISMATCH",
+        "MOMENTUM_CROSS_NOT_AT_ONSET",
+        "MOMENTUM_ONSET_NOT_CONFIRMED",
         "FRESH_MACD_TSI_CROSS_NOT_CONFIRMED",
     }
 
@@ -33,9 +33,8 @@ def test_steady_aligned_sell_is_not_accepted_as_fresh_entry():
     assert result["trend"] == "ALIGNED"
     assert result["status"] == "WAIT"
     assert result["reason"] in {
-        "MOMENTUM_CROSS_TOO_OLD_LATE_ENTRY",
-        "MOMENTUM_NOT_EXPANDING_LATE_ENTRY",
-        "MACD_TSI_CROSS_TIMING_MISMATCH",
+        "MOMENTUM_CROSS_NOT_AT_ONSET",
+        "MOMENTUM_ONSET_NOT_CONFIRMED",
         "FRESH_MACD_TSI_CROSS_NOT_CONFIRMED",
     }
 
@@ -75,6 +74,13 @@ def test_expansion_requires_three_consecutive_directional_increases():
     assert _expanding(pd.Series([-0.1, -0.2, -0.3]), -1)
     assert not _expanding(pd.Series([0.1, 0.3, 0.25]), 1)
     assert not _expanding(pd.Series([0.1, 0.2, 0.3]), -1)
+
+
+def test_onset_expansion_needs_only_one_confirming_closed_bar():
+    assert _expanding_now(pd.Series([0.0, 0.01]), 1)
+    assert _expanding_now(pd.Series([0.0, -0.01]), -1)
+    assert not _expanding_now(pd.Series([0.01, 0.01]), 1)
+    assert not _expanding_now(pd.Series([0.01, -0.01]), 1)
 
 
 def test_no_closed_data_waits():
