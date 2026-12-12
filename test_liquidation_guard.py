@@ -75,16 +75,20 @@ def test_sell_closes_only_when_liquidation_is_before_native_stop(guard_state):
     assert len(guard_state) == 1
 
 
-@pytest.mark.parametrize("snapshot", [
-    _snapshot(liquidation=96.0, updated_at=time.time() - 30),
-    _snapshot(liquidation=96.0, source="unknown-cache"),
-    _snapshot(liquidation=96.0, symbol="ETH/USDT:USDT"),
-    _snapshot(liquidation=96.0, entry=110.0),
-    _snapshot(liquidation=0.0),
-    _snapshot(liquidation=96.0, qty=0.0),
+@pytest.mark.parametrize("snapshot_kwargs", [
+    {"liquidation": 96.0, "updated_at": -30.0},
+    {"liquidation": 96.0, "source": "unknown-cache"},
+    {"liquidation": 96.0, "symbol": "ETH/USDT:USDT"},
+    {"liquidation": 96.0, "entry": 110.0},
+    {"liquidation": 0.0},
+    {"liquidation": 96.0, "qty": 0.0},
 ])
-def test_invalid_or_stale_snapshot_never_closes(guard_state, snapshot):
-    assert ggpbot._liquidation_precedes_native_stop("BTC/USDT:USDT", snapshot) is False
+def test_invalid_or_stale_snapshot_never_closes(guard_state, snapshot_kwargs):
+    if snapshot_kwargs.get("updated_at") == -30.0:
+        snapshot_kwargs = {**snapshot_kwargs, "updated_at": time.time() - 30.0}
+    assert ggpbot._liquidation_precedes_native_stop(
+        "BTC/USDT:USDT", _snapshot(**snapshot_kwargs)
+    ) is False
     assert guard_state == []
 
 
