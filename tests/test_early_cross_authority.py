@@ -231,3 +231,47 @@ def test_early_cross_tsi_signal_uses_tradingview_25_13_13():
     tsi = 100.0 * smooth / smooth_abs.replace(0.0, np.nan)
     expected = tsi.ewm(span=13, adjust=False).mean()
     assert np.allclose(actual.to_numpy(), expected.to_numpy(), equal_nan=True)
+
+
+def test_retest_rejects_deep_break_through_support_zone(monkeypatch):
+    frame = _frame()
+    # Price closes bullish, but the retest candle pierces materially through
+    # the support zone. A green candle alone is not a valid rejection.
+    frame.loc[119, ["open", "high", "low", "close"]] = [101.8, 102.2, 100.4, 102.05]
+    monkeypatch.setattr(authority, "_indicators", _supporting_indicators)
+    monkeypatch.setattr(
+        authority, "compute_session_vwap",
+        lambda *args, **kwargs: pd.Series(np.full(len(frame), 101.8)),
+    )
+    result = authority.evaluate_early_institutional_cross(
+        frame, "BUY", _zone(frame), now_ms=int(frame.timestamp.iloc[-1]) + 900_000
+    )
+    assert result["status"] == "WAIT"
+    assert result["reason"] == "CROSS_RETEST_PENDING"
+
+
+def test_opposing_macd_tsi_cross_inside_cross_to_retest_path_blocks_entry(monkeypatch):
+    frame = _frame()
+    frame.loc[119, ["open", "high", "low", "close"]] = [101.8, 102.2, 101.35, 102.05]
+    indicators = _supporting_indicators(frame)
+    # Move the fresh EMA9/VWAP cross two closed candles back. Keep the final
+    # candle aligned, but inject an opposing momentum state in between.
+    indicators["ema9"].iloc[-4] = 101.7
+    indicators["ema9"].iloc[-3] = 102.0
+    indicators["ema9"].iloc[-2] = 102.0
+    indicators["ema9"].iloc[-1] = 102.0
+    indicators["macd"].iloc[-2] = 0.8
+    indicators["macd_signal"].iloc[-2] = 1.0
+    indicators["histogram"].iloc[-2] = -0.2
+    indicators["tsi"].iloc[-2] = 8.0
+    indicators["tsi_signal"].iloc[-2] = 12.0
+    monkeypatch.setattr(authority, "_indicators", lambda _: indicators)
+    monkeypatch.setattr(
+        authority, "compute_session_vwap",
+        lambda *args, **kwargs: pd.Series(np.full(len(frame), 101.8)),
+    )
+    result = authority.evaluate_early_institutional_cross(
+        frame, "BUY", _zone(frame), now_ms=int(frame.timestamp.iloc[-1]) + 900_000
+    )
+    assert result["status"] == "WAIT"
+    assert result["reason"] == "MACD_TSI_OPPOSING_CROSS_DURING_RETEST"
