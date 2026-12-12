@@ -278,3 +278,21 @@ def test_opposing_macd_tsi_cross_inside_cross_to_retest_path_blocks_entry(monkey
     )
     assert result["status"] == "WAIT"
     assert result["reason"] == "MACD_TSI_OPPOSING_CROSS_DURING_RETEST"
+
+
+def test_zone_quality_rewards_fresh_sweep_and_rejects_depleted_zone():
+    fresh = {
+        "kind": "ORDER_BLOCK", "low": 101.0, "high": 101.4,
+        "strength": 9.0, "direction": "BULLISH",
+        "zone_definition": "BULLISH_LOW_TO_OPEN",
+        "available_timestamp": 1_800_000_000_000,
+        "sweep_confirmed": True, "rejection_confirmed": True,
+    }
+    ordinary = {**fresh, "sweep_confirmed": False, "rejection_confirmed": False}
+    fresh_result = authority._select_zone([fresh], "BUY", 102.0, 1.0)
+    ordinary_result = authority._select_zone([ordinary], "BUY", 102.0, 1.0)
+    assert fresh_result["quality_score"] > ordinary_result["quality_score"]
+    assert fresh_result["liquidity_sweep_confirmed"] is True
+    assert authority._select_zone(
+        [{**fresh, "mitigation_count": 2}], "BUY", 102.0, 1.0
+    ) is None
