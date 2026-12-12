@@ -270,8 +270,10 @@ def test_opposing_macd_tsi_cross_inside_cross_to_retest_path_blocks_entry(monkey
         authority, "compute_session_vwap",
         lambda *args, **kwargs: pd.Series(np.full(len(frame), 101.8)),
     )
+    zones = _zone(frame)
+    zones[0]["available_timestamp"] = int(frame.timestamp.iloc[-4])
     result = authority.evaluate_early_institutional_cross(
-        frame, "BUY", _zone(frame), now_ms=int(frame.timestamp.iloc[-1]) + 900_000
+        frame, "BUY", zones, now_ms=int(frame.timestamp.iloc[-1]) + 900_000
     )
     assert result["status"] == "WAIT"
     assert result["reason"] == "MACD_TSI_OPPOSING_CROSS_DURING_RETEST"
