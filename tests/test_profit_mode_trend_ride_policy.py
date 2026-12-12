@@ -1,0 +1,103 @@
+"""Regression tests for adaptive profit-mode transitions and trend momentum exits."""
+from ggp_profit_brain import (
+    RANGE_MODE, TREND_MODE, STANDARD_MODE,
+    advance_profit_mode, classify_profit_mode,
+    momentum_reversal_should_exit, adaptive_trail_multiplier,
+)
+
+
+def _trend_context(side="BUY"):
+    return {
+        "side": side,
+        "regime": "STRONG_TREND",
+        "trade_state": "TREND_RIDE",
+        "adx": 28.0,
+        "adx_slope": 1.2,
+        "continuation_probability": 0.82,
+        "di_plus": 32.0 if side == "BUY" else 12.0,
+        "di_minus": 12.0 if side == "BUY" else 32.0,
+        "volume_ratio": 1.35,
+        "momentum_strength": 68.0,
+        "structure_broken": False,
+    }
+
+
+def _reversal():
+    return {"status": "READY", "reversal_confirmed": True,
+            "macd_histogram": -0.02, "tsi_spread": -0.1, "rsi": 48.0}
+
+
+def test_strong_directional_buy_and_sell_are_classified_as_trend_ride():
+    assert classify_profit_mode(_trend_context("BUY"))[0] == TREND_MODE
+    assert classify_profit_mode(_trend_context("SELL"))[0] == TREND_MODE
+
+
+def test_unknown_or_incomplete_market_data_is_neutral_not_scalp():
+    mode, _, _ = classify_profit_mode({"side": "BUY"})
+    assert mode == STANDARD_MODE
+
+
+def test_trend_mode_requires_two_distinct_closed_candle_confirmations():
+    mode, pending, count, changed = advance_profit_mode(
+        STANDARD_MODE, TREND_MODE, "", 0
+    )
+    assert (mode, pending, count, changed) == (STANDARD_MODE, TREND_MODE, 1, False)
+    mode, pending, count, changed = advance_profit_mode(
+        mode, TREND_MODE, pending, count
+    )
+    assert (mode, pending, count, changed) == (TREND_MODE, TREND_MODE, 0, True)
+
+
+def test_unknown_candidate_does_not_demote_trend_to_scalp():
+    mode, pending, count, changed = advance_profit_mode(
+        TREND_MODE, STANDARD_MODE, "", 0
+    )
+    assert (mode, pending, count, changed) == (TREND_MODE, STANDARD_MODE, 1, False)
+
+
+def test_range_mode_requires_explicit_two_candle_confirmation():
+    mode, pending, count, changed = advance_profit_mode(
+        STANDARD_MODE, RANGE_MODE, "", 0
+    )
+    assert (mode, pending, count, changed) == (STANDARD_MODE, RANGE_MODE, 1, False)
+    mode, pending, count, changed = advance_profit_mode(
+        mode, RANGE_MODE, pending, count
+    )
+    assert (mode, pending, count, changed) == (RANGE_MODE, RANGE_MODE, 0, True)
+
+
+def test_confirmed_macd_tsi_rsi_reversal_exits_in_range_mode():
+    assert momentum_reversal_should_exit(RANGE_MODE, True, _reversal(), 1.0)
+
+
+def test_confirmed_macd_tsi_rsi_reversal_keeps_standard_mode_policy():
+    assert momentum_reversal_should_exit(STANDARD_MODE, True, _reversal(), 1.0)
+
+
+def test_ordinary_momentum_reversal_does_not_close_confirmed_trend_ride():
+    assert not momentum_reversal_should_exit(TREND_MODE, True, _reversal(), 12.0)
+
+
+def test_missing_or_unready_momentum_never_triggers_exit():
+    assert not momentum_reversal_should_exit(RANGE_MODE, True, {"status": "WAITING"}, 2.0)
+    assert not momentum_reversal_should_exit(RANGE_MODE, False, _reversal(), 2.0)
+
+
+def test_momentum_reversal_requires_existing_profit_threshold():
+    assert not momentum_reversal_should_exit(RANGE_MODE, True, _reversal(), 0.25)
+
+
+def test_confirmed_trend_gets_more_trailing_room_than_weak_conditions():
+    trend_mult = adaptive_trail_multiplier(
+        1.5, 0.82, 28.0, 10.0, 0, "TREND_RIDE", 0.0, True
+    )
+    weak_mult = adaptive_trail_multiplier(
+        1.5, 0.35, 14.0, 50.0, 3, "UNKNOWN", 0.0, True
+    )
+    assert trend_mult > weak_mult
+
+
+def test_trailing_multiplier_remains_bounded():
+    assert 0.55 <= adaptive_trail_multiplier(
+        1.5, 0.99, 50.0, 0.0, 0, "TREND_RIDE", 0.0, True
+    ) <= 3.5
