@@ -72,11 +72,19 @@ def validate_location_zone(
             if not math.isfinite(size_atr) or size_atr < 0.08:
                 return {**result, "reason": "fvg_too_small"}
         else:
-            if kind != expected_sr or str(zone.get("status") or "").upper() != "CONFIRMED":
+            status = str(zone.get("status") or "").upper()
+            tradeability = str(zone.get("tradeability") or "").upper()
+            if kind != expected_sr or status not in {"CONFIRMED", "FLIPPED_CONFIRMED"}:
                 return {**result, "reason": "support_resistance_not_side_aligned_or_confirmed"}
+            if tradeability in {"CONSUMED_OR_DAMAGED", "LOW_QUALITY", "OBSERVE_ONLY", "WAIT_BREAKOUT_OR_RETEST"}:
+                return {**result, "reason": "support_resistance_not_tradeable"}
             strength = float(zone.get("strength", 0) or 0)
-            if not math.isfinite(strength) or strength < 5.0:
+            if not math.isfinite(strength) or strength < 55.0:
                 return {**result, "reason": "support_resistance_quality_below_threshold"}
+            reaction = float(zone.get("reaction_atr", 0) or 0)
+            touches = int(zone.get("touches", zone.get("pivot_touches", 0)) or 0)
+            if not math.isfinite(reaction) or reaction < 0.35 or touches < 2:
+                return {**result, "reason": "support_resistance_evidence_below_threshold"}
         return {
             "valid": True, "reason": "location_valid", "kind": kind,
             "low": low, "high": high, "distance_atr": distance,
