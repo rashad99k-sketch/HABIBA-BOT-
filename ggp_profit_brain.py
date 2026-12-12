@@ -191,21 +191,35 @@ def classify_profit_mode(context: Dict[str, Any]) -> Tuple[str, str, Tuple[str, 
 
 def advance_profit_mode(current_mode: str, candidate_mode: str,
                         previous_candidate: str = "", candidate_count: int = 0):
-    """Start in scalp mode; promote to trend only after two distinct closed candles.
+    """Require two distinct closed candles before changing management regime.
 
-    Any non-trend or unavailable classification keeps the trade in RANGE_SCALP.
-    The same candle cannot increment the confirmation counter twice.
+    RANGE_SCALP is selected only by proven weak/range evidence. Unknown or
+    incomplete evidence maps to STANDARD_MODE, never to RANGE_SCALP or TREND_RIDE.
+    The caller owns candle de-duplication and calls this once per new closed bar.
     """
-    current = str(current_mode or RANGE_MODE).upper()
-    if current not in {RANGE_MODE, TREND_MODE}:
-        current = RANGE_MODE
-    candidate = TREND_MODE if str(candidate_mode or "").upper() == TREND_MODE else RANGE_MODE
+    valid_modes = {RANGE_MODE, TREND_MODE, STANDARD_MODE}
+    current = str(current_mode or STANDARD_MODE).upper()
+    if current not in valid_modes:
+        current = STANDARD_MODE
+    candidate = str(candidate_mode or STANDARD_MODE).upper()
+    if candidate not in valid_modes:
+        candidate = STANDARD_MODE
     if candidate == current:
         return current, candidate, 0, False
     count = int(candidate_count or 0) + 1 if str(previous_candidate or "").upper() == candidate else 1
     if count >= 2:
         return candidate, candidate, 0, True
     return current, candidate, count, False
+
+
+def momentum_reversal_should_exit(profit_mode: str, strategy_momentum_enabled: bool,
+                                  strategy_momentum: Dict[str, Any], roe: float) -> bool:
+    """MACD/TSI/RSI profit exit is suppressed only in a confirmed Trend Ride."""
+    momentum = strategy_momentum if isinstance(strategy_momentum, dict) else {}
+    if str(profit_mode or STANDARD_MODE).upper() == TREND_MODE:
+        return False
+    return bool(strategy_momentum_enabled and momentum.get("status") == "READY"
+                and momentum.get("reversal_confirmed") and _number(roe, 0.0) > 0.25)
 
 
 def range_target_price(side: str, entry_price: float, target_move_pct: float) -> float:
