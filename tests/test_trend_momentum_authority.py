@@ -233,7 +233,7 @@ def test_continuation_rejects_if_either_momentum_indicator_opposes(monkeypatch):
     assert result["reason"] == "CONTINUATION_MACD_TSI_OPPOSE_ENTRY"
 
 
-def test_structural_setup_with_missing_momentum_impulse_waits(monkeypatch):
+def test_confirmed_continuation_retest_does_not_require_a_new_momentum_impulse(monkeypatch):
     import trend_momentum_authority as authority
 
     frame = _trend_frame("up")
@@ -247,8 +247,25 @@ def test_structural_setup_with_missing_momentum_impulse_waits(monkeypatch):
         frame, "BUY", setup_type="TREND_CONTINUATION_RETEST",
         evidence=_continuation_evidence(),
     )
+    assert result["status"] == "ACCEPT"
+    assert result["reason"] == "M15_CONTINUATION_STRUCTURE_WITH_PERSISTENT_MOMENTUM"
+    assert result["momentum_confirmation"] == "PERSISTENT_SUPPORT"
+
+
+def test_continuation_requires_confirmed_trend_alignment_evidence(monkeypatch):
+    import trend_momentum_authority as authority
+    frame = _trend_frame("up")
+    tsi = pd.Series(np.linspace(-3.0, 2.0, len(frame)))
+    signal = tsi - 0.15
+    monkeypatch.setattr(authority, "_tsi", lambda _close: (tsi, signal))
+    monkeypatch.setattr(authority, "_cross_age", lambda _spread, _sign: None)
+    monkeypatch.setattr(authority, "_expanding_now", lambda _series, _sign: False)
+    evidence = ["BULLISH_BOS", "displacement", "PULLBACK:ORDER_BLOCK", "post_retest_trigger"]
+    result = evaluate_trend_momentum_gate(
+        frame, "BUY", setup_type="TREND_CONTINUATION_RETEST", evidence=evidence
+    )
     assert result["status"] == "WAIT"
-    assert result["reason"] == "CONTINUATION_MOMENTUM_HAS_NO_FRESH_IMPULSE"
+    assert result["reason"] == "CONTINUATION_STRUCTURE_EVIDENCE_INCOMPLETE"
 
 
 def test_continuation_accepts_choch_as_structural_break_evidence(monkeypatch):
