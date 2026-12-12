@@ -130,3 +130,122 @@ def test_no_closed_data_waits():
     result = evaluate_trend_momentum_gate(None, "BUY")
     assert result["status"] == "WAIT"
     assert result["reason"] == "M15_CLOSED_DATA_UNAVAILABLE"
+
+
+def _structural_reversal_evidence():
+    return [
+        "failed_auction", "outside_acceptance_failed", "reclaim",
+        "closed_mss", "post_mss_retest:ORDER_BLOCK", "directional_trigger",
+    ]
+
+
+def _continuation_evidence():
+    return [
+        "BULLISH_BOS", "displacement", "PULLBACK:ORDER_BLOCK",
+        "post_retest_trigger", "trend_ema20_ema50_alignment",
+    ]
+
+
+def test_tsi_signal_length_matches_tradingview_configuration():
+    import trend_momentum_authority as authority
+    assert authority.TSI_LONG == 25
+    assert authority.TSI_SHORT == 13
+    assert authority.TSI_SIGNAL == 13
+
+
+def test_confirmed_failed_auction_reversal_does_not_wait_for_lagging_ema_or_paired_cross(monkeypatch):
+    import trend_momentum_authority as authority
+
+    # A mature bearish EMA regime with an upward momentum turn still below EMA50.
+    close = _trend_frame("down").to_numpy()
+    for j in range(1, 9):
+        close[-9 + j] = close[-9] * (1.0 + 0.003 * j)
+    frame = pd.DataFrame({"close": close})
+    tsi = pd.Series(np.linspace(-4.0, 0.2, len(frame)))
+    signal = tsi - 0.1
+    monkeypatch.setattr(authority, "_tsi", lambda _close: (tsi, signal))
+    monkeypatch.setattr(authority, "_cross_age", lambda _spread, _sign: None)
+    monkeypatch.setattr(authority, "_expanding_now", lambda _series, _sign: True)
+
+    result = evaluate_trend_momentum_gate(
+        frame, "BUY", setup_type="FAILED_AUCTION_REVERSAL",
+        evidence=_structural_reversal_evidence(),
+    )
+    assert result["trend"] == "OPPOSED"
+    assert result["fresh_cross_pair"] is False
+    assert result["status"] == "ACCEPT"
+    assert result["reason"] == "M15_REVERSAL_STRUCTURE_MOMENTUM_CONFIRMED"
+    assert result["trend_override"] == "STRUCTURAL_REVERSAL"
+
+
+def test_reversal_without_full_structural_evidence_cannot_use_trend_override(monkeypatch):
+    import trend_momentum_authority as authority
+
+    frame = _trend_frame("down")
+    tsi = pd.Series(np.linspace(-4.0, 0.2, len(frame)))
+    signal = tsi - 0.1
+    monkeypatch.setattr(authority, "_tsi", lambda _close: (tsi, signal))
+    monkeypatch.setattr(authority, "_expanding_now", lambda _series, _sign: True)
+    result = evaluate_trend_momentum_gate(
+        frame, "BUY", setup_type="FAILED_AUCTION_REVERSAL",
+        evidence=["failed_auction", "reclaim"],
+    )
+    assert result["status"] == "WAIT"
+    assert result["reason"] == "REVERSAL_STRUCTURE_EVIDENCE_INCOMPLETE"
+
+
+def test_continuation_can_use_persistent_macd_tsi_support_without_synchronous_crosses(monkeypatch):
+    import trend_momentum_authority as authority
+
+    frame = _trend_frame("up")
+    tsi = pd.Series(np.linspace(-3.0, 2.0, len(frame)))
+    signal = tsi - 0.15
+    monkeypatch.setattr(authority, "_tsi", lambda _close: (tsi, signal))
+    monkeypatch.setattr(authority, "_cross_age", lambda _spread, _sign: None)
+    monkeypatch.setattr(authority, "_expanding_now", lambda _series, _sign: True)
+
+    result = evaluate_trend_momentum_gate(
+        frame, "BUY", setup_type="TREND_CONTINUATION_RETEST",
+        evidence=_continuation_evidence(),
+    )
+    assert result["fresh_cross_pair"] is False
+    assert result["macd"] == "SUPPORTING"
+    assert result["tsi"] == "SUPPORTING"
+    assert result["status"] == "ACCEPT"
+    assert result["reason"] == "M15_CONTINUATION_STRUCTURE_MOMENTUM_CONFIRMED"
+
+
+def test_continuation_rejects_if_either_momentum_indicator_opposes(monkeypatch):
+    import trend_momentum_authority as authority
+
+    frame = _trend_frame("up")
+    tsi = pd.Series(np.linspace(-3.0, 2.0, len(frame)))
+    signal = tsi + 0.15
+    monkeypatch.setattr(authority, "_tsi", lambda _close: (tsi, signal))
+    monkeypatch.setattr(authority, "_cross_age", lambda _spread, _sign: None)
+    monkeypatch.setattr(authority, "_expanding_now", lambda _series, _sign: True)
+
+    result = evaluate_trend_momentum_gate(
+        frame, "BUY", setup_type="TREND_CONTINUATION_RETEST",
+        evidence=_continuation_evidence(),
+    )
+    assert result["status"] == "REJECT"
+    assert result["reason"] == "CONTINUATION_MACD_TSI_OPPOSE_ENTRY"
+
+
+def test_structural_setup_with_missing_momentum_impulse_waits(monkeypatch):
+    import trend_momentum_authority as authority
+
+    frame = _trend_frame("up")
+    tsi = pd.Series(np.linspace(-3.0, 2.0, len(frame)))
+    signal = tsi - 0.15
+    monkeypatch.setattr(authority, "_tsi", lambda _close: (tsi, signal))
+    monkeypatch.setattr(authority, "_cross_age", lambda _spread, _sign: None)
+    monkeypatch.setattr(authority, "_expanding_now", lambda _series, _sign: False)
+
+    result = evaluate_trend_momentum_gate(
+        frame, "BUY", setup_type="TREND_CONTINUATION_RETEST",
+        evidence=_continuation_evidence(),
+    )
+    assert result["status"] == "WAIT"
+    assert result["reason"] == "CONTINUATION_MOMENTUM_HAS_NO_FRESH_IMPULSE"
