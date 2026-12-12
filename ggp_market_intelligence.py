@@ -441,7 +441,7 @@ def _classify_zone_lifecycle(rows: Sequence[Dict[str, Any]], *, low: float, high
             }
 
         if failed_retests:
-            failed_at = failed_retests[-1]
+            failed_at = failed_retests[0]
             later = [r for r in after_acceptance if int(r["timestamp"]) > int(failed_at["timestamp"])]
             held_inside = None
             if kind == "RESISTANCE":
