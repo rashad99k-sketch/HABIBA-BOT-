@@ -1,4 +1,4 @@
-"""Early institutional EMA10/EMA50 cross authority.
+"""Early institutional EMA9/session-VWAP cross authority.
 
 Pure closed-candle analysis only. It never fetches market data or submits orders.
 A fresh cross is eligible only when session VWAP, EMA9 alignment, ADX/+DI/-DI,
@@ -18,9 +18,10 @@ from roro_confluence import compute_session_vwap
 _REQUIRED = {"timestamp", "open", "high", "low", "close", "volume"}
 MIN_BARS = 110
 ADX_PERIOD = 14
-MAX_CROSS_AGE_BARS = 1
+MAX_CROSS_AGE_BARS = 2
 MAX_EXTENSION_ATR = 0.75
 MAX_ZONE_DISTANCE_ATR = 1.25
+RETEST_TOLERANCE_ATR = 0.15
 
 
 def _finite(value: Any) -> bool:
@@ -150,7 +151,7 @@ def evaluate_early_institutional_cross(
     timeframe_seconds: int = 900,
     now_ms: int | None = None,
 ) -> Dict[str, Any]:
-    """Accept only a fresh EMA10/EMA50 cross with aligned EMA9, VWAP, ADX/DI and zone."""
+    """Accept only a fresh EMA9/VWAP cross with a closed retest and full confirmation."""
     direction = str(side or "").strip().upper()
     if direction not in {"BUY", "SELL"}:
         return {"status": "REJECT", "reason": "INVALID_ENTRY_SIDE"}
@@ -180,14 +181,14 @@ def evaluate_early_institutional_cross(
     cross_idx = None
     search_start = max(1, len(x) - MAX_CROSS_AGE_BARS - 1)
     for idx in range(len(x) - 1, search_start - 1, -1):
-        previous_gap = float(ind["ema10"].iloc[idx - 1] - ind["ema50"].iloc[idx - 1])
-        current_gap = float(ind["ema10"].iloc[idx] - ind["ema50"].iloc[idx])
+        previous_gap = float(ind["ema9"].iloc[idx - 1] - vwap.iloc[idx - 1])
+        current_gap = float(ind["ema9"].iloc[idx] - vwap.iloc[idx])
         crossed = previous_gap <= 0 < current_gap if direction == "BUY" else previous_gap >= 0 > current_gap
         if crossed:
             cross_idx = idx
             break
     if cross_idx is None:
-        return {"status": "WAIT", "reason": "NO_FRESH_EMA10_EMA50_CROSS"}
+        return {"status": "WAIT", "reason": "NO_FRESH_EMA9_SESSION_VWAP_CROSS"}
     i, last = cross_idx, len(x) - 1
     needed = ["atr", "plus_di", "minus_di", "adx", "ema9", "ema10", "ema50",
               "macd", "macd_signal", "histogram", "tsi", "tsi_signal", "rsi", "volume_ratio"]
@@ -206,8 +207,8 @@ def evaluate_early_institutional_cross(
     plus_cross, minus_cross = float(ind["plus_di"].iloc[i]), float(ind["minus_di"].iloc[i])
     plus_now, minus_now = float(ind["plus_di"].iloc[last]), float(ind["minus_di"].iloc[last])
     if direction == "BUY":
-        ema_aligned = (ema9_cross > ema10_cross > ema50_cross
-                       and ind["ema9"].iloc[last] > ind["ema10"].iloc[last] > ind["ema50"].iloc[last])
+        ema_aligned = (ema9_cross > vwap_cross and ind["ema9"].iloc[last] > vwap_now
+                       and ema9_cross > ema50_cross and ind["ema9"].iloc[last] > ind["ema50"].iloc[last])
         vwap_aligned = float(x.close.iloc[i]) > vwap_cross and px > vwap_now
         di_aligned = plus_cross > minus_cross and plus_now > minus_now
         macd_aligned = (
@@ -222,8 +223,8 @@ def evaluate_early_institutional_cross(
         histogram_growing = (ind["histogram"].iloc[i] >= ind["histogram"].iloc[i - 1]
                              and ind["histogram"].iloc[last] >= ind["histogram"].iloc[last - 1])
     else:
-        ema_aligned = (ema9_cross < ema10_cross < ema50_cross
-                       and ind["ema9"].iloc[last] < ind["ema10"].iloc[last] < ind["ema50"].iloc[last])
+        ema_aligned = (ema9_cross < vwap_cross and ind["ema9"].iloc[last] < vwap_now
+                       and ema9_cross < ema50_cross and ind["ema9"].iloc[last] < ind["ema50"].iloc[last])
         vwap_aligned = float(x.close.iloc[i]) < vwap_cross and px < vwap_now
         di_aligned = minus_cross > plus_cross and minus_now > plus_now
         macd_aligned = (
@@ -257,7 +258,7 @@ def evaluate_early_institutional_cross(
     if volume_ratio < 0.90 or current_volume_ratio < 0.70:
         return {"status": "WAIT", "reason": "CROSS_VOLUME_PARTICIPATION_WEAK",
                 "volume_ratio": round(volume_ratio, 3)}
-    extension_ema = abs(px - float(ind["ema10"].iloc[last])) / atr
+    extension_ema = abs(px - float(ind["ema9"].iloc[last])) / atr
     extension_vwap = abs(px - vwap_now) / atr
     if max(extension_ema, extension_vwap) > MAX_EXTENSION_ATR:
         return {"status": "REJECT", "reason": "EARLY_CROSS_ALREADY_EXTENDED",
@@ -277,9 +278,34 @@ def evaluate_early_institutional_cross(
             return {"status": "WAIT", "reason": "ZONE_NOT_KNOWN_AT_CROSS"}
     except (TypeError, ValueError, OverflowError):
         return {"status": "WAIT", "reason": "ZONE_TIMESTAMP_INVALID"}
+    retest_idx = None
+    for j in range(i + 1, last + 1):
+        candle = x.iloc[j]
+        line = max(float(ind["ema9"].iloc[j]), float(vwap.iloc[j])) if direction == "BUY" else min(float(ind["ema9"].iloc[j]), float(vwap.iloc[j]))
+        body = abs(float(candle.close) - float(candle.open))
+        candle_range = max(float(candle.high) - float(candle.low), 1e-12)
+        if direction == "BUY":
+            touched = float(candle.low) <= float(_zone_high := zone["high"]) + RETEST_TOLERANCE_ATR * atr and float(candle.low) <= line + RETEST_TOLERANCE_ATR * atr
+            confirmed = float(candle.close) > float(candle.open) and float(candle.close) > line
+            rejection_wick = min(float(candle.open), float(candle.close)) - float(candle.low)
+        else:
+            touched = float(candle.high) >= float(_zone_low := zone["low"]) - RETEST_TOLERANCE_ATR * atr and float(candle.high) >= line - RETEST_TOLERANCE_ATR * atr
+            confirmed = float(candle.close) < float(candle.open) and float(candle.close) < line
+            rejection_wick = float(candle.high) - max(float(candle.open), float(candle.close))
+        if touched and confirmed and rejection_wick >= max(body * 0.5, candle_range * 0.12):
+            retest_idx = j
+            break
+    if retest_idx is None:
+        return {"status": "WAIT", "reason": "CROSS_RETEST_PENDING",
+                "cross_timestamp": int(x.timestamp.iloc[i]),
+                "cross_age_bars": int(last - i)}
+    retest_ts = int(x.timestamp.iloc[retest_idx])
+    cross_event_id = f"{direction}:EMA9_SESSION_VWAP:{int(x.timestamp.iloc[i])}:RETEST:{retest_ts}"
     return {
         "status": "ACCEPT", "reason": "EARLY_INSTITUTIONAL_CROSS_CONFIRMED",
         "side": direction, "cross_timestamp": cross_ts,
+        "cross_event_id": cross_event_id, "retest_timestamp": retest_ts,
+        "retest_confirmed": True,
         "cross_age_bars": int(last - i), "price": px, "atr": atr,
         "ema9": round(ema9_cross, 10), "ema10": round(ema10_cross, 10),
         "ema50": round(ema50_cross, 10), "session_vwap": round(vwap_cross, 10),

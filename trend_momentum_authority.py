@@ -66,7 +66,8 @@ def _expanding_now(series: pd.Series, sign: int) -> bool:
 
 
 def evaluate_trend_momentum_gate(
-    frame: Any, side: str, setup_type: str | None = None, evidence: Any = None
+    frame: Any, side: str, setup_type: str | None = None, evidence: Any = None,
+    cross_timestamp: int | None = None,
 ) -> Dict[str, Any]:
     """Evaluate closed-M15 momentum using the requirements of the confirmed setup.
 
@@ -123,6 +124,35 @@ def evaluate_trend_momentum_gate(
     tsi_opposed = sign * float(tsi_spread.iloc[-1]) < 0
     macd_expanding = _expanding_now(histogram, sign)
     tsi_expanding = _expanding_now(tsi_spread, sign)
+    interval_start = None
+    if cross_timestamp is not None and "timestamp" in frame.columns:
+        try:
+            timestamps = pd.to_numeric(frame.loc[close.index, "timestamp"], errors="coerce")
+            matches = timestamps[timestamps >= int(cross_timestamp)]
+            if len(matches):
+                interval_start = int(matches.index[0])
+        except (TypeError, ValueError, OverflowError, KeyError):
+            interval_start = None
+    if interval_start is not None:
+        interval_hist = (histogram.loc[interval_start:] * sign).dropna()
+        interval_tsi = (tsi_spread.loc[interval_start:] * sign).dropna()
+        interval_support = min(
+            float(interval_hist.iloc[-1]) if len(interval_hist) else 0.0,
+            float(interval_tsi.iloc[-1]) if len(interval_tsi) else 0.0,
+        )
+        peak_support = min(
+            float(interval_hist.max()) if len(interval_hist) else 0.0,
+            float(interval_tsi.max()) if len(interval_tsi) else 0.0,
+        )
+        decline_ratio = (peak_support - interval_support) / peak_support if peak_support > 0 else 0.0
+        opposing_bars = int(((interval_hist < 0) | (interval_tsi < 0)).sum())
+        momentum_declined_after_cross = bool(
+            len(interval_hist) >= 3 and decline_ratio >= 0.35 and opposing_bars == 0
+        )
+    else:
+        decline_ratio = None
+        opposing_bars = None
+        momentum_declined_after_cross = False
     fresh_cross_pair = (
         macd_age is not None and tsi_age is not None
         and macd_age <= MAX_CROSS_AGE and tsi_age <= MAX_CROSS_AGE
@@ -188,7 +218,14 @@ def evaluate_trend_momentum_gate(
         "fresh_cross_pair": bool(fresh_cross_pair),
         "recent_directional_turn": bool(recent_directional_turn),
         "momentum_onset": bool(momentum_onset), "bars": int(len(close)),
+        "cross_timestamp": int(cross_timestamp) if cross_timestamp is not None else None,
+        "momentum_interval_decline_ratio": round(float(decline_ratio), 4) if decline_ratio is not None else None,
+        "momentum_interval_opposing_bars": opposing_bars,
+        "momentum_declined_after_cross": momentum_declined_after_cross,
     }
+
+    if momentum_declined_after_cross:
+        return _result("REJECT", "MOMENTUM_DECLINED_AFTER_CROSS", **diagnostics)
 
     # Strong structural reversal evidence permits an early turn before EMA50/100 catch up.
     if setup in {"LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL"}:
@@ -239,4 +276,3 @@ def evaluate_trend_momentum_gate(
     if not trend_ok:
         return _result("WAIT", "M15_PRIMARY_TREND_NOT_CONFIRMED", **diagnostics)
     return _result("ACCEPT", "M15_FRESH_MACD_TSI_CROSS_ONSET", **diagnostics)
-

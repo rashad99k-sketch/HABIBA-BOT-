@@ -23,10 +23,14 @@ def _supporting_indicators(frame):
     n = len(frame)
     def series(value):
         return pd.Series(np.full(n, value, dtype=float))
+    ema9 = series(101.9)
     ema10 = series(101.8)
     ema50 = series(101.7)
     adx = series(25.0)
-    adx.iloc[-3] = 22.0
+    adx.iloc[-4] = 22.0
+    ema9.iloc[-3] = 101.7
+    ema9.iloc[-2] = 102.0
+    ema9.iloc[-1] = 102.0
     ema10.iloc[-2] = 101.6
     ema50.iloc[-2] = 101.7
     return {
@@ -34,7 +38,7 @@ def _supporting_indicators(frame):
         "plus_di": series(30.0),
         "minus_di": series(12.0),
         "adx": adx,
-        "ema9": series(102.0),
+        "ema9": ema9,
         "ema10": ema10,
         "ema50": ema50,
         "macd": series(1.2),
@@ -61,6 +65,7 @@ def _zone(frame):
 
 def test_fresh_cross_with_adx_di_vwap_momentum_and_strong_zone_is_accepted(monkeypatch):
     frame = _frame()
+    frame.loc[119, ["open", "high", "low", "close"]] = [101.8, 102.2, 101.35, 102.05]
     monkeypatch.setattr(authority, "_indicators", _supporting_indicators)
     monkeypatch.setattr(
         authority, "compute_session_vwap",
@@ -74,6 +79,8 @@ def test_fresh_cross_with_adx_di_vwap_momentum_and_strong_zone_is_accepted(monke
     assert result["adx"] >= 18
     assert result["plus_di"] > result["minus_di"]
     assert result["zone"]["kind"] == "ORDER_BLOCK"
+    assert result["retest_confirmed"] is True
+    assert result["cross_event_id"].startswith("BUY:EMA9_SESSION_VWAP:")
 
 
 def test_cross_is_not_authorized_when_adx_is_below_18(monkeypatch):
@@ -130,20 +137,38 @@ def test_old_or_missing_cross_does_not_authorize(monkeypatch):
         authority, "compute_session_vwap",
         lambda *args, **kwargs: pd.Series(np.full(len(frame), 101.8)),
     )
-    indicators["ema10"].iloc[-2] = 101.8
-    indicators["ema50"].iloc[-2] = 101.7
+    indicators["ema9"].iloc[-3] = 101.9
+    indicators["ema9"].iloc[-2] = 101.9
+    indicators["ema9"].iloc[-1] = 102.0
     monkeypatch.setattr(authority, "_indicators", lambda _: indicators)
     result = authority.evaluate_early_institutional_cross(
         frame, "BUY", _zone(frame), now_ms=int(frame.timestamp.iloc[-1]) + 900_000
     )
     assert result["status"] == "WAIT"
-    assert result["reason"] == "NO_FRESH_EMA10_EMA50_CROSS"
+    assert result["reason"] == "NO_FRESH_EMA9_SESSION_VWAP_CROSS"
+
+
+def test_cross_without_closed_zone_retest_waits(monkeypatch):
+    frame = _frame()
+    indicators = _supporting_indicators(frame)
+    monkeypatch.setattr(authority, "_indicators", lambda _: indicators)
+    monkeypatch.setattr(
+        authority, "compute_session_vwap",
+        lambda *args, **kwargs: pd.Series(np.full(len(frame), 101.8)),
+    )
+    result = authority.evaluate_early_institutional_cross(
+        frame, "BUY", _zone(frame), now_ms=int(frame.timestamp.iloc[-1]) + 900_000
+    )
+    assert result["status"] == "WAIT"
+    assert result["reason"] == "CROSS_RETEST_PENDING"
 
 
 def _accepted_cross():
     return {
         "status": "ACCEPT", "reason": "EARLY_INSTITUTIONAL_CROSS_CONFIRMED",
         "side": "BUY", "cross_timestamp": 1_800_000_000_000,
+        "retest_timestamp": 1_800_000_000_000 + 900_000,
+        "retest_confirmed": True,
         "cross_age_bars": 0, "adx": 25.0, "adx_rising": True, "di_spread": 18.0,
         "zone": {"quality_score": 80.0, "available_timestamp": 1_799_999_000_000},
     }
@@ -154,7 +179,7 @@ def test_early_cross_guard_requires_complete_authority_evidence():
     assert is_authorized_early_cross("EARLY_CROSS_CONTINUATION", proof)
     assert not is_authorized_early_cross("EARLY_CROSS_CONTINUATION", {**proof, "adx": 17.99})
     assert not is_authorized_early_cross("EARLY_CROSS_CONTINUATION", {**proof, "adx_rising": False})
-    assert not is_authorized_early_cross("EARLY_CROSS_CONTINUATION", {**proof, "cross_age_bars": 2})
+    assert not is_authorized_early_cross("EARLY_CROSS_CONTINUATION", {**proof, "cross_age_bars": 3})
     assert not is_authorized_early_cross(
         "EARLY_CROSS_CONTINUATION",
         {**proof, "zone": {**proof["zone"], "available_timestamp": proof["cross_timestamp"] + 1}},
