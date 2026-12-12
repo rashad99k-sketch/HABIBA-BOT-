@@ -191,21 +191,55 @@ def classify_profit_mode(context: Dict[str, Any]) -> Tuple[str, str, Tuple[str, 
 
 def advance_profit_mode(current_mode: str, candidate_mode: str,
                         previous_candidate: str = "", candidate_count: int = 0):
-    """Start in scalp mode; promote to trend only after two distinct closed candles.
+    """Require two distinct closed candles before changing management regime.
 
-    Any non-trend or unavailable classification keeps the trade in RANGE_SCALP.
-    The same candle cannot increment the confirmation counter twice.
+    RANGE_SCALP is selected only by proven weak/range evidence. Unknown or
+    incomplete evidence maps to STANDARD_MODE, never to RANGE_SCALP or TREND_RIDE.
+    The caller owns candle de-duplication and calls this once per new closed bar.
     """
-    current = str(current_mode or RANGE_MODE).upper()
-    if current not in {RANGE_MODE, TREND_MODE}:
-        current = RANGE_MODE
-    candidate = TREND_MODE if str(candidate_mode or "").upper() == TREND_MODE else RANGE_MODE
+    valid_modes = {RANGE_MODE, TREND_MODE, STANDARD_MODE}
+    current = str(current_mode or STANDARD_MODE).upper()
+    if current not in valid_modes:
+        current = STANDARD_MODE
+    candidate = str(candidate_mode or STANDARD_MODE).upper()
+    if candidate not in valid_modes:
+        candidate = STANDARD_MODE
     if candidate == current:
         return current, candidate, 0, False
     count = int(candidate_count or 0) + 1 if str(previous_candidate or "").upper() == candidate else 1
     if count >= 2:
         return candidate, candidate, 0, True
     return current, candidate, count, False
+
+
+def momentum_reversal_should_exit(profit_mode: str, strategy_momentum_enabled: bool,
+                                  strategy_momentum: Dict[str, Any], roe: float) -> bool:
+    """MACD/TSI/RSI profit exit is suppressed only in a confirmed Trend Ride."""
+    momentum = strategy_momentum if isinstance(strategy_momentum, dict) else {}
+    if str(profit_mode or STANDARD_MODE).upper() == TREND_MODE:
+        return False
+    return bool(strategy_momentum_enabled and momentum.get("status") == "READY"
+                and momentum.get("reversal_confirmed") and _number(roe, 0.0) > 0.25)
+
+
+def trend_runner_should_defer_weak_tp2_exit(profit_mode: str, reason: str,
+                                               side: str, structure_broken: bool,
+                                               adx: float, continuation: float,
+                                               di_plus: float, di_minus: float) -> bool:
+    """Defer only a soft TP2-remote/continuation exit while trend structure persists."""
+    direction = str(side or "").upper()
+    if (str(profit_mode or STANDARD_MODE).upper() != TREND_MODE
+            or str(reason or "") != "tp2_remote_and_continuation_weak"
+            or bool(structure_broken) or direction not in {"BUY", "SELL"}):
+        return False
+    adx_value = _number(adx, 0.0) or 0.0
+    cont = _number(continuation, 0.0) or 0.0
+    plus = _number(di_plus, 0.0) or 0.0
+    minus = _number(di_minus, 0.0) or 0.0
+    di_aligned = plus > minus if direction == "BUY" else minus > plus
+    # A modest one-bar continuation dip is tolerated only with strong ADX
+    # and still-aligned directional pressure. Deep weakness is not overridden.
+    return adx_value >= 22.0 and cont >= 0.35 and di_aligned
 
 
 def range_target_price(side: str, entry_price: float, target_move_pct: float) -> float:

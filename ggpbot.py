@@ -2411,7 +2411,7 @@ class InstitutionalTradeBrain:
 from enum import Enum as PyEnum
 from ggp_profit_brain import (classify_profit_mode, advance_profit_mode, range_target_price, target_reached,
                               select_range_target_pct, tp2_reassessment, thesis_failure_action,
-                              adaptive_trail_multiplier, ema_trend_context, adaptive_range_target_price,
+                              adaptive_trail_multiplier, ema_trend_context, adaptive_range_target_price, momentum_reversal_should_exit, trend_runner_should_defer_weak_tp2_exit,
                               RANGE_MODE, TREND_MODE, STANDARD_MODE)
 
 class TradeDecisionType(PyEnum):
@@ -2523,6 +2523,7 @@ class TradeManagementBoard:
                 "scalp_target_price": safe_float(ctx.get("scalp_target_price"), 0.0),
                 "scalp_target_tp1_price": safe_float(ctx.get("scalp_target_tp1_price"), 0.0),
                 "scalp_target_selected_pct": safe_float(ctx.get("scalp_target_selected_pct"), 0.0),
+                "scalp_single_exit_enabled": bool(ctx.get("scalp_single_exit_enabled", False)),
             }
             self._decision_history.append(meta)
             signature = (action.value, str(reason), symbol)
@@ -2569,8 +2570,8 @@ class TradeManagementBoard:
         # The new EMA9/VWAP strategy feeds its closed-candle momentum state into
         # this sole management authority. Never act on missing/stale indicator data.
         strategy_momentum = ctx.get("strategy_momentum") if isinstance(ctx.get("strategy_momentum"), dict) else {}
-        if (ctx.get("strategy_momentum_enabled") and strategy_momentum.get("status") == "READY"
-                and strategy_momentum.get("reversal_confirmed") and roe > 0.25):
+        if momentum_reversal_should_exit(
+                profit_mode, bool(ctx.get("strategy_momentum_enabled")), strategy_momentum, roe):
             return decision(
                 TradeDecisionType.FULL_CLOSE,
                 "EMA9_VWAP_MACD_TSI_RSI_CONFIRMED_PROFIT_REVERSAL",
@@ -2589,9 +2590,9 @@ class TradeManagementBoard:
             if (side == "BUY" and current <= trail_stop) or (side == "SELL" and current >= trail_stop):
                 return decision(TradeDecisionType.FULL_CLOSE, "profit_trailing_stop_triggered")
 
-        # RANGE_SCALP is enabled only by the multi-evidence policy. It still
-        # follows the canonical two-stage 50/50 model: TP1 is a verified partial
-        # close; TP2 strictly closes the verified remaining runner.
+        # Confirmed weak/range conditions use one conservative full-position
+        # target. The exchange close still goes through the verified reduce-only
+        # close service below; neutral and trend modes retain the two-stage plan.
         if profit_mode == "RANGE_SCALP":
             scalp_target_status = str(ctx.get("scalp_target_status") or "UNKNOWN").upper()
             scalp_target = safe_float(ctx.get("scalp_target_price"), 0.0)
@@ -2602,6 +2603,26 @@ class TradeManagementBoard:
             target_source = ("opposing_liquidity_scalp_target"
                              if scalp_target_status == "VALID" and scalp_target > 0
                              else "adaptive_range_fallback")
+            if bool(ctx.get("scalp_single_exit_enabled", False)):
+                # For a one-shot scalp exit, require an independently verified
+                # opposing-liquidity target; an ATR fallback is not enough to
+                # liquidate the full position.
+                if (scalp_target_status == "VALID" and scalp_target > 0
+                        and entry > 0 and remaining > 0
+                        and roe > 0.0 and target_reached(side, current, scalp_target)):
+                    return decision(
+                        TradeDecisionType.FULL_CLOSE,
+                        "range_scalp_opposing_liquidity_single_full_exit",
+                        close_reason="RANGE_SCALP_TARGET",
+                        target_price=scalp_target,
+                        qty_to_close=remaining,
+                    )
+                return decision(
+                    TradeDecisionType.HOLD,
+                    "range_scalp_single_exit_waiting_for_verified_target",
+                    target_price=range_target,
+                    target_source=target_source,
+                )
             tp1_hit = bool(ctx.get("tp1_hit"))
             tp2_hit = bool(ctx.get("tp2_hit"))
             if range_target > 0 and entry > 0:
@@ -2650,9 +2671,16 @@ class TradeManagementBoard:
         # continuation/structure has failed, close the remaining runner strictly.
         if tp1_hit and not tp2_hit and remaining > 0:
             tp2_price = safe_float(ctx.get("tp2_price"), 0.0)
-            if ctx.get("tp2_decision") == "CLOSE":
-                return decision(TradeDecisionType.FULL_CLOSE,
-                                str(ctx.get("tp2_decision_reason") or "tp2_remote_and_continuation_weak"),
+            tp2_reason = str(ctx.get("tp2_decision_reason") or "tp2_remote_and_continuation_weak")
+            defer_weak_tp2_exit = trend_runner_should_defer_weak_tp2_exit(
+                profit_mode, tp2_reason, side,
+                bool(ctx.get("structure_broken", False)),
+                ctx.get("adx"), continuation, ctx.get("di_plus"), ctx.get("di_minus"),
+            )
+            # A brief continuation dip must not liquidate a verified trend runner.
+            # Structural invalidation and the fixed TP2 price remain authoritative.
+            if ctx.get("tp2_decision") == "CLOSE" and not defer_weak_tp2_exit:
+                return decision(TradeDecisionType.FULL_CLOSE, tp2_reason,
                                 close_reason="TP2_ADAPTIVE_STRICT_EXIT")
             if tp2_price > 0 and target_reached(side, current, tp2_price):
                 return decision(TradeDecisionType.FULL_CLOSE, "TP2_FINAL_50_PERCENT_RUNNER_TARGET",
@@ -3650,7 +3678,7 @@ class LiveTradeManager:
                 "trend_expansion": bool(momentum.get("trend_expansion", False)),
             }
             candidate_mode, candidate_reason, candidate_evidence = classify_profit_mode(mode_context)
-            current_mode = str(STATE.get("profit_mode") or RANGE_MODE)
+            current_mode = str(STATE.get("profit_mode") or STANDARD_MODE)
             last_mode_ts = safe_float(STATE.get("profit_mode_last_candle_ts"), 0.0)
             if closed_candle_ts > last_mode_ts:
                 STATE["profit_mode_last_candle_ts"] = closed_candle_ts
@@ -3667,9 +3695,11 @@ class LiveTradeManager:
                 STATE["profit_mode_reason"] = candidate_reason
                 STATE["profit_mode_evidence"] = list(candidate_evidence)
                 if changed:
+                    STATE["scalp_single_exit_enabled"] = (next_mode == RANGE_MODE)
                     log_execution(
                         f"[PROFIT_MODE_TRANSITION] {STATE.get('current_symbol')} {side}: "
-                        f"{next_mode} confirmed on 2 distinct closed candles",
+                        f"{next_mode} confirmed on 2 distinct closed candles; "
+                        f"scalp_single_exit={STATE['scalp_single_exit_enabled']}",
                         "INFO",
                     )
                 # Build one opposing-liquidity snapshot from completed candles per candle.
@@ -3917,6 +3947,7 @@ class LiveTradeManager:
             "adx": adx_now, "adx_slope": safe_float(STATE.get("adx_slope")),
             "di_plus": plus_di, "di_minus": minus_di,
             "regime": STATE.get("market_regime", "UNKNOWN"),
+            "structure_broken": bool(STATE.get("structure_broken", False)),
             "thesis": STATE.get("trade_thesis", {}),
             "continuation_eval": continuation_eval,
             "continuation_probability": safe_float(STATE.get("continuation_probability"), 0.5),
@@ -3941,6 +3972,7 @@ class LiveTradeManager:
             "scalp_target_tp1_price": safe_float(STATE.get("scalp_target_tp1_price"), 0.0),
             "scalp_target_selected_pct": safe_float(STATE.get("scalp_target_selected_pct"), 0.0),
             "scalp_target_selection_reason": str(STATE.get("scalp_target_selection_reason") or ""),
+            "scalp_single_exit_enabled": bool(STATE.get("scalp_single_exit_enabled", False)),
             "opposing_liquidity": {
                 "status": STATE.get("opposing_liquidity_status", "UNKNOWN"),
                 "level": safe_float(STATE.get("opposing_liquidity_level"), 0.0),
@@ -5394,8 +5426,9 @@ STATE = {
     "peak_roe": 0.0,
     "peak_drawdown_roe": 0.0,
     "ema_profit_state": "INSUFFICIENT_DATA",
-    "profit_mode": RANGE_MODE, "profit_mode_reason": "new_trade_starts_in_scalp", "profit_mode_evidence": [],
+    "profit_mode": STANDARD_MODE, "profit_mode_reason": "awaiting_confirmed_market_regime", "profit_mode_evidence": [],
     "profit_mode_candidate": None, "profit_mode_candidate_count": 0, "profit_mode_last_candle_ts": 0.0,
+    "scalp_single_exit_enabled": False,
     "range_target_price": 0.0, "range_target_move_pct": 0.0, "range_target_reason": "",
 
     "opposing_liquidity_status": "UNKNOWN",
@@ -6506,8 +6539,9 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "orderbook_depth_usdt": entry_orderbook_depth,
             "synthetic_tp1": tp1,
             "trade_id": trade_id,
-            "profit_mode": RANGE_MODE, "profit_mode_reason": "new_trade_starts_in_scalp", "profit_mode_evidence": [],
+            "profit_mode": STANDARD_MODE, "profit_mode_reason": "awaiting_confirmed_market_regime", "profit_mode_evidence": [],
             "profit_mode_candidate": None, "profit_mode_candidate_count": 0, "profit_mode_last_candle_ts": 0.0,
+            "scalp_single_exit_enabled": False,
             "range_target_price": 0.0, "range_target_move_pct": 0.0, "range_target_reason": "",
             "opposing_liquidity_status": "UNKNOWN", "opposing_liquidity_level": 0.0,
             "opposing_liquidity_distance_pct": 0.0, "opposing_liquidity_timestamp": 0.0,
@@ -6642,8 +6676,9 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "recovery_hold": bool(order.get("protection_unverified", False)),
             "native_sl_status": "VERIFIED" if order.get("native_sl_verified") else ("PAPER_SIMULATED" if PAPER_MODE else "UNVERIFIED"),
             "execution_unresolved": bool(order.get("protection_unverified", False)),
-            "profit_mode": RANGE_MODE, "profit_mode_reason": "new_trade_starts_in_scalp", "profit_mode_evidence": [],
+            "profit_mode": STANDARD_MODE, "profit_mode_reason": "awaiting_confirmed_market_regime", "profit_mode_evidence": [],
             "profit_mode_candidate": None, "profit_mode_candidate_count": 0, "profit_mode_last_candle_ts": 0.0,
+            "scalp_single_exit_enabled": False,
             "range_target_price": 0.0, "range_target_move_pct": 0.0, "range_target_reason": "",
             "opposing_liquidity_status": "UNKNOWN", "opposing_liquidity_level": 0.0,
             "opposing_liquidity_distance_pct": 0.0, "opposing_liquidity_timestamp": 0.0,
@@ -7995,7 +8030,7 @@ def finalize_trade_with_reality(symbol, close_reason=None):
                   "trail_stop": 0.0, "be_done": False, "close_verified": False,
                   "execution_unresolved": unresolved_execution,
                   "close_reconciliation_required": close_reconciliation_required,
-                  "recovery_hold": recovery_hold_active, "profit_mode": RANGE_MODE, "range_target_price": 0.0,
+                  "recovery_hold": recovery_hold_active, "profit_mode": STANDARD_MODE, "scalp_single_exit_enabled": False, "range_target_price": 0.0,
                   "range_target_move_pct": 0.0, "tp1_filled_qty": 0.0, "tp2_filled_qty": 0.0,
                   "last_close_verified": False, "last_close_order_id": None,
                   "last_close_filled_qty": 0.0, "last_close_realized_pnl": 0.0,
@@ -12204,7 +12239,8 @@ def startup_trade_recovery():
                       "exchange_qty": remaining_qty, "synthetic_sl": sl, "sl": sl,
                       "tp1_price": tp1, "tp2_price": tp2, "exchange_state": "OPEN",
                       "recovery_hold": False, "execution_unresolved": False,
-                      "close_reconciliation_required": False, "close_verified": False})
+                      "close_reconciliation_required": False, "close_verified": False,
+                      "scalp_single_exit_enabled": bool(saved.get("scalp_single_exit_enabled", False))})
         paper["position"] = {"side": side, "entry": entry, "qty": initial_qty,
                              "remaining_qty": remaining_qty, "recovered": True, "trade_id": trade_id}
         TRADE_STATE.update({"in_position": True, "symbol": symbol, "side": side,
