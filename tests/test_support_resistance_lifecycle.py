@@ -120,6 +120,7 @@ def test_retest_that_closes_back_inside_starts_failed_breakout_confirmation():
     assert result["event_confirmed"] is False
 
 
+# Regression: a post-breakout retest failure needs a separate confirming close.
 def test_retest_failure_is_confirmed_only_after_next_closed_candle_holds_inside():
     rows = [
         _c(200, high=102.0, low=101.2, close=101.7),
