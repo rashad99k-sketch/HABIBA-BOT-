@@ -170,7 +170,7 @@ def test_rejection_confirmation_requires_directional_close_and_real_wick():
     weak_touch = pd.Series({"open": 101.0, "high": 102.0, "low": 99.0, "close": 100.2})
     assert _is_rejection_confirmation(bullish, "BUY", 100.0, 101.0)
     assert _is_rejection_confirmation(
-        pd.Series({"open": 101.8, "high": 102.0, "low": 99.0, "close": 99.2}),
+        pd.Series({"open": 101.0, "high": 103.0, "low": 99.0, "close": 99.2}),
         "SELL", 100.0, 101.0,
     )
     assert not _is_rejection_confirmation(bearish, "BUY", 100.0, 101.0)
