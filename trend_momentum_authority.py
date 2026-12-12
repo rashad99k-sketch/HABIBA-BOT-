@@ -1,7 +1,8 @@
 """M15 closed-candle momentum-onset authorization for new entries only.
 
-The gate recognizes a fresh paired MACD/TSI turn before lagging EMA alignment,
-while refusing stale crosses, weak expansion, and mature opposing regimes.
+The gate adapts momentum confirmation to the validated structural setup:
+reversals and legacy entries need a fresh turn, while confirmed continuation
+retests may use persistent directional support without a synchronized cross.
 It never fetches market data, submits orders, or manages open positions.
 """
 from __future__ import annotations
@@ -159,9 +160,10 @@ def evaluate_trend_momentum_gate(
         token in item for item in evidence_items
         for token in ("retest:", "pullback:", "micro_pullback:")
     )
+    has_trend_alignment = "trend_ema20_ema50_alignment" in evidence_items
     continuation_evidence_ok = (
         has_bos and "displacement" in evidence_items and has_retest
-        and "post_retest_trigger" in evidence_items
+        and "post_retest_trigger" in evidence_items and has_trend_alignment
     )
 
     diagnostics = {
@@ -201,7 +203,7 @@ def evaluate_trend_momentum_gate(
         diagnostics["trend_override"] = "STRUCTURAL_REVERSAL" if trend_bad else None
         return _result("ACCEPT", "M15_REVERSAL_STRUCTURE_MOMENTUM_CONFIRMED", **diagnostics)
 
-    # A continuation has its own BOS/displacement/retest/trigger proof.
+    # A continuation has its own BOS/displacement/retest/trigger/trend-alignment proof.
     if setup == "TREND_CONTINUATION_RETEST":
         if not continuation_evidence_ok:
             return _result("WAIT", "CONTINUATION_STRUCTURE_EVIDENCE_INCOMPLETE", **diagnostics)
@@ -211,9 +213,15 @@ def evaluate_trend_momentum_gate(
             return _result("REJECT", "CONTINUATION_MACD_TSI_OPPOSE_ENTRY", **diagnostics)
         if not (macd_support and tsi_support):
             return _result("WAIT", "CONTINUATION_MACD_TSI_NOT_BOTH_SUPPORTING", **diagnostics)
-        if not (macd_expanding or tsi_expanding or recent_directional_turn):
-            return _result("WAIT", "CONTINUATION_MOMENTUM_HAS_NO_FRESH_IMPULSE", **diagnostics)
-        return _result("ACCEPT", "M15_CONTINUATION_STRUCTURE_MOMENTUM_CONFIRMED", **diagnostics)
+        # For a fully confirmed continuation retest, persistent directional support
+        # is sufficient. Requiring a fresh MACD/TSI impulse here rejects healthy
+        # pullbacks simply because momentum cooled during the retest. Opposing
+        # momentum and a mature opposing M15 regime remain hard blockers.
+        diagnostics["momentum_confirmation"] = (
+            "FRESH_IMPULSE" if (macd_expanding or tsi_expanding or recent_directional_turn)
+            else "PERSISTENT_SUPPORT"
+        )
+        return _result("ACCEPT", "M15_CONTINUATION_STRUCTURE_WITH_PERSISTENT_MOMENTUM", **diagnostics)
 
     # Backward-compatible legacy path: both crosses must still be fresh and paired.
     if trend_bad and not momentum_onset:
