@@ -157,7 +157,7 @@ def test_confirmed_failed_auction_reversal_does_not_wait_for_lagging_ema_or_pair
     import trend_momentum_authority as authority
 
     # A mature bearish EMA regime with an upward momentum turn still below EMA50.
-    close = _trend_frame("down").to_numpy()
+    close = _trend_frame("down").to_numpy(copy=True)
     for j in range(1, 9):
         close[-9 + j] = close[-9] * (1.0 + 0.003 * j)
     frame = pd.DataFrame({"close": close})
