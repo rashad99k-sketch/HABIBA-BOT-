@@ -51,10 +51,35 @@ def test_final_proof_accepts_healthy_continuation_retest_without_new_cross():
     context = {
         "setup_type": "TREND_CONTINUATION_RETEST",
         "event_id": "continuation-event-1",
-        "evidence": ["BULLISH_BOS", "displacement", "PULLBACK:ORDER_BLOCK", "post_retest_trigger"],
+        "evidence": ["BULLISH_BOS", "displacement", "PULLBACK:ORDER_BLOCK",
+                     f"retest_confirmed:{LATEST}", "post_retest_trigger"],
         "retest_timestamp": LATEST,
         "closed_candle_frame": FRAME,
         "timeframe_ms": 900_000,
         "final_entry_proof_required": True,
     }
     assert _final_entry_proof(context, "BUY")[0] is True
+
+
+def test_final_proof_rejects_retest_without_exact_closed_candle_evidence():
+    context = {
+        "setup_type": "TREND_CONTINUATION_RETEST",
+        "event_id": "continuation-event-1",
+        "evidence": ["PULLBACK:ORDER_BLOCK", "post_retest_trigger"],
+        "retest_timestamp": LATEST,
+        "closed_candle_frame": FRAME,
+        "timeframe_ms": 900_000,
+        "final_entry_proof_required": True,
+    }
+    assert _final_entry_proof(context, "BUY")[0] is False
+
+    context["evidence"].append(f"retest_confirmed:{LATEST}")
+    context["retest_timestamp"] = LATEST - 450_000
+    assert _final_entry_proof(context, "BUY")[0] is False
+
+
+def test_early_cross_retest_must_match_a_closed_candle():
+    context = _early("BUY")
+    context["early_cross"]["retest_timestamp"] = LATEST - 450_000
+    context["evidence"][-1] = f"retest_confirmed:{LATEST - 450_000}"
+    assert _final_entry_proof(context, "BUY")[0] is False

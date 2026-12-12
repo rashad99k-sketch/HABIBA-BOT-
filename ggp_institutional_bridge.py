@@ -607,6 +607,7 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
                     invalidation_level=float(_zone["low"] if side == "BUY" else _zone["high"]),
                     structural_stop=float(_stop),
                     score=min(100.0, 65.0 + float(_zone["quality_score"]) * 0.25),
+                    retest_timestamp=int(early_cross["retest_timestamp"]),
                 )
                 early_cross["stop_reason"] = _stop_reason
             else:
@@ -709,6 +710,7 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         "decision_setup_type": decision.setup_type, "decision_state": decision_state,
         "decision_reason": decision_reason, "evidence": d.get("evidence", []),
         "rejection_reasons": d.get("rejection_reasons", []), "event_id": decision.event_id,
+        "retest_timestamp": decision.retest_timestamp,
         "origin_timestamp": decision.origin_timestamp, "structural_stop": decision.structural_stop,
         "invalidation_level": decision.invalidation_level, "score": float(decision.score),
         "last_updated": time.time(), "last_update": time.time(), "data_quality": "VALID_CLOSED_CANDLES",

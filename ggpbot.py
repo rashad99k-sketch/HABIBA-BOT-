@@ -10652,7 +10652,9 @@ def _final_entry_proof(context: dict, side: str, now_ms: int | None = None):
     if frame is None or getattr(frame, "empty", True) or "timestamp" not in frame.columns:
         return False, "closed_candle_frame_missing"
     try:
-        latest_ts = int(pd.to_numeric(frame["timestamp"], errors="coerce").dropna().iloc[-1])
+        candle_timestamps = pd.to_numeric(frame["timestamp"], errors="coerce").dropna().astype("int64")
+        latest_ts = int(candle_timestamps.iloc[-1])
+        closed_timestamps = set(int(value) for value in candle_timestamps)
         timeframe_ms = int(context.get("timeframe_ms") or 900_000)
     except (TypeError, ValueError, OverflowError, IndexError):
         return False, "closed_candle_timestamp_invalid"
@@ -10673,20 +10675,20 @@ def _final_entry_proof(context: dict, side: str, now_ms: int | None = None):
                 or not cross_id or early.get("retest_confirmed") is not True
                 or f"cross_event_id:{cross_id}".lower() not in evidence
                 or f"retest_confirmed:{retest_ts}".lower() not in evidence
+                or retest_ts not in closed_timestamps
                 or not (0 < cross_ts <= retest_ts <= latest_ts)
                 or latest_ts - retest_ts > 2 * timeframe_ms
                 or age > 2):
             return False, "cross_or_retest_stale_or_unproven"
         return True, "fresh_cross_and_retest_proven"
-    has_retest = any(token in item for item in evidence
-                     for token in ("post_mss_retest:", "retest:", "pullback:", "micro_pullback:"))
     try:
         retest_ts = int(context.get("retest_timestamp"))
     except (TypeError, ValueError, OverflowError):
         retest_ts = 0
-    if not has_retest:
-        return False, "retest_evidence_missing"
-    if (not context.get("event_id") or retest_ts <= 0 or retest_ts > latest_ts
+    if (retest_ts <= 0 or f"retest_confirmed:{retest_ts}" not in evidence
+            or retest_ts not in closed_timestamps):
+        return False, "retest_evidence_missing_or_not_a_closed_candle"
+    if (not context.get("event_id") or retest_ts > latest_ts
             or latest_ts - retest_ts > 2 * timeframe_ms):
         return False, "retest_stale_at_final_authorization"
     return True, "fresh_retest_proven"
@@ -10845,7 +10847,7 @@ def smart_opportunity_selection():
                 "evidence": evidence,
                 "early_cross": dict(item.get("early_cross") or {}),
                 "cross_event_id": item.get("cross_event_id") or (item.get("early_cross") or {}).get("cross_event_id"),
-                "retest_timestamp": int((item.get("early_cross") or {}).get("retest_timestamp") or closed_df["timestamp"].iloc[-1]),
+                "retest_timestamp": item.get("retest_timestamp"),
                 "timeframe_ms": int(timeframe_ms),
                 "final_entry_proof_required": True,
                 "structural_stop": float(sl),

@@ -50,6 +50,7 @@ class InstitutionalDecision:
     invalidation_level: Optional[float] = None
     structural_stop: Optional[float] = None
     score: float = 0.0
+    retest_timestamp: Optional[int] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -525,9 +526,9 @@ class ReversalEngine:
             return InstitutionalDecision(DecisionState.REJECTED.value, setup_name, side,
                                          stop_reason, rejection_reasons=(stop_reason,))
         if failed_auction:
-            evidence = ("failed_auction", "outside_acceptance_failed", "reclaim", "closed_mss", f"post_mss_retest:{retest_zone}", "directional_trigger")
+            evidence = ("failed_auction", "outside_acceptance_failed", "reclaim", "closed_mss", f"post_mss_retest:{retest_zone}", f"retest_confirmed:{int(retest.timestamp)}", "directional_trigger")
         else:
-            evidence = ("prior_liquidity_pool", "sweep", "reclaim", "closed_mss", f"post_mss_retest:{retest_zone}", "directional_trigger")
+            evidence = ("prior_liquidity_pool", "sweep", "reclaim", "closed_mss", f"post_mss_retest:{retest_zone}", f"retest_confirmed:{int(retest.timestamp)}", "directional_trigger")
         ts = int(x.timestamp.iloc[sweep_idx])
         score = 75.0 + (10.0 if context.get("volume_confirmed") else 0.0) + (5.0 if context.get("order_block") else 0.0)
         location_event_id = (
@@ -537,7 +538,8 @@ class ReversalEngine:
         )
         return InstitutionalDecision(DecisionState.ENTRY_READY.value, setup_name, side,
                                      "reversal_sequence_confirmed", evidence, (),
-                                     location_event_id, ts, level, stop, min(100.0, score))
+                                     location_event_id, ts, level, stop, min(100.0, score),
+                                     retest_timestamp=int(retest.timestamp))
 
 
 class ContinuationEngine:
@@ -684,7 +686,9 @@ class ContinuationEngine:
         if stop is None:
             return InstitutionalDecision(DecisionState.REJECTED.value, "TREND_CONTINUATION_RETEST", side,
                                          stop_reason, rejection_reasons=(stop_reason,))
-        evidence = (bos_name, "displacement", f"{pullback_type}:{retest_zone}", "post_retest_trigger", "trend_ema20_ema50_alignment", f"bos_volume_ratio:{volume_ratio:.2f}")
+        evidence = (bos_name, "displacement", f"{pullback_type}:{retest_zone}",
+                    f"retest_confirmed:{int(retest.timestamp)}", "post_retest_trigger",
+                    "trend_ema20_ema50_alignment", f"bos_volume_ratio:{volume_ratio:.2f}")
         ts = int(x.timestamp.iloc[bos_idx])
         score = 70.0 + (10.0 if context.get("volume_confirmed") else 0.0) + (5.0 if context.get("order_block") else 0.0)
         location_event_id = (
@@ -694,7 +698,8 @@ class ContinuationEngine:
         )
         return InstitutionalDecision(DecisionState.ENTRY_READY.value, "TREND_CONTINUATION_RETEST", side,
                                      "continuation_sequence_confirmed", evidence, (),
-                                     location_event_id, ts, broken_level, stop, min(100.0, score))
+                                     location_event_id, ts, broken_level, stop, min(100.0, score),
+                                     retest_timestamp=int(retest.timestamp))
 
 
 class UnifiedEntryAuthority:
