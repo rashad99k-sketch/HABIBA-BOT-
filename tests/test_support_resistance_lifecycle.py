@@ -107,7 +107,7 @@ def test_two_closes_beyond_without_retest_remain_accepted_pending():
     assert result["event_confirmed"] is False
 
 
-def test_retest_that_closes_back_inside_does_not_flip_zone():
+def test_retest_that_closes_back_inside_starts_failed_breakout_confirmation():
     rows = [
         _c(200, high=102.0, low=101.2, close=101.7),
         _c(300, high=102.4, low=101.5, close=102.1),
@@ -116,4 +116,19 @@ def test_retest_that_closes_back_inside_does_not_flip_zone():
     result = _classify_zone_lifecycle(rows, low=100.5, high=101.0,
         original_kind="RESISTANCE", confirmed_at_timestamp=100, atr=1.0)
     assert result["role"] == "RESISTANCE"
+    assert result["status"] == "FAILED_BREAKOUT_PENDING_CONFIRMATION"
+    assert result["event_confirmed"] is False
+
+
+def test_retest_failure_is_confirmed_only_after_next_closed_candle_holds_inside():
+    rows = [
+        _c(200, high=102.0, low=101.2, close=101.7),
+        _c(300, high=102.4, low=101.5, close=102.1),
+        _c(400, high=102.2, low=100.8, close=100.9),
+        _c(500, high=101.0, low=100.2, close=100.7),
+    ]
+    result = _classify_zone_lifecycle(rows, low=100.5, high=101.0,
+        original_kind="RESISTANCE", confirmed_at_timestamp=100, atr=1.0)
+    assert result["role"] == "RESISTANCE"
     assert result["status"] == "FAILED_BREAKOUT_CONFIRMED"
+    assert result["event_confirmed"] is True
