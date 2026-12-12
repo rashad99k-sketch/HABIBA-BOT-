@@ -2604,15 +2604,19 @@ class TradeManagementBoard:
                              if scalp_target_status == "VALID" and scalp_target > 0
                              else "adaptive_range_fallback")
             if bool(ctx.get("scalp_single_exit_enabled", True)):
-                if range_target > 0 and entry > 0 and remaining > 0:
-                    if roe > 0.0 and target_reached(side, current, range_target):
-                        return decision(
-                            TradeDecisionType.FULL_CLOSE,
-                            f"range_scalp_{target_source}_single_full_exit",
-                            close_reason="RANGE_SCALP_TARGET",
-                            target_price=range_target,
-                            qty_to_close=remaining,
-                        )
+                # For a one-shot scalp exit, require an independently verified
+                # opposing-liquidity target; an ATR fallback is not enough to
+                # liquidate the full position.
+                if (scalp_target_status == "VALID" and scalp_target > 0
+                        and entry > 0 and remaining > 0
+                        and roe > 0.0 and target_reached(side, current, scalp_target)):
+                    return decision(
+                        TradeDecisionType.FULL_CLOSE,
+                        "range_scalp_opposing_liquidity_single_full_exit",
+                        close_reason="RANGE_SCALP_TARGET",
+                        target_price=scalp_target,
+                        qty_to_close=remaining,
+                    )
                 return decision(
                     TradeDecisionType.HOLD,
                     "range_scalp_single_exit_waiting_for_verified_target",
