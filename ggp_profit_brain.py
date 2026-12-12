@@ -222,6 +222,26 @@ def momentum_reversal_should_exit(profit_mode: str, strategy_momentum_enabled: b
                 and momentum.get("reversal_confirmed") and _number(roe, 0.0) > 0.25)
 
 
+def trend_runner_should_defer_weak_tp2_exit(profit_mode: str, reason: str,
+                                               side: str, structure_broken: bool,
+                                               adx: float, continuation: float,
+                                               di_plus: float, di_minus: float) -> bool:
+    """Defer only a soft TP2-remote/continuation exit while trend structure persists."""
+    direction = str(side or "").upper()
+    if (str(profit_mode or STANDARD_MODE).upper() != TREND_MODE
+            or str(reason or "") != "tp2_remote_and_continuation_weak"
+            or bool(structure_broken) or direction not in {"BUY", "SELL"}):
+        return False
+    adx_value = _number(adx, 0.0) or 0.0
+    cont = _number(continuation, 0.0) or 0.0
+    plus = _number(di_plus, 0.0) or 0.0
+    minus = _number(di_minus, 0.0) or 0.0
+    di_aligned = plus > minus if direction == "BUY" else minus > plus
+    # A modest one-bar continuation dip is tolerated only with strong ADX
+    # and still-aligned directional pressure. Deep weakness is not overridden.
+    return adx_value >= 22.0 and cont >= 0.35 and di_aligned
+
+
 def range_target_price(side: str, entry_price: float, target_move_pct: float) -> float:
     side = str(side or "").upper()
     entry = _number(entry_price, 0.0) or 0.0
