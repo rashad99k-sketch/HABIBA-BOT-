@@ -75,6 +75,7 @@ from bingx_execution import (TradeExecutionService, BingXPositionModeAdapter,
                               ExecutionState, PositionMode, build_position_order_params,
                               leverage_params)
 from ggp_recovery import resolve_position_identity, build_restored_management_state
+from ggp_market_data_coordinator import OHLCVRequestCoordinator
 from ggp_market_data import (
     REQUIRED_CLOSED_CANDLES,
     MANAGEMENT_OHLCV_LIMIT,
@@ -548,18 +549,35 @@ BINGX_KLINE_MIN_INTERVAL = _env_float_range("BINGX_KLINE_MIN_INTERVAL", 1.05, 1.
 _API_METHOD_MIN_INTERVALS = {"fetch_ohlcv": BINGX_KLINE_MIN_INTERVAL}
 _API_RATE_LOCK = threading.Lock()
 _LAST_API_RATE_LIMIT = {"ts": 0.0, "method": "", "message": ""}
+_API_BACKOFF_UNTIL = 0.0
+OHLCV_REQUEST_COORDINATOR = OHLCVRequestCoordinator()
 
 def rate_limit(func=None):
-    """Serialize API request starts, applying endpoint-specific minimum spacing."""
+    """Serialize request starts and honor one process-wide exchange backoff."""
     global _last_api_call
     method_name = getattr(func, "__name__", "") if func is not None else ""
     min_interval = max(MIN_API_INTERVAL, _API_METHOD_MIN_INTERVALS.get(method_name, MIN_API_INTERVAL))
     with _API_RATE_LOCK:
-        now = time.monotonic()
-        elapsed = now - _last_api_call
-        if elapsed < min_interval:
-            time.sleep(min_interval - elapsed)
-        _last_api_call = time.monotonic()
+        while True:
+            now = time.monotonic()
+            backoff_remaining = max(0.0, _API_BACKOFF_UNTIL - now)
+            if backoff_remaining > 0:
+                time.sleep(backoff_remaining)
+                continue
+            elapsed = now - _last_api_call
+            if elapsed < min_interval:
+                time.sleep(min_interval - elapsed)
+                continue
+            _last_api_call = time.monotonic()
+            break
+
+
+def _extend_api_backoff(seconds):
+    """Extend the shared cooldown; all API workers observe it through rate_limit."""
+    global _API_BACKOFF_UNTIL
+    deadline = time.monotonic() + max(0.0, float(seconds))
+    with _API_RATE_LOCK:
+        _API_BACKOFF_UNTIL = max(_API_BACKOFF_UNTIL, deadline)
 
 CACHE_LOCK = threading.RLock()
 CACHE_MAX_ITEMS = _env_int_range("CACHE_MAX_ITEMS", 2500, 100, 10000)
@@ -610,6 +628,9 @@ def safe_api_call(func, *args, **kwargs):
     for attempt in range(3):
         try:
             rate_limit(func)
+            if getattr(func, "__name__", "") == "fetch_ohlcv" and len(args) >= 2:
+                _ohlcv_key = f"{args[0]}|{args[1]}|{int(kwargs.get('limit', 150))}"
+                OHLCV_REQUEST_COORDINATOR.record_api_attempt(_ohlcv_key)
             return func(*args, **kwargs)
         except Exception as e:
             if "rate limit" in str(e).lower() or "100410" in str(e):
@@ -626,6 +647,7 @@ def safe_api_call(func, *args, **kwargs):
                     )
                 except Exception:
                     pass
+                _extend_api_backoff(wait)
                 time.sleep(wait)
                 continue
             if attempt == 2:
@@ -915,7 +937,11 @@ def fetch_ohlcv(symbol, limit=150):
     sym = str(symbol or "")
     try:
         sym = normalize_symbol(symbol)
-        data = safe_api_call(ex.fetch_ohlcv, sym, INTERVAL, limit=limit)
+        request_key = f"{sym}|{INTERVAL}|{int(limit)}"
+        data = OHLCV_REQUEST_COORDINATOR.fetch(
+            request_key,
+            lambda: safe_api_call(ex.fetch_ohlcv, sym, INTERVAL, limit=limit),
+        )
         if not data:
             rate = _LAST_API_RATE_LIMIT
             reason = (
@@ -968,7 +994,11 @@ def fetch_ohlcv(symbol, limit=150):
 def fetch_ohlcv_htf(symbol, timeframe='1h', limit=200):
     try:
         sym = normalize_symbol(symbol)
-        data = safe_api_call(ex.fetch_ohlcv, sym, timeframe, limit=limit)
+        request_key = f"{sym}|{timeframe}|{int(limit)}"
+        data = OHLCV_REQUEST_COORDINATOR.fetch(
+            request_key,
+            lambda: safe_api_call(ex.fetch_ohlcv, sym, timeframe, limit=limit),
+        )
         if not data or len(data) < 30:
             return None
         df = pd.DataFrame(data, columns=["timestamp", "open", "high", "low", "close", "volume"])
@@ -6534,8 +6564,8 @@ _SCANNER_FRAME_CACHE_LOCK = threading.RLock()
 _SCANNER_FRAME_CACHE_TTL = _env_float_range("SCANNER_FRAME_CACHE_TTL", 90.0, 15.0, 180.0)
 
 def _get_scanner_frame(symbol, limit=150):
-    """One short-lived frame snapshot per symbol shared by both discovery scanners."""
-    key = str(symbol)
+    """One short-lived frame snapshot per symbol/timeframe/limit shared by discovery scanners."""
+    key = f"{normalize_symbol(symbol)}|{INTERVAL}|{int(limit)}"
     now = time.monotonic()
     with _SCANNER_FRAME_CACHE_LOCK:
         item = _SCANNER_FRAME_CACHE.get(key)
