@@ -44,6 +44,9 @@ def evaluate_opposing_zone_guard(
     for zone in zones:
         if not isinstance(zone, Mapping) or str(zone.get("status") or "").upper() not in {"CONFIRMED", "FLIPPED_CONFIRMED", "FAILED_BREAKOUT_CONFIRMED"}:
             continue
+        tradeability = str(zone.get("tradeability") or "").upper()
+        if tradeability in {"CONSUMED_OR_DAMAGED", "LOW_QUALITY", "OBSERVE_ONLY", "WAIT_BREAKOUT_OR_RETEST"}:
+            continue
         try:
             low, high = float(zone.get("low")), float(zone.get("high"))
             strength = float(zone.get("strength"))
