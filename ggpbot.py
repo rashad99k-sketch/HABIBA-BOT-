@@ -2523,7 +2523,7 @@ class TradeManagementBoard:
                 "scalp_target_price": safe_float(ctx.get("scalp_target_price"), 0.0),
                 "scalp_target_tp1_price": safe_float(ctx.get("scalp_target_tp1_price"), 0.0),
                 "scalp_target_selected_pct": safe_float(ctx.get("scalp_target_selected_pct"), 0.0),
-                "scalp_single_exit_enabled": bool(ctx.get("scalp_single_exit_enabled", True)),
+                "scalp_single_exit_enabled": bool(ctx.get("scalp_single_exit_enabled", False)),
             }
             self._decision_history.append(meta)
             signature = (action.value, str(reason), symbol)
@@ -2603,7 +2603,7 @@ class TradeManagementBoard:
             target_source = ("opposing_liquidity_scalp_target"
                              if scalp_target_status == "VALID" and scalp_target > 0
                              else "adaptive_range_fallback")
-            if bool(ctx.get("scalp_single_exit_enabled", True)):
+            if bool(ctx.get("scalp_single_exit_enabled", False)):
                 # For a one-shot scalp exit, require an independently verified
                 # opposing-liquidity target; an ATR fallback is not enough to
                 # liquidate the full position.
@@ -3972,7 +3972,7 @@ class LiveTradeManager:
             "scalp_target_tp1_price": safe_float(STATE.get("scalp_target_tp1_price"), 0.0),
             "scalp_target_selected_pct": safe_float(STATE.get("scalp_target_selected_pct"), 0.0),
             "scalp_target_selection_reason": str(STATE.get("scalp_target_selection_reason") or ""),
-            "scalp_single_exit_enabled": bool(STATE.get("scalp_single_exit_enabled", True)),
+            "scalp_single_exit_enabled": bool(STATE.get("scalp_single_exit_enabled", False)),
             "opposing_liquidity": {
                 "status": STATE.get("opposing_liquidity_status", "UNKNOWN"),
                 "level": safe_float(STATE.get("opposing_liquidity_level"), 0.0),
