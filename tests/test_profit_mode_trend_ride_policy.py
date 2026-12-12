@@ -3,6 +3,7 @@ from ggp_profit_brain import (
     RANGE_MODE, TREND_MODE, STANDARD_MODE,
     advance_profit_mode, classify_profit_mode,
     momentum_reversal_should_exit, adaptive_trail_multiplier,
+    trend_runner_should_defer_weak_tp2_exit,
 )
 
 
@@ -101,3 +102,37 @@ def test_trailing_multiplier_remains_bounded():
     assert 0.55 <= adaptive_trail_multiplier(
         1.5, 0.99, 50.0, 0.0, 0, "TREND_RIDE", 0.0, True
     ) <= 3.5
+
+
+
+def test_trend_runner_defers_only_soft_continuation_tp2_exit_with_aligned_di():
+    assert trend_runner_should_defer_weak_tp2_exit(
+        TREND_MODE, "tp2_remote_and_continuation_weak", "BUY", False,
+        25.0, 0.40, 30.0, 12.0,
+    )
+
+
+def test_trend_runner_does_not_defer_structural_or_deep_weakness_exit():
+    assert not trend_runner_should_defer_weak_tp2_exit(
+        TREND_MODE, "tp2_remote_and_continuation_weak", "BUY", True,
+        25.0, 0.40, 30.0, 12.0,
+    )
+    assert not trend_runner_should_defer_weak_tp2_exit(
+        TREND_MODE, "tp2_remote_and_continuation_weak", "BUY", False,
+        25.0, 0.20, 30.0, 12.0,
+    )
+    assert not trend_runner_should_defer_weak_tp2_exit(
+        TREND_MODE, "tp2_remote_and_structure_lost", "BUY", False,
+        30.0, 0.80, 30.0, 12.0,
+    )
+
+
+def test_trend_runner_tp2_grace_requires_directional_di_alignment():
+    assert not trend_runner_should_defer_weak_tp2_exit(
+        TREND_MODE, "tp2_remote_and_continuation_weak", "BUY", False,
+        25.0, 0.40, 10.0, 30.0,
+    )
+    assert not trend_runner_should_defer_weak_tp2_exit(
+        TREND_MODE, "tp2_remote_and_continuation_weak", "SELL", False,
+        25.0, 0.40, 30.0, 10.0,
+    )
