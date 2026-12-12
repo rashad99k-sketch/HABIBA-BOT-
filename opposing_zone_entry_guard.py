@@ -94,6 +94,10 @@ def evaluate_opposing_zone_guard(
         "reaction_atr": best[7],
         "touches": best[8],
         "age_bars": best[2],
+        "tradeability": str(best[3].get("tradeability") or "UNRATED").upper(),
+        "quality": str(best[3].get("quality") or "UNRATED").upper(),
+        "defense_ratio": best[3].get("defense_ratio"),
+        "deepest_penetration_atr": best[3].get("deepest_penetration_atr"),
         "max_distance_atr": float(max_distance_atr),
     }
 
