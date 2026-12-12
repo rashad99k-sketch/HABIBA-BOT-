@@ -3139,6 +3139,7 @@ class LiveTradeManager:
         self.last_live_debug_ts = 0
         self.last_heavy_calc_ts = 0
         self.last_position_sync_ts = 0
+        self._last_liquidation_snapshot_ts = 0
         self.continuation_pressure_engine = ContinuationPressureEngine()
         self.thesis_failure_engine = ThesisFailureEngine()
         self.confidence_engine = ConfidenceEngine()
@@ -3305,28 +3306,32 @@ class LiveTradeManager:
             # Refresh exchange liquidation data before any recovery/native-SL gate.
             # The guard is independent of strategy/profit management and only uses
             # a fresh BingX snapshot plus the immutable native stop installed at entry.
-            # Always obtain a fresh BingX position snapshot before a liquidation decision.
-            # Do not use cached liquidation values; retain the normal 10s reconciliation cadence.
+            # Refresh BingX liquidation data at most every 2 seconds, matching
+            # the manager's fastest cycle without adding per-tick API pressure.
             liquidation_check_allowed = False
-            try:
-                snap = self.exchange_sync.fetch_live_snapshot(symbol)
-                fetch_status = getattr(self.exchange_sync, "last_fetch_status", "UNKNOWN")
-                if fetch_status == "OPEN" and snap is not None:
-                    _apply_open_snapshot(symbol, snap)
-                    self.current_snapshot = snap
-                    liquidation_check_allowed = True
-                elif fetch_status == "FLAT":
-                    _clear_confirmed_flat(symbol, reason="LIQUIDATION_GUARD_CONFIRMED_FLAT")
-                    return
-            except Exception as exc:
-                log_execution(
-                    f"[LIQUIDATION_GUARD] fresh BingX read failed for {symbol}: {type(exc).__name__}: {exc}",
-                    "WARN", debounce_key=f"liquidation_guard_fetch_{symbol}", debounce_sec=10
-                )
+            if now - self._last_liquidation_snapshot_ts >= 2:
+                try:
+                    snap = self.exchange_sync.fetch_live_snapshot(symbol)
+                    fetch_status = getattr(self.exchange_sync, "last_fetch_status", "UNKNOWN")
+                    self._last_liquidation_snapshot_ts = now
+                    if fetch_status == "OPEN" and snap is not None:
+                        _apply_open_snapshot(symbol, snap)
+                        self.current_snapshot = snap
+                        liquidation_check_allowed = True
+                    elif fetch_status == "FLAT":
+                        _clear_confirmed_flat(symbol, reason="LIQUIDATION_GUARD_CONFIRMED_FLAT")
+                        return
+                except Exception as exc:
+                    self._last_liquidation_snapshot_ts = now
+                    log_execution(
+                        f"[LIQUIDATION_GUARD] fresh BingX read failed for {symbol}: {type(exc).__name__}: {exc}",
+                        "WARN", debounce_key=f"liquidation_guard_fetch_{symbol}", debounce_sec=10
+                    )
             if now - self.last_position_sync_ts >= 10:
                 reconcile_status = self.exchange_sync.reconcile(symbol, STATE)
                 self.last_position_sync_ts = now
-                liquidation_check_allowed = liquidation_check_allowed and reconcile_status == "OPEN"
+                if reconcile_status != "OPEN":
+                    liquidation_check_allowed = False
             if liquidation_check_allowed and _liquidation_precedes_native_stop(symbol, now):
                 self._log_live_status()
                 return
