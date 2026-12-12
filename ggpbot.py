@@ -5695,7 +5695,24 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
                               "trade_id": str(trade_id or STATE.get("trade_id") or result.trade_id)})
                 log_execution("[LIVE_SAFETY] Native STOP_MARKET could not be verified; filled exposure retained in RECOVERY_HOLD", "ERROR")
         else:
-            order = safe_api_call(ex.create_order, sym, "market", side.lower(), amount, params={})
+            # PAPER must never submit an exchange order. Keep the existing
+            # simulated-fill contract consumed by execute_entry, but synthesize
+            # the fill locally instead of calling the live CCXT exchange client.
+            paper_order_id = f"PAPER-{trade_id or uuid.uuid4().hex}"
+            order = {
+                "id": paper_order_id,
+                "status": "closed",
+                "filled": amount,
+                "remaining": 0.0,
+                "average": price,
+                "cost": amount * contract_size * price,
+                "paper": True,
+                "info": {"mode": "PAPER_SIMULATED"},
+            }
+            log_execution(
+                f"[PAPER_EXECUTION] simulated {side} fill {amount} {sym} @ {price:.8f}; no exchange order submitted",
+                "INFO",
+            )
         if order:
             log_execution(
                 f"Order submitted: {side} {amount} {sym} @ reference={price:.8f} "
