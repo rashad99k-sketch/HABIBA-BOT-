@@ -2523,6 +2523,7 @@ class TradeManagementBoard:
                 "scalp_target_price": safe_float(ctx.get("scalp_target_price"), 0.0),
                 "scalp_target_tp1_price": safe_float(ctx.get("scalp_target_tp1_price"), 0.0),
                 "scalp_target_selected_pct": safe_float(ctx.get("scalp_target_selected_pct"), 0.0),
+                "scalp_single_exit_enabled": bool(ctx.get("scalp_single_exit_enabled", True)),
             }
             self._decision_history.append(meta)
             signature = (action.value, str(reason), symbol)
@@ -2589,9 +2590,9 @@ class TradeManagementBoard:
             if (side == "BUY" and current <= trail_stop) or (side == "SELL" and current >= trail_stop):
                 return decision(TradeDecisionType.FULL_CLOSE, "profit_trailing_stop_triggered")
 
-        # RANGE_SCALP is enabled only by the multi-evidence policy. It still
-        # follows the canonical two-stage 50/50 model: TP1 is a verified partial
-        # close; TP2 strictly closes the verified remaining runner.
+        # Confirmed weak/range conditions use one conservative full-position
+        # target. The exchange close still goes through the verified reduce-only
+        # close service below; neutral and trend modes retain the two-stage plan.
         if profit_mode == "RANGE_SCALP":
             scalp_target_status = str(ctx.get("scalp_target_status") or "UNKNOWN").upper()
             scalp_target = safe_float(ctx.get("scalp_target_price"), 0.0)
@@ -2602,6 +2603,22 @@ class TradeManagementBoard:
             target_source = ("opposing_liquidity_scalp_target"
                              if scalp_target_status == "VALID" and scalp_target > 0
                              else "adaptive_range_fallback")
+            if bool(ctx.get("scalp_single_exit_enabled", True)):
+                if range_target > 0 and entry > 0 and remaining > 0:
+                    if roe > 0.0 and target_reached(side, current, range_target):
+                        return decision(
+                            TradeDecisionType.FULL_CLOSE,
+                            f"range_scalp_{target_source}_single_full_exit",
+                            close_reason="RANGE_SCALP_TARGET",
+                            target_price=range_target,
+                            qty_to_close=remaining,
+                        )
+                return decision(
+                    TradeDecisionType.HOLD,
+                    "range_scalp_single_exit_waiting_for_verified_target",
+                    target_price=range_target,
+                    target_source=target_source,
+                )
             tp1_hit = bool(ctx.get("tp1_hit"))
             tp2_hit = bool(ctx.get("tp2_hit"))
             if range_target > 0 and entry > 0:
@@ -3674,9 +3691,11 @@ class LiveTradeManager:
                 STATE["profit_mode_reason"] = candidate_reason
                 STATE["profit_mode_evidence"] = list(candidate_evidence)
                 if changed:
+                    STATE["scalp_single_exit_enabled"] = (next_mode == RANGE_MODE)
                     log_execution(
                         f"[PROFIT_MODE_TRANSITION] {STATE.get('current_symbol')} {side}: "
-                        f"{next_mode} confirmed on 2 distinct closed candles",
+                        f"{next_mode} confirmed on 2 distinct closed candles; "
+                        f"scalp_single_exit={STATE['scalp_single_exit_enabled']}",
                         "INFO",
                     )
                 # Build one opposing-liquidity snapshot from completed candles per candle.
@@ -3949,6 +3968,7 @@ class LiveTradeManager:
             "scalp_target_tp1_price": safe_float(STATE.get("scalp_target_tp1_price"), 0.0),
             "scalp_target_selected_pct": safe_float(STATE.get("scalp_target_selected_pct"), 0.0),
             "scalp_target_selection_reason": str(STATE.get("scalp_target_selection_reason") or ""),
+            "scalp_single_exit_enabled": bool(STATE.get("scalp_single_exit_enabled", True)),
             "opposing_liquidity": {
                 "status": STATE.get("opposing_liquidity_status", "UNKNOWN"),
                 "level": safe_float(STATE.get("opposing_liquidity_level"), 0.0),
@@ -5404,6 +5424,7 @@ STATE = {
     "ema_profit_state": "INSUFFICIENT_DATA",
     "profit_mode": STANDARD_MODE, "profit_mode_reason": "awaiting_confirmed_market_regime", "profit_mode_evidence": [],
     "profit_mode_candidate": None, "profit_mode_candidate_count": 0, "profit_mode_last_candle_ts": 0.0,
+    "scalp_single_exit_enabled": False,
     "range_target_price": 0.0, "range_target_move_pct": 0.0, "range_target_reason": "",
 
     "opposing_liquidity_status": "UNKNOWN",
