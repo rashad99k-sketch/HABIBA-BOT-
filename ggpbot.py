@@ -2411,7 +2411,7 @@ class InstitutionalTradeBrain:
 from enum import Enum as PyEnum
 from ggp_profit_brain import (classify_profit_mode, advance_profit_mode, range_target_price, target_reached,
                               select_range_target_pct, tp2_reassessment, thesis_failure_action,
-                              adaptive_trail_multiplier, ema_trend_context, adaptive_range_target_price, momentum_reversal_should_exit,
+                              adaptive_trail_multiplier, ema_trend_context, adaptive_range_target_price, momentum_reversal_should_exit, trend_runner_should_defer_weak_tp2_exit,
                               RANGE_MODE, TREND_MODE, STANDARD_MODE)
 
 class TradeDecisionType(PyEnum):
@@ -2651,18 +2651,14 @@ class TradeManagementBoard:
         if tp1_hit and not tp2_hit and remaining > 0:
             tp2_price = safe_float(ctx.get("tp2_price"), 0.0)
             tp2_reason = str(ctx.get("tp2_decision_reason") or "tp2_remote_and_continuation_weak")
-            trend_hold_valid = (
-                profit_mode == TREND_MODE
-                and not bool(ctx.get("structure_broken", False))
-                and safe_float(ctx.get("adx"), 0.0) >= 18.0
-                and continuation >= 0.55
-                and ((side == "BUY" and safe_float(ctx.get("di_plus"), 0.0) > safe_float(ctx.get("di_minus"), 0.0))
-                     or (side == "SELL" and safe_float(ctx.get("di_minus"), 0.0) > safe_float(ctx.get("di_plus"), 0.0)))
+            defer_weak_tp2_exit = trend_runner_should_defer_weak_tp2_exit(
+                profit_mode, tp2_reason, side,
+                bool(ctx.get("structure_broken", False)),
+                ctx.get("adx"), continuation, ctx.get("di_plus"), ctx.get("di_minus"),
             )
             # A brief continuation dip must not liquidate a verified trend runner.
             # Structural invalidation and the fixed TP2 price remain authoritative.
-            if ctx.get("tp2_decision") == "CLOSE" and not (
-                    trend_hold_valid and tp2_reason == "tp2_remote_and_continuation_weak"):
+            if ctx.get("tp2_decision") == "CLOSE" and not defer_weak_tp2_exit:
                 return decision(TradeDecisionType.FULL_CLOSE, tp2_reason,
                                 close_reason="TP2_ADAPTIVE_STRICT_EXIT")
             if tp2_price > 0 and target_reached(side, current, tp2_price):
@@ -3928,6 +3924,7 @@ class LiveTradeManager:
             "adx": adx_now, "adx_slope": safe_float(STATE.get("adx_slope")),
             "di_plus": plus_di, "di_minus": minus_di,
             "regime": STATE.get("market_regime", "UNKNOWN"),
+            "structure_broken": bool(STATE.get("structure_broken", False)),
             "thesis": STATE.get("trade_thesis", {}),
             "continuation_eval": continuation_eval,
             "continuation_probability": safe_float(STATE.get("continuation_probability"), 0.5),
