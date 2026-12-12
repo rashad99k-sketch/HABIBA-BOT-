@@ -94,6 +94,17 @@ def _select_zone(
             distance = max(low - price, 0.0, price - high) / atr
             if distance > MAX_ZONE_DISTANCE_ATR:
                 continue
+            zone_status = str(raw.get("status") or "").upper()
+            if zone_status in {"CONSUMED", "DAMAGED", "INVALID", "EXPIRED"}:
+                continue
+            touch_count = max(0, int(raw.get("touch_count", raw.get("touches", 0)) or 0))
+            mitigation_count = max(0, int(raw.get("mitigation_count", raw.get("mitigations", 0)) or 0))
+            # Repeatedly tested or heavily mitigated zones lose edge; do not
+            # let a high nominal strength score disguise a depleted zone.
+            if touch_count >= 4 or mitigation_count >= 2:
+                continue
+            sweep_confirmed = raw.get("sweep_confirmed") is True
+            prior_rejection = raw.get("rejection_confirmed") is True
             if kind == "ORDER_BLOCK":
                 definition = str(raw.get("zone_definition") or "").upper()
                 direction = str(raw.get("direction") or "").upper()
@@ -120,8 +131,18 @@ def _select_zone(
                 base = 32.0 + min(25.0, strength * 0.25)
             else:
                 continue
-            score = base + max(0.0, 20.0 * (1.0 - distance / MAX_ZONE_DISTANCE_ATR))
-            scored.append((score, distance, raw, low, high, kind))
+            quality_adjustment = (
+                (10.0 if sweep_confirmed else 0.0)
+                + (5.0 if prior_rejection else 0.0)
+                - min(12.0, touch_count * 3.0)
+                - min(12.0, mitigation_count * 6.0)
+            )
+            score = (
+                base + max(0.0, 20.0 * (1.0 - distance / MAX_ZONE_DISTANCE_ATR))
+                + quality_adjustment
+            )
+            scored.append((score, distance, raw, low, high, kind, touch_count,
+                           mitigation_count, sweep_confirmed, prior_rejection))
         except (TypeError, ValueError, OverflowError):
             continue
     if not scored:
@@ -140,6 +161,10 @@ def _select_zone(
         "distance_atr": round(best[1], 3),
         "quality_score": round(best_score, 2),
         "confluence_count": confluence,
+        "touch_count": best[6],
+        "mitigation_count": best[7],
+        "liquidity_sweep_confirmed": best[8],
+        "prior_rejection_confirmed": best[9],
         "available_timestamp": best[2].get("available_timestamp", best[2].get("timestamp")),
     }
 
