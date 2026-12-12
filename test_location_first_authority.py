@@ -205,3 +205,59 @@ def test_central_authority_rejects_non_mapping_zone_without_raising():
     result = validate_location_zone(None, "BUY", 100.0, 1.0, 1_700_000_000_000, 900_000)
     assert result["valid"] is False
     assert result["reason"] == "malformed_location_zone"
+
+def test_central_location_authority_accepts_confirmed_quality_support():
+    result = validate_location_zone({
+        "kind": "SUPPORT", "low": 99.0, "high": 100.5,
+        "status": "CONFIRMED", "strength": 78.0, "reaction_atr": 0.8,
+        "touches": 3, "tradeability": "HIGH_QUALITY",
+        "available_timestamp": 1_699_999_100_000,
+    }, "BUY", 100.0, 1.0, 1_700_000_000_000, 900_000)
+    assert result["valid"] is True
+
+
+def test_central_location_authority_accepts_confirmed_role_flipped_support():
+    result = validate_location_zone({
+        "kind": "SUPPORT", "low": 99.0, "high": 100.5,
+        "status": "FLIPPED_CONFIRMED", "strength": 72.0,
+        "reaction_atr": 0.7, "touches": 3,
+        "tradeability": "RETEST_CONFIRMED",
+        "available_timestamp": 1_699_999_100_000,
+    }, "BUY", 100.0, 1.0, 1_700_000_000_000, 900_000)
+    assert result["valid"] is True
+
+
+def test_central_location_authority_rejects_consumed_zone_even_if_historically_strong():
+    result = validate_location_zone({
+        "kind": "SUPPORT", "low": 99.0, "high": 100.5,
+        "status": "CONFIRMED", "strength": 92.0,
+        "reaction_atr": 0.9, "touches": 4,
+        "tradeability": "CONSUMED_OR_DAMAGED",
+        "available_timestamp": 1_699_999_100_000,
+    }, "BUY", 100.0, 1.0, 1_700_000_000_000, 900_000)
+    assert result["valid"] is False
+    assert result["reason"] == "support_resistance_not_tradeable"
+
+
+def test_central_location_authority_rejects_weak_zone():
+    result = validate_location_zone({
+        "kind": "SUPPORT", "low": 99.0, "high": 100.5,
+        "status": "CONFIRMED", "strength": 49.0,
+        "reaction_atr": 0.8, "touches": 3,
+        "tradeability": "LOW_QUALITY",
+        "available_timestamp": 1_699_999_100_000,
+    }, "BUY", 100.0, 1.0, 1_700_000_000_000, 900_000)
+    assert result["valid"] is False
+    assert result["reason"] == "support_resistance_not_tradeable"
+
+
+def test_central_location_authority_rejects_support_with_insufficient_reaction_or_touches():
+    result = validate_location_zone({
+        "kind": "SUPPORT", "low": 99.0, "high": 100.5,
+        "status": "CONFIRMED", "strength": 82.0,
+        "reaction_atr": 0.2, "touches": 1,
+        "tradeability": "HIGH_QUALITY",
+        "available_timestamp": 1_699_999_100_000,
+    }, "BUY", 100.0, 1.0, 1_700_000_000_000, 900_000)
+    assert result["valid"] is False
+    assert result["reason"] == "support_resistance_evidence_below_threshold"
