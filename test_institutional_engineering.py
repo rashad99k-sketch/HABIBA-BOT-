@@ -6,6 +6,9 @@ from roro_institutional import (
     InstitutionalDecision,
     UnifiedEntryAuthority,
     _find_failed_auction,
+    _is_rejection_confirmation,
+    ReversalEngine,
+    ContinuationEngine,
 )
 from roro_trade_journal import TradeJournal
 
@@ -158,3 +161,84 @@ def test_active_candidate_is_reanalyzed_in_both_directions_without_scanner_feed(
     assert ("ETH/USDT:USDT", "BUY") in calls
     assert ("ETH/USDT:USDT", "SELL") in calls
     assert memory["watchlist"]["ETH"]["decision_state"] == DecisionState.WAITING_FOR_RETEST.value
+
+
+
+def test_rejection_confirmation_requires_directional_close_and_real_wick():
+    bullish = pd.Series({"open": 101.0, "high": 102.0, "low": 99.0, "close": 101.8})
+    bearish = pd.Series({"open": 101.8, "high": 102.0, "low": 99.0, "close": 101.0})
+    weak_touch = pd.Series({"open": 101.0, "high": 102.0, "low": 99.0, "close": 100.2})
+    assert _is_rejection_confirmation(bullish, "BUY", 100.0, 101.0)
+    assert _is_rejection_confirmation(
+        pd.Series({"open": 101.0, "high": 103.0, "low": 99.0, "close": 99.2}),
+        "SELL", 100.0, 101.0,
+    )
+    assert not _is_rejection_confirmation(bearish, "BUY", 100.0, 101.0)
+    assert not _is_rejection_confirmation(weak_touch, "BUY", 100.0, 101.0)
+
+
+def test_failed_auction_can_enter_on_the_same_closed_rejection_retest(monkeypatch):
+    import roro_institutional as institutional
+
+    n = 63
+    ts = [1_700_000_000_000 + i * 900_000 for i in range(n)]
+    close = [100.2] * n
+    open_ = [100.0] * n
+    high = [100.5] * n
+    low = [99.5] * n
+    open_[59], high[59], low[59], close[59] = 98.0, 98.5, 97.5, 98.0
+    open_[60], high[60], low[60], close[60] = 98.5, 101.2, 98.3, 100.8
+    open_[61], high[61], low[61], close[61] = 100.9, 102.0, 100.7, 101.8
+    open_[62], high[62], low[62], close[62] = 101.0, 102.0, 99.5, 101.8
+    frame = pd.DataFrame({
+        "timestamp": ts, "open": open_, "high": high, "low": low,
+        "close": close, "volume": [1000.0] * n,
+    })
+    monkeypatch.setattr(institutional, "_find_failed_auction", lambda *_a, **_k: {
+        "level": 98.0, "breach_idx": 59, "reclaim_idx": 60, "extreme_idx": 59,
+    })
+    monkeypatch.setattr(institutional, "_confirmed_pivots", lambda *_a, **_k: ([(55, 101.0)], []))
+    monkeypatch.setattr(institutional, "_zone_retest_candidates", lambda *_a, **_k: [
+        (100.0, 101.0, "ORDER_BLOCK", int(frame.timestamp.iloc[58])),
+    ])
+
+    decision = ReversalEngine().analyze("BTC/USDT", "BUY", frame)
+    assert decision.state == DecisionState.ENTRY_READY.value
+    assert decision.setup_type == "FAILED_AUCTION_REVERSAL"
+    assert "post_mss_retest:ORDER_BLOCK" in decision.evidence
+    assert "directional_trigger" in decision.evidence
+
+
+def test_continuation_can_enter_on_same_closed_rejection_retest(monkeypatch):
+    import roro_institutional as institutional
+
+    n = 70
+    ts = [1_700_000_000_000 + i * 900_000 for i in range(n)]
+    close = [100.0 + 0.12 * i for i in range(n)]
+    open_ = [value - 0.1 for value in close]
+    high = [value + 0.5 for value in close]
+    low = [value - 0.5 for value in close]
+    volume = [100.0] * n
+    open_[65], high[65], low[65], close[65], volume[65] = 106.0, 108.5, 105.5, 108.0, 200.0
+    open_[69], high[69], low[69], close[69] = 109.5, 110.0, 108.5, 109.7
+    frame = pd.DataFrame({
+        "timestamp": ts, "open": open_, "high": high, "low": low,
+        "close": close, "volume": volume,
+    })
+
+    def pivots(history, **_kwargs):
+        return ([(60, 105.0)], []) if len(history) > 60 else ([], [])
+
+    monkeypatch.setattr(institutional, "_atr", lambda *_a, **_k: 1.0)
+    monkeypatch.setattr(institutional, "_confirmed_pivots", pivots)
+    monkeypatch.setattr(institutional, "_zone_retest_candidates", lambda *_a, **_k: [
+        (109.3, 109.6, "ORDER_BLOCK", int(frame.timestamp.iloc[60])),
+    ])
+
+    decision = ContinuationEngine().analyze(
+        "BTC/USDT", "BUY", frame,
+        context={"location_first_required": True},
+    )
+    assert decision.state == DecisionState.ENTRY_READY.value
+    assert decision.setup_type == "TREND_CONTINUATION_RETEST"
+    assert "post_retest_trigger" in decision.evidence

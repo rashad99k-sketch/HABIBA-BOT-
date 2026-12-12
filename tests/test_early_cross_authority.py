@@ -191,3 +191,18 @@ def test_opportunity_ranking_prefers_better_zone_quality_before_adx():
                         "adx": 35, "di_spread": 25, "zone": {"quality_score": 85}},
     }
     assert rank_early_cross_candidate(stronger) > rank_early_cross_candidate(weaker)
+
+
+def test_early_cross_tsi_signal_uses_tradingview_25_13_13():
+    frame = _frame()
+    actual = authority._indicators(frame)["tsi_signal"]
+    momentum = frame.close.diff()
+    smooth = momentum.ewm(span=25, adjust=False).mean().ewm(
+        span=13, adjust=False
+    ).mean()
+    smooth_abs = momentum.abs().ewm(span=25, adjust=False).mean().ewm(
+        span=13, adjust=False
+    ).mean()
+    tsi = 100.0 * smooth / smooth_abs.replace(0.0, np.nan)
+    expected = tsi.ewm(span=13, adjust=False).mean()
+    assert np.allclose(actual.to_numpy(), expected.to_numpy(), equal_nan=True)

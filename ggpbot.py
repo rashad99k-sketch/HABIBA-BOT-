@@ -6123,47 +6123,22 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
     if not PAPER_MODE and MODE_LIVE:
         institutional_ctx = _get_institutional_entry_context()
         if institutional_ctx:
-            # The authorized institutional frame is the validated, closed M15 frame.
-            # Do not let a lower-timeframe setup or reversal label override the
-            # primary trend; MACD and TSI must independently support the same side.
-            # The authoritative strategy candle interval is the configured exchange
-            # interval; scanner refresh cadence is a separate setting and must never
-            # be treated as evidence that the underlying candles are M15.
-            primary_timeframe = str(INTERVAL).strip().lower()
-            is_primary_m15 = primary_timeframe in {"15m", "15min", "15"}
-            if not is_primary_m15:
-                momentum_gate = {
-                    "status": "WAIT",
-                    "reason": "PRIMARY_TIMEFRAME_NOT_M15",
-                    "trend": "UNKNOWN",
-                    "macd": "UNKNOWN",
-                    "tsi": "UNKNOWN",
-                }
-            else:
-                momentum_gate = evaluate_trend_momentum_gate(df, side)
-            gate_status = str(momentum_gate.get("status", "WAIT")).upper()
-            log_execution(
-                f"[TREND_MOMENTUM_GATE] {symbol} {side} status={gate_status} "
-                f"reason={momentum_gate.get('reason')} "
-                f"trend={momentum_gate.get('trend', 'UNKNOWN')} "
-                f"macd={momentum_gate.get('macd', 'UNKNOWN')} "
-                f"tsi={momentum_gate.get('tsi', 'UNKNOWN')}",
-                "INFO" if gate_status == "ACCEPT" else "WARN",
-                debounce_key=f"trend_momentum_gate:{symbol}:{side}:{gate_status}:{momentum_gate.get('reason')}",
-                debounce_sec=10,
-            )
-            if gate_status != "ACCEPT":
-                return False
+            # First validate the structural pattern. Momentum policy is selected
+            # only after the setup itself has proved its closed-candle evidence.
             setup = str(institutional_ctx.get("setup_type", "")).upper()
             evidence = [str(x).lower() for x in institutional_ctx.get("evidence", [])]
             if setup in ("REVERSAL_ENGINE", "LIQUIDITY_SWEEP_REVERSAL"):
                 required = ("prior_liquidity_pool", "sweep", "reclaim", "closed_mss", "directional_trigger")
-                valid = all(any(token in ev for ev in evidence) for token in required) and any(ev.startswith("post_mss_retest:") for ev in evidence)
+                valid = all(any(token in ev for ev in evidence) for token in required) and any(
+                    ev.startswith("post_mss_retest:") for ev in evidence
+                )
             elif setup == "FAILED_AUCTION_REVERSAL":
                 required = ("failed_auction", "outside_acceptance_failed", "reclaim", "closed_mss", "directional_trigger")
-                valid = all(any(token in ev for ev in evidence) for token in required) and any(ev.startswith("post_mss_retest:") for ev in evidence)
+                valid = all(any(token in ev for ev in evidence) for token in required) and any(
+                    ev.startswith("post_mss_retest:") for ev in evidence
+                )
             elif setup in ("TREND_CONTINUATION_ENGINE", "TREND_CONTINUATION_RETEST"):
-                has_bos = any("bos" in ev for ev in evidence)
+                has_bos = any("bos" in ev or "choch" in ev for ev in evidence)
                 has_displacement = any("displacement" in ev for ev in evidence)
                 has_retest = any(token in ev for ev in evidence for token in ("retest:", "pullback:", "micro_pullback:"))
                 has_trigger = any("post_retest_trigger" in ev for ev in evidence)
@@ -6173,9 +6148,47 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             if not valid:
                 log_execution(f"[ENTRY] Institutional authorization incomplete for {setup}; LIVE blocked", "ERROR")
                 return False
-            # The global ADX >= 18 hard gate has already passed above.
-            # EMA/VWAP remain contextual here; this does not weaken the ADX floor.
-            log_execution(f"[ENTRY] Institutional setup authorized: {setup}; global ADX gate passed at {adx_val:.1f}", "INFO")
+
+            # The authoritative strategy candle interval is M15. Scanner refresh
+            # cadence is not a substitute for the exchange candle timeframe.
+            primary_timeframe = str(INTERVAL).strip().lower()
+            is_primary_m15 = primary_timeframe in {"15m", "15min", "15"}
+            if not is_primary_m15:
+                momentum_gate = {
+                    "status": "WAIT", "reason": "PRIMARY_TIMEFRAME_NOT_M15",
+                    "trend": "UNKNOWN", "macd": "UNKNOWN", "tsi": "UNKNOWN",
+                    "momentum_mode": "UNAVAILABLE",
+                }
+            else:
+                momentum_gate = evaluate_trend_momentum_gate(
+                    df, side, setup_type=setup, evidence=evidence
+                )
+            gate_status = str(momentum_gate.get("status", "WAIT")).upper()
+            log_execution(
+                f"[ENTRY_MOMENTUM_GATE] {symbol} {side} setup={setup} status={gate_status} "
+                f"reason={momentum_gate.get('reason')} mode={momentum_gate.get('momentum_mode', 'UNKNOWN')} "
+                f"trend={momentum_gate.get('trend', 'UNKNOWN')} "
+                f"macd={momentum_gate.get('macd', 'UNKNOWN')} "
+                f"macd_age={momentum_gate.get('macd_cross_age')} "
+                f"macd_expand={momentum_gate.get('macd_expanding')} "
+                f"tsi={momentum_gate.get('tsi', 'UNKNOWN')} "
+                f"tsi_age={momentum_gate.get('tsi_cross_age')} "
+                f"tsi_expand={momentum_gate.get('tsi_expanding')} "
+                f"cross_gap={momentum_gate.get('cross_age_gap')} "
+                f"fresh_pair={momentum_gate.get('fresh_cross_pair')}",
+                "INFO" if gate_status == "ACCEPT" else "WARN",
+                debounce_key=f"trend_momentum_gate:{symbol}:{side}:{setup}:{gate_status}:{momentum_gate.get('reason')}",
+                debounce_sec=10,
+            )
+            if gate_status != "ACCEPT":
+                return False
+            # ADX >= 18 has already passed above. This gate authorizes entry
+            # only; it has no reference to open-position management.
+            log_execution(
+                f"[ENTRY] Institutional setup authorized: {setup}; "
+                f"entry momentum policy={momentum_gate.get('reason')} ADX={adx_val:.1f}",
+                "INFO",
+            )
         else:
             # Legacy/manual entry path keeps its existing stricter safeguards.
             if not (25 <= adx_val <= 38):
