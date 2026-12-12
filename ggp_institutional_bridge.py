@@ -529,10 +529,9 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
     cont = CONTINUATION.analyze(symbol, side, closed, context=context)
     decision = AUTHORITY.decide(rev, cont, risk_ok=True)
 
-    # Early-cross is a second, evidence-gated path: it can promote a fresh
-    # EMA10/EMA50 transition only when ADX/DI, VWAP, momentum, volume and a
-    # strong nearby institutional zone all agree. It does not replace the
-    # existing reversal/continuation authority when that authority is already ready.
+    # Early-cross is an existing evidence-gated path: it can promote only a fresh
+    # closed EMA9/session-VWAP transition after a real zone retest. It does not
+    # replace the existing reversal/continuation authority when already ready.
     early_cross = {"status": "NOT_EVALUATED", "reason": "EXISTING_SETUP_ALREADY_ENTRY_READY"}
     if decision.state != DecisionState.ENTRY_READY.value:
         early_zones = []
@@ -579,10 +578,14 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
                     side, "EARLY_CROSS_CONTINUATION", _entry_price, _extreme, _atr_value
                 )
             if _stop is not None:
-                _event_raw = f"{canonical_symbol(symbol)}|{side}|EARLY_CROSS|{int(early_cross['cross_timestamp'])}".encode()
+                _cross_event_id = str(early_cross.get("cross_event_id") or
+                                      f"{side}:EMA9_SESSION_VWAP:{int(early_cross['cross_timestamp'])}")
+                _event_raw = f"{canonical_symbol(symbol)}|{_cross_event_id}".encode()
                 _event_id = hashlib.sha256(_event_raw).hexdigest()[:24]
                 _evidence = (
-                    "fresh_closed_ema10_ema50_cross",
+                    "fresh_closed_ema9_session_vwap_cross",
+                    f"cross_event_id:{_cross_event_id}",
+                    f"retest_confirmed:{int(early_cross['retest_timestamp'])}",
                     "ema9_aligned_with_cross",
                     "session_vwap_directional_acceptance",
                     f"adx_rising_at_cross:{early_cross['adx']}",
@@ -723,7 +726,15 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         "entry_zone_low": _intelligence.get("reference_low"),
         "entry_zone_high": _intelligence.get("reference_high"),
         "adx": float(_adx_value) if np.isfinite(_adx_value) else None,
-        "early_cross": early_cross, "location_guard": location_guard, "location_context": location_context,
+        "early_cross": early_cross, "cross_event_id": early_cross.get("cross_event_id"),
+        "trend_classification": (
+            "🟢 STRONG BULLISH" if reg.direction == "BULLISH" and np.isfinite(_adx_value) and _adx_value >= 25
+            else "🔴 STRONG BEARISH" if reg.direction == "BEARISH" and np.isfinite(_adx_value) and _adx_value >= 25
+            else "🔵 HEALTHY PULLBACK" if any("retest" in str(ev).lower() or "pullback" in str(ev).lower() for ev in d.get("evidence", []))
+            else "🟡 WEAK / EXHAUSTED" if np.isfinite(_adx_value) and _adx_value < 18
+            else "⚪ RANGE / NO TRADE"
+        ),
+        "location_guard": location_guard, "location_context": location_context,
         "reversal": _decision_result(rev), "continuation": _decision_result(cont), "entry_status": decision_state,
         "icons": {
             "regime": "📈" if reg.direction == "BULLISH" else "📉" if reg.direction == "BEARISH" else "⚪",

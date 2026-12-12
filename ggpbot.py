@@ -10730,7 +10730,7 @@ def run_global_discovery_scanner():
             "side_hint_is_soft": True,
             "cross_event_id": (
                 f"{roro_canonical_symbol(row.get('symbol'))}|{row.get('early_cross_side')}|"
-                f"EMA10_EMA50|{int(row.get('early_cross_timestamp') or 0)}"
+                f"EMA9_SESSION_VWAP|{int(row.get('early_cross_timestamp') or 0)}"
                 if row.get("early_cross_candidate") and row.get("early_cross_timestamp")
                 else None
             ),
