@@ -342,13 +342,15 @@ def evaluate_early_institutional_cross(
     try:
         if int(zone_ts) <= 0:
             return {"status": "WAIT", "reason": "ZONE_TIMESTAMP_INVALID"}
-        if int(zone_ts) > cross_ts:
-            return {"status": "WAIT", "reason": "ZONE_NOT_KNOWN_AT_CROSS"}
+        if int(zone_ts) >= int(x.timestamp.iloc[last]):
+            return {"status": "WAIT", "reason": "ZONE_NOT_KNOWN_BEFORE_RETEST"}
     except (TypeError, ValueError, OverflowError):
         return {"status": "WAIT", "reason": "ZONE_TIMESTAMP_INVALID"}
     retest_idx = None
     for j in range(i + 1, last + 1):
         candle = x.iloc[j]
+        if int(candle.timestamp) <= int(zone_ts):
+            continue
         line = max(float(ind["ema9"].iloc[j]), float(vwap.iloc[j])) if direction == "BUY" else min(float(ind["ema9"].iloc[j]), float(vwap.iloc[j]))
         body = abs(float(candle.close) - float(candle.open))
         candle_range = max(float(candle.high) - float(candle.low), 1e-12)
@@ -387,6 +389,8 @@ def evaluate_early_institutional_cross(
                 "cross_timestamp": int(x.timestamp.iloc[i]),
                 "cross_age_bars": int(last - i)}
     retest_ts = int(x.timestamp.iloc[retest_idx])
+    if int(zone_ts) >= retest_ts:
+        return {"status": "WAIT", "reason": "ZONE_NOT_KNOWN_BEFORE_RETEST"}
     # Momentum must remain directionally aligned from the cross through the
     # actual retest candle; a temporary opposing MACD/TSI cross invalidates it.
     path = range(i, retest_idx + 1)
