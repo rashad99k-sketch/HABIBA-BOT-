@@ -20,7 +20,9 @@ _REQUIRED = {"timestamp", "open", "high", "low", "close", "volume"}
 MIN_BARS = 110
 ADX_PERIOD = 14
 MAX_CROSS_AGE_BARS = 2
-MAX_EXTENSION_ATR = 0.75
+MAX_EXTENSION_ATR = 0.75  # retained for diagnostics; final location is event-anchored
+MAX_CROSS_ANCHOR_DISTANCE_ATR = 0.20
+MAX_RELATED_ZONE_DISTANCE_ATR = 0.12
 MAX_ZONE_DISTANCE_ATR = 1.25
 RETEST_TOLERANCE_ATR = 0.15
 MIN_ZONE_QUALITY_SCORE = 60.0
@@ -313,13 +315,26 @@ def evaluate_early_institutional_cross(
                 "volume_ratio": round(volume_ratio, 3)}
     extension_ema = abs(px - float(ind["ema9"].iloc[last])) / atr
     extension_vwap = abs(px - vwap_now) / atr
-    if max(extension_ema, extension_vwap) > MAX_EXTENSION_ATR:
-        return {"status": "REJECT", "reason": "EARLY_CROSS_ALREADY_EXTENDED",
-                "extension_ema_atr": round(extension_ema, 3),
-                "extension_vwap_atr": round(extension_vwap, 3)}
     zone = _select_zone(zones, direction, px, atr)
     if zone is None:
         return {"status": "WAIT", "reason": "NO_STRONG_DIRECTIONAL_INSTITUTIONAL_ZONE"}
+    # A continuation can move away from the live EMA/VWAP while pulling back
+    # into its original institutional zone. Only the original cross anchor or
+    # that exact validated zone can keep the entry alive.
+    cross_anchor_low, cross_anchor_high = min(ema9_cross, vwap_cross), max(ema9_cross, vwap_cross)
+    distance_to_cross = max(cross_anchor_low - px, 0.0, px - cross_anchor_high) / atr
+    distance_to_zone = max(float(zone["low"]) - px, 0.0, px - float(zone["high"])) / atr
+    if (distance_to_cross > MAX_CROSS_ANCHOR_DISTANCE_ATR
+            and distance_to_zone > MAX_RELATED_ZONE_DISTANCE_ATR):
+        return {
+            "status": "REJECT", "reason": "EARLY_CROSS_ALREADY_EXTENDED_FROM_CROSS_AND_ZONE",
+            "distance_to_cross_atr": round(distance_to_cross, 5),
+            "distance_to_zone_atr": round(distance_to_zone, 5),
+            "max_cross_distance_atr": MAX_CROSS_ANCHOR_DISTANCE_ATR,
+            "max_zone_distance_atr": MAX_RELATED_ZONE_DISTANCE_ATR,
+            "extension_ema_atr": round(extension_ema, 3),
+            "extension_vwap_atr": round(extension_vwap, 3),
+        }
     cross_ts = int(x.timestamp.iloc[i])
     zone_ts = zone.get("available_timestamp")
     if zone_ts is None:
@@ -327,51 +342,91 @@ def evaluate_early_institutional_cross(
     try:
         if int(zone_ts) <= 0:
             return {"status": "WAIT", "reason": "ZONE_TIMESTAMP_INVALID"}
-        if int(zone_ts) > cross_ts:
-            return {"status": "WAIT", "reason": "ZONE_NOT_KNOWN_AT_CROSS"}
+        if int(zone_ts) >= int(x.timestamp.iloc[last]):
+            return {"status": "WAIT", "reason": "ZONE_NOT_KNOWN_BEFORE_RETEST"}
     except (TypeError, ValueError, OverflowError):
         return {"status": "WAIT", "reason": "ZONE_TIMESTAMP_INVALID"}
     retest_idx = None
+    retest_anchor = None
+    retest_anchor_low = retest_anchor_high = None
     for j in range(i + 1, last + 1):
         candle = x.iloc[j]
-        line = max(float(ind["ema9"].iloc[j]), float(vwap.iloc[j])) if direction == "BUY" else min(float(ind["ema9"].iloc[j]), float(vwap.iloc[j]))
+        if int(candle.timestamp) <= int(zone_ts):
+            continue
+        ema9_at_retest = float(ind["ema9"].iloc[j])
+        vwap_at_retest = float(vwap.iloc[j])
+        cross_band_low, cross_band_high = sorted((ema9_at_retest, vwap_at_retest))
+        line = cross_band_high if direction == "BUY" else cross_band_low
         body = abs(float(candle.close) - float(candle.open))
         candle_range = max(float(candle.high) - float(candle.low), 1e-12)
         zone_low, zone_high = float(zone["low"]), float(zone["high"])
         tolerance = RETEST_TOLERANCE_ATR * atr
+        zone_intersects = (
+            float(candle.low) <= zone_high + tolerance
+            and float(candle.high) >= zone_low - tolerance
+        )
         if direction == "BUY":
-            # A valid support retest must interact with the zone and EMA9/VWAP,
-            # reject without materially breaking the zone, then close above it.
-            touched = (
-                zone_low - tolerance <= float(candle.low) <= zone_high + tolerance
+            zone_touched = (
+                zone_intersects
+                and zone_low - tolerance <= float(candle.low) <= zone_high + tolerance
                 and float(candle.low) <= line + tolerance
             )
-            confirmed = (
-                float(candle.close) > float(candle.open)
-                and float(candle.close) > line
+            deep_zone_break = zone_intersects and float(candle.low) < zone_low - tolerance
+            cross_touched = (
+                float(candle.low) <= cross_band_high + tolerance
+                and float(candle.high) >= cross_band_low - tolerance
+            )
+            zone_confirmed = (
+                zone_touched and float(candle.close) > float(candle.open)
                 and float(candle.close) > zone_high
+            )
+            cross_confirmed = (
+                cross_touched and not deep_zone_break
+                and float(candle.close) > float(candle.open)
+                and float(candle.close) > cross_band_high
             )
             rejection_wick = min(float(candle.open), float(candle.close)) - float(candle.low)
         else:
-            # Mirror the same rule for resistance; no deep penetration accepted.
-            touched = (
-                zone_low - tolerance <= float(candle.high) <= zone_high + tolerance
+            zone_touched = (
+                zone_intersects
+                and zone_low - tolerance <= float(candle.high) <= zone_high + tolerance
                 and float(candle.high) >= line - tolerance
             )
-            confirmed = (
-                float(candle.close) < float(candle.open)
-                and float(candle.close) < line
+            deep_zone_break = zone_intersects and float(candle.high) > zone_high + tolerance
+            cross_touched = (
+                float(candle.high) >= cross_band_low - tolerance
+                and float(candle.low) <= cross_band_high + tolerance
+            )
+            zone_confirmed = (
+                zone_touched and float(candle.close) < float(candle.open)
                 and float(candle.close) < zone_low
             )
+            cross_confirmed = (
+                cross_touched and not deep_zone_break
+                and float(candle.close) < float(candle.open)
+                and float(candle.close) < cross_band_low
+            )
             rejection_wick = float(candle.high) - max(float(candle.open), float(candle.close))
-        if touched and confirmed and rejection_wick >= max(body * 0.5, candle_range * 0.12):
+        # Prefer an approved OB/FVG/SR rejection when the candle confirms both.
+        # Otherwise a clean EMA9/VWAP-band rejection is a valid cross-location retest.
+        candidate_anchor = (
+            "INSTITUTIONAL_ZONE" if zone_confirmed
+            else "CROSS_RETEST" if cross_confirmed else None
+        )
+        if candidate_anchor and rejection_wick >= max(body * 0.5, candle_range * 0.12):
             retest_idx = j
-            break
+            retest_anchor = candidate_anchor
+            if candidate_anchor == "INSTITUTIONAL_ZONE":
+                retest_anchor_low, retest_anchor_high = zone_low, zone_high
+            else:
+                retest_anchor_low, retest_anchor_high = cross_band_low, cross_band_high
     if retest_idx is None:
         return {"status": "WAIT", "reason": "CROSS_RETEST_PENDING",
                 "cross_timestamp": int(x.timestamp.iloc[i]),
                 "cross_age_bars": int(last - i)}
     retest_ts = int(x.timestamp.iloc[retest_idx])
+    if int(zone_ts) >= retest_ts:
+        return {"status": "WAIT", "reason": "ZONE_NOT_KNOWN_BEFORE_RETEST"}
     # Momentum must remain directionally aligned from the cross through the
     # actual retest candle; a temporary opposing MACD/TSI cross invalidates it.
     path = range(i, retest_idx + 1)
@@ -395,12 +450,38 @@ def evaluate_early_institutional_cross(
         return {"status": "WAIT", "reason": "MACD_TSI_OPPOSING_CROSS_DURING_RETEST"}
     retest_close = float(x.close.iloc[retest_idx])
     retest_ts = int(x.timestamp.iloc[retest_idx])
-    cross_event_id = f"{direction}:EMA9_SESSION_VWAP:{int(x.timestamp.iloc[i])}:RETEST:{retest_ts}"
+    trigger_ts = int(x.timestamp.iloc[last])
+    if trigger_ts < retest_ts or trigger_ts - retest_ts > int(timeframe_seconds * 1000):
+        return {"status": "WAIT", "reason": "POST_RETEST_TRIGGER_WINDOW_EXPIRED"}
+    if trigger_ts > retest_ts:
+        retest_candle, trigger_candle = x.iloc[retest_idx], x.iloc[last]
+        if direction == "BUY":
+            trigger_confirmed = (
+                float(trigger_candle.close) > float(trigger_candle.open)
+                and float(trigger_candle.close) > float(retest_candle.high)
+            )
+        else:
+            trigger_confirmed = (
+                float(trigger_candle.close) < float(trigger_candle.open)
+                and float(trigger_candle.close) < float(retest_candle.low)
+            )
+        if not trigger_confirmed:
+            return {"status": "WAIT", "reason": "POST_RETEST_TRIGGER_PENDING"}
+    zone_identity = str(zone.get("zone_id") or "")
+    if not zone_identity:
+        return {"status": "WAIT", "reason": "CROSS_RELATED_ZONE_ID_MISSING"}
+    cross_event_id = (
+        f"{direction}:EMA9_SESSION_VWAP:{int(x.timestamp.iloc[i])}:"
+        f"RETEST:{retest_ts}:TRIGGER:{trigger_ts}:ANCHOR:{retest_anchor}:ZONE:{zone_identity}"
+    )
     return {
         "status": "ACCEPT", "reason": "EARLY_INSTITUTIONAL_CROSS_CONFIRMED",
         "side": direction, "cross_timestamp": cross_ts,
         "cross_event_id": cross_event_id, "retest_timestamp": retest_ts,
-        "retest_confirmed": True, "momentum_path_confirmed": True,
+        "trigger_timestamp": trigger_ts, "retest_confirmed": True, "momentum_path_confirmed": True,
+        "retest_anchor": retest_anchor,
+        "retest_anchor_low": round(float(retest_anchor_low), 10),
+        "retest_anchor_high": round(float(retest_anchor_high), 10),
         "cross_age_bars": int(last - i), "price": px, "atr": atr,
         "retest_close": retest_close,
         "retest_rejection_wick": round(
@@ -418,6 +499,11 @@ def evaluate_early_institutional_cross(
         "volume_ratio": round(volume_ratio, 3),
         "extension_ema_atr": round(extension_ema, 3),
         "extension_vwap_atr": round(extension_vwap, 3),
+        "distance_to_cross_atr": round(distance_to_cross, 5),
+        "distance_to_zone_atr": round(distance_to_zone, 5),
+        "max_cross_distance_atr": MAX_CROSS_ANCHOR_DISTANCE_ATR,
+        "max_zone_distance_atr": MAX_RELATED_ZONE_DISTANCE_ATR,
+        "selected_anchor": "CROSS_ANCHOR" if distance_to_cross <= MAX_CROSS_ANCHOR_DISTANCE_ATR else "INSTITUTIONAL_ZONE",
         "zone": zone,
         "zone_quality_approval": zone.get("approval") == "APPROVED",
     }

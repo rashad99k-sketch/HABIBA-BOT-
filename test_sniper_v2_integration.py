@@ -397,16 +397,19 @@ def test_entry_capability_is_bound_to_thread_event_symbol_side_and_setup(monkeyp
     symbol = "BTC/USDT:USDT"
     canonical = ggpbot.roro_canonical_symbol(symbol)
     event_id = "institutional-event-1"
+    cross_event_id = "BUY:EMA9_SESSION_VWAP:1700000000000:RETEST:1700000900000:TRIGGER:1700000900000:ZONE:test-zone"
     context = {
         "entry_authority": "UNIFIED_WATCHLIST",
         "entry_type": "RORO_INSTITUTIONAL",
         "event_id": event_id,
+        "cross_event_id": cross_event_id,
         "symbol": canonical,
         "side": "BUY",
         "setup_type": "TREND_CONTINUATION_RETEST",
         "authorization": {
             "authority": "UNIFIED_WATCHLIST",
             "event_id": event_id,
+            "cross_event_id": cross_event_id,
             "symbol": canonical,
             "side": "BUY",
         },

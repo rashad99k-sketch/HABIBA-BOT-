@@ -28,16 +28,19 @@ def test_direct_open_position_in_paper_mode_never_submits_exchange_order(monkeyp
     exchange = _ExchangeSpy()
     symbol = "BTC/USDT:USDT"
     canonical = ggpbot.roro_canonical_symbol(symbol)
+    cross_event_id = "BUY:EMA9_SESSION_VWAP:1700000000000:RETEST:1700000900000:TRIGGER:1700000900000:ZONE:test-zone"
     context = {
         "entry_authority": "UNIFIED_WATCHLIST",
         "entry_type": "RORO_INSTITUTIONAL",
         "setup_type": "TREND_CONTINUATION_RETEST",
         "event_id": "paper-direct-call-test-event",
+        "cross_event_id": cross_event_id,
         "symbol": canonical,
         "side": "BUY",
         "authorization": {
             "authority": "UNIFIED_WATCHLIST",
             "event_id": "paper-direct-call-test-event",
+            "cross_event_id": cross_event_id,
             "symbol": canonical,
             "side": "BUY",
         },

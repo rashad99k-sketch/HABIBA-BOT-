@@ -6122,7 +6122,9 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
     if not _entry_authorized_for(symbol, side, entry_type):
         log_execution(f"[ENTRY_AUTHORITY_REJECT] {symbol} {side}: Unified Watchlist institutional capability required", "ERROR")
         return False
-    proof_ok, proof_reason = _final_entry_proof(_get_institutional_entry_context(), side)
+    proof_ok, proof_reason = _final_entry_proof(
+        _get_institutional_entry_context(), side, execution_price=price, atr_value=atr_val
+    )
     if not proof_ok:
         log_execution(f"[ENTRY_FINAL_PROOF_REJECT] {symbol} {side}: {proof_reason}", "WARN")
         return False
@@ -10721,13 +10723,18 @@ def _entry_authorized_for(symbol, side, entry_type):
         and authorization.get("authority") == "UNIFIED_WATCHLIST"
         and authorization.get("event_id") == context.get("event_id")
         and authorization.get("symbol") == canonical
-        and authorization.get("side") == direction)
+        and authorization.get("side") == direction
+        and authorization.get("cross_event_id") == context.get("cross_event_id")
+        and bool(context.get("cross_event_id")))
 
 
-def _final_entry_proof(context: dict, side: str, now_ms: int | None = None):
-    """Last strategy proof: fresh event identity plus a still-valid closed retest."""
-    if not context.get("final_entry_proof_required"):
-        return True, "legacy_context_not_subject_to_final_proof"
+def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value=None, now_ms: int | None = None):
+    """Fail-closed cross/zone identity and no-chase proof at the order boundary."""
+    if context.get("final_entry_proof_required") is not True:
+        return False, "final_entry_proof_required_missing"
+    direction = str(side or "").strip().upper()
+    if direction not in {"BUY", "SELL"} or str(context.get("side") or "").upper() != direction:
+        return False, "final_proof_side_mismatch"
     evidence = {str(item).strip().lower() for item in context.get("evidence", [])}
     frame = context.get("closed_candle_frame")
     if frame is None or getattr(frame, "empty", True) or "timestamp" not in frame.columns:
@@ -10737,42 +10744,108 @@ def _final_entry_proof(context: dict, side: str, now_ms: int | None = None):
         latest_ts = int(candle_timestamps.iloc[-1])
         closed_timestamps = set(int(value) for value in candle_timestamps)
         timeframe_ms = int(context.get("timeframe_ms") or 900_000)
+        current_price, volatility = float(execution_price), float(atr_value)
     except (TypeError, ValueError, OverflowError, IndexError):
-        return False, "closed_candle_timestamp_invalid"
-    if latest_ts <= 0 or timeframe_ms <= 0:
-        return False, "closed_candle_timestamp_invalid"
-    setup = str(context.get("setup_type") or "").upper()
+        return False, "closed_candle_or_execution_reference_invalid"
+    if (
+        latest_ts <= 0 or timeframe_ms <= 0
+        or not math.isfinite(current_price) or not math.isfinite(volatility)
+        or current_price <= 0 or volatility <= 0
+    ):
+        return False, "closed_candle_or_execution_reference_invalid"
+
     early = context.get("early_cross") if isinstance(context.get("early_cross"), dict) else {}
-    if setup == "EARLY_CROSS_CONTINUATION":
-        cross_id = str(context.get("cross_event_id") or early.get("cross_event_id") or "")
-        try:
-            cross_ts = int(early.get("cross_timestamp"))
-            retest_ts = int(early.get("retest_timestamp"))
-            age = int(early.get("cross_age_bars"))
-        except (TypeError, ValueError, OverflowError):
-            return False, "cross_or_retest_timestamp_missing"
-        if (early.get("status") != "ACCEPT"
-                or early.get("reason") != "EARLY_INSTITUTIONAL_CROSS_CONFIRMED"
-                or not cross_id or early.get("retest_confirmed") is not True
-                or f"cross_event_id:{cross_id}".lower() not in evidence
-                or f"retest_confirmed:{retest_ts}".lower() not in evidence
-                or retest_ts not in closed_timestamps
-                or not (0 < cross_ts <= retest_ts <= latest_ts)
-                or latest_ts - retest_ts > 2 * timeframe_ms
-                or age > 2):
-            return False, "cross_or_retest_stale_or_unproven"
-        return True, "fresh_cross_and_retest_proven"
+    gate = context.get("zone_retest_gate") if isinstance(context.get("zone_retest_gate"), dict) else {}
+    zone = early.get("zone") if isinstance(early.get("zone"), dict) else {}
+    cross_id = str(context.get("cross_event_id") or "")
+    early_id = str(early.get("cross_event_id") or "")
+    gate_id = str(gate.get("cross_event_id") or "")
+    zone_id = str(zone.get("zone_id") or "")
     try:
-        retest_ts = int(context.get("retest_timestamp"))
+        cross_ts = int(early.get("cross_timestamp"))
+        retest_ts = int(early.get("retest_timestamp"))
+        trigger_ts = int(early.get("trigger_timestamp"))
+        age = int(early.get("cross_age_bars"))
+        zone_ts = int(zone.get("available_timestamp", zone.get("created_timestamp")))
+        zone_low, zone_high = float(zone.get("low")), float(zone.get("high"))
+        ema9, vwap = float(early.get("ema9")), float(early.get("session_vwap"))
+        retest_anchor = str(early.get("retest_anchor") or "INSTITUTIONAL_ZONE").upper()
+        retest_anchor_low = float(early.get("retest_anchor_low", zone_low))
+        retest_anchor_high = float(early.get("retest_anchor_high", zone_high))
+        gate_anchor_low = float(gate.get("retest_anchor_low", zone_low))
+        gate_anchor_high = float(gate.get("retest_anchor_high", zone_high))
+        max_zone_distance = float(gate.get("max_zone_distance_atr"))
+        max_cross_distance = float(gate.get("max_cross_distance_atr"))
     except (TypeError, ValueError, OverflowError):
-        retest_ts = 0
-    if (retest_ts <= 0 or f"retest_confirmed:{retest_ts}" not in evidence
-            or retest_ts not in closed_timestamps):
-        return False, "retest_evidence_missing_or_not_a_closed_candle"
-    if (not context.get("event_id") or retest_ts > latest_ts
-            or latest_ts - retest_ts > 2 * timeframe_ms):
-        return False, "retest_stale_at_final_authorization"
-    return True, "fresh_retest_proven"
+        return False, "cross_retest_zone_or_distance_proof_missing"
+    expected_zone_direction = "BULLISH" if direction == "BUY" else "BEARISH"
+    if (
+        early.get("status") != "ACCEPT"
+        or early.get("reason") != "EARLY_INSTITUTIONAL_CROSS_CONFIRMED"
+        or str(early.get("side") or "").upper() != direction
+        or early.get("retest_confirmed") is not True
+        or early.get("momentum_path_confirmed") is not True
+        or not cross_id or cross_id != early_id or cross_id != gate_id
+        or not zone_id or not cross_id.endswith(f":ZONE:{zone_id}")
+        or (
+            f":RETEST:{retest_ts}:TRIGGER:{trigger_ts}:ANCHOR:{retest_anchor}:ZONE:" not in cross_id
+            if early.get("retest_anchor") else
+            f":RETEST:{retest_ts}:TRIGGER:{trigger_ts}:ZONE:" not in cross_id
+        )
+        or str(zone.get("direction") or "").upper() != expected_zone_direction
+        or zone.get("approval") != "APPROVED"
+        or gate.get("allowed") is not True
+        or str(gate.get("zone_id") or "") != zone_id
+        or int(gate.get("retest_timestamp") or 0) != retest_ts
+        or int(gate.get("trigger_timestamp") or 0) != trigger_ts
+        or int(gate.get("cross_timestamp") or 0) != cross_ts
+        or int(gate.get("zone_timestamp") or 0) != zone_ts
+        or str(gate.get("selected_anchor") or "") not in {"CROSS_ANCHOR", "INSTITUTIONAL_ZONE"}
+        or str(gate.get("retest_anchor") or "INSTITUTIONAL_ZONE") != retest_anchor
+        or retest_anchor not in {"INSTITUTIONAL_ZONE", "CROSS_RETEST"}
+        or not all(math.isfinite(v) for v in (retest_anchor_low, retest_anchor_high, gate_anchor_low, gate_anchor_high))
+        or retest_anchor_low <= 0 or retest_anchor_high <= retest_anchor_low
+        or not math.isclose(retest_anchor_low, gate_anchor_low, rel_tol=0.0, abs_tol=1e-10)
+        or not math.isclose(retest_anchor_high, gate_anchor_high, rel_tol=0.0, abs_tol=1e-10)
+        or (
+            ("CONTINUATION" in str(context.get("setup_type") or "").upper()
+             and str(context.get("setup_type") or "").upper() != "EARLY_CROSS_CONTINUATION")
+            and not (
+                0 < cross_ts < int(gate.get("structure_timestamp") or 0) < retest_ts
+                and int(gate.get("structure_retest_timestamp") or 0) == retest_ts
+                and str(gate.get("structure_zone_kind") or "").upper() == str(zone.get("kind") or "").upper()
+                and ("BOS" in str(gate.get("structure_event") or "").upper()
+                     or "CHOCH" in str(gate.get("structure_event") or "").upper())
+                and (("BULLISH" if direction == "BUY" else "BEARISH")
+                     in str(gate.get("structure_event") or "").upper())
+                and int(gate.get("structure_timestamp") or 0) in closed_timestamps
+            )
+        )
+        or not (0 < cross_ts < retest_ts <= trigger_ts == latest_ts and 0 < zone_ts < retest_ts)
+        or cross_ts not in closed_timestamps or zone_ts not in closed_timestamps
+        or retest_ts not in closed_timestamps or trigger_ts not in closed_timestamps
+        or age < 0 or age > 2
+        or latest_ts - cross_ts > 2 * timeframe_ms
+        or trigger_ts - retest_ts > timeframe_ms
+        or not all(math.isfinite(v) for v in (zone_low, zone_high, ema9, vwap, max_zone_distance, max_cross_distance))
+        or zone_low <= 0 or zone_high <= zone_low or max_zone_distance < 0 or max_cross_distance < 0
+        or f"cross_event_id:{cross_id}".lower() not in evidence
+        or f"retest_confirmed:{retest_ts}".lower() not in evidence
+    ):
+        return False, "cross_event_zone_identity_or_freshness_mismatch"
+
+    distance_to_zone = max(zone_low - current_price, 0.0, current_price - zone_high) / volatility
+    cross_low, cross_high = min(ema9, vwap), max(ema9, vwap)
+    distance_to_cross = max(cross_low - current_price, 0.0, current_price - cross_high) / volatility
+    if distance_to_cross > max_cross_distance and distance_to_zone > max_zone_distance:
+        return False, (
+            f"execution_price_chased_cross={distance_to_cross:.4f}ATR "
+            f"zone={distance_to_zone:.4f}ATR"
+        )
+    return True, (
+        f"cross_retest_verified anchor={'CROSS' if distance_to_cross <= max_cross_distance else 'ZONE'} "
+        f"cross={distance_to_cross:.4f}ATR zone={distance_to_zone:.4f}ATR"
+    )
 
 
 def smart_opportunity_selection():
@@ -10889,11 +10962,18 @@ def smart_opportunity_selection():
                 for zone in location_candidates
             ]
             actionable_locations = [check for check in location_checks if check.get("valid")]
-            if not actionable_locations:
+            cross_zone_gate = item.get("zone_retest_gate") if isinstance(item.get("zone_retest_gate"), dict) else {}
+            cross_zone_anchor_valid = (
+                cross_zone_gate.get("allowed") is True
+                and cross_zone_gate.get("selected_anchor") in {"CROSS_ANCHOR", "INSTITUTIONAL_ZONE"}
+            )
+            # The strict event-bound gate is authoritative; the older broad
+            # 1.5-ATR zone scan is diagnostic and must not veto a valid cross retest.
+            if not actionable_locations and not cross_zone_anchor_valid:
                 item["decision_state"] = "NO_CHASE"
-                item["rejection_reason"] = "ENTRY_WINDOW_MISSED_EXECUTION_PRICE_OUTSIDE_INSTITUTIONAL_ZONE"
+                item["rejection_reason"] = "ENTRY_WINDOW_MISSED_EXECUTION_PRICE_OUTSIDE_CROSS_AND_INSTITUTIONAL_ZONE"
                 log_execution(
-                    f"[LOCATION_FIRST] {exchange_sym} {side} blocked: no actionable zone within 1.5 ATR at execution price",
+                    f"[LOCATION_FIRST] {exchange_sym} {side} blocked: no approved cross or related institutional zone at execution price",
                     "WARN",
                 )
                 continue
@@ -10939,6 +11019,7 @@ def smart_opportunity_selection():
                 "early_cross": _early_cross,
                 "entry_zone_identity": _entry_zone_identity,
                 "cross_event_id": item.get("cross_event_id") or (item.get("early_cross") or {}).get("cross_event_id"),
+                "zone_retest_gate": dict(item.get("zone_retest_gate") or {}),
                 "retest_timestamp": item.get("retest_timestamp"),
                 "timeframe_ms": int(timeframe_ms),
                 "final_entry_proof_required": True,
@@ -10965,7 +11046,8 @@ def smart_opportunity_selection():
                 "entry_type": "RORO_INSTITUTIONAL",
                 "symbol": canonical, "side": side,
                 "authorization": {"authority": "UNIFIED_WATCHLIST", "event_id": event_id,
-                                  "symbol": canonical, "side": side},
+                                  "symbol": canonical, "side": side,
+                                  "cross_event_id": item.get("cross_event_id") or (item.get("early_cross") or {}).get("cross_event_id")},
             })
             _ENTRY_AUTHORITY_LOCAL.context = dict(_INSTITUTIONAL_ENTRY_CONTEXT)
             reason = "UNIFIED_INSTITUTIONAL_ENTRY | " + " | ".join(evidence)
