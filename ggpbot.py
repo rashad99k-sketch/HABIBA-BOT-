@@ -10875,6 +10875,7 @@ def smart_opportunity_selection():
                 "evidence": evidence,
                 "early_cross": dict(item.get("early_cross") or {}),
                 "cross_event_id": item.get("cross_event_id") or (item.get("early_cross") or {}).get("cross_event_id"),
+                "zone_retest_gate": dict(item.get("zone_retest_gate") or {}),
                 "retest_timestamp": int((item.get("early_cross") or {}).get("retest_timestamp") or closed_df["timestamp"].iloc[-1]),
                 "timeframe_ms": int(timeframe_ms),
                 "final_entry_proof_required": True,
