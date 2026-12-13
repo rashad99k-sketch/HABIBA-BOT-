@@ -675,6 +675,8 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             _structure_event = next(
                 (value for value in _engine_evidence if "BOS" in value or "CHOCH" in value), ""
             )
+            _expected_structure_direction = "BULLISH" if side == "BUY" else "BEARISH"
+            _structure_direction_matches = _expected_structure_direction in _structure_event
             _zone_kind_matches = bool(_zone_kind) and any(_zone_kind in value for value in _engine_evidence)
             _retest_evidence_matches = f"retest_confirmed:{_retest_ts}" in {
                 str(value).lower() for value in (decision.evidence or ())
@@ -683,12 +685,14 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             _cross_ts = _retest_ts = _bos_ts = _engine_retest_ts = 0
             _zone_kind = ""
             _structure_event = ""
+            _structure_direction_matches = False
             _zone_kind_matches = _retest_evidence_matches = False
         if not (
             zone_retest_gate.get("allowed") is True
             and 0 < _cross_ts < _bos_ts < _retest_ts
             and _engine_retest_ts == _retest_ts
-            and _structure_event and _zone_kind_matches and _retest_evidence_matches
+            and _structure_event and _structure_direction_matches
+            and _zone_kind_matches and _retest_evidence_matches
         ):
             zone_retest_gate["allowed"] = False
             zone_retest_gate["status"] = "WAIT"
