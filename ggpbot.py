@@ -10764,6 +10764,7 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
     try:
         cross_ts = int(early.get("cross_timestamp"))
         retest_ts = int(early.get("retest_timestamp"))
+        trigger_ts = int(early.get("trigger_timestamp"))
         age = int(early.get("cross_age_bars"))
         zone_ts = int(zone.get("available_timestamp", zone.get("created_timestamp")))
         zone_low, zone_high = float(zone.get("low")), float(zone.get("high"))
@@ -10781,19 +10782,22 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
         or early.get("momentum_path_confirmed") is not True
         or not cross_id or cross_id != early_id or cross_id != gate_id
         or not zone_id or not cross_id.endswith(f":ZONE:{zone_id}")
+        or f":TRIGGER:{trigger_ts}:ZONE:" not in cross_id
         or str(zone.get("direction") or "").upper() != expected_zone_direction
         or zone.get("approval") != "APPROVED"
         or gate.get("allowed") is not True
         or str(gate.get("zone_id") or "") != zone_id
         or int(gate.get("retest_timestamp") or 0) != retest_ts
+        or int(gate.get("trigger_timestamp") or 0) != trigger_ts
         or int(gate.get("cross_timestamp") or 0) != cross_ts
         or int(gate.get("zone_timestamp") or 0) != zone_ts
         or str(gate.get("selected_anchor") or "") not in {"CROSS_ANCHOR", "INSTITUTIONAL_ZONE"}
-        or not (0 < cross_ts < retest_ts == latest_ts and 0 < zone_ts < retest_ts)
-        or cross_ts not in closed_timestamps or zone_ts not in closed_timestamps or retest_ts not in closed_timestamps
+        or not (0 < cross_ts < retest_ts <= trigger_ts == latest_ts and 0 < zone_ts < retest_ts)
+        or cross_ts not in closed_timestamps or zone_ts not in closed_timestamps
+        or retest_ts not in closed_timestamps or trigger_ts not in closed_timestamps
         or age < 0 or age > 2
         or latest_ts - cross_ts > 2 * timeframe_ms
-        or latest_ts - retest_ts > timeframe_ms
+        or trigger_ts - retest_ts > timeframe_ms
         or not all(math.isfinite(v) for v in (zone_low, zone_high, ema9, vwap, max_zone_distance, max_cross_distance))
         or zone_low <= 0 or zone_high <= zone_low or max_zone_distance < 0 or max_cross_distance < 0
         or f"cross_event_id:{cross_id}".lower() not in evidence
