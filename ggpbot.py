@@ -10680,6 +10680,7 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
         cross_ts = int(early.get("cross_timestamp"))
         retest_ts = int(early.get("retest_timestamp"))
         age = int(early.get("cross_age_bars"))
+        zone_ts = int(zone.get("available_timestamp", zone.get("created_timestamp")))
         zone_low, zone_high = float(zone.get("low")), float(zone.get("high"))
         ema9, vwap = float(early.get("ema9")), float(early.get("session_vwap"))
         max_zone_distance = float(gate.get("max_zone_distance_atr"))
@@ -10696,8 +10697,11 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
         or not zone_id or str(gate.get("zone_id") or "") != zone_id
         or gate.get("allowed") is not True
         or int(gate.get("retest_timestamp") or 0) != retest_ts
-        or not (0 < cross_ts < retest_ts == latest_ts)
-        or retest_ts not in closed_timestamps
+        or not (0 < zone_ts <= cross_ts < retest_ts == latest_ts)
+        or cross_ts not in closed_timestamps or retest_ts not in closed_timestamps
+        or int(gate.get("cross_timestamp") or 0) != cross_ts
+        or int(gate.get("zone_timestamp") or 0) != zone_ts
+        or str(gate.get("selected_anchor") or "") not in {"CROSS_ANCHOR", "INSTITUTIONAL_ZONE"}
         or age < 0 or age > 2
         or latest_ts - cross_ts > 2 * timeframe_ms
         or latest_ts - retest_ts > timeframe_ms
