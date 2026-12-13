@@ -426,6 +426,110 @@ def test_entry_capability_is_bound_to_thread_event_symbol_side_and_setup(monkeyp
         ggpbot._ENTRY_AUTHORITY_LOCAL.context = None
 
 
+
+@pytest.mark.parametrize("setup_type", [
+    "LIQUIDITY_SWEEP_REVERSAL",
+    "FAILED_AUCTION_REVERSAL",
+    "EXHAUSTION_REVERSAL",
+    "TREND_CONTINUATION_RETEST",
+    "ACCEPTANCE_CONTINUATION",
+])
+def test_independent_institutional_capability_does_not_require_cross_event_id(setup_type):
+    symbol = "BTC/USDT:USDT"
+    canonical = ggpbot.roro_canonical_symbol(symbol)
+    event_id = f"independent-event:{setup_type}"
+    context = {
+        "entry_authority": "UNIFIED_WATCHLIST",
+        "entry_type": "RORO_INSTITUTIONAL",
+        "event_id": event_id,
+        "symbol": canonical,
+        "side": "SELL",
+        "setup_type": setup_type,
+        "authorization": {
+            "authority": "UNIFIED_WATCHLIST",
+            "event_id": event_id,
+            "symbol": canonical,
+            "side": "SELL",
+        },
+    }
+    ggpbot._ENTRY_AUTHORITY_LOCAL.context = context
+    try:
+        assert ggpbot._entry_authorized_for(symbol, "SELL", "RORO_INSTITUTIONAL")
+    finally:
+        ggpbot._ENTRY_AUTHORITY_LOCAL.context = None
+
+
+def test_early_cross_capability_still_requires_exact_cross_identity():
+    symbol = "BTC/USDT:USDT"
+    canonical = ggpbot.roro_canonical_symbol(symbol)
+    event_id = "early-cross-event"
+    cross_event_id = "BUY:EMA9_SESSION_VWAP:1700000000000:RETEST:1700000900000"
+    context = {
+        "entry_authority": "UNIFIED_WATCHLIST",
+        "entry_type": "RORO_INSTITUTIONAL",
+        "event_id": event_id,
+        "symbol": canonical,
+        "side": "BUY",
+        "setup_type": "EARLY_CROSS_CONTINUATION",
+        "cross_event_id": cross_event_id,
+        "authorization": {
+            "authority": "UNIFIED_WATCHLIST",
+            "event_id": event_id,
+            "symbol": canonical,
+            "side": "BUY",
+            "cross_event_id": cross_event_id,
+        },
+    }
+    ggpbot._ENTRY_AUTHORITY_LOCAL.context = context
+    try:
+        assert ggpbot._entry_authorized_for(symbol, "BUY", "RORO_INSTITUTIONAL")
+        context["authorization"]["cross_event_id"] = "different-cross-event"
+        assert not ggpbot._entry_authorized_for(symbol, "BUY", "RORO_INSTITUTIONAL")
+        context["authorization"].pop("cross_event_id")
+        assert not ggpbot._entry_authorized_for(symbol, "BUY", "RORO_INSTITUTIONAL")
+        context["cross_event_id"] = ""
+        assert not ggpbot._entry_authorized_for(symbol, "BUY", "RORO_INSTITUTIONAL")
+    finally:
+        ggpbot._ENTRY_AUTHORITY_LOCAL.context = None
+
+
+def test_independent_capability_reaches_execute_entry_final_proof_without_cross_id(monkeypatch):
+    logs = []
+    monkeypatch.setattr(ggpbot, "log_execution", lambda message, *args, **kwargs: logs.append(str(message)))
+    symbol = "BTC/USDT:USDT"
+    canonical = ggpbot.roro_canonical_symbol(symbol)
+    event_id = "independent-event:execute-entry"
+    context = {
+        "entry_authority": "UNIFIED_WATCHLIST",
+        "entry_type": "RORO_INSTITUTIONAL",
+        "event_id": event_id,
+        "symbol": canonical,
+        "side": "SELL",
+        "setup_type": "LIQUIDITY_SWEEP_REVERSAL",
+        # Missing cross_event_id is intentional: this is an independent setup.
+        "authorization": {
+            "authority": "UNIFIED_WATCHLIST",
+            "event_id": event_id,
+            "symbol": canonical,
+            "side": "SELL",
+        },
+        # Force the existing final proof to reject safely before any order path.
+        "final_entry_proof_required": False,
+    }
+    ggpbot._ENTRY_AUTHORITY_LOCAL.context = context
+    try:
+        result = ggpbot.execute_entry(
+            "SELL", symbol, 100.0, 102.0, 99.0, 98.0,
+            5.0, "test independent authority", 1.0,
+            "REVERSAL", "RORO_INSTITUTIONAL", "INSTITUTIONAL",
+        )
+    finally:
+        ggpbot._ENTRY_AUTHORITY_LOCAL.context = None
+    assert result is False
+    assert any("ENTRY_FINAL_PROOF_REJECT" in message for message in logs)
+    assert not any("ENTRY_AUTHORITY_REJECT" in message for message in logs)
+
+
 def test_open_position_rejects_direct_order_without_capability(monkeypatch):
     logs = []
     monkeypatch.setattr(ggpbot, "log_execution", lambda message, *args, **kwargs: logs.append(str(message)))
