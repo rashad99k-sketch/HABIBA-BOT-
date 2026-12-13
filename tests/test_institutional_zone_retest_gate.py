@@ -105,7 +105,7 @@ def test_rejects_retest_not_on_latest_closed_candle():
         "BUY", _buy_frame(ts=4500), 100.2, 1.0, cross_proof=_cross()
     )
     assert result["allowed"] is False
-    assert result["reason"] == "RETEST_NOT_LATEST_CLOSED_CANDLE"
+    assert result["reason"] == "CROSS_ZONE_OR_RETEST_NOT_IN_CLOSED_CANDLE_HISTORY"
 
 
 def test_rejects_touch_without_directional_rejection_close():
@@ -116,7 +116,10 @@ def test_rejects_touch_without_directional_rejection_close():
 
 
 def test_sell_accepts_symmetric_cross_and_resistance_retest():
-    result = evaluate_institutional_zone_retest("SELL", _sell_frame(), 100.2, 1.0, cross_proof=_cross("SELL"))
+    result = evaluate_institutional_zone_retest(
+        "SELL", _sell_frame(), 100.2, 1.0, cross_proof=_cross("SELL"),
+        max_cross_distance_atr=0.05,
+    )
     assert result["allowed"] is True
     assert result["selected_anchor"] == "INSTITUTIONAL_ZONE"
 
