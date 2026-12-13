@@ -18,6 +18,7 @@ from roro_institutional import (
     StructuralStopLossEngine, InstitutionalDecision,
 )
 from early_cross_authority import evaluate_early_institutional_cross
+from institutional_zone_retest_gate import evaluate_institutional_zone_retest
 from opposing_zone_entry_guard import evaluate_opposing_zone_guard, apply_opposing_zone_wait, build_location_context
 import hashlib
 from roro_opportunity_pipeline import validate_closed_frame, classify_regime, confirmed_swings
@@ -616,6 +617,34 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
                     **early_cross, "status": "WAIT",
                     "reason": "EARLY_CROSS_STRUCTURAL_STOP_UNAVAILABLE",
                 }
+    # Every setup, including an already ENTRY_READY continuation/reversal, must
+    # carry a fresh EMA9/Session-VWAP proof. The former conditional skipped this
+    # check for pre-authorized engine decisions and allowed a cross bypass.
+    if decision.state == DecisionState.ENTRY_READY.value:
+        early_zones = []
+        if isinstance(context.get("order_block"), dict):
+            _ob = dict(context["order_block"])
+            _ob.update({"kind": "ORDER_BLOCK",
+                        "available_timestamp": _ob.get("impulse_timestamp", _ob.get("timestamp"))})
+            early_zones.append(_ob)
+        if isinstance(context.get("fvg"), dict):
+            _fvg = dict(context["fvg"])
+            _fvg.update({"kind": "FVG", "low": _fvg.get("lower"), "high": _fvg.get("upper"),
+                         "available_timestamp": _fvg.get("timestamp")})
+            early_zones.append(_fvg)
+        _sr = context.get("support_resistance") if isinstance(context.get("support_resistance"), dict) else {}
+        _sr_key = "supports" if side == "BUY" else "resistances"
+        for _sr_zone in _sr.get(_sr_key, []) if isinstance(_sr.get(_sr_key, []), list) else []:
+            if isinstance(_sr_zone, dict):
+                _zone = dict(_sr_zone)
+                _zone.update({"kind": "SUPPORT" if side == "BUY" else "RESISTANCE",
+                              "available_timestamp": _zone.get("confirmed_at_timestamp")})
+                early_zones.append(_zone)
+        early_cross = evaluate_early_institutional_cross(
+            closed, side, early_zones, timeframe_seconds=TIMEFRAME_SECONDS, now_ms=now_ms,
+            market_regime=context.get("regime"),
+        )
+
     # Directional location veto: do not short into a confirmed floor or buy into a confirmed ceiling.
     # This only changes ENTRY_READY to a retained WAIT state; it never creates the opposite trade.
     location_guard = evaluate_opposing_zone_guard(
@@ -627,6 +656,15 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
     decision_state, decision_reason = apply_opposing_zone_wait(
         decision.state, decision.reason, location_guard
     )
+
+    # Shared cross-anchored location gate; no setup label bypasses it.
+    zone_retest_gate = evaluate_institutional_zone_retest(
+        side, closed, context.get("price"), context.get("atr"),
+        cross_proof=early_cross,
+    )
+    if decision_state == DecisionState.ENTRY_READY.value and not zone_retest_gate.get("allowed"):
+        decision_state = DecisionState.WAITING_FOR_RETEST.value
+        decision_reason = str(zone_retest_gate.get("reason") or "WAITING_FOR_CROSS_ANCHORED_RETEST")
 
     reg, liq, ob, fvg = context["regime"], context["liquidity"], context["order_block"], context["fvg"]
     ob_state = "UNKNOWN"
@@ -656,6 +694,14 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             ob_ok = False
     fvg_ok = _fvg_matches_side(fvg, side)
     d, golden = _decision_result(decision), context["golden_zone"]
+    if early_cross.get("status") == "ACCEPT":
+        _cross_id = str(early_cross.get("cross_event_id") or "")
+        _retest_ts = int(early_cross.get("retest_timestamp") or 0)
+        d["evidence"] = list(d.get("evidence") or []) + [
+            "fresh_closed_ema9_session_vwap_cross",
+            f"cross_event_id:{_cross_id}",
+            f"retest_confirmed:{_retest_ts}",
+        ]
     # Explainable mode/entry-behavior classification. This is analytical metadata only;
     # UnifiedEntryAuthority and execute_entry remain the sole entry authorization path.
     _liq_conf = getattr(liq, "confidence", 0.0)
@@ -730,6 +776,7 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         "entry_zone_high": _intelligence.get("reference_high"),
         "adx": float(_adx_value) if np.isfinite(_adx_value) else None,
         "early_cross": early_cross, "cross_event_id": early_cross.get("cross_event_id"),
+        "zone_retest_gate": zone_retest_gate,
         "trend_classification": (
             "🟢 STRONG BULLISH" if reg.direction == "BULLISH" and np.isfinite(_adx_value) and _adx_value >= 25
             else "🔴 STRONG BEARISH" if reg.direction == "BEARISH" and np.isfinite(_adx_value) and _adx_value >= 25
