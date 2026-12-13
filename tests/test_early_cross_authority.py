@@ -86,6 +86,7 @@ def test_fresh_cross_with_adx_di_vwap_momentum_and_strong_zone_is_accepted(monke
     assert result["cross_age_bars"] == 1
     assert result["retest_timestamp"] == int(frame.timestamp.iloc[-1])
     assert result["retest_confirmed"] is True
+    assert result["retest_anchor"] == "INSTITUTIONAL_ZONE"
     assert result["cross_event_id"].startswith("BUY:EMA9_SESSION_VWAP:")
 
 
@@ -351,3 +352,22 @@ def test_zone_quality_rewards_fresh_sweep_and_rejects_depleted_zone():
     assert authority._select_zone(
         [{**fresh, "mitigation_count": 2}], "BUY", 102.0, 1.0
     ) is None
+
+def test_fresh_cross_accepts_clean_retest_at_ema9_vwap_band_away_from_order_block(monkeypatch):
+    frame = _frame()
+    frame.loc[119, ["open", "high", "low", "close"]] = [101.8, 102.2, 101.6, 102.05]
+    zones = _zone(frame)
+    zones[0].update({"low": 100.8, "high": 101.0})
+    monkeypatch.setattr(authority, "_indicators", _supporting_indicators)
+    monkeypatch.setattr(
+        authority, "compute_session_vwap",
+        lambda *args, **kwargs: pd.Series(np.full(len(frame), 101.8)),
+    )
+    result = authority.evaluate_early_institutional_cross(
+        frame, "BUY", zones, now_ms=int(frame.timestamp.iloc[-1]) + 900_000
+    )
+    assert result["status"] == "ACCEPT", result
+    assert result["retest_anchor"] == "CROSS_RETEST"
+    assert result["retest_anchor_low"] == 101.8
+    assert result["retest_anchor_high"] == 102.0
+

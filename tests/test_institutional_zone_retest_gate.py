@@ -63,6 +63,52 @@ def test_buy_accepts_when_price_is_near_cross_anchor_outside_zone_tolerance():
     assert result["selected_anchor"] == "CROSS_ANCHOR"
 
 
+
+def test_buy_accepts_retest_at_ema9_vwap_cross_band_without_touching_order_block():
+    proof = _cross()
+    proof["zone"].update({"low": 100.6, "high": 100.8})
+    proof["retest_anchor"] = "CROSS_RETEST"
+    proof["retest_anchor_low"] = 100.0
+    proof["retest_anchor_high"] = 100.1
+    proof["cross_event_id"] = (
+        "BUY:EMA9_SESSION_VWAP:1000:RETEST:3000:TRIGGER:3000:"
+        "ANCHOR:CROSS_RETEST:ZONE:ob:cross-1"
+    )
+    candles = [
+        {"timestamp": 500, "open": 99.8, "high": 100.2, "low": 99.7, "close": 100.0},
+        {"timestamp": 1000, "open": 99.8, "high": 100.2, "low": 99.7, "close": 100.0},
+        {"timestamp": 3000, "open": 100.0, "high": 100.3, "low": 99.5, "close": 100.2},
+    ]
+    result = evaluate_institutional_zone_retest(
+        "BUY", candles, 100.15, 1.0, cross_proof=proof
+    )
+    assert result["allowed"] is True, result
+    assert result["retest_anchor"] == "CROSS_RETEST"
+    assert result["selected_anchor"] == "CROSS_ANCHOR"
+
+
+def test_cross_band_retest_rejects_touch_without_rejection_close():
+    proof = _cross()
+    proof["zone"].update({"low": 100.6, "high": 100.8})
+    proof["retest_anchor"] = "CROSS_RETEST"
+    proof["retest_anchor_low"] = 100.0
+    proof["retest_anchor_high"] = 100.1
+    proof["cross_event_id"] = (
+        "BUY:EMA9_SESSION_VWAP:1000:RETEST:3000:TRIGGER:3000:"
+        "ANCHOR:CROSS_RETEST:ZONE:ob:cross-1"
+    )
+    candles = [
+        {"timestamp": 500, "open": 99.8, "high": 100.2, "low": 99.7, "close": 100.0},
+        {"timestamp": 1000, "open": 99.8, "high": 100.2, "low": 99.7, "close": 100.0},
+        {"timestamp": 3000, "open": 100.0, "high": 100.2, "low": 99.5, "close": 99.95},
+    ]
+    result = evaluate_institutional_zone_retest(
+        "BUY", candles, 100.15, 1.0, cross_proof=proof
+    )
+    assert result["allowed"] is False
+    assert result["reason"] == "CROSS_BAND_RETEST_REJECTION_NOT_CONFIRMED"
+
+
 def test_rejects_price_chasing_far_from_both_cross_and_related_zone():
     result = evaluate_institutional_zone_retest("BUY", _buy_frame(), 102.0, 1.0, cross_proof=_cross())
     assert result["allowed"] is False

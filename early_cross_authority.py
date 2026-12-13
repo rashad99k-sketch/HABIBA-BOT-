@@ -347,43 +347,79 @@ def evaluate_early_institutional_cross(
     except (TypeError, ValueError, OverflowError):
         return {"status": "WAIT", "reason": "ZONE_TIMESTAMP_INVALID"}
     retest_idx = None
+    retest_anchor = None
+    retest_anchor_low = retest_anchor_high = None
     for j in range(i + 1, last + 1):
         candle = x.iloc[j]
         if int(candle.timestamp) <= int(zone_ts):
             continue
-        line = max(float(ind["ema9"].iloc[j]), float(vwap.iloc[j])) if direction == "BUY" else min(float(ind["ema9"].iloc[j]), float(vwap.iloc[j]))
+        ema9_at_retest = float(ind["ema9"].iloc[j])
+        vwap_at_retest = float(vwap.iloc[j])
+        cross_band_low, cross_band_high = sorted((ema9_at_retest, vwap_at_retest))
+        line = cross_band_high if direction == "BUY" else cross_band_low
         body = abs(float(candle.close) - float(candle.open))
         candle_range = max(float(candle.high) - float(candle.low), 1e-12)
         zone_low, zone_high = float(zone["low"]), float(zone["high"])
         tolerance = RETEST_TOLERANCE_ATR * atr
+        zone_intersects = (
+            float(candle.low) <= zone_high + tolerance
+            and float(candle.high) >= zone_low - tolerance
+        )
         if direction == "BUY":
-            # A valid support retest must interact with the zone and EMA9/VWAP,
-            # reject without materially breaking the zone, then close above it.
-            touched = (
-                zone_low - tolerance <= float(candle.low) <= zone_high + tolerance
+            zone_touched = (
+                zone_intersects
+                and zone_low - tolerance <= float(candle.low) <= zone_high + tolerance
                 and float(candle.low) <= line + tolerance
             )
-            confirmed = (
-                float(candle.close) > float(candle.open)
-                and float(candle.close) > line
+            deep_zone_break = zone_intersects and float(candle.low) < zone_low - tolerance
+            cross_touched = (
+                float(candle.low) <= cross_band_high + tolerance
+                and float(candle.high) >= cross_band_low - tolerance
+            )
+            zone_confirmed = (
+                zone_touched and float(candle.close) > float(candle.open)
                 and float(candle.close) > zone_high
+            )
+            cross_confirmed = (
+                cross_touched and not deep_zone_break
+                and float(candle.close) > float(candle.open)
+                and float(candle.close) > cross_band_high
             )
             rejection_wick = min(float(candle.open), float(candle.close)) - float(candle.low)
         else:
-            # Mirror the same rule for resistance; no deep penetration accepted.
-            touched = (
-                zone_low - tolerance <= float(candle.high) <= zone_high + tolerance
+            zone_touched = (
+                zone_intersects
+                and zone_low - tolerance <= float(candle.high) <= zone_high + tolerance
                 and float(candle.high) >= line - tolerance
             )
-            confirmed = (
-                float(candle.close) < float(candle.open)
-                and float(candle.close) < line
+            deep_zone_break = zone_intersects and float(candle.high) > zone_high + tolerance
+            cross_touched = (
+                float(candle.high) >= cross_band_low - tolerance
+                and float(candle.low) <= cross_band_high + tolerance
+            )
+            zone_confirmed = (
+                zone_touched and float(candle.close) < float(candle.open)
                 and float(candle.close) < zone_low
             )
+            cross_confirmed = (
+                cross_touched and not deep_zone_break
+                and float(candle.close) < float(candle.open)
+                and float(candle.close) < cross_band_low
+            )
             rejection_wick = float(candle.high) - max(float(candle.open), float(candle.close))
-        if touched and confirmed and rejection_wick >= max(body * 0.5, candle_range * 0.12):
-            # Use the newest valid closed-candle retest, not the first historical touch.
+        # Prefer an approved OB/FVG/SR rejection when the candle confirms both.
+        # Otherwise a clean EMA9/VWAP-band rejection is a valid cross-location retest.
+        candidate_anchor = (
+            "INSTITUTIONAL_ZONE" if zone_confirmed
+            else "CROSS_RETEST" if cross_confirmed else None
+        )
+        if candidate_anchor and rejection_wick >= max(body * 0.5, candle_range * 0.12):
             retest_idx = j
+            retest_anchor = candidate_anchor
+            if candidate_anchor == "INSTITUTIONAL_ZONE":
+                retest_anchor_low, retest_anchor_high = zone_low, zone_high
+            else:
+                retest_anchor_low, retest_anchor_high = cross_band_low, cross_band_high
     if retest_idx is None:
         return {"status": "WAIT", "reason": "CROSS_RETEST_PENDING",
                 "cross_timestamp": int(x.timestamp.iloc[i]),
@@ -436,13 +472,16 @@ def evaluate_early_institutional_cross(
         return {"status": "WAIT", "reason": "CROSS_RELATED_ZONE_ID_MISSING"}
     cross_event_id = (
         f"{direction}:EMA9_SESSION_VWAP:{int(x.timestamp.iloc[i])}:"
-        f"RETEST:{retest_ts}:TRIGGER:{trigger_ts}:ZONE:{zone_identity}"
+        f"RETEST:{retest_ts}:TRIGGER:{trigger_ts}:ANCHOR:{retest_anchor}:ZONE:{zone_identity}"
     )
     return {
         "status": "ACCEPT", "reason": "EARLY_INSTITUTIONAL_CROSS_CONFIRMED",
         "side": direction, "cross_timestamp": cross_ts,
         "cross_event_id": cross_event_id, "retest_timestamp": retest_ts,
         "trigger_timestamp": trigger_ts, "retest_confirmed": True, "momentum_path_confirmed": True,
+        "retest_anchor": retest_anchor,
+        "retest_anchor_low": round(float(retest_anchor_low), 10),
+        "retest_anchor_high": round(float(retest_anchor_high), 10),
         "cross_age_bars": int(last - i), "price": px, "atr": atr,
         "retest_close": retest_close,
         "retest_rejection_wick": round(

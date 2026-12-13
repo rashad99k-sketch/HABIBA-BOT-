@@ -58,6 +58,9 @@ def evaluate_institutional_zone_retest(
         low, high = float(zone.get("low")), float(zone.get("high"))
         quality = float(zone.get("quality_score"))
         zone_id = str(zone.get("zone_id") or "").strip()
+        retest_anchor = str(early.get("retest_anchor") or "INSTITUTIONAL_ZONE").upper()
+        retest_anchor_low = float(early.get("retest_anchor_low", low))
+        retest_anchor_high = float(early.get("retest_anchor_high", high))
     except (AttributeError, TypeError, ValueError, OverflowError):
         return {"allowed": False, "status": "WAIT", "reason": "CROSS_ZONE_IDENTITY_INCOMPLETE"}
 
@@ -70,11 +73,17 @@ def evaluate_institutional_zone_retest(
         or early.get("retest_confirmed") is not True
         or early.get("momentum_path_confirmed") is not True
         or not cross_id or not zone_id or not cross_id.endswith(f":ZONE:{zone_id}")
-        or f":RETEST:{retest_ts}:TRIGGER:{trigger_ts}:ZONE:" not in cross_id
+        or retest_anchor not in {"INSTITUTIONAL_ZONE", "CROSS_RETEST"}
+        or (
+            f":RETEST:{retest_ts}:TRIGGER:{trigger_ts}:ANCHOR:{retest_anchor}:ZONE:" not in cross_id
+            if early.get("retest_anchor") else
+            f":RETEST:{retest_ts}:TRIGGER:{trigger_ts}:ZONE:" not in cross_id
+        )
         or str(zone.get("direction") or "").upper() != expected_zone_direction
         or zone.get("approval") != "APPROVED"
-        or not all(math.isfinite(v) for v in (ema9, vwap, low, high, quality))
+        or not all(math.isfinite(v) for v in (ema9, vwap, low, high, quality, retest_anchor_low, retest_anchor_high))
         or low <= 0 or high <= low or quality < 60.0
+        or retest_anchor_low <= 0 or retest_anchor_high <= retest_anchor_low
         or cross_ts <= 0 or not (cross_ts < retest_ts <= trigger_ts)
         or zone_ts <= 0 or zone_ts >= retest_ts
         or cross_age < 0 or cross_age > 2
@@ -107,21 +116,38 @@ def evaluate_institutional_zone_retest(
     if rh < max(ro, rc, rl) or rl > min(ro, rc, rh) or th < max(to, tc, tl) or tl > min(to, tc, th):
         return {"allowed": False, "status": "WAIT", "reason": "INVALID_CLOSED_CANDLE"}
 
-    overlap = rl <= high and rh >= low
     retest_body = abs(rc - ro)
     retest_range = max(rh - rl, 1e-12)
+    retest_low, retest_high = (
+        (low, high) if retest_anchor == "INSTITUTIONAL_ZONE"
+        else (retest_anchor_low, retest_anchor_high)
+    )
+    overlap = rl <= retest_high and rh >= retest_low
+    zone_intersects = rl <= high and rh >= low
+    deep_zone_break = (
+        zone_intersects and rl < low
+        if direction == "BUY"
+        else zone_intersects and rh > high
+    )
     if direction == "BUY":
-        rejection = rc > ro and rc > high and (min(ro, rc) - rl) >= max(retest_body * 0.5, retest_range * 0.12)
-        trigger_confirmed = trigger_ts == retest_ts or (
-            tc > to and tc > rh
+        rejection = (
+            rc > ro and rc > retest_high
+            and (min(ro, rc) - rl) >= max(retest_body * 0.5, retest_range * 0.12)
         )
+        trigger_confirmed = trigger_ts == retest_ts or (tc > to and tc > rh)
     else:
-        rejection = rc < ro and rc < low and (rh - max(ro, rc)) >= max(retest_body * 0.5, retest_range * 0.12)
-        trigger_confirmed = trigger_ts == retest_ts or (
-            tc < to and tc < rl
+        rejection = (
+            rc < ro and rc < retest_low
+            and (rh - max(ro, rc)) >= max(retest_body * 0.5, retest_range * 0.12)
         )
-    if not overlap or not rejection:
-        return {"allowed": False, "status": "WAIT", "reason": "RELATED_ZONE_RETEST_REJECTION_NOT_CONFIRMED"}
+        trigger_confirmed = trigger_ts == retest_ts or (tc < to and tc < rl)
+    if not overlap or not rejection or (retest_anchor == "CROSS_RETEST" and deep_zone_break):
+        reason = (
+            "RELATED_ZONE_RETEST_REJECTION_NOT_CONFIRMED"
+            if retest_anchor == "INSTITUTIONAL_ZONE"
+            else "CROSS_BAND_RETEST_REJECTION_NOT_CONFIRMED"
+        )
+        return {"allowed": False, "status": "WAIT", "reason": reason}
     if not trigger_confirmed:
         return {"allowed": False, "status": "WAIT", "reason": "POST_RETEST_TRIGGER_PENDING"}
 
@@ -147,6 +173,8 @@ def evaluate_institutional_zone_retest(
         "retest_timestamp": retest_ts, "trigger_timestamp": trigger_ts,
         "zone_id": zone_id, "zone_kind": str(zone.get("kind") or "INSTITUTIONAL_ZONE"),
         "zone_low": low, "zone_high": high, "zone_timestamp": zone_ts,
+        "retest_anchor": retest_anchor,
+        "retest_anchor_low": retest_anchor_low, "retest_anchor_high": retest_anchor_high,
         "distance_to_cross_atr": round(distance_cross, 5),
         "distance_to_zone_atr": round(distance_zone, 5),
         "max_cross_distance_atr": cross_limit, "max_zone_distance_atr": zone_limit,

@@ -10769,6 +10769,11 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
         zone_ts = int(zone.get("available_timestamp", zone.get("created_timestamp")))
         zone_low, zone_high = float(zone.get("low")), float(zone.get("high"))
         ema9, vwap = float(early.get("ema9")), float(early.get("session_vwap"))
+        retest_anchor = str(early.get("retest_anchor") or "INSTITUTIONAL_ZONE").upper()
+        retest_anchor_low = float(early.get("retest_anchor_low", zone_low))
+        retest_anchor_high = float(early.get("retest_anchor_high", zone_high))
+        gate_anchor_low = float(gate.get("retest_anchor_low", zone_low))
+        gate_anchor_high = float(gate.get("retest_anchor_high", zone_high))
         max_zone_distance = float(gate.get("max_zone_distance_atr"))
         max_cross_distance = float(gate.get("max_cross_distance_atr"))
     except (TypeError, ValueError, OverflowError):
@@ -10782,7 +10787,11 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
         or early.get("momentum_path_confirmed") is not True
         or not cross_id or cross_id != early_id or cross_id != gate_id
         or not zone_id or not cross_id.endswith(f":ZONE:{zone_id}")
-        or f":RETEST:{retest_ts}:TRIGGER:{trigger_ts}:ZONE:" not in cross_id
+        or (
+            f":RETEST:{retest_ts}:TRIGGER:{trigger_ts}:ANCHOR:{retest_anchor}:ZONE:" not in cross_id
+            if early.get("retest_anchor") else
+            f":RETEST:{retest_ts}:TRIGGER:{trigger_ts}:ZONE:" not in cross_id
+        )
         or str(zone.get("direction") or "").upper() != expected_zone_direction
         or zone.get("approval") != "APPROVED"
         or gate.get("allowed") is not True
@@ -10792,6 +10801,12 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
         or int(gate.get("cross_timestamp") or 0) != cross_ts
         or int(gate.get("zone_timestamp") or 0) != zone_ts
         or str(gate.get("selected_anchor") or "") not in {"CROSS_ANCHOR", "INSTITUTIONAL_ZONE"}
+        or str(gate.get("retest_anchor") or "INSTITUTIONAL_ZONE") != retest_anchor
+        or retest_anchor not in {"INSTITUTIONAL_ZONE", "CROSS_RETEST"}
+        or not all(math.isfinite(v) for v in (retest_anchor_low, retest_anchor_high, gate_anchor_low, gate_anchor_high))
+        or retest_anchor_low <= 0 or retest_anchor_high <= retest_anchor_low
+        or not math.isclose(retest_anchor_low, gate_anchor_low, rel_tol=0.0, abs_tol=1e-10)
+        or not math.isclose(retest_anchor_high, gate_anchor_high, rel_tol=0.0, abs_tol=1e-10)
         or (
             ("CONTINUATION" in str(context.get("setup_type") or "").upper()
              and str(context.get("setup_type") or "").upper() != "EARLY_CROSS_CONTINUATION")
@@ -10947,11 +10962,18 @@ def smart_opportunity_selection():
                 for zone in location_candidates
             ]
             actionable_locations = [check for check in location_checks if check.get("valid")]
-            if not actionable_locations:
+            cross_zone_gate = item.get("zone_retest_gate") if isinstance(item.get("zone_retest_gate"), dict) else {}
+            cross_zone_anchor_valid = (
+                cross_zone_gate.get("allowed") is True
+                and cross_zone_gate.get("selected_anchor") in {"CROSS_ANCHOR", "INSTITUTIONAL_ZONE"}
+            )
+            # The strict event-bound gate is authoritative; the older broad
+            # 1.5-ATR zone scan is diagnostic and must not veto a valid cross retest.
+            if not actionable_locations and not cross_zone_anchor_valid:
                 item["decision_state"] = "NO_CHASE"
-                item["rejection_reason"] = "ENTRY_WINDOW_MISSED_EXECUTION_PRICE_OUTSIDE_INSTITUTIONAL_ZONE"
+                item["rejection_reason"] = "ENTRY_WINDOW_MISSED_EXECUTION_PRICE_OUTSIDE_CROSS_AND_INSTITUTIONAL_ZONE"
                 log_execution(
-                    f"[LOCATION_FIRST] {exchange_sym} {side} blocked: no actionable zone within 1.5 ATR at execution price",
+                    f"[LOCATION_FIRST] {exchange_sym} {side} blocked: no approved cross or related institutional zone at execution price",
                     "WARN",
                 )
                 continue

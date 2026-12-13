@@ -108,3 +108,30 @@ def test_final_proof_rejects_side_mismatch_and_missing_final_proof_flag():
     assert _final_entry_proof(context, "SELL", 100.2, 1.0)[0] is False
     context["final_entry_proof_required"] = False
     assert _final_entry_proof(context, "BUY", 100.2, 1.0)[0] is False
+
+def test_final_proof_accepts_cross_band_retest_when_anchor_identity_matches():
+    context = _context()
+    context["early_cross"]["retest_anchor"] = "CROSS_RETEST"
+    context["early_cross"]["retest_anchor_low"] = 100.0
+    context["early_cross"]["retest_anchor_high"] = 100.1
+    context["zone_retest_gate"]["retest_anchor"] = "CROSS_RETEST"
+    context["zone_retest_gate"]["retest_anchor_low"] = 100.0
+    context["zone_retest_gate"]["retest_anchor_high"] = 100.1
+    context["cross_event_id"] = (
+        f"BUY:EMA9_SESSION_VWAP:{CROSS_TS}:RETEST:{LATEST}:TRIGGER:{LATEST}:"
+        f"ANCHOR:CROSS_RETEST:ZONE:ob:cross-identity-1"
+    )
+    context["early_cross"]["cross_event_id"] = context["cross_event_id"]
+    context["zone_retest_gate"]["cross_event_id"] = context["cross_event_id"]
+    ok, reason = _final_entry_proof(context, "BUY", 100.2, 1.0)
+    assert ok, reason
+
+
+def test_final_proof_rejects_retest_anchor_handoff_mismatch():
+    context = _context()
+    context["early_cross"]["retest_anchor"] = "CROSS_RETEST"
+    context["early_cross"]["retest_anchor_low"] = 100.0
+    context["early_cross"]["retest_anchor_high"] = 100.1
+    context["zone_retest_gate"]["retest_anchor"] = "INSTITUTIONAL_ZONE"
+    assert _final_entry_proof(context, "BUY", 100.2, 1.0)[0] is False
+
