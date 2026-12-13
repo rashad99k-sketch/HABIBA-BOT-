@@ -28,12 +28,20 @@ def _cross(side="BUY", **overrides):
     return proof
 
 
-def _buy_frame(ts=3000):
-    return [{"timestamp": ts, "open": 100.0, "high": 101.0, "low": 99.5, "close": 100.8}]
+def _buy_frame(ts=3000, zone_ts=500):
+    return [
+        {"timestamp": zone_ts, "open": 99.8, "high": 100.2, "low": 99.7, "close": 100.0},
+        {"timestamp": 1000, "open": 99.9, "high": 100.2, "low": 99.8, "close": 100.1},
+        {"timestamp": ts, "open": 100.0, "high": 101.0, "low": 99.5, "close": 100.8},
+    ]
 
 
-def _sell_frame(ts=3000):
-    return [{"timestamp": ts, "open": 100.2, "high": 101.0, "low": 99.4, "close": 99.7}]
+def _sell_frame(ts=3000, zone_ts=500):
+    return [
+        {"timestamp": zone_ts, "open": 100.2, "high": 100.5, "low": 100.0, "close": 100.2},
+        {"timestamp": 1000, "open": 100.2, "high": 100.4, "low": 100.0, "close": 100.1},
+        {"timestamp": ts, "open": 100.2, "high": 101.0, "low": 99.4, "close": 99.7},
+    ]
 
 
 def test_buy_accepts_fresh_cross_and_related_zone_retest_near_zone():
@@ -78,6 +86,16 @@ def test_rejects_stale_cross():
         "BUY", _buy_frame(), 100.2, 1.0, cross_proof=_cross(cross_age_bars=3)
     )
     assert result["allowed"] is False
+
+
+def test_accepts_causal_zone_created_after_cross_but_before_retest():
+    proof = _cross()
+    proof["zone"]["available_timestamp"] = 2000
+    result = evaluate_institutional_zone_retest(
+        "BUY", _buy_frame(zone_ts=2000), 100.4, 1.0, cross_proof=proof
+    )
+    assert result["allowed"] is True
+    assert result["zone_timestamp"] == 2000
 
 
 def test_rejects_retest_not_on_latest_closed_candle():
