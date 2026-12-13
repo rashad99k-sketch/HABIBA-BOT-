@@ -617,9 +617,8 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
                     **early_cross, "status": "WAIT",
                     "reason": "EARLY_CROSS_STRUCTURAL_STOP_UNAVAILABLE",
                 }
-    # Every setup, including an already ENTRY_READY continuation/reversal, must
-    # carry a fresh EMA9/Session-VWAP proof. The former conditional skipped this
-    # check for pre-authorized engine decisions and allowed a cross bypass.
+    # Revalidate the dedicated cross setup at the bridge boundary. Independent
+    # institutional engines retain their own setup-specific authorization below.
     if (decision.state == DecisionState.ENTRY_READY.value
             and str(decision.setup_type or "").strip().upper() == "EARLY_CROSS_CONTINUATION"):
         early_zones = []
@@ -799,6 +798,8 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
                 break
         if _retest_zone_kind:
             break
+    if _retest_zone_kind in {"ORDER_BLOCK", "FVG", "SUPPORT", "RESISTANCE"}:
+        _zone_low = _zone_high = None
     if _retest_zone_kind == "ORDER_BLOCK" and ob_ok and isinstance(ob, dict):
         _zone_low, _zone_high = float(ob.get("low", 0) or 0), float(ob.get("high", 0) or 0)
     elif _retest_zone_kind == "FVG" and fvg_ok and isinstance(fvg, dict):
