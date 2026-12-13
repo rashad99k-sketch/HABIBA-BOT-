@@ -14,6 +14,8 @@ def _zone(**overrides):
 
 def _cross(side="BUY", **overrides):
     zone = _zone(direction="BULLISH" if side == "BUY" else "BEARISH")
+    if side == "SELL":
+        zone.update({"low": 100.0, "high": 100.5})
     proof = {
         "status": "ACCEPT", "reason": "EARLY_INSTITUTIONAL_CROSS_CONFIRMED",
         "side": side, "cross_timestamp": 1000, "retest_timestamp": 3000,
