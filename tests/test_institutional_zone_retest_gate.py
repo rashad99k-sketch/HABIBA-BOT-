@@ -19,9 +19,9 @@ def _cross(side="BUY", **overrides):
     proof = {
         "status": "ACCEPT", "reason": "EARLY_INSTITUTIONAL_CROSS_CONFIRMED",
         "side": side, "cross_timestamp": 1000, "retest_timestamp": 3000,
-        "cross_age_bars": 2, "retest_confirmed": True,
+        "trigger_timestamp": 3000, "cross_age_bars": 2, "retest_confirmed": True,
         "momentum_path_confirmed": True,
-        "cross_event_id": f"{side}:EMA9_SESSION_VWAP:1000:RETEST:3000:ZONE:ob:cross-1",
+        "cross_event_id": f"{side}:EMA9_SESSION_VWAP:1000:RETEST:3000:TRIGGER:3000:ZONE:ob:cross-1",
         "ema9": 100.0, "session_vwap": 100.1, "zone": zone,
     }
     proof.update(overrides)
@@ -100,12 +100,39 @@ def test_accepts_causal_zone_created_after_cross_but_before_retest():
     assert result["zone_timestamp"] == 2000
 
 
+def test_accepts_post_retest_trigger_on_next_closed_candle():
+    proof = _cross()
+    proof["trigger_timestamp"] = 3900
+    proof["cross_event_id"] = "BUY:EMA9_SESSION_VWAP:1000:RETEST:3000:TRIGGER:3900:ZONE:ob:cross-1"
+    candles = _buy_frame() + [
+        {"timestamp": 3900, "open": 100.8, "high": 101.5, "low": 100.6, "close": 101.3}
+    ]
+    result = evaluate_institutional_zone_retest(
+        "BUY", candles, 100.4, 1.0, cross_proof=proof
+    )
+    assert result["allowed"] is True
+    assert result["retest_timestamp"] == 3000
+    assert result["trigger_timestamp"] == 3900
+
+
+def test_rejects_post_retest_trigger_without_breaking_retest_extreme():
+    proof = _cross()
+    proof["trigger_timestamp"] = 3900
+    proof["cross_event_id"] = "BUY:EMA9_SESSION_VWAP:1000:RETEST:3000:TRIGGER:3900:ZONE:ob:cross-1"
+    candles = _buy_frame() + [
+        {"timestamp": 3900, "open": 100.8, "high": 101.0, "low": 100.6, "close": 100.9}
+    ]
+    result = evaluate_institutional_zone_retest("BUY", candles, 100.4, 1.0, cross_proof=proof)
+    assert result["allowed"] is False
+    assert result["reason"] == "POST_RETEST_TRIGGER_PENDING"
+
+
 def test_rejects_retest_not_on_latest_closed_candle():
     result = evaluate_institutional_zone_retest(
         "BUY", _buy_frame(ts=4500), 100.2, 1.0, cross_proof=_cross()
     )
     assert result["allowed"] is False
-    assert result["reason"] == "CROSS_ZONE_OR_RETEST_NOT_IN_CLOSED_CANDLE_HISTORY"
+    assert result["reason"] == "CROSS_ZONE_RETEST_OR_TRIGGER_NOT_CLOSED"
 
 
 def test_rejects_touch_without_directional_rejection_close():
