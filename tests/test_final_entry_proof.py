@@ -129,6 +129,8 @@ def test_final_proof_accepts_cross_band_retest_when_anchor_identity_matches():
     )
     context["early_cross"]["cross_event_id"] = context["cross_event_id"]
     context["zone_retest_gate"]["cross_event_id"] = context["cross_event_id"]
+    # The evidence handoff is part of the final identity proof too.
+    context["evidence"][0] = f"cross_event_id:{context['cross_event_id']}"
     ok, reason = _final_entry_proof(context, "BUY", 100.2, 1.0)
     assert ok, reason
 
