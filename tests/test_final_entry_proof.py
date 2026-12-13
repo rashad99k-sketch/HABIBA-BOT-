@@ -159,6 +159,9 @@ def _independent_context(setup_type):
         "setup_type": setup_type,
         "event_id": context["event_id"],
         "origin_timestamp": CROSS_TS,
+        # Reversal/retest setups require a closed-candle retest linked to the event.
+        # Acceptance continuation is allowed to authorize without one.
+        "retest_timestamp": LATEST,
         "entry_zone_low": 99.5,
         "entry_zone_high": 100.5,
         "max_entry_zone_distance_atr": 1.5,
@@ -214,3 +217,18 @@ def test_independent_continuation_rejects_missing_bos_or_retest_link():
         "structure_event": "BEARISH_BOS",
     })
     assert not _final_entry_proof(context, "BUY", 100.2, 1.0)[0]
+
+
+def test_independent_reversal_rejects_missing_closed_candle_retest():
+    context = _independent_context("LIQUIDITY_SWEEP_REVERSAL")
+    context["independent_setup_gate"]["retest_timestamp"] = 0
+    ok, reason = _final_entry_proof(context, "BUY", 100.2, 1.0)
+    assert not ok
+    assert reason == "independent_setup_event_zone_or_freshness_mismatch"
+
+
+def test_acceptance_continuation_does_not_require_a_retest_event():
+    context = _independent_context("ACCEPTANCE_CONTINUATION")
+    context["independent_setup_gate"]["retest_timestamp"] = 0
+    ok, reason = _final_entry_proof(context, "BUY", 100.2, 1.0)
+    assert ok, reason
