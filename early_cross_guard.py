@@ -36,6 +36,6 @@ def is_authorized_early_cross(setup: str, early_cross: Any) -> bool:
         and early_cross.get("zone_quality_approval") is True
         and bool(str(zone.get("zone_id") or "").strip())
         and quality >= 60.0
-        and cross_ts > 0 and zone_ts > 0 and zone_ts <= cross_ts
+        and cross_ts > 0 and zone_ts > 0 and zone_ts < retest_ts
         and int(early_cross.get("cross_age_bars", 999)) <= 2
     )
