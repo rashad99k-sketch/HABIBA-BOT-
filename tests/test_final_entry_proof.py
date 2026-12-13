@@ -159,6 +159,7 @@ def _independent_context(setup_type):
         "setup_type": setup_type,
         "event_id": context["event_id"],
         "origin_timestamp": CROSS_TS,
+        "retest_timestamp": LATEST,
         "entry_zone_low": 99.5,
         "entry_zone_high": 100.5,
         "max_entry_zone_distance_atr": 1.5,

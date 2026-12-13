@@ -678,10 +678,18 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         except (TypeError, ValueError, OverflowError):
             _origin_ts = _retest_ts = _latest_ts = 0
         _engine_evidence = [str(value).strip() for value in (decision.evidence or ())]
+        _retest_required = setup_name in {
+            "LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL",
+            "EXHAUSTION_REVERSAL", "TREND_CONTINUATION_RETEST",
+        }
+        _retest_valid = (
+            (_retest_ts > _origin_ts and _retest_ts in _closed_ts and _latest_ts >= _retest_ts)
+            if _retest_ts > 0 else not _retest_required
+        )
         _fresh_event = bool(
             decision.event_id and _origin_ts > 0 and _origin_ts in _closed_ts
-            and _retest_ts > _origin_ts and _retest_ts in _closed_ts
-            and _latest_ts >= _retest_ts
+            and _retest_valid
+            and _latest_ts >= _origin_ts
             and _latest_ts - _origin_ts <= 48 * TIMEFRAME_SECONDS * 1000
             and _engine_evidence
         )
