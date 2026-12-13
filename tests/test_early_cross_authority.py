@@ -226,10 +226,17 @@ def test_early_cross_guard_requires_complete_authority_evidence():
     assert not is_authorized_early_cross(
         "EARLY_CROSS_CONTINUATION", {**proof, "momentum_path_confirmed": False}
     )
-    assert not is_authorized_early_cross(
-        "EARLY_CROSS_CONTINUATION",
-        {**proof, "zone": {**proof["zone"], "available_timestamp": proof["cross_timestamp"] + 1}},
-    )
+    # A causally formed zone may appear after the cross, but never after its retest.
+    post_cross_zone = {
+        **proof,
+        "zone": {**proof["zone"], "available_timestamp": proof["cross_timestamp"] + 1},
+    }
+    assert is_authorized_early_cross("EARLY_CROSS_CONTINUATION", post_cross_zone)
+    post_retest_zone = {
+        **proof,
+        "zone": {**proof["zone"], "available_timestamp": proof["retest_timestamp"] + 1},
+    }
+    assert not is_authorized_early_cross("EARLY_CROSS_CONTINUATION", post_retest_zone)
     assert not is_authorized_early_cross("TREND_CONTINUATION_RETEST", proof)
 
 
