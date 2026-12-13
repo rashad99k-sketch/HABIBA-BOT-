@@ -46,9 +46,11 @@ def test_buy_accepts_fresh_cross_and_related_zone_retest_near_zone():
 
 
 def test_buy_accepts_when_price_is_near_cross_anchor_even_if_outside_zone_tolerance():
+    proof = _cross()
+    proof["zone"].update({"low": 100.3, "high": 100.5})
     result = evaluate_institutional_zone_retest(
-        "BUY", _buy_frame(), 100.25, 1.0, cross_proof=_cross(),
-        max_entry_distance_atr=0.05, max_cross_distance_atr=0.20,
+        "BUY", _buy_frame(), 100.25, 1.0, cross_proof=proof,
+        max_entry_distance_atr=0.01, max_cross_distance_atr=0.20,
     )
     assert result["allowed"] is True
     assert result["selected_anchor"] == "CROSS_ANCHOR"
