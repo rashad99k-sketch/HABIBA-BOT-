@@ -53,6 +53,17 @@ def test_final_proof_accepts_fresh_cross_and_related_retest_for_both_sides():
         assert ok, reason
 
 
+def test_final_proof_accepts_zone_formed_after_cross_before_retest():
+    context = _context()
+    context["early_cross"]["zone"]["available_timestamp"] = CROSS_TS + 1
+    context["zone_retest_gate"]["zone_timestamp"] = CROSS_TS + 1
+    context["closed_candle_frame"] = pd.DataFrame(
+        {"timestamp": [CROSS_TS, CROSS_TS + 1, LATEST]}
+    )
+    ok, reason = _final_entry_proof(context, "BUY", 100.2, 1.0)
+    assert ok, reason
+
+
 def test_final_proof_rejects_missing_cross_even_for_continuation_setup():
     context = _context()
     context["early_cross"] = {}
