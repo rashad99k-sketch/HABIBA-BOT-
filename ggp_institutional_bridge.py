@@ -672,6 +672,9 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             _engine_retest_ts = int(decision.retest_timestamp)
             _zone_kind = str((early_cross.get("zone") or {}).get("kind") or "").upper()
             _engine_evidence = [str(value).upper() for value in (decision.evidence or ())]
+            _structure_event = next(
+                (value for value in _engine_evidence if "BOS" in value or "CHOCH" in value), ""
+            )
             _zone_kind_matches = bool(_zone_kind) and any(_zone_kind in value for value in _engine_evidence)
             _retest_evidence_matches = f"retest_confirmed:{_retest_ts}" in {
                 str(value).lower() for value in (decision.evidence or ())
@@ -679,12 +682,13 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         except (TypeError, ValueError, OverflowError):
             _cross_ts = _retest_ts = _bos_ts = _engine_retest_ts = 0
             _zone_kind = ""
+            _structure_event = ""
             _zone_kind_matches = _retest_evidence_matches = False
         if not (
             zone_retest_gate.get("allowed") is True
             and 0 < _cross_ts < _bos_ts < _retest_ts
             and _engine_retest_ts == _retest_ts
-            and _zone_kind_matches and _retest_evidence_matches
+            and _structure_event and _zone_kind_matches and _retest_evidence_matches
         ):
             zone_retest_gate["allowed"] = False
             zone_retest_gate["status"] = "WAIT"
@@ -694,6 +698,7 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
                 "structure_timestamp": _bos_ts,
                 "structure_retest_timestamp": _engine_retest_ts,
                 "structure_zone_kind": _zone_kind,
+                "structure_event": _structure_event,
             })
 
     if decision_state == DecisionState.ENTRY_READY.value and not zone_retest_gate.get("allowed"):
