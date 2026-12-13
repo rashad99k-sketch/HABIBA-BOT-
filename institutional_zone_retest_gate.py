@@ -71,7 +71,7 @@ def evaluate_institutional_zone_retest(
         or not all(math.isfinite(v) for v in (ema9, vwap, low, high, quality))
         or low <= 0 or high <= low or quality < 60.0
         or cross_ts <= 0 or retest_ts <= cross_ts or zone_ts <= 0
-        or zone_ts > cross_ts or cross_age < 0 or cross_age > 2
+        or zone_ts >= retest_ts or cross_age < 0 or cross_age > 2
     ):
         return {"allowed": False, "status": "WAIT", "reason": "CROSS_OR_RELATED_ZONE_NOT_AUTHORIZED"}
 
