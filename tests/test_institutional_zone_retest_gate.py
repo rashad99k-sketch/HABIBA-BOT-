@@ -29,19 +29,21 @@ def _cross(side="BUY", **overrides):
 
 
 def _buy_frame(ts=3000, zone_ts=500):
-    return [
-        {"timestamp": zone_ts, "open": 99.8, "high": 100.2, "low": 99.7, "close": 100.0},
-        {"timestamp": 1000, "open": 99.9, "high": 100.2, "low": 99.8, "close": 100.1},
-        {"timestamp": ts, "open": 100.0, "high": 101.0, "low": 99.5, "close": 100.8},
+    history = [
+        {"timestamp": stamp, "open": 99.8, "high": 100.2, "low": 99.7, "close": 100.0}
+        for stamp in sorted({zone_ts, 1000}) if stamp < ts
     ]
+    history.append({"timestamp": ts, "open": 100.0, "high": 101.0, "low": 99.5, "close": 100.8})
+    return history
 
 
 def _sell_frame(ts=3000, zone_ts=500):
-    return [
-        {"timestamp": zone_ts, "open": 100.2, "high": 100.5, "low": 100.0, "close": 100.2},
-        {"timestamp": 1000, "open": 100.2, "high": 100.4, "low": 100.0, "close": 100.1},
-        {"timestamp": ts, "open": 100.2, "high": 101.0, "low": 99.4, "close": 99.7},
+    history = [
+        {"timestamp": stamp, "open": 100.2, "high": 100.5, "low": 100.0, "close": 100.2}
+        for stamp in sorted({zone_ts, 1000}) if stamp < ts
     ]
+    history.append({"timestamp": ts, "open": 100.2, "high": 101.0, "low": 99.4, "close": 99.7})
+    return history
 
 
 def test_buy_accepts_fresh_cross_and_related_zone_retest_near_zone():
