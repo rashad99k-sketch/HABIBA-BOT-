@@ -4,9 +4,10 @@ from ggpbot import _final_entry_proof
 
 
 LATEST = 1_800_000_000_000
-CROSS_TS = LATEST - 900_000
-ZONE_TS = CROSS_TS - 900_000
-FRAME = pd.DataFrame({"timestamp": [ZONE_TS, CROSS_TS, LATEST]})
+CROSS_TS = LATEST - 1_800_000
+BOS_TS = LATEST - 900_000
+ZONE_TS = BOS_TS
+FRAME = pd.DataFrame({"timestamp": [CROSS_TS, BOS_TS, LATEST]})
 
 
 def _context(side="BUY"):
@@ -23,7 +24,7 @@ def _context(side="BUY"):
         "status": "ACCEPT", "reason": "EARLY_INSTITUTIONAL_CROSS_CONFIRMED",
         "side": side, "cross_event_id": cross_id,
         "cross_timestamp": CROSS_TS, "retest_timestamp": LATEST,
-        "trigger_timestamp": LATEST, "cross_age_bars": 1, "retest_confirmed": True,
+        "trigger_timestamp": LATEST, "cross_age_bars": 2, "retest_confirmed": True,
         "momentum_path_confirmed": True, "ema9": 100.0,
         "session_vwap": 100.1, "zone": zone,
     }
@@ -31,6 +32,8 @@ def _context(side="BUY"):
         "allowed": True, "status": "ACCEPT", "cross_event_id": cross_id,
         "cross_timestamp": CROSS_TS, "retest_timestamp": LATEST,
         "trigger_timestamp": LATEST, "zone_id": zone_id, "zone_timestamp": ZONE_TS,
+        "structure_timestamp": BOS_TS, "structure_retest_timestamp": LATEST,
+        "structure_zone_kind": "ORDER_BLOCK",
         "max_zone_distance_atr": 0.12, "max_cross_distance_atr": 0.20,
         "selected_anchor": "CROSS_ANCHOR",
     }
@@ -55,10 +58,10 @@ def test_final_proof_accepts_fresh_cross_and_related_retest_for_both_sides():
 
 def test_final_proof_accepts_zone_formed_after_cross_before_retest():
     context = _context()
-    context["early_cross"]["zone"]["available_timestamp"] = CROSS_TS + 1
-    context["zone_retest_gate"]["zone_timestamp"] = CROSS_TS + 1
+    context["early_cross"]["zone"]["available_timestamp"] = BOS_TS
+    context["zone_retest_gate"]["zone_timestamp"] = BOS_TS
     context["closed_candle_frame"] = pd.DataFrame(
-        {"timestamp": [CROSS_TS, CROSS_TS + 1, LATEST]}
+        {"timestamp": [CROSS_TS, BOS_TS, LATEST]}
     )
     ok, reason = _final_entry_proof(context, "BUY", 100.2, 1.0)
     assert ok, reason
