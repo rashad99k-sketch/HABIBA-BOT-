@@ -10793,7 +10793,8 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
         or int(gate.get("zone_timestamp") or 0) != zone_ts
         or str(gate.get("selected_anchor") or "") not in {"CROSS_ANCHOR", "INSTITUTIONAL_ZONE"}
         or (
-            str(context.get("setup_type") or "").upper() == "TREND_CONTINUATION_RETEST"
+            ("CONTINUATION" in str(context.get("setup_type") or "").upper()
+             and str(context.get("setup_type") or "").upper() != "EARLY_CROSS_CONTINUATION")
             and not (
                 0 < cross_ts < int(gate.get("structure_timestamp") or 0) < retest_ts
                 and int(gate.get("structure_retest_timestamp") or 0) == retest_ts
