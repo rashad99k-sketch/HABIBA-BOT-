@@ -620,7 +620,8 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
     # Every setup, including an already ENTRY_READY continuation/reversal, must
     # carry a fresh EMA9/Session-VWAP proof. The former conditional skipped this
     # check for pre-authorized engine decisions and allowed a cross bypass.
-    if decision.state == DecisionState.ENTRY_READY.value:
+    if (decision.state == DecisionState.ENTRY_READY.value
+            and str(decision.setup_type or "").strip().upper() == "EARLY_CROSS_CONTINUATION"):
         early_zones = []
         if isinstance(context.get("order_block"), dict):
             _ob = dict(context["order_block"])
