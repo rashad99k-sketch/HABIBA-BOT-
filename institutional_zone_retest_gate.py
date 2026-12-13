@@ -89,8 +89,13 @@ def evaluate_institutional_zone_retest(
         return {"allowed": False, "status": "WAIT", "reason": "INVALID_LAST_CLOSED_CANDLE"}
     if not all(math.isfinite(v) for v in (o, h, l, close)) or h < max(o, close, l) or l > min(o, close, h):
         return {"allowed": False, "status": "WAIT", "reason": "INVALID_LAST_CLOSED_CANDLE"}
-    if candle_ts != retest_ts:
-        return {"allowed": False, "status": "WAIT", "reason": "RETEST_NOT_LATEST_CLOSED_CANDLE"}
+    try:
+        closed_timestamps = {int(row["timestamp"]) for row in rows}
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return {"allowed": False, "status": "WAIT", "reason": "CLOSED_CANDLE_TIMESTAMP_INVALID"}
+    if (candle_ts != retest_ts or cross_ts not in closed_timestamps
+            or zone_ts not in closed_timestamps or zone_ts >= retest_ts):
+        return {"allowed": False, "status": "WAIT", "reason": "CROSS_ZONE_OR_RETEST_NOT_IN_CLOSED_CANDLE_HISTORY"}
 
     overlap = l <= high and h >= low
     body = abs(close - o)
