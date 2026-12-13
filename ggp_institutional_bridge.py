@@ -662,6 +662,38 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         side, closed, context.get("price"), context.get("atr"),
         cross_proof=early_cross, timeframe_ms=TIMEFRAME_SECONDS * 1000,
     )
+    if decision_state == DecisionState.ENTRY_READY.value and decision.setup_type == "TREND_CONTINUATION_RETEST":
+        try:
+            _cross_ts = int(early_cross.get("cross_timestamp"))
+            _retest_ts = int(early_cross.get("retest_timestamp"))
+            _bos_ts = int(decision.origin_timestamp)
+            _engine_retest_ts = int(decision.retest_timestamp)
+            _zone_kind = str((early_cross.get("zone") or {}).get("kind") or "").upper()
+            _engine_evidence = [str(value).upper() for value in (decision.evidence or ())]
+            _zone_kind_matches = bool(_zone_kind) and any(_zone_kind in value for value in _engine_evidence)
+            _retest_evidence_matches = f"retest_confirmed:{_retest_ts}" in {
+                str(value).lower() for value in (decision.evidence or ())
+            }
+        except (TypeError, ValueError, OverflowError):
+            _cross_ts = _retest_ts = _bos_ts = _engine_retest_ts = 0
+            _zone_kind = ""
+            _zone_kind_matches = _retest_evidence_matches = False
+        if not (
+            zone_retest_gate.get("allowed") is True
+            and 0 < _cross_ts < _bos_ts < _retest_ts
+            and _engine_retest_ts == _retest_ts
+            and _zone_kind_matches and _retest_evidence_matches
+        ):
+            zone_retest_gate["allowed"] = False
+            zone_retest_gate["status"] = "WAIT"
+            zone_retest_gate["reason"] = "CONTINUATION_BOS_AND_RETEST_NOT_LINKED_TO_CROSS_ZONE"
+        else:
+            zone_retest_gate.update({
+                "structure_timestamp": _bos_ts,
+                "structure_retest_timestamp": _engine_retest_ts,
+                "structure_zone_kind": _zone_kind,
+            })
+
     if decision_state == DecisionState.ENTRY_READY.value and not zone_retest_gate.get("allowed"):
         decision_state = DecisionState.WAITING_FOR_RETEST.value
         decision_reason = str(zone_retest_gate.get("reason") or "WAITING_FOR_CROSS_ANCHORED_RETEST")
