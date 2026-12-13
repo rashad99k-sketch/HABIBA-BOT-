@@ -25,6 +25,7 @@ from roro_opportunity_pipeline import validate_closed_frame, classify_regime, co
 from roro_confluence import classify_liquidity, find_causal_order_block, LiquidityEvent
 from ggp_market_intelligence import (build_intelligence_decision, classify_price_pattern,
                                      build_support_resistance_zones, validate_order_block_zone)
+from zone_quality_evaluator import apply_crossover_quality_gate, evaluate_zone_quality
 
 
 REVERSAL = ReversalEngine()
@@ -665,6 +666,88 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             side, closed, context.get("price"), context.get("atr"),
             cross_proof=early_cross, timeframe_ms=TIMEFRAME_SECONDS * 1000,
         )
+        # Crossover-zone quality is a strict secondary gate for this path only.
+        # It never changes independent reversal/continuation authorization.
+        _cross_zone = early_cross.get("zone") if isinstance(early_cross, dict) else {}
+        _cross_zone = _cross_zone if isinstance(_cross_zone, dict) else {}
+        _structure = context.get("structure") if isinstance(context.get("structure"), dict) else {}
+        _structure_labels = " ".join(
+            str(_structure.get(key) or "").upper() for key in ("bos", "choch", "mss")
+        )
+        _expected_structure_direction = "BULLISH" if side == "BUY" else "BEARISH"
+        _structure_direction = (
+            "BULLISH" if "BULLISH" in _structure_labels
+            else "BEARISH" if "BEARISH" in _structure_labels else ""
+        )
+        _volume_direction = str(
+            context.get("volume_direction") or early_cross.get("volume_direction") or ""
+        ).upper()
+        _cross_displacement = False
+        _cross_ts = early_cross.get("cross_timestamp")
+        _cross_candle = next(
+            (row for row in closed.to_dict("records") if row.get("timestamp") == _cross_ts), None
+        )
+        try:
+            _body = float(_cross_candle["close"]) - float(_cross_candle["open"])
+            _cross_atr = float(context.get("atr"))
+            _cross_displacement = (
+                _cross_atr > 0 and abs(_body) / _cross_atr >= 0.50
+                and ((_body > 0) if side == "BUY" else (_body < 0))
+            )
+        except (TypeError, ValueError, KeyError, OverflowError):
+            pass
+        _cross_quality_zone = {
+            **_cross_zone,
+            "formation_timestamp": (
+                _cross_zone.get("formation_timestamp")
+                or _cross_zone.get("zone_created_timestamp")
+                or _cross_zone.get("created_timestamp")
+                or _cross_zone.get("origin_timestamp")
+                or _cross_zone.get("available_timestamp")
+            ),
+            "displacement_confirmed": _cross_displacement,
+            "structure_direction": _structure_direction,
+            "bos_confirmed": bool(
+                _structure_direction == _expected_structure_direction
+                and (_structure.get("bos") or _structure.get("choch") or _structure.get("mss"))
+            ),
+            "liquidity_sweep_confirmed": bool(
+                _cross_zone.get("liquidity_sweep_confirmed")
+                or _cross_zone.get("sweep_confirmed")
+            ),
+            "fvg_confirmed": bool(
+                context.get("fvg") and _fvg_matches_side(context.get("fvg"), side)
+            ),
+            # Volume ratio is magnitude-only; do not infer directional confirmation.
+            "volume_confirmed": bool(
+                _volume_direction in {_expected_structure_direction, side}
+                and early_cross.get("volume_ratio", 0) >= 0.90
+                and context.get("volume_ratio") is not None
+                and context.get("volume_ratio") >= 0.70
+            ),
+            "volume_direction": _volume_direction,
+            "higher_timeframe_aligned": str(
+                getattr(context.get("regime"), "direction", "")
+            ).upper() == _expected_structure_direction,
+            "opposing_room_confirmed": bool(
+                location_guard.get("status") not in {"OPPOSING_ZONE_TOO_CLOSE", "BLOCKED"}
+            ),
+            "test_count": _cross_zone.get(
+                "touch_count", _cross_zone.get("interaction_tests")
+            ),
+        }
+        _cross_zone_quality = evaluate_zone_quality(
+            side, _cross_quality_zone, closed.to_dict("records"),
+            crossover=early_cross,
+            retest={
+                "timestamp": early_cross.get("retest_timestamp"),
+                "cross_event_id": early_cross.get("cross_event_id") or early_cross.get("event_id"),
+            },
+            higher_timeframe={"aligned": _cross_quality_zone["higher_timeframe_aligned"]},
+            opposing_structure={"sufficient_room": _cross_quality_zone["opposing_room_confirmed"]},
+            as_of_timestamp=int(closed["timestamp"].iloc[-1]),
+        )
+        zone_retest_gate = apply_crossover_quality_gate(zone_retest_gate, _cross_zone_quality)
     else:
         # Independent institutional setups keep the Reversal/Continuation
         # engines' own pattern-specific authorization. Do not make their entry
@@ -728,7 +811,12 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         zone_retest_gate = _independent_gate
 
     if decision_state == DecisionState.ENTRY_READY.value and not zone_retest_gate.get("allowed"):
-        decision_state = DecisionState.WAITING_FOR_RETEST.value
+        decision_state = (
+            DecisionState.REJECTED.value
+            if setup_name == "EARLY_CROSS_CONTINUATION"
+            and zone_retest_gate.get("status") == "REJECT"
+            else DecisionState.WAITING_FOR_RETEST.value
+        )
         decision_reason = str(zone_retest_gate.get("reason") or "WAITING_FOR_VALID_SETUP_LOCATION")
 
     reg, liq, ob, fvg = context["regime"], context["liquidity"], context["order_block"], context["fvg"]
@@ -923,6 +1011,7 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         "adx": float(_adx_value) if np.isfinite(_adx_value) else None,
         "early_cross": early_cross, "cross_event_id": early_cross.get("cross_event_id"),
         "zone_retest_gate": zone_retest_gate,
+        "zone_quality": _cross_zone_quality if setup_name == "EARLY_CROSS_CONTINUATION" else None,
         "trend_classification": (
             "🟢 STRONG BULLISH" if reg.direction == "BULLISH" and np.isfinite(_adx_value) and _adx_value >= 25
             else "🔴 STRONG BEARISH" if reg.direction == "BEARISH" and np.isfinite(_adx_value) and _adx_value >= 25
