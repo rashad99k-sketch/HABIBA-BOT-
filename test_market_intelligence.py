@@ -438,8 +438,11 @@ def test_execution_state_has_one_canonical_market_intelligence_key_set():
 def test_entry_context_passes_mode_behavior_and_zone_to_trade_state():
     source = open("ggpbot.py", encoding="utf-8").read()
     assert '"trading_mode": str(item.get("trading_mode") or market_intelligence.get("mode")' in source
-    assert '"entry_zone_low": safe_float(item.get("entry_zone_low", market_intelligence.get("reference_low"))' in source
-    assert '"entry_zone_high": safe_float(item.get("entry_zone_high", market_intelligence.get("reference_high"))' in source
+    assert '"entry_zone_identity": _entry_zone_identity' in source
+    assert '"entry_zone_low": safe_float(_causal_zone.get("low", item.get("entry_zone_low"' in source
+    assert '"entry_zone_high": safe_float(_causal_zone.get("high", item.get("entry_zone_high"' in source
+    assert '"entry_zone_id": str((institutional_entry_ctx.get("entry_zone_identity") or {}).get("zone_id") or "")' in source
+    assert '"entry_zone_identity": dict(institutional_entry_ctx.get("entry_zone_identity") or {})' in source
     sniper_start = source.index("def sniper_engine_v2():")
     sniper_end = source.index("def _run_sniper_scan_if_due(", sniper_start)
     sniper_source = source[sniper_start:sniper_end]

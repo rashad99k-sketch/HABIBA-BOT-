@@ -2549,6 +2549,25 @@ class TradeManagementBoard:
         # candles confirming price remained back inside the causal zone.
         mi = ctx.get("market_intelligence") if isinstance(ctx.get("market_intelligence"), dict) else {}
         zone_evidence_valid = is_confirmed_failed_breakout_evidence(mi, side)
+        if bool(ctx.get("zone_protection_confirmed")):
+            from institutional_zone_lifecycle import evaluate_zone_reversal_evidence
+            _zone_identity = ctx.get("entry_zone_identity")
+            _zone_reversal = evaluate_zone_reversal_evidence(
+                mi, _zone_identity, side, ctx.get("last_structural_shift"),
+                ctx.get("strategy_momentum"),
+            )
+            if _zone_reversal.get("confirmed"):
+                # A multi-signal failure of the immutable entry premise is a
+                # thesis exit, never an assertion that the trade is profitable.
+                # Execution remains the existing verified reduce-only close path.
+                return decision(
+                    TradeDecisionType.THESIS_FAILURE_EXIT,
+                    "confirmed_entry_zone_reversal_thesis_failure",
+                    close_reason="ENTRY_ZONE_REVERSAL_CONFIRMED",
+                    zone_id=str((_zone_identity or {}).get("zone_id") or ""),
+                    zone_checks=dict(_zone_reversal.get("checks") or {}),
+                    roe_pct=roe,
+                )
         thesis_reasons = list(ctx.get("thesis_failure_reasons") or [])
         thesis_score = safe_float(ctx.get("thesis_failure_score"), 0.0)
         if zone_evidence_valid:
@@ -3983,6 +4002,10 @@ class LiveTradeManager:
 
             "profit_mode": STATE.get("profit_mode", STANDARD_MODE),
             "profit_mode_reason": STATE.get("profit_mode_reason", ""),
+            "entry_zone_identity": dict(STATE.get("entry_zone_identity") or {}),
+            "entry_zone_id": str(STATE.get("entry_zone_id") or ""),
+            "zone_protection_confirmed": bool(STATE.get("zone_protection_confirmed", False)),
+            "last_structural_shift": str(STATE.get("last_structural_shift") or "UNKNOWN"),
             "entry_mode": str(STATE.get("trading_mode") or "UNCLASSIFIED"),
             "entry_behavior": str(STATE.get("entry_behavior") or "WAIT_FOR_STRUCTURE"),
             "entry_mode_confidence": safe_float(STATE.get("entry_behavior_confidence"), 0.0),
@@ -4005,10 +4028,27 @@ class LiveTradeManager:
 
         # Closed-candle zone lifecycle; context only, no order side effects.
         try:
-            _zone_low = safe_float(STATE.get("entry_zone_low"), 0.0)
-            _zone_high = safe_float(STATE.get("entry_zone_high"), 0.0)
+            from institutional_zone_lifecycle import same_zone_identity
+            _entry_zone_identity = STATE.get("entry_zone_identity")
+            if isinstance(_entry_zone_identity, dict):
+                _zone_low = safe_float(_entry_zone_identity.get("low"), 0.0)
+                _zone_high = safe_float(_entry_zone_identity.get("high"), 0.0)
+                _identity_matches = same_zone_identity(
+                    _entry_zone_identity, STATE.get("entry_zone_id"),
+                    STATE.get("entry_zone_low"), STATE.get("entry_zone_high"),
+                )
+            else:
+                _zone_low = safe_float(STATE.get("entry_zone_low"), 0.0)
+                _zone_high = safe_float(STATE.get("entry_zone_high"), 0.0)
+                _identity_matches = True  # Backward-compatible legacy positions have no ID.
             _last_zone_ts = safe_float(STATE.get("zone_event_last_candle_ts"), 0.0)
-            if last_closed_ts is not None and _zone_low > 0 and _zone_high > _zone_low and len(df_live) >= 3 and last_closed_ts > _last_zone_ts:
+            if last_closed_ts is not None and last_closed_ts > _last_zone_ts:
+                STATE["zone_protection_confirmed"] = False
+            if not _identity_matches:
+                STATE["zone_protection_confirmed"] = False
+            if (last_closed_ts is not None and _identity_matches and _zone_low > 0
+                    and _zone_high > _zone_low and len(df_live) >= 3
+                    and last_closed_ts > _last_zone_ts):
                 # Re-derive the completed-candle frame at the point of use. This
                 # prevents a live/in-progress tail row from entering the zone
                 # classifier even if the upstream fetch format changes.
@@ -4056,6 +4096,9 @@ class LiveTradeManager:
                         STATE["failed_breakout_last_candle_ts"] = _event_ts if _failure_active else 0.0
                         STATE["market_intelligence"] = {
                             **_previous_mi,
+                            "entry_zone_id": str(STATE.get("entry_zone_id") or ""),
+                            "entry_zone_low": _zone_low,
+                            "entry_zone_high": _zone_high,
                             "zone_event": _management_event,
                             "raw_zone_event": _zone_result["event"],
                             "zone_event_confirmed": (bool(_zone_result.get("confirmed")) if _management_event != "FAILED_BREAKOUT" else _failure_active),
@@ -4072,6 +4115,14 @@ class LiveTradeManager:
                             "failed_breakout_last_candle_ts": _event_ts if _failure_active else 0.0,
                             "failed_breakout_thesis_credit_applied": bool(STATE.get("failed_breakout_thesis_credit_applied", False)),
                         }
+                        from institutional_zone_lifecycle import evaluate_zone_reversal_evidence
+                        _zone_reversal = evaluate_zone_reversal_evidence(
+                            STATE["market_intelligence"], _entry_zone_identity, side,
+                            STATE.get("last_structural_shift"), STATE.get("strategy_momentum"),
+                        ) if isinstance(_entry_zone_identity, dict) else {"confirmed": False, "checks": {}}
+                        STATE["zone_protection_confirmed"] = bool(_zone_reversal.get("confirmed"))
+                        STATE["market_intelligence"]["zone_protection_confirmed"] = STATE["zone_protection_confirmed"]
+                        STATE["market_intelligence"]["zone_reversal_checks"] = dict(_zone_reversal.get("checks") or {})
                         record_trade_management_event(
                             "MARKET_STRUCTURE_EVENT",
                             "CONFIRMED" if (bool(_zone_result.get("confirmed")) and _management_event != "FAILED_BREAKOUT") or _failure_active else "OBSERVED",
@@ -4100,6 +4151,10 @@ class LiveTradeManager:
                     <= max(2 * _timeframe_seconds(INTERVAL), 300)
                 ),
                 "zone_side": str(side or "").upper(),
+                "entry_zone_id": str(STATE.get("entry_zone_id") or ""),
+                "entry_zone_low": safe_float(STATE.get("entry_zone_low"), 0.0),
+                "entry_zone_high": safe_float(STATE.get("entry_zone_high"), 0.0),
+                "zone_protection_confirmed": bool(STATE.get("zone_protection_confirmed", False)),
                 "failed_breakout_streak": int(safe_float(STATE.get("failed_breakout_streak"), 0)),
                 "failed_breakout_thesis_credit_applied": bool(
                     STATE.get("failed_breakout_thesis_credit_applied", False)
@@ -5460,6 +5515,9 @@ STATE = {
     "failed_breakout_thesis_credit_applied": False,
     "entry_zone_low": 0.0,
     "entry_zone_high": 0.0,
+    "entry_zone_identity": None,
+    "entry_zone_id": "",
+    "zone_protection_confirmed": False,
     "support_resistance": {"status": "UNKNOWN", "supports": [], "resistances": []},
     "entry_behavior_confidence": 0.0,
     "entry_behavior_reasons": [],
@@ -6524,6 +6582,10 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "failed_breakout_thesis_credit_applied": False,
             "entry_zone_low": safe_float(institutional_entry_ctx.get("entry_zone_low"), 0.0),
             "entry_zone_high": safe_float(institutional_entry_ctx.get("entry_zone_high"), 0.0),
+            "entry_zone_identity": ({**institutional_entry_ctx["entry_zone_identity"], "entry_timestamp": time.time()}
+                                    if isinstance(institutional_entry_ctx.get("entry_zone_identity"), dict) else None),
+            "entry_zone_id": str((institutional_entry_ctx.get("entry_zone_identity") or {}).get("zone_id") or ""),
+            "zone_protection_confirmed": False,
             "support_resistance": dict(institutional_entry_ctx.get("support_resistance") or {"status": "UNKNOWN", "supports": [], "resistances": []}),
             "entry_behavior_confidence": safe_float(institutional_entry_ctx.get("entry_behavior_confidence"), 0.0),
             "entry_behavior_reasons": list(institutional_entry_ctx.get("entry_behavior_reasons") or []),
@@ -6609,6 +6671,8 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         "sizing_balance_usdt": balance,
         "entry_time": time.time(), "tp1_hit": False, "tp2_hit": False,
         "trail_activated": False, "be_done": False,
+        "entry_zone_identity": dict(institutional_entry_ctx.get("entry_zone_identity") or {}),
+        "entry_zone_id": str((institutional_entry_ctx.get("entry_zone_identity") or {}).get("zone_id") or ""),
     }
     if daily_loss_cooldown_active():
         log_execution(f"[ENTRY_BLOCKED] cooldown activated during validation; order not submitted for {symbol}", "WARN")
@@ -6651,6 +6715,10 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "failed_breakout_thesis_credit_applied": False,
             "entry_zone_low": safe_float(institutional_entry_ctx.get("entry_zone_low"), 0.0),
             "entry_zone_high": safe_float(institutional_entry_ctx.get("entry_zone_high"), 0.0),
+            "entry_zone_identity": ({**institutional_entry_ctx["entry_zone_identity"], "entry_timestamp": time.time()}
+                                    if isinstance(institutional_entry_ctx.get("entry_zone_identity"), dict) else None),
+            "entry_zone_id": str((institutional_entry_ctx.get("entry_zone_identity") or {}).get("zone_id") or ""),
+            "zone_protection_confirmed": False,
             "support_resistance": dict(institutional_entry_ctx.get("support_resistance") or {"status": "UNKNOWN", "supports": [], "resistances": []}),
             "entry_behavior_confidence": safe_float(institutional_entry_ctx.get("entry_behavior_confidence"), 0.0),
             "entry_behavior_reasons": list(institutional_entry_ctx.get("entry_behavior_reasons") or []),
@@ -9949,13 +10017,9 @@ def sniper_engine_v2():
             if INSTITUTIONAL_TRADE_JOURNAL and INSTITUTIONAL_TRADE_JOURNAL.is_event_consumed(event_id):
                 log_execution(f"[SNIPER_V2] {key} blocked: duplicate_RORO_event={event_id}", "WARN")
                 continue
-            early_cross_authorized = (
-                setup == "EARLY_CROSS_CONTINUATION"
-                and isinstance(authority.get("early_cross"), dict)
-                and authority["early_cross"].get("status") == "ACCEPT"
-                and authority["early_cross"].get("reason") == "EARLY_INSTITUTIONAL_CROSS_CONFIRMED"
-                and safe_float(authority["early_cross"].get("adx"), 0.0) >= 18.0
-                and safe_float((authority["early_cross"].get("zone") or {}).get("quality_score"), 0.0) >= 45.0
+            from early_cross_guard import is_authorized_early_cross
+            early_cross_authorized = is_authorized_early_cross(
+                setup, authority.get("early_cross")
             )
             if "REVERSAL" not in setup and setup != "FAILED_AUCTION_REVERSAL" and not early_cross_authorized:
                 log_execution(f"[SNIPER_V2] {key} blocked: RORO_setup_not_supported ({setup})", "INFO")
@@ -10856,13 +10920,24 @@ def smart_opportunity_selection():
                 continue
             evidence = list(item.get("evidence") or [])
             market_intelligence = item.get("market_intelligence") if isinstance(item.get("market_intelligence"), dict) else {}
+            from institutional_zone_lifecycle import build_entry_zone_identity
+            _early_cross = dict(item.get("early_cross") or {})
+            _entry_zone_identity = build_entry_zone_identity(
+                _early_cross, setup, event_id
+            )
+            if setup == "EARLY_CROSS_CONTINUATION" and _entry_zone_identity is None:
+                item["decision_state"] = "REJECTED"
+                item["rejection_reason"] = "approved_entry_zone_identity_missing"
+                continue
+            _causal_zone = _entry_zone_identity or {}
 
             _INSTITUTIONAL_ENTRY_CONTEXT = {
                 "setup_type": setup,
                 "event_id": item.get("event_id"),
                 "origin_timestamp": item.get("origin_timestamp"),
                 "evidence": evidence,
-                "early_cross": dict(item.get("early_cross") or {}),
+                "early_cross": _early_cross,
+                "entry_zone_identity": _entry_zone_identity,
                 "cross_event_id": item.get("cross_event_id") or (item.get("early_cross") or {}).get("cross_event_id"),
                 "retest_timestamp": item.get("retest_timestamp"),
                 "timeframe_ms": int(timeframe_ms),
@@ -10870,8 +10945,8 @@ def smart_opportunity_selection():
                 "structural_stop": float(sl),
                 "trading_mode": str(item.get("trading_mode") or market_intelligence.get("mode") or "UNCLASSIFIED"),
                 "entry_behavior": str(item.get("entry_behavior") or market_intelligence.get("entry_behavior") or "WAIT_FOR_STRUCTURE"),
-                "entry_zone_low": safe_float(item.get("entry_zone_low", market_intelligence.get("reference_low")), 0.0),
-                "entry_zone_high": safe_float(item.get("entry_zone_high", market_intelligence.get("reference_high")), 0.0),
+                "entry_zone_low": safe_float(_causal_zone.get("low", item.get("entry_zone_low", market_intelligence.get("reference_low"))), 0.0),
+                "entry_zone_high": safe_float(_causal_zone.get("high", item.get("entry_zone_high", market_intelligence.get("reference_high"))), 0.0),
                 "support_resistance": dict(item.get("support_resistance") or {"status": "UNKNOWN", "supports": [], "resistances": []}),
                 "entry_behavior_confidence": safe_float(item.get("entry_behavior_confidence", market_intelligence.get("confidence")), 0.0),
                 "entry_behavior_reasons": list(item.get("entry_behavior_reasons") or market_intelligence.get("reason_codes") or []),

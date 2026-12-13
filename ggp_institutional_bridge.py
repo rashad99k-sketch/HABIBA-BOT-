@@ -560,7 +560,8 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
                 })
                 early_zones.append(_zone)
         early_cross = evaluate_early_institutional_cross(
-            closed, side, early_zones, timeframe_seconds=TIMEFRAME_SECONDS, now_ms=now_ms
+            closed, side, early_zones, timeframe_seconds=TIMEFRAME_SECONDS, now_ms=now_ms,
+            market_regime=context.get("regime"),
         )
         if early_cross.get("status") == "ACCEPT":
             _zone = early_cross["zone"]
