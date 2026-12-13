@@ -660,7 +660,7 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
     # Shared cross-anchored location gate; no setup label bypasses it.
     zone_retest_gate = evaluate_institutional_zone_retest(
         side, closed, context.get("price"), context.get("atr"),
-        cross_proof=early_cross,
+        cross_proof=early_cross, timeframe_ms=TIMEFRAME_SECONDS * 1000,
     )
     if decision_state == DecisionState.ENTRY_READY.value and not zone_retest_gate.get("allowed"):
         decision_state = DecisionState.WAITING_FOR_RETEST.value
