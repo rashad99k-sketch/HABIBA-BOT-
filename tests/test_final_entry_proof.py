@@ -33,7 +33,7 @@ def _context(side="BUY"):
         "cross_timestamp": CROSS_TS, "retest_timestamp": LATEST,
         "trigger_timestamp": LATEST, "zone_id": zone_id, "zone_timestamp": ZONE_TS,
         "structure_timestamp": BOS_TS, "structure_retest_timestamp": LATEST,
-        "structure_zone_kind": "ORDER_BLOCK",
+        "structure_zone_kind": "ORDER_BLOCK", "structure_event": "BULLISH_BOS",
         "max_zone_distance_atr": 0.12, "max_cross_distance_atr": 0.20,
         "selected_anchor": "CROSS_ANCHOR",
     }
