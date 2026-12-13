@@ -680,7 +680,8 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         _engine_evidence = [str(value).strip() for value in (decision.evidence or ())]
         _fresh_event = bool(
             decision.event_id and _origin_ts > 0 and _origin_ts in _closed_ts
-            and _latest_ts >= _origin_ts
+            and _retest_ts > _origin_ts and _retest_ts in _closed_ts
+            and _latest_ts >= _retest_ts
             and _latest_ts - _origin_ts <= 48 * TIMEFRAME_SECONDS * 1000
             and _engine_evidence
         )
@@ -706,7 +707,7 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             )
             _structure_ok = bool(
                 _structure_event and _expected_direction in _structure_event
-                and _retest_evidence and _origin_ts < _retest_ts == _latest_ts
+                and _retest_evidence and _origin_ts < _retest_ts <= _latest_ts
                 and _retest_ts in _closed_ts
             )
             _independent_gate.update({
@@ -778,6 +779,33 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
     elif fvg_ok and isinstance(fvg, dict):
         _zone_low = float(fvg.get("lower", 0) or 0)
         _zone_high = float(fvg.get("upper", 0) or 0)
+    # Prefer the exact zone named by the engine's accepted retest evidence.
+    # This prevents a different nearby OB/FVG from replacing the zone that
+    # actually authorized the setup.
+    _retest_zone_kind = ""
+    for _ev in (decision.evidence or ()):
+        _ev_text = str(_ev).strip()
+        for _prefix in ("post_mss_retest:", "pullback:", "retest:"):
+            if _ev_text.lower().startswith(_prefix):
+                _retest_zone_kind = _ev_text.split(":", 1)[1].strip().upper()
+                break
+        if _retest_zone_kind:
+            break
+    if _retest_zone_kind == "ORDER_BLOCK" and ob_ok and isinstance(ob, dict):
+        _zone_low, _zone_high = float(ob.get("low", 0) or 0), float(ob.get("high", 0) or 0)
+    elif _retest_zone_kind == "FVG" and fvg_ok and isinstance(fvg, dict):
+        _zone_low, _zone_high = float(fvg.get("lower", 0) or 0), float(fvg.get("upper", 0) or 0)
+    elif _retest_zone_kind in {"SUPPORT", "RESISTANCE"}:
+        _sr = context.get("support_resistance") if isinstance(context.get("support_resistance"), dict) else {}
+        _sr_key = "supports" if _retest_zone_kind == "SUPPORT" else "resistances"
+        _sr_rows = _sr.get(_sr_key, []) if isinstance(_sr.get(_sr_key, []), list) else []
+        for _sr_row in _sr_rows:
+            if isinstance(_sr_row, dict) and str(_sr_row.get("type") or _retest_zone_kind).upper() == _retest_zone_kind:
+                try:
+                    _zone_low, _zone_high = float(_sr_row.get("low")), float(_sr_row.get("high"))
+                    break
+                except (TypeError, ValueError, OverflowError):
+                    continue
     if not (_zone_low is not None and _zone_high is not None
             and np.isfinite(_zone_low) and np.isfinite(_zone_high)
             and 0 < _zone_low < _zone_high):
@@ -812,6 +840,7 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         zone_retest_gate.update({
             "entry_zone_low": _zone_low,
             "entry_zone_high": _zone_high,
+            "entry_zone_kind": _retest_zone_kind or ("ORDER_BLOCK" if ob_ok else "FVG" if fvg_ok else "SUPPORT" if side == "BUY" else "RESISTANCE"),
         })
         try:
             _zone_distance = (
