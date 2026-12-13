@@ -10773,6 +10773,7 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
             event_id = str(context.get("event_id") or "")
             gate_event_id = str(independent.get("event_id") or "")
             origin_ts = int(independent.get("origin_timestamp"))
+            retest_ts = int(independent.get("retest_timestamp") or 0)
             max_age_bars = int(independent.get("max_event_age_bars", 48))
             zone_low = float(independent.get("entry_zone_low", context.get("entry_zone_low")))
             zone_high = float(independent.get("entry_zone_high", context.get("entry_zone_high")))
@@ -10786,6 +10787,12 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
             or not event_id or gate_event_id != event_id
             or origin_ts <= 0 or origin_ts not in closed_timestamps
             or latest_ts < origin_ts or latest_ts - origin_ts > max_age_bars * timeframe_ms
+            or (
+                setup_name in {"LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL",
+                               "EXHAUSTION_REVERSAL", "TREND_CONTINUATION_RETEST"}
+                and not (retest_ts > origin_ts and retest_ts in closed_timestamps and latest_ts >= retest_ts)
+            )
+            or (retest_ts > 0 and (retest_ts not in closed_timestamps or retest_ts <= origin_ts or latest_ts < retest_ts))
             or not context.get("evidence")
             or not all(math.isfinite(v) for v in (zone_low, zone_high, max_zone_distance))
             or zone_low <= 0 or zone_high <= zone_low or max_zone_distance <= 0
@@ -10801,7 +10808,7 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
             expected_direction = "BULLISH" if direction == "BUY" else "BEARISH"
             if (
                 structure_ts != origin_ts or structure_ts not in closed_timestamps
-                or structure_retest_ts != latest_ts or structure_retest_ts not in closed_timestamps
+                or retest_ts <= 0 or structure_retest_ts != retest_ts or structure_retest_ts not in closed_timestamps
                 or not (structure_ts < structure_retest_ts)
                 or not ("BOS" in structure_event or "CHOCH" in structure_event)
                 or expected_direction not in structure_event
