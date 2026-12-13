@@ -615,6 +615,33 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
                     **early_cross, "status": "WAIT",
                     "reason": "EARLY_CROSS_STRUCTURAL_STOP_UNAVAILABLE",
                 }
+    # Every setup, including an already ENTRY_READY continuation/reversal, must
+    # carry a fresh EMA9/Session-VWAP proof. The previous conditional skipped this
+    # check for pre-authorized engine decisions and allowed a cross bypass.
+    if decision.state == DecisionState.ENTRY_READY.value:
+        early_zones = []
+        if isinstance(context.get("order_block"), dict):
+            _ob = dict(context["order_block"])
+            _ob.update({"kind": "ORDER_BLOCK",
+                        "available_timestamp": _ob.get("impulse_timestamp", _ob.get("timestamp"))})
+            early_zones.append(_ob)
+        if isinstance(context.get("fvg"), dict):
+            _fvg = dict(context["fvg"])
+            _fvg.update({"kind": "FVG", "low": _fvg.get("lower"), "high": _fvg.get("upper"),
+                         "available_timestamp": _fvg.get("timestamp")})
+            early_zones.append(_fvg)
+        _sr = context.get("support_resistance") if isinstance(context.get("support_resistance"), dict) else {}
+        _sr_key = "supports" if side == "BUY" else "resistances"
+        for _sr_zone in _sr.get(_sr_key, []) if isinstance(_sr.get(_sr_key, []), list) else []:
+            if isinstance(_sr_zone, dict):
+                _zone = dict(_sr_zone)
+                _zone.update({"kind": "SUPPORT" if side == "BUY" else "RESISTANCE",
+                              "available_timestamp": _zone.get("confirmed_at_timestamp")})
+                early_zones.append(_zone)
+        early_cross = evaluate_early_institutional_cross(
+            closed, side, early_zones, timeframe_seconds=TIMEFRAME_SECONDS, now_ms=now_ms
+        )
+
     # Directional location veto: do not short into a confirmed floor or buy into a confirmed ceiling.
     # This only changes ENTRY_READY to a retained WAIT state; it never creates the opposite trade.
     location_guard = evaluate_opposing_zone_guard(
@@ -633,6 +660,7 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         order_block=context.get("order_block"),
         fvg=context.get("fvg"),
         support_resistance=context.get("support_resistance"),
+        cross_proof=early_cross,
     )
     if decision_state == DecisionState.ENTRY_READY.value and not zone_retest_gate.get("allowed"):
         decision_state = DecisionState.WAITING_FOR_RETEST.value
@@ -739,6 +767,9 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         "entry_zone_high": _intelligence.get("reference_high"),
         "adx": float(_adx_value) if np.isfinite(_adx_value) else None,
         "early_cross": early_cross, "cross_event_id": early_cross.get("cross_event_id"),
+        "cross_anchor": {"ema9": early_cross.get("ema9"), "session_vwap": early_cross.get("session_vwap"),
+                         "cross_timestamp": early_cross.get("cross_timestamp")},
+
         "trend_classification": (
             "🟢 STRONG BULLISH" if reg.direction == "BULLISH" and np.isfinite(_adx_value) and _adx_value >= 25
             else "🔴 STRONG BEARISH" if reg.direction == "BEARISH" and np.isfinite(_adx_value) and _adx_value >= 25
