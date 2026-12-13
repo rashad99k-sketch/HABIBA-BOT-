@@ -10705,27 +10705,46 @@ def _get_institutional_entry_context():
 
 
 def _entry_authorized_for(symbol, side, entry_type):
+    """Validate the Unified Watchlist capability using the identity native to the setup."""
     context = _get_institutional_entry_context()
     authorization = context.get("authorization")
-    allowed = {"LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL",
-               "EXHAUSTION_REVERSAL", "TREND_CONTINUATION_RETEST",
-               "ACCEPTANCE_CONTINUATION", "EARLY_CROSS_CONTINUATION"}
+    allowed = {
+        "LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL",
+        "EXHAUSTION_REVERSAL", "TREND_CONTINUATION_RETEST",
+        "ACCEPTANCE_CONTINUATION", "EARLY_CROSS_CONTINUATION",
+    }
     try:
         canonical = roro_canonical_symbol(symbol)
     except Exception:
         canonical = normalize_symbol(symbol)
-    direction = str(side or "").upper()
-    return bool(context.get("entry_authority") == "UNIFIED_WATCHLIST"
-        and context.get("setup_type") in allowed and context.get("event_id")
-        and context.get("symbol") == canonical and context.get("side") == direction
-        and str(entry_type or "").upper() == "RORO_INSTITUTIONAL"
+    direction = str(side or "").strip().upper()
+    setup_name = str(context.get("setup_type") or "").strip().upper()
+
+    # Every setup must carry a fresh, matching Unified Watchlist event capability.
+    if not (
+        context.get("entry_authority") == "UNIFIED_WATCHLIST"
+        and setup_name in allowed
+        and bool(context.get("event_id"))
+        and context.get("symbol") == canonical
+        and str(context.get("side") or "").strip().upper() == direction
+        and str(entry_type or "").strip().upper() == "RORO_INSTITUTIONAL"
         and isinstance(authorization, dict)
         and authorization.get("authority") == "UNIFIED_WATCHLIST"
         and authorization.get("event_id") == context.get("event_id")
         and authorization.get("symbol") == canonical
-        and authorization.get("side") == direction
-        and authorization.get("cross_event_id") == context.get("cross_event_id")
-        and bool(context.get("cross_event_id")))
+        and str(authorization.get("side") or "").strip().upper() == direction
+    ):
+        return False
+
+    # EMA9/Session-VWAP continuation is the only path whose identity is a cross.
+    # Independent institutional setups are bound to their own event_id and are
+    # subsequently checked by _final_entry_proof for setup/retest/zone evidence.
+    if setup_name == "EARLY_CROSS_CONTINUATION":
+        cross_event_id = str(context.get("cross_event_id") or "").strip()
+        authorized_cross_event_id = str(authorization.get("cross_event_id") or "").strip()
+        return bool(cross_event_id and authorized_cross_event_id == cross_event_id)
+
+    return True
 
 
 def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value=None, now_ms: int | None = None):
