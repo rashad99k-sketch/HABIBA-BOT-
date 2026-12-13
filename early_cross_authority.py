@@ -337,8 +337,8 @@ def evaluate_early_institutional_cross(
             )
             rejection_wick = float(candle.high) - max(float(candle.open), float(candle.close))
         if touched and confirmed and rejection_wick >= max(body * 0.5, candle_range * 0.12):
+            # Keep the newest valid closed-candle retest; never reuse an older touch.
             retest_idx = j
-            break
     if retest_idx is None:
         return {"status": "WAIT", "reason": "CROSS_RETEST_PENDING",
                 "cross_timestamp": int(x.timestamp.iloc[i]),
@@ -367,7 +367,13 @@ def evaluate_early_institutional_cross(
         return {"status": "WAIT", "reason": "MACD_TSI_OPPOSING_CROSS_DURING_RETEST"}
     retest_close = float(x.close.iloc[retest_idx])
     retest_ts = int(x.timestamp.iloc[retest_idx])
-    cross_event_id = f"{direction}:EMA9_SESSION_VWAP:{int(x.timestamp.iloc[i])}:RETEST:{retest_ts}"
+    zone_identity = str(zone.get("zone_id") or "")
+    if not zone_identity:
+        return {"status": "WAIT", "reason": "CROSS_RELATED_ZONE_ID_MISSING"}
+    cross_event_id = (
+        f"{direction}:EMA9_SESSION_VWAP:{int(x.timestamp.iloc[i])}:"
+        f"RETEST:{retest_ts}:ZONE:{zone_identity}"
+    )
     return {
         "status": "ACCEPT", "reason": "EARLY_INSTITUTIONAL_CROSS_CONFIRMED",
         "side": direction, "cross_timestamp": cross_ts,
