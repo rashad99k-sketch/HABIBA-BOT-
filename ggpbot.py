@@ -10754,6 +10754,68 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
     ):
         return False, "closed_candle_or_execution_reference_invalid"
 
+    setup_name = str(context.get("setup_type") or "").strip().upper()
+    if setup_name != "EARLY_CROSS_CONTINUATION":
+        # Independent Reversal/Continuation engines authorize their own
+        # pattern. The execution boundary independently verifies event freshness
+        # and that price has not escaped the exact institutional entry zone.
+        allowed_setups = {
+            "LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL",
+            "EXHAUSTION_REVERSAL", "TREND_CONTINUATION_RETEST",
+            "ACCEPTANCE_CONTINUATION",
+        }
+        independent = context.get("independent_setup_gate")
+        if not isinstance(independent, dict):
+            independent = context.get("zone_retest_gate")
+        if setup_name not in allowed_setups or not isinstance(independent, dict):
+            return False, "independent_setup_type_or_gate_missing"
+        try:
+            event_id = str(context.get("event_id") or "")
+            gate_event_id = str(independent.get("event_id") or "")
+            origin_ts = int(independent.get("origin_timestamp"))
+            max_age_bars = int(independent.get("max_event_age_bars", 48))
+            zone_low = float(independent.get("entry_zone_low", context.get("entry_zone_low")))
+            zone_high = float(independent.get("entry_zone_high", context.get("entry_zone_high")))
+            max_zone_distance = float(independent.get("max_entry_zone_distance_atr", 1.5))
+        except (TypeError, ValueError, OverflowError):
+            return False, "independent_setup_location_or_event_proof_missing"
+        if (
+            independent.get("allowed") is not True
+            or independent.get("mode") != "INDEPENDENT_SETUP"
+            or str(independent.get("setup_type") or "").upper() != setup_name
+            or not event_id or gate_event_id != event_id
+            or origin_ts <= 0 or origin_ts not in closed_timestamps
+            or latest_ts < origin_ts or latest_ts - origin_ts > max_age_bars * timeframe_ms
+            or not context.get("evidence")
+            or not all(math.isfinite(v) for v in (zone_low, zone_high, max_zone_distance))
+            or zone_low <= 0 or zone_high <= zone_low or max_zone_distance <= 0
+        ):
+            return False, "independent_setup_event_zone_or_freshness_mismatch"
+        if setup_name == "TREND_CONTINUATION_RETEST":
+            try:
+                structure_ts = int(independent.get("structure_timestamp"))
+                structure_retest_ts = int(independent.get("structure_retest_timestamp"))
+                structure_event = str(independent.get("structure_event") or "").upper()
+            except (TypeError, ValueError, OverflowError):
+                return False, "independent_continuation_structure_proof_missing"
+            expected_direction = "BULLISH" if direction == "BUY" else "BEARISH"
+            if (
+                structure_ts != origin_ts or structure_ts not in closed_timestamps
+                or structure_retest_ts != latest_ts or structure_retest_ts not in closed_timestamps
+                or not (structure_ts < structure_retest_ts)
+                or not ("BOS" in structure_event or "CHOCH" in structure_event)
+                or expected_direction not in structure_event
+            ):
+                return False, "independent_continuation_bos_choch_retest_mismatch"
+        distance_to_zone = max(zone_low - current_price, 0.0, current_price - zone_high) / volatility
+        if distance_to_zone > max_zone_distance:
+            return False, f"independent_setup_entry_chased_zone={distance_to_zone:.4f}ATR"
+        return True, (
+            f"independent_setup_verified setup={setup_name} "
+            f"zone_distance={distance_to_zone:.4f}ATR event_age_bars="
+            f"{(latest_ts - origin_ts) // timeframe_ms}"
+        )
+
     early = context.get("early_cross") if isinstance(context.get("early_cross"), dict) else {}
     gate = context.get("zone_retest_gate") if isinstance(context.get("zone_retest_gate"), dict) else {}
     zone = early.get("zone") if isinstance(early.get("zone"), dict) else {}
@@ -11020,6 +11082,10 @@ def smart_opportunity_selection():
                 "entry_zone_identity": _entry_zone_identity,
                 "cross_event_id": item.get("cross_event_id") or (item.get("early_cross") or {}).get("cross_event_id"),
                 "zone_retest_gate": dict(item.get("zone_retest_gate") or {}),
+                "independent_setup_gate": (
+                    dict(item.get("zone_retest_gate") or {})
+                    if (item.get("zone_retest_gate") or {}).get("mode") == "INDEPENDENT_SETUP" else {}
+                ),
                 "retest_timestamp": item.get("retest_timestamp"),
                 "timeframe_ms": int(timeframe_ms),
                 "final_entry_proof_required": True,

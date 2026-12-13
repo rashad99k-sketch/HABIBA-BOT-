@@ -39,7 +39,7 @@ def _context(side="BUY"):
         "selected_anchor": "CROSS_ANCHOR",
     }
     return {
-        "setup_type": "TREND_CONTINUATION_RETEST",
+        "setup_type": "EARLY_CROSS_CONTINUATION",
         "event_id": f"trade-event-{side.lower()}",
         "side": side, "cross_event_id": cross_id,
         "early_cross": early, "zone_retest_gate": gate,
@@ -143,3 +143,74 @@ def test_final_proof_rejects_retest_anchor_handoff_mismatch():
     context["zone_retest_gate"]["retest_anchor"] = "INSTITUTIONAL_ZONE"
     assert _final_entry_proof(context, "BUY", 100.2, 1.0)[0] is False
 
+
+
+
+def _independent_context(setup_type):
+    context = _context()
+    context["setup_type"] = setup_type
+    context["early_cross"] = {}
+    context["cross_event_id"] = ""
+    context["zone_retest_gate"] = {}
+    context["evidence"] = ["engine_pattern_authorized"]
+    context["independent_setup_gate"] = {
+        "allowed": True,
+        "mode": "INDEPENDENT_SETUP",
+        "setup_type": setup_type,
+        "event_id": context["event_id"],
+        "origin_timestamp": CROSS_TS,
+        "entry_zone_low": 99.5,
+        "entry_zone_high": 100.5,
+        "max_entry_zone_distance_atr": 1.5,
+        "max_event_age_bars": 48,
+    }
+    return context
+
+
+def test_independent_reversal_patterns_do_not_require_ema_vwap_cross():
+    for setup in (
+        "LIQUIDITY_SWEEP_REVERSAL",
+        "FAILED_AUCTION_REVERSAL",
+        "EXHAUSTION_REVERSAL",
+        "ACCEPTANCE_CONTINUATION",
+    ):
+        context = _independent_context(setup)
+        ok, reason = _final_entry_proof(context, "BUY", 100.2, 1.0)
+        assert ok, (setup, reason)
+
+
+def test_independent_trend_continuation_keeps_bos_choch_and_retest_proof_without_cross():
+    context = _independent_context("TREND_CONTINUATION_RETEST")
+    context["independent_setup_gate"].update({
+        "structure_timestamp": CROSS_TS,
+        "structure_retest_timestamp": LATEST,
+        "structure_event": "BULLISH_BOS",
+    })
+    ok, reason = _final_entry_proof(context, "BUY", 100.2, 1.0)
+    assert ok, reason
+
+
+def test_independent_setup_rejects_late_chase_outside_its_original_zone():
+    context = _independent_context("LIQUIDITY_SWEEP_REVERSAL")
+    ok, reason = _final_entry_proof(context, "BUY", 102.1, 1.0)
+    assert not ok
+    assert "independent_setup_entry_chased_zone" in reason
+
+
+def test_independent_setup_rejects_missing_or_stale_event_proof():
+    context = _independent_context("FAILED_AUCTION_REVERSAL")
+    context["independent_setup_gate"]["origin_timestamp"] = LATEST + 1
+    assert not _final_entry_proof(context, "BUY", 100.2, 1.0)[0]
+    context = _independent_context("FAILED_AUCTION_REVERSAL")
+    context["independent_setup_gate"]["allowed"] = False
+    assert not _final_entry_proof(context, "BUY", 100.2, 1.0)[0]
+
+
+def test_independent_continuation_rejects_missing_bos_or_retest_link():
+    context = _independent_context("TREND_CONTINUATION_RETEST")
+    context["independent_setup_gate"].update({
+        "structure_timestamp": CROSS_TS,
+        "structure_retest_timestamp": LATEST,
+        "structure_event": "BEARISH_BOS",
+    })
+    assert not _final_entry_proof(context, "BUY", 100.2, 1.0)[0]

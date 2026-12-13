@@ -657,57 +657,70 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         decision.state, decision.reason, location_guard
     )
 
-    # Shared cross-anchored location gate; no setup label bypasses it.
-    zone_retest_gate = evaluate_institutional_zone_retest(
-        side, closed, context.get("price"), context.get("atr"),
-        cross_proof=early_cross, timeframe_ms=TIMEFRAME_SECONDS * 1000,
-    )
-    if (decision_state == DecisionState.ENTRY_READY.value
-            and "CONTINUATION" in str(decision.setup_type).upper()
-            and str(decision.setup_type).upper() != "EARLY_CROSS_CONTINUATION"):
+    setup_name = str(decision.setup_type or "").strip().upper()
+    if setup_name == "EARLY_CROSS_CONTINUATION":
+        # EMA9/Session-VWAP is its own strategy path: a fresh cross, retest and
+        # event-bound location are mandatory only for this setup.
+        zone_retest_gate = evaluate_institutional_zone_retest(
+            side, closed, context.get("price"), context.get("atr"),
+            cross_proof=early_cross, timeframe_ms=TIMEFRAME_SECONDS * 1000,
+        )
+    else:
+        # Independent institutional setups keep the Reversal/Continuation
+        # engines' own pattern-specific authorization. Do not make their entry
+        # contingent on an unrelated EMA9/VWAP cross.
+        _closed_ts = {int(value) for value in closed["timestamp"].tolist()}
         try:
-            _cross_ts = int(early_cross.get("cross_timestamp"))
-            _retest_ts = int(early_cross.get("retest_timestamp"))
-            _bos_ts = int(decision.origin_timestamp)
-            _engine_retest_ts = int(decision.retest_timestamp)
-            _zone_kind = str((early_cross.get("zone") or {}).get("kind") or "").upper()
-            _engine_evidence = [str(value).upper() for value in (decision.evidence or ())]
-            _structure_event = next(
-                (value for value in _engine_evidence if "BOS" in value or "CHOCH" in value), ""
-            )
-            _expected_structure_direction = "BULLISH" if side == "BUY" else "BEARISH"
-            _structure_direction_matches = _expected_structure_direction in _structure_event
-            _zone_kind_matches = bool(_zone_kind) and any(_zone_kind in value for value in _engine_evidence)
-            _retest_evidence_matches = f"retest_confirmed:{_retest_ts}" in {
-                str(value).lower() for value in (decision.evidence or ())
-            }
+            _origin_ts = int(decision.origin_timestamp)
+            _retest_ts = int(decision.retest_timestamp or 0)
+            _latest_ts = int(closed["timestamp"].iloc[-1])
         except (TypeError, ValueError, OverflowError):
-            _cross_ts = _retest_ts = _bos_ts = _engine_retest_ts = 0
-            _zone_kind = ""
-            _structure_event = ""
-            _structure_direction_matches = False
-            _zone_kind_matches = _retest_evidence_matches = False
-        if not (
-            zone_retest_gate.get("allowed") is True
-            and 0 < _cross_ts < _bos_ts < _retest_ts
-            and _engine_retest_ts == _retest_ts
-            and _structure_event and _structure_direction_matches
-            and _zone_kind_matches and _retest_evidence_matches
-        ):
-            zone_retest_gate["allowed"] = False
-            zone_retest_gate["status"] = "WAIT"
-            zone_retest_gate["reason"] = "CONTINUATION_BOS_AND_RETEST_NOT_LINKED_TO_CROSS_ZONE"
-        else:
-            zone_retest_gate.update({
-                "structure_timestamp": _bos_ts,
-                "structure_retest_timestamp": _engine_retest_ts,
-                "structure_zone_kind": _zone_kind,
+            _origin_ts = _retest_ts = _latest_ts = 0
+        _engine_evidence = [str(value).strip() for value in (decision.evidence or ())]
+        _fresh_event = bool(
+            decision.event_id and _origin_ts > 0 and _origin_ts in _closed_ts
+            and _latest_ts >= _origin_ts
+            and _latest_ts - _origin_ts <= 48 * TIMEFRAME_SECONDS * 1000
+            and _engine_evidence
+        )
+        _independent_gate = {
+            "allowed": bool(decision_state == DecisionState.ENTRY_READY.value and _fresh_event),
+            "status": "ACCEPT" if decision_state == DecisionState.ENTRY_READY.value and _fresh_event else "WAIT",
+            "mode": "INDEPENDENT_SETUP",
+            "reason": "ENGINE_AUTHORIZED_FRESH_EVENT" if _fresh_event else "INDEPENDENT_SETUP_EVENT_STALE_OR_INCOMPLETE",
+            "setup_type": setup_name,
+            "event_id": str(decision.event_id or ""),
+            "origin_timestamp": _origin_ts,
+            "retest_timestamp": _retest_ts,
+            "max_event_age_bars": 48,
+        }
+        if setup_name == "TREND_CONTINUATION_RETEST":
+            _structure_event = next(
+                (value.upper() for value in _engine_evidence if "BOS" in value.upper() or "CHOCH" in value.upper()), ""
+            )
+            _expected_direction = "BULLISH" if side == "BUY" else "BEARISH"
+            _retest_evidence = any(
+                "retest" in value.lower() or "pullback" in value.lower()
+                for value in _engine_evidence
+            )
+            _structure_ok = bool(
+                _structure_event and _expected_direction in _structure_event
+                and _retest_evidence and _origin_ts < _retest_ts == _latest_ts
+                and _retest_ts in _closed_ts
+            )
+            _independent_gate.update({
+                "allowed": bool(_independent_gate["allowed"] and _structure_ok),
+                "status": "ACCEPT" if _independent_gate["allowed"] and _structure_ok else "WAIT",
+                "reason": "INDEPENDENT_CONTINUATION_STRUCTURE_CONFIRMED" if _structure_ok else "CONTINUATION_BOS_CHOCH_RETEST_REQUIRED",
+                "structure_timestamp": _origin_ts,
+                "structure_retest_timestamp": _retest_ts,
                 "structure_event": _structure_event,
             })
+        zone_retest_gate = _independent_gate
 
     if decision_state == DecisionState.ENTRY_READY.value and not zone_retest_gate.get("allowed"):
         decision_state = DecisionState.WAITING_FOR_RETEST.value
-        decision_reason = str(zone_retest_gate.get("reason") or "WAITING_FOR_CROSS_ANCHORED_RETEST")
+        decision_reason = str(zone_retest_gate.get("reason") or "WAITING_FOR_VALID_SETUP_LOCATION")
 
     reg, liq, ob, fvg = context["regime"], context["liquidity"], context["order_block"], context["fvg"]
     ob_state = "UNKNOWN"
@@ -768,6 +781,57 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             and np.isfinite(_zone_low) and np.isfinite(_zone_high)
             and 0 < _zone_low < _zone_high):
         _zone_low = _zone_high = None
+    if _zone_low is None:
+        _sr = context.get("support_resistance") if isinstance(context.get("support_resistance"), dict) else {}
+        _sr_key = "supports" if side == "BUY" else "resistances"
+        _sr_rows = _sr.get(_sr_key, []) if isinstance(_sr.get(_sr_key, []), list) else []
+        _sr_valid = []
+        for _sr_row in _sr_rows:
+            if not isinstance(_sr_row, dict) or str(_sr_row.get("status") or "").upper() not in {
+                "CONFIRMED", "FLIPPED_CONFIRMED", "FAILED_BREAKOUT_CONFIRMED"
+            }:
+                continue
+            try:
+                _lo, _hi = float(_sr_row.get("low")), float(_sr_row.get("high"))
+                _strength = float(_sr_row.get("strength", 0))
+                _touches = int(_sr_row.get("touches", 0))
+                _reaction = float(_sr_row.get("reaction_atr", 0))
+                _age = int(_sr_row.get("age_bars", 999))
+                _dist = max(_lo - float(context["price"]), 0.0, float(context["price"]) - _hi) / float(context["atr"])
+            except (TypeError, ValueError, OverflowError, ZeroDivisionError):
+                continue
+            if (np.isfinite(_lo) and np.isfinite(_hi) and np.isfinite(_dist)
+                    and 0 < _lo < _hi and _strength >= 5 and _touches >= 2
+                    and _reaction >= 0.35 and 0 <= _age <= 48 and _dist <= 1.5):
+                _sr_valid.append((_dist, _lo, _hi))
+        if _sr_valid:
+            _, _zone_low, _zone_high = min(_sr_valid, key=lambda row: row[0])
+            _zone_low, _zone_high = float(_zone_low), float(_zone_high)
+    if zone_retest_gate.get("mode") == "INDEPENDENT_SETUP":
+        zone_retest_gate.update({
+            "entry_zone_low": _zone_low,
+            "entry_zone_high": _zone_high,
+        })
+        try:
+            _zone_distance = (
+                max(float(_zone_low) - float(context["price"]), 0.0,
+                    float(context["price"]) - float(_zone_high)) / float(context["atr"])
+                if _zone_low is not None and _zone_high is not None else float("inf")
+            )
+        except (TypeError, ValueError, OverflowError, ZeroDivisionError):
+            _zone_distance = float("inf")
+        zone_retest_gate["distance_to_entry_zone_atr"] = (
+            round(_zone_distance, 5) if np.isfinite(_zone_distance) else None
+        )
+        zone_retest_gate["max_entry_zone_distance_atr"] = 1.5
+        if not np.isfinite(_zone_distance) or _zone_distance > 1.5:
+            zone_retest_gate.update({
+                "allowed": False, "status": "WAIT",
+                "reason": "INDEPENDENT_SETUP_ENTRY_TOO_FAR_FROM_ORIGINAL_ZONE",
+            })
+            if decision_state == DecisionState.ENTRY_READY.value:
+                decision_state = DecisionState.NO_CHASE.value
+                decision_reason = zone_retest_gate["reason"]
     _intelligence = build_intelligence_decision(
         regime=reg.state, adx=_adx_value,
         continuation_probability=(float(cont.score) / 100.0 if getattr(cont, "score", None) is not None else None),
