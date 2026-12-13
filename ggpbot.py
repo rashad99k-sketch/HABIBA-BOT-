@@ -10782,7 +10782,7 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
         or early.get("momentum_path_confirmed") is not True
         or not cross_id or cross_id != early_id or cross_id != gate_id
         or not zone_id or not cross_id.endswith(f":ZONE:{zone_id}")
-        or f":TRIGGER:{trigger_ts}:ZONE:" not in cross_id
+        or f":RETEST:{retest_ts}:TRIGGER:{trigger_ts}:ZONE:" not in cross_id
         or str(zone.get("direction") or "").upper() != expected_zone_direction
         or zone.get("approval") != "APPROVED"
         or gate.get("allowed") is not True
