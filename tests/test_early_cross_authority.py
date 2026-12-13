@@ -209,6 +209,8 @@ def _accepted_cross():
         "status": "ACCEPT", "reason": "EARLY_INSTITUTIONAL_CROSS_CONFIRMED",
         "side": "BUY", "cross_timestamp": 1_800_000_000_000,
         "retest_timestamp": 1_800_000_000_000 + 900_000,
+        "trigger_timestamp": 1_800_000_000_000 + 900_000,
+        "cross_event_id": "BUY:EMA9_SESSION_VWAP:1800000000000:RETEST:1800000900000:TRIGGER:1800000900000:ZONE:zone:test",
         "retest_confirmed": True, "momentum_path_confirmed": True,
         "zone_quality_approval": True,
         "cross_age_bars": 0, "adx": 25.0, "adx_rising": True, "di_spread": 18.0,
