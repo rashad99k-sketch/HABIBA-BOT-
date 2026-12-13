@@ -662,7 +662,9 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         side, closed, context.get("price"), context.get("atr"),
         cross_proof=early_cross, timeframe_ms=TIMEFRAME_SECONDS * 1000,
     )
-    if decision_state == DecisionState.ENTRY_READY.value and decision.setup_type == "TREND_CONTINUATION_RETEST":
+    if (decision_state == DecisionState.ENTRY_READY.value
+            and "CONTINUATION" in str(decision.setup_type).upper()
+            and str(decision.setup_type).upper() != "EARLY_CROSS_CONTINUATION"):
         try:
             _cross_ts = int(early_cross.get("cross_timestamp"))
             _retest_ts = int(early_cross.get("retest_timestamp"))
