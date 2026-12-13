@@ -694,6 +694,14 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             ob_ok = False
     fvg_ok = _fvg_matches_side(fvg, side)
     d, golden = _decision_result(decision), context["golden_zone"]
+    if early_cross.get("status") == "ACCEPT":
+        _cross_id = str(early_cross.get("cross_event_id") or "")
+        _retest_ts = int(early_cross.get("retest_timestamp") or 0)
+        d["evidence"] = list(d.get("evidence") or []) + [
+            "fresh_closed_ema9_session_vwap_cross",
+            f"cross_event_id:{_cross_id}",
+            f"retest_confirmed:{_retest_ts}",
+        ]
     # Explainable mode/entry-behavior classification. This is analytical metadata only;
     # UnifiedEntryAuthority and execute_entry remain the sole entry authorization path.
     _liq_conf = getattr(liq, "confidence", 0.0)
