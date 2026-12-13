@@ -10789,7 +10789,7 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
         or int(gate.get("cross_timestamp") or 0) != cross_ts
         or int(gate.get("zone_timestamp") or 0) != zone_ts
         or str(gate.get("selected_anchor") or "") not in {"CROSS_ANCHOR", "INSTITUTIONAL_ZONE"}
-        or not (0 < zone_ts <= cross_ts < retest_ts == latest_ts)
+        or not (0 < cross_ts < retest_ts == latest_ts and 0 < zone_ts < retest_ts)
         or cross_ts not in closed_timestamps or retest_ts not in closed_timestamps
         or age < 0 or age > 2
         or latest_ts - cross_ts > 2 * timeframe_ms
