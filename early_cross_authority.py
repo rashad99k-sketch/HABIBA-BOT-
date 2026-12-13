@@ -20,7 +20,9 @@ _REQUIRED = {"timestamp", "open", "high", "low", "close", "volume"}
 MIN_BARS = 110
 ADX_PERIOD = 14
 MAX_CROSS_AGE_BARS = 2
-MAX_EXTENSION_ATR = 0.75
+MAX_EXTENSION_ATR = 0.75  # retained for diagnostics; final location is event-anchored
+MAX_CROSS_ANCHOR_DISTANCE_ATR = 0.20
+MAX_RELATED_ZONE_DISTANCE_ATR = 0.12
 MAX_ZONE_DISTANCE_ATR = 1.25
 RETEST_TOLERANCE_ATR = 0.15
 MIN_ZONE_QUALITY_SCORE = 60.0
@@ -313,13 +315,26 @@ def evaluate_early_institutional_cross(
                 "volume_ratio": round(volume_ratio, 3)}
     extension_ema = abs(px - float(ind["ema9"].iloc[last])) / atr
     extension_vwap = abs(px - vwap_now) / atr
-    if max(extension_ema, extension_vwap) > MAX_EXTENSION_ATR:
-        return {"status": "REJECT", "reason": "EARLY_CROSS_ALREADY_EXTENDED",
-                "extension_ema_atr": round(extension_ema, 3),
-                "extension_vwap_atr": round(extension_vwap, 3)}
     zone = _select_zone(zones, direction, px, atr)
     if zone is None:
         return {"status": "WAIT", "reason": "NO_STRONG_DIRECTIONAL_INSTITUTIONAL_ZONE"}
+    # A continuation can move away from the live EMA/VWAP while pulling back
+    # into its original institutional zone. Only the original cross anchor or
+    # that exact validated zone can keep the entry alive.
+    cross_anchor_low, cross_anchor_high = min(ema9_cross, vwap_cross), max(ema9_cross, vwap_cross)
+    distance_to_cross = max(cross_anchor_low - px, 0.0, px - cross_anchor_high) / atr
+    distance_to_zone = max(float(zone["low"]) - px, 0.0, px - float(zone["high"])) / atr
+    if (distance_to_cross > MAX_CROSS_ANCHOR_DISTANCE_ATR
+            and distance_to_zone > MAX_RELATED_ZONE_DISTANCE_ATR):
+        return {
+            "status": "REJECT", "reason": "EARLY_CROSS_ALREADY_EXTENDED_FROM_CROSS_AND_ZONE",
+            "distance_to_cross_atr": round(distance_to_cross, 5),
+            "distance_to_zone_atr": round(distance_to_zone, 5),
+            "max_cross_distance_atr": MAX_CROSS_ANCHOR_DISTANCE_ATR,
+            "max_zone_distance_atr": MAX_RELATED_ZONE_DISTANCE_ATR,
+            "extension_ema_atr": round(extension_ema, 3),
+            "extension_vwap_atr": round(extension_vwap, 3),
+        }
     cross_ts = int(x.timestamp.iloc[i])
     zone_ts = zone.get("available_timestamp")
     if zone_ts is None:
@@ -365,8 +380,8 @@ def evaluate_early_institutional_cross(
             )
             rejection_wick = float(candle.high) - max(float(candle.open), float(candle.close))
         if touched and confirmed and rejection_wick >= max(body * 0.5, candle_range * 0.12):
+            # Use the newest valid closed-candle retest, not the first historical touch.
             retest_idx = j
-            break
     if retest_idx is None:
         return {"status": "WAIT", "reason": "CROSS_RETEST_PENDING",
                 "cross_timestamp": int(x.timestamp.iloc[i]),
@@ -395,7 +410,13 @@ def evaluate_early_institutional_cross(
         return {"status": "WAIT", "reason": "MACD_TSI_OPPOSING_CROSS_DURING_RETEST"}
     retest_close = float(x.close.iloc[retest_idx])
     retest_ts = int(x.timestamp.iloc[retest_idx])
-    cross_event_id = f"{direction}:EMA9_SESSION_VWAP:{int(x.timestamp.iloc[i])}:RETEST:{retest_ts}"
+    zone_identity = str(zone.get("zone_id") or "")
+    if not zone_identity:
+        return {"status": "WAIT", "reason": "CROSS_RELATED_ZONE_ID_MISSING"}
+    cross_event_id = (
+        f"{direction}:EMA9_SESSION_VWAP:{int(x.timestamp.iloc[i])}:"
+        f"RETEST:{retest_ts}:ZONE:{zone_identity}"
+    )
     return {
         "status": "ACCEPT", "reason": "EARLY_INSTITUTIONAL_CROSS_CONFIRMED",
         "side": direction, "cross_timestamp": cross_ts,
@@ -418,6 +439,11 @@ def evaluate_early_institutional_cross(
         "volume_ratio": round(volume_ratio, 3),
         "extension_ema_atr": round(extension_ema, 3),
         "extension_vwap_atr": round(extension_vwap, 3),
+        "distance_to_cross_atr": round(distance_to_cross, 5),
+        "distance_to_zone_atr": round(distance_to_zone, 5),
+        "max_cross_distance_atr": MAX_CROSS_ANCHOR_DISTANCE_ATR,
+        "max_zone_distance_atr": MAX_RELATED_ZONE_DISTANCE_ATR,
+        "selected_anchor": "CROSS_ANCHOR" if distance_to_cross <= MAX_CROSS_ANCHOR_DISTANCE_ATR else "INSTITUTIONAL_ZONE",
         "zone": zone,
         "zone_quality_approval": zone.get("approval") == "APPROVED",
     }
