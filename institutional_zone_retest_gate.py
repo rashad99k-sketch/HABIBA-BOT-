@@ -118,16 +118,24 @@ def evaluate_institutional_zone_retest(
 
     retest_body = abs(rc - ro)
     retest_range = max(rh - rl, 1e-12)
+    retest_tolerance = 0.15 * volatility
     retest_low, retest_high = (
         (low, high) if retest_anchor == "INSTITUTIONAL_ZONE"
         else (retest_anchor_low, retest_anchor_high)
     )
-    overlap = rl <= retest_high and rh >= retest_low
-    zone_intersects = rl <= high and rh >= low
+    # Match the analyzer's ATR-scaled touch tolerance at the final boundary.
+    overlap = (
+        rl <= retest_high + retest_tolerance
+        and rh >= retest_low - retest_tolerance
+    )
+    zone_intersects = (
+        rl <= high + retest_tolerance
+        and rh >= low - retest_tolerance
+    )
     deep_zone_break = (
-        zone_intersects and rl < low
+        zone_intersects and rl < low - retest_tolerance
         if direction == "BUY"
-        else zone_intersects and rh > high
+        else zone_intersects and rh > high + retest_tolerance
     )
     if direction == "BUY":
         rejection = (

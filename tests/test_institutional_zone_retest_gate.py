@@ -204,3 +204,26 @@ def test_sell_accepts_symmetric_cross_and_resistance_retest():
 def test_rejects_side_mismatch():
     result = evaluate_institutional_zone_retest("SELL", _sell_frame(), 100.2, 1.0, cross_proof=_cross("BUY"))
     assert result["allowed"] is False
+
+
+def test_cross_band_retest_uses_same_atr_touch_tolerance_as_analyzer():
+    proof = _cross()
+    proof["zone"].update({"low": 100.6, "high": 100.8})
+    proof["retest_anchor"] = "CROSS_RETEST"
+    proof["retest_anchor_low"] = 100.0
+    proof["retest_anchor_high"] = 100.1
+    proof["cross_event_id"] = (
+        "BUY:EMA9_SESSION_VWAP:1000:RETEST:3000:TRIGGER:3000:"
+        "ANCHOR:CROSS_RETEST:ZONE:ob:cross-1"
+    )
+    candles = [
+        {"timestamp": 500, "open": 99.8, "high": 100.2, "low": 99.7, "close": 100.0},
+        {"timestamp": 1000, "open": 99.8, "high": 100.2, "low": 99.7, "close": 100.0},
+        {"timestamp": 3000, "open": 100.2, "high": 100.4, "low": 100.15, "close": 100.3},
+    ]
+    result = evaluate_institutional_zone_retest(
+        "BUY", candles, 100.15, 1.0, cross_proof=proof
+    )
+    assert result["allowed"] is True, result
+    assert result["retest_anchor"] == "CROSS_RETEST"
+
