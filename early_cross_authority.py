@@ -7,6 +7,7 @@ momentum, participation, and a nearby validated institutional zone agree.
 from __future__ import annotations
 
 import math
+import hashlib
 from typing import Any, Dict, Iterable, Mapping
 
 import numpy as np
@@ -22,6 +23,7 @@ MAX_CROSS_AGE_BARS = 2
 MAX_EXTENSION_ATR = 0.75
 MAX_ZONE_DISTANCE_ATR = 1.25
 RETEST_TOLERANCE_ATR = 0.15
+MIN_ZONE_QUALITY_SCORE = 60.0
 
 
 def _finite(value: Any) -> bool:
@@ -110,7 +112,7 @@ def _select_zone(
                 direction = str(raw.get("direction") or "").upper()
                 expected_definition = "BULLISH_LOW_TO_OPEN" if side == "BUY" else "BEARISH_OPEN_TO_HIGH"
                 strength = float(raw.get("strength", 0) or 0)
-                if (definition != expected_definition and direction != expected) or strength < 5.0:
+                if (definition != expected_definition and direction != expected) or strength < 7.0:
                     continue
                 base = 35.0 + min(25.0, strength * 2.5)
             elif kind == "FVG":
@@ -154,18 +156,34 @@ def _select_zone(
         if max(best[3], row[3]) <= min(best[4], row[4]) + atr * 0.15
     )
     best_score = min(100.0, best[0] + min(15.0, confluence * 7.5))
-    if best_score < 45.0:
+    if best_score < MIN_ZONE_QUALITY_SCORE:
         return None
+    created_ts = best[2].get("available_timestamp", best[2].get("timestamp"))
+    source_id = str(best[2].get("zone_id") or best[2].get("id") or "").strip()
+    if source_id:
+        zone_id = source_id
+    else:
+        identity_text = "|".join((
+            best[5], str(best[2].get("direction") or "").upper(),
+            f"{best[3]:.12g}", f"{best[4]:.12g}", str(created_ts or ""),
+        ))
+        zone_id = "zone:" + hashlib.sha256(identity_text.encode("utf-8")).hexdigest()[:20]
     return {
-        "kind": best[5], "low": best[3], "high": best[4],
+        "zone_id": zone_id, "kind": best[5], "low": best[3], "high": best[4],
+        "direction": str(best[2].get("direction") or ("BULLISH" if side == "BUY" else "BEARISH")).upper(),
         "distance_atr": round(best[1], 3),
         "quality_score": round(best_score, 2),
+        "approval": "APPROVED",
+        "status": str(best[2].get("status") or "UNKNOWN").upper(),
+        "strength": float(best[2].get("strength", 0) or 0) if _finite(best[2].get("strength", 0) or 0) else None,
+        "zone_definition": str(best[2].get("zone_definition") or ""),
+        "created_timestamp": created_ts,
+        "available_timestamp": created_ts,
         "confluence_count": confluence,
         "touch_count": best[6],
         "mitigation_count": best[7],
         "liquidity_sweep_confirmed": best[8],
         "prior_rejection_confirmed": best[9],
-        "available_timestamp": best[2].get("available_timestamp", best[2].get("timestamp")),
     }
 
 
@@ -175,6 +193,7 @@ def evaluate_early_institutional_cross(
     zones: Iterable[Mapping[str, Any]],
     timeframe_seconds: int = 900,
     now_ms: int | None = None,
+    market_regime: Any = None,
 ) -> Dict[str, Any]:
     """Accept only a fresh EMA9/VWAP cross with a closed retest and full confirmation."""
     direction = str(side or "").strip().upper()
@@ -199,6 +218,15 @@ def evaluate_early_institutional_cross(
     x = x[x.timestamp + duration_ms <= now_value].reset_index(drop=True)
     if len(x) < MIN_BARS:
         return {"status": "WAIT", "reason": "CROSS_CLOSED_HISTORY_UNAVAILABLE"}
+    if market_regime is not None:
+        regime_state = str(getattr(market_regime, "state", "") or "").upper()
+        regime_direction = str(getattr(market_regime, "direction", "") or "").upper()
+        expected_regime_direction = "BULLISH" if direction == "BUY" else "BEARISH"
+        if (not regime_state or regime_state in {"RANGE_OR_UNCLEAR", "RANGE", "CHOP", "CHOPPY", "COMPRESSION"}
+                or regime_direction != expected_regime_direction):
+            return {"status": "WAIT", "reason": "CROSS_REGIME_CHOP_OR_OPPOSING_STRUCTURE",
+                    "regime_state": regime_state or "UNKNOWN",
+                    "regime_direction": regime_direction or "UNKNOWN"}
     vwap = compute_session_vwap(x, timeframe_seconds=timeframe_seconds, now_ms=now_value)
     if vwap is None or len(vwap) != len(x):
         return {"status": "WAIT", "reason": "SESSION_VWAP_UNAVAILABLE"}
@@ -391,4 +419,5 @@ def evaluate_early_institutional_cross(
         "extension_ema_atr": round(extension_ema, 3),
         "extension_vwap_atr": round(extension_vwap, 3),
         "zone": zone,
+        "zone_quality_approval": zone.get("approval") == "APPROVED",
     }

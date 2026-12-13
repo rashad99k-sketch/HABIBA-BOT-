@@ -79,6 +79,12 @@ def test_fresh_cross_with_adx_di_vwap_momentum_and_strong_zone_is_accepted(monke
     assert result["adx"] >= 18
     assert result["plus_di"] > result["minus_di"]
     assert result["zone"]["kind"] == "ORDER_BLOCK"
+    assert result["zone_quality_approval"] is True
+    assert result["zone"]["approval"] == "APPROVED"
+    assert result["zone"]["quality_score"] >= authority.MIN_ZONE_QUALITY_SCORE
+    assert result["cross_timestamp"] == int(frame.timestamp.iloc[-2])
+    assert result["cross_age_bars"] == 1
+    assert result["retest_timestamp"] == int(frame.timestamp.iloc[-1])
     assert result["retest_confirmed"] is True
     assert result["cross_event_id"].startswith("BUY:EMA9_SESSION_VWAP:")
 
@@ -97,6 +103,26 @@ def test_cross_is_not_authorized_when_adx_is_below_18(monkeypatch):
     )
     assert result["status"] == "WAIT"
     assert result["reason"] == "ADX_NOT_SUPPORTING_AT_CROSS"
+
+
+def test_existing_regime_classifier_rejects_chop_and_opposing_structure(monkeypatch):
+    from types import SimpleNamespace
+    frame = _frame()
+    monkeypatch.setattr(authority, "_indicators", _supporting_indicators)
+    monkeypatch.setattr(
+        authority, "compute_session_vwap",
+        lambda *args, **kwargs: pd.Series(np.full(len(frame), 101.8)),
+    )
+    for regime in (
+        SimpleNamespace(state="RANGE_OR_UNCLEAR", direction="BULLISH"),
+        SimpleNamespace(state="TREND_CONTINUATION", direction="BEARISH"),
+    ):
+        result = authority.evaluate_early_institutional_cross(
+            frame, "BUY", _zone(frame), now_ms=int(frame.timestamp.iloc[-1]) + 900_000,
+            market_regime=regime,
+        )
+        assert result["status"] == "WAIT"
+        assert result["reason"] == "CROSS_REGIME_CHOP_OR_OPPOSING_STRUCTURE"
 
 
 def test_cross_is_not_authorized_without_directional_di_dominance(monkeypatch):
@@ -128,6 +154,21 @@ def test_cross_requires_a_nearby_strong_directional_zone(monkeypatch):
     )
     assert result["status"] == "WAIT"
     assert result["reason"] == "NO_STRONG_DIRECTIONAL_INSTITUTIONAL_ZONE"
+
+
+def test_zone_selector_rejects_weak_or_opposing_zones_for_both_sides():
+    weak_buy = {"kind": "ORDER_BLOCK", "low": 99.8, "high": 100.2,
+                "strength": 6.9, "direction": "BULLISH",
+                "zone_definition": "BULLISH_LOW_TO_OPEN"}
+    strong_sell = {"kind": "ORDER_BLOCK", "low": 99.8, "high": 100.2,
+                   "strength": 9.0, "direction": "BEARISH",
+                   "zone_definition": "BEARISH_OPEN_TO_HIGH"}
+    assert authority._select_zone([weak_buy], "BUY", 100.0, 1.0) is None
+    assert authority._select_zone([strong_sell], "BUY", 100.0, 1.0) is None
+    approved = authority._select_zone([strong_sell], "SELL", 100.0, 1.0)
+    assert approved is not None
+    assert approved["approval"] == "APPROVED"
+    assert approved["quality_score"] >= authority.MIN_ZONE_QUALITY_SCORE
 
 
 def test_old_or_missing_cross_does_not_authorize(monkeypatch):
@@ -169,8 +210,10 @@ def _accepted_cross():
         "side": "BUY", "cross_timestamp": 1_800_000_000_000,
         "retest_timestamp": 1_800_000_000_000 + 900_000,
         "retest_confirmed": True, "momentum_path_confirmed": True,
+        "zone_quality_approval": True,
         "cross_age_bars": 0, "adx": 25.0, "adx_rising": True, "di_spread": 18.0,
-        "zone": {"quality_score": 80.0, "available_timestamp": 1_799_999_000_000},
+        "zone": {"zone_id": "zone:test", "approval": "APPROVED", "quality_score": 80.0,
+                 "available_timestamp": 1_799_999_000_000},
     }
 
 
