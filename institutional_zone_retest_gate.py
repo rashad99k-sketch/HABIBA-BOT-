@@ -69,6 +69,8 @@ def evaluate_institutional_zone_retest(
         or early.get("momentum_path_confirmed") is not True
         or not str(early.get("cross_event_id") or "").strip()
         or not zone_id
+        or not str(early.get("cross_event_id")).endswith(f":ZONE:{zone_id}")
+        or str(zone.get("direction") or "").upper() != ("BULLISH" if direction == "BUY" else "BEARISH")
         or zone.get("approval") != "APPROVED"
         or not all(math.isfinite(v) for v in (ema9, vwap, low, high, quality))
         or low <= 0 or high <= low or quality < 60.0
