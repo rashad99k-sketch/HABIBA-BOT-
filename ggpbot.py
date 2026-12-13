@@ -10801,6 +10801,8 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
                 and str(gate.get("structure_zone_kind") or "").upper() == str(zone.get("kind") or "").upper()
                 and ("BOS" in str(gate.get("structure_event") or "").upper()
                      or "CHOCH" in str(gate.get("structure_event") or "").upper())
+                and (("BULLISH" if direction == "BUY" else "BEARISH")
+                     in str(gate.get("structure_event") or "").upper())
                 and int(gate.get("structure_timestamp") or 0) in closed_timestamps
             )
         )
