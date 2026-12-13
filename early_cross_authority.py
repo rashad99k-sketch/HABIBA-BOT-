@@ -414,18 +414,35 @@ def evaluate_early_institutional_cross(
         return {"status": "WAIT", "reason": "MACD_TSI_OPPOSING_CROSS_DURING_RETEST"}
     retest_close = float(x.close.iloc[retest_idx])
     retest_ts = int(x.timestamp.iloc[retest_idx])
+    trigger_ts = int(x.timestamp.iloc[last])
+    if trigger_ts < retest_ts or trigger_ts - retest_ts > int(timeframe_seconds * 1000):
+        return {"status": "WAIT", "reason": "POST_RETEST_TRIGGER_WINDOW_EXPIRED"}
+    if trigger_ts > retest_ts:
+        retest_candle, trigger_candle = x.iloc[retest_idx], x.iloc[last]
+        if direction == "BUY":
+            trigger_confirmed = (
+                float(trigger_candle.close) > float(trigger_candle.open)
+                and float(trigger_candle.close) > float(retest_candle.high)
+            )
+        else:
+            trigger_confirmed = (
+                float(trigger_candle.close) < float(trigger_candle.open)
+                and float(trigger_candle.close) < float(retest_candle.low)
+            )
+        if not trigger_confirmed:
+            return {"status": "WAIT", "reason": "POST_RETEST_TRIGGER_PENDING"}
     zone_identity = str(zone.get("zone_id") or "")
     if not zone_identity:
         return {"status": "WAIT", "reason": "CROSS_RELATED_ZONE_ID_MISSING"}
     cross_event_id = (
         f"{direction}:EMA9_SESSION_VWAP:{int(x.timestamp.iloc[i])}:"
-        f"RETEST:{retest_ts}:ZONE:{zone_identity}"
+        f"RETEST:{retest_ts}:TRIGGER:{trigger_ts}:ZONE:{zone_identity}"
     )
     return {
         "status": "ACCEPT", "reason": "EARLY_INSTITUTIONAL_CROSS_CONFIRMED",
         "side": direction, "cross_timestamp": cross_ts,
         "cross_event_id": cross_event_id, "retest_timestamp": retest_ts,
-        "retest_confirmed": True, "momentum_path_confirmed": True,
+        "trigger_timestamp": trigger_ts, "retest_confirmed": True, "momentum_path_confirmed": True,
         "cross_age_bars": int(last - i), "price": px, "atr": atr,
         "retest_close": retest_close,
         "retest_rejection_wick": round(
