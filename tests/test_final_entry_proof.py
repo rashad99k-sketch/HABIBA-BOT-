@@ -12,7 +12,7 @@ FRAME = pd.DataFrame({"timestamp": [ZONE_TS, CROSS_TS, LATEST]})
 def _context(side="BUY"):
     direction = "BULLISH" if side == "BUY" else "BEARISH"
     zone_id = "ob:cross-identity-1"
-    cross_id = f"{side}:EMA9_SESSION_VWAP:{CROSS_TS}:RETEST:{LATEST}:ZONE:{zone_id}"
+    cross_id = f"{side}:EMA9_SESSION_VWAP:{CROSS_TS}:RETEST:{LATEST}:TRIGGER:{LATEST}:ZONE:{zone_id}"
     zone = {
         "zone_id": zone_id, "kind": "ORDER_BLOCK", "direction": direction,
         "low": 99.5 if side == "BUY" else 100.0,
@@ -23,14 +23,14 @@ def _context(side="BUY"):
         "status": "ACCEPT", "reason": "EARLY_INSTITUTIONAL_CROSS_CONFIRMED",
         "side": side, "cross_event_id": cross_id,
         "cross_timestamp": CROSS_TS, "retest_timestamp": LATEST,
-        "cross_age_bars": 1, "retest_confirmed": True,
+        "trigger_timestamp": LATEST, "cross_age_bars": 1, "retest_confirmed": True,
         "momentum_path_confirmed": True, "ema9": 100.0,
         "session_vwap": 100.1, "zone": zone,
     }
     gate = {
         "allowed": True, "status": "ACCEPT", "cross_event_id": cross_id,
         "cross_timestamp": CROSS_TS, "retest_timestamp": LATEST,
-        "zone_id": zone_id, "zone_timestamp": ZONE_TS,
+        "trigger_timestamp": LATEST, "zone_id": zone_id, "zone_timestamp": ZONE_TS,
         "max_zone_distance_atr": 0.12, "max_cross_distance_atr": 0.20,
         "selected_anchor": "CROSS_ANCHOR",
     }
