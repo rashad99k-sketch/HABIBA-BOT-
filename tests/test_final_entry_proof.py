@@ -117,6 +117,12 @@ def test_final_proof_accepts_cross_band_retest_when_anchor_identity_matches():
     context["zone_retest_gate"]["retest_anchor"] = "CROSS_RETEST"
     context["zone_retest_gate"]["retest_anchor_low"] = 100.0
     context["zone_retest_gate"]["retest_anchor_high"] = 100.1
+    # Keep the continuation's structural proof complete: BOS/CHOCH must occur
+    # after the cross and before the matching retest, on a closed candle.
+    context["zone_retest_gate"]["structure_timestamp"] = BOS_TS
+    context["zone_retest_gate"]["structure_retest_timestamp"] = LATEST
+    context["zone_retest_gate"]["structure_zone_kind"] = "ORDER_BLOCK"
+    context["zone_retest_gate"]["structure_event"] = "BULLISH_BOS"
     context["cross_event_id"] = (
         f"BUY:EMA9_SESSION_VWAP:{CROSS_TS}:RETEST:{LATEST}:TRIGGER:{LATEST}:"
         f"ANCHOR:CROSS_RETEST:ZONE:ob:cross-identity-1"
