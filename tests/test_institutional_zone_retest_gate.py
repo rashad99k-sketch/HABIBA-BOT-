@@ -1,55 +1,118 @@
 from institutional_zone_retest_gate import evaluate_institutional_zone_retest
 
 
-def _frame(ts=3000, side="BUY"):
-    if side == "BUY":
-        return [{"timestamp": ts, "open": 100.0, "high": 101.0, "low": 99.5, "close": 100.8}]
-    return [{"timestamp": ts, "open": 100.8, "high": 101.0, "low": 99.5, "close": 99.7}]
-
-
-def _ob(**overrides):
-    zone = {"low": 99.5, "high": 100.5, "strength": 8, "direction": "BULLISH",
-            "timestamp": 1000, "status": "VALID", "valid": True,
-            "validation": {"valid": True, "status": "VALID"}}
+def _zone(**overrides):
+    zone = {
+        "zone_id": "ob:cross-1", "kind": "ORDER_BLOCK",
+        "low": 99.5, "high": 100.5, "strength": 8,
+        "quality_score": 72.0, "direction": "BULLISH",
+        "available_timestamp": 500, "approval": "APPROVED",
+    }
     zone.update(overrides)
     return zone
 
 
-def test_buy_requires_closed_candle_retest_and_price_still_at_order_block():
-    result = evaluate_institutional_zone_retest("BUY", _frame(), 100.4, 1.0, order_block=_ob())
+def _cross(side="BUY", **overrides):
+    zone = _zone(direction="BULLISH" if side == "BUY" else "BEARISH")
+    proof = {
+        "status": "ACCEPT", "reason": "EARLY_INSTITUTIONAL_CROSS_CONFIRMED",
+        "side": side, "cross_timestamp": 1000, "retest_timestamp": 3000,
+        "cross_age_bars": 2, "retest_confirmed": True,
+        "momentum_path_confirmed": True,
+        "cross_event_id": f"{side}:EMA9_SESSION_VWAP:1000:RETEST:3000:ZONE:ob:cross-1",
+        "ema9": 100.0, "session_vwap": 100.1, "zone": zone,
+    }
+    proof.update(overrides)
+    return proof
+
+
+def _buy_frame(ts=3000):
+    return [{"timestamp": ts, "open": 100.0, "high": 101.0, "low": 99.5, "close": 100.8}]
+
+
+def _sell_frame(ts=3000):
+    return [{"timestamp": ts, "open": 100.2, "high": 101.0, "low": 99.4, "close": 99.7}]
+
+
+def test_buy_accepts_fresh_cross_and_related_zone_retest_near_zone():
+    result = evaluate_institutional_zone_retest(
+        "BUY", _buy_frame(), 100.4, 1.0, cross_proof=_cross()
+    )
     assert result["allowed"] is True
-    assert result["zone_kind"] == "ORDER_BLOCK"
+    assert result["selected_anchor"] == "INSTITUTIONAL_ZONE"
+    assert result["cross_event_id"].endswith("ob:cross-1")
 
 
-def test_no_entry_when_price_has_run_away_from_order_block():
-    result = evaluate_institutional_zone_retest("BUY", _frame(), 102.0, 1.0, order_block=_ob())
-    assert result["allowed"] is False
-    assert result["reason"] == "WAITING_FOR_ZONE_RETEST_AND_REJECTION"
-
-
-def test_no_entry_on_touch_without_directional_rejection_close():
-    candle = {"timestamp": 3000, "open": 100.0, "high": 101.0, "low": 99.5, "close": 99.8}
-    result = evaluate_institutional_zone_retest("BUY", [candle], 100.2, 1.0, order_block=_ob())
-    assert result["allowed"] is False
-
-
-def test_no_entry_without_any_qualified_zone():
-    result = evaluate_institutional_zone_retest("BUY", _frame(), 100.2, 1.0)
-    assert result["allowed"] is False
-    assert result["reason"] == "NO_QUALIFIED_ALIGNED_ZONE"
-
-
-def test_sell_requires_bearish_rejection_from_resistance():
-    ob = _ob(direction="BEARISH")
-    result = evaluate_institutional_zone_retest("SELL", _frame(side="SELL"), 100.2, 1.0, order_block=ob)
+def test_buy_accepts_when_price_is_near_cross_anchor_even_if_outside_zone_tolerance():
+    result = evaluate_institutional_zone_retest(
+        "BUY", _buy_frame(), 100.25, 1.0, cross_proof=_cross(),
+        max_entry_distance_atr=0.05, max_cross_distance_atr=0.20,
+    )
     assert result["allowed"] is True
+    assert result["selected_anchor"] == "CROSS_ANCHOR"
 
 
-def test_zone_created_after_retest_candle_is_rejected():
-    result = evaluate_institutional_zone_retest("BUY", _frame(), 100.2, 1.0, order_block=_ob(timestamp=4000))
+def test_rejects_price_chasing_far_from_both_cross_and_related_zone():
+    result = evaluate_institutional_zone_retest(
+        "BUY", _buy_frame(), 102.0, 1.0, cross_proof=_cross()
+    )
+    assert result["allowed"] is False
+    assert result["reason"] == "ENTRY_PRICE_TOO_FAR_FROM_CROSS_AND_RELATED_ZONE"
+
+
+def test_rejects_missing_fresh_cross_even_if_an_unrelated_zone_is_nearby():
+    result = evaluate_institutional_zone_retest(
+        "BUY", _buy_frame(), 100.2, 1.0, order_block=_zone()
+    )
+    assert result["allowed"] is False
+    assert result["reason"] == "FRESH_CROSS_PROOF_MISSING"
+
+
+def test_rejects_cross_zone_identity_mismatch():
+    proof = _cross()
+    proof["cross_event_id"] = "BUY:EMA9_SESSION_VWAP:1000:RETEST:3000:ZONE:other-zone"
+    result = evaluate_institutional_zone_retest(
+        "BUY", _buy_frame(), 100.2, 1.0, cross_proof=proof
+    )
+    assert result["allowed"] is False
+    assert result["reason"] == "CROSS_OR_RELATED_ZONE_NOT_AUTHORIZED"
+
+
+def test_rejects_stale_cross():
+    proof = _cross(cross_age_bars=3)
+    result = evaluate_institutional_zone_retest(
+        "BUY", _buy_frame(), 100.2, 1.0, cross_proof=proof
+    )
     assert result["allowed"] is False
 
 
-def test_consumed_or_invalidated_zone_is_rejected():
-    result = evaluate_institutional_zone_retest("BUY", _frame(), 100.2, 1.0, order_block=_ob(status="MITIGATED"))
+def test_rejects_retest_not_on_latest_closed_candle():
+    result = evaluate_institutional_zone_retest(
+        "BUY", _buy_frame(ts=4500), 100.2, 1.0, cross_proof=_cross()
+    )
+    assert result["allowed"] is False
+    assert result["reason"] == "RETEST_NOT_LATEST_CLOSED_CANDLE"
+
+
+def test_rejects_touch_without_directional_rejection_close():
+    candle = [{"timestamp": 3000, "open": 100.0, "high": 101.0, "low": 99.5, "close": 99.8}]
+    result = evaluate_institutional_zone_retest(
+        "BUY", candle, 100.2, 1.0, cross_proof=_cross()
+    )
+    assert result["allowed"] is False
+    assert result["reason"] == "RELATED_ZONE_RETEST_REJECTION_NOT_CONFIRMED"
+
+
+def test_sell_accepts_symmetric_cross_and_resistance_retest():
+    result = evaluate_institutional_zone_retest(
+        "SELL", _sell_frame(), 100.2, 1.0, cross_proof=_cross("SELL")
+    )
+    assert result["allowed"] is True
+    assert result["selected_anchor"] == "INSTITUTIONAL_ZONE"
+
+
+def test_rejects_side_mismatch():
+    result = evaluate_institutional_zone_retest(
+        "SELL", _sell_frame(), 100.2, 1.0, cross_proof=_cross("BUY")
+    )
     assert result["allowed"] is False
