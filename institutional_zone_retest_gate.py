@@ -70,7 +70,7 @@ def evaluate_institutional_zone_retest(
         or early.get("retest_confirmed") is not True
         or early.get("momentum_path_confirmed") is not True
         or not cross_id or not zone_id or not cross_id.endswith(f":ZONE:{zone_id}")
-        or f":TRIGGER:{trigger_ts}:ZONE:" not in cross_id
+        or f":RETEST:{retest_ts}:TRIGGER:{trigger_ts}:ZONE:" not in cross_id
         or str(zone.get("direction") or "").upper() != expected_zone_direction
         or zone.get("approval") != "APPROVED"
         or not all(math.isfinite(v) for v in (ema9, vwap, low, high, quality))
