@@ -128,15 +128,19 @@ def test_rejects_post_retest_trigger_without_breaking_retest_extreme():
 
 
 def test_rejects_retest_not_on_latest_closed_candle():
+    candles = _buy_frame() + [
+        {"timestamp": 4500, "open": 100.8, "high": 101.5, "low": 100.6, "close": 101.3}
+    ]
     result = evaluate_institutional_zone_retest(
-        "BUY", _buy_frame(ts=4500), 100.2, 1.0, cross_proof=_cross()
+        "BUY", candles, 100.2, 1.0, cross_proof=_cross()
     )
     assert result["allowed"] is False
     assert result["reason"] == "CROSS_ZONE_RETEST_OR_TRIGGER_NOT_CLOSED"
 
 
 def test_rejects_touch_without_directional_rejection_close():
-    candle = [{"timestamp": 3000, "open": 100.0, "high": 101.0, "low": 99.5, "close": 99.8}]
+    candle = _buy_frame()
+    candle[-1]["close"] = 99.8
     result = evaluate_institutional_zone_retest("BUY", candle, 100.2, 1.0, cross_proof=_cross())
     assert result["allowed"] is False
     assert result["reason"] == "RELATED_ZONE_RETEST_REJECTION_NOT_CONFIRMED"
