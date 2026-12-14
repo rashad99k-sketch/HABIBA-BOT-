@@ -369,3 +369,32 @@ def test_explicit_sideways_regime_can_confirm_with_one_missing_indicator():
     })
     assert mode == RANGE_MODE
     assert "range_or_chop_regime" in evidence
+
+def test_range_single_exit_accepts_quarter_percent_without_changing_two_stage_policy():
+    buy = build_scalp_target("BUY", 100.0, 100.40, candidates=(0.25, 0.5, 1.0), single_exit=True)
+    sell = build_scalp_target("SELL", 100.0, 99.60, candidates=(0.25, 0.5, 1.0), single_exit=True)
+    assert buy["status"] == sell["status"] == "VALID"
+    assert buy["target_pct"] == sell["target_pct"] == 0.25
+    assert buy["tp1_target_price"] == sell["tp1_target_price"] == 0.0
+    assert buy["target_price"] == 100.25
+    assert sell["target_price"] == 99.75
+
+
+def test_range_single_exit_selects_largest_target_that_fits_before_opposing_pool():
+    plan = build_scalp_target("BUY", 100.0, 100.70, candidates=(0.25, 0.5, 1.0), single_exit=True)
+    assert plan["status"] == "VALID"
+    assert plan["target_pct"] == 0.5
+    assert plan["target_price"] == 100.5
+    assert plan["tp1_target_price"] == 0.0
+
+
+def test_single_exit_does_not_weaken_existing_two_stage_minimum():
+    plan = build_scalp_target("BUY", 100.0, 100.40)
+    assert plan["status"] == "NO_TARGET"
+    assert plan["reason"] == "insufficient_room_for_two_stage_50_50_scalp_target"
+
+
+def test_single_exit_rejects_pool_without_minimum_target_room():
+    plan = build_scalp_target("SELL", 100.0, 99.20, candidates=(0.25, 0.5, 1.0), single_exit=True)
+    assert plan["status"] == "NO_TARGET"
+
