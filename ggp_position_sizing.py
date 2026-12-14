@@ -235,8 +235,8 @@ def validate_execution_size(
     required_margin = qty * contracts * live_price / lev
     effective_stop_distance = abs(live_price - stop) + live_price * buffer_pct / 100.0
     estimated_stop_loss = qty * contracts * effective_stop_distance
-    tolerance = 1.000001
-    if required_margin > margin_cap * tolerance:
+    # No percentage tolerance: execution may not exceed the approved USDT cap.
+    if required_margin > margin_cap:
         raise ValueError(
             f"execution margin {required_margin:.8f} exceeds approved cap {margin_cap:.8f} USDT"
         )
