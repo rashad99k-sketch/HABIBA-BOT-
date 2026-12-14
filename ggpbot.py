@@ -3854,7 +3854,13 @@ class LiveTradeManager:
                         _existing_scalp_status = str(STATE.get("scalp_target_status") or "UNKNOWN").upper()
                         # Latch the first valid entry-anchored target for this trade.
                         # Later swing-pool changes must never move a profit target farther away.
-                        if _existing_scalp_status == "VALID" and _existing_scalp_target > 0:
+                        _range_replan_required = (
+                            bool(STATE.get("scalp_single_exit_enabled"))
+                            and str(STATE.get("scalp_target_selection_reason") or "")
+                                == "range_mode_single_exit_replan"
+                        )
+                        if (_existing_scalp_status == "VALID" and _existing_scalp_target > 0
+                                and not _range_replan_required):
                             pass
                         elif _pool.get("status") == "VALID":
                             _single_exit_range = bool(STATE.get("scalp_single_exit_enabled"))
