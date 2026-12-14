@@ -128,7 +128,8 @@ def classify_profit_mode(context: Dict[str, Any]) -> Tuple[str, str, Tuple[str, 
     di_known = plus is not None and minus is not None
     di_aligned = (plus > minus) if side == "BUY" and di_known else (minus > plus) if side == "SELL" and di_known else False
     di_spread = abs(plus - minus) if di_known else None
-    regime_range = regime in {"RANGE", "RANGE_CHOP", "CHOP", "CHOPPY", "COMPRESSION"} or state in {"RANGE_CHOP", "CHOP", "COMPRESSION"}
+    range_labels = {"RANGE", "RANGE_CHOP", "CHOP", "CHOPPY", "COMPRESSION", "SIDEWAYS", "RANGING", "RANGE_BOUND", "LOW_VOLATILITY"}
+    regime_range = regime in range_labels or state in range_labels
     weak_adx = adx is not None and (adx < 18.0 or (adx < 20.0 and adx_slope is not None and adx_slope <= 0.0))
     weak_continuation = continuation is not None and continuation <= 0.48
     low_volume = volume_ratio is not None and volume_ratio <= 0.75
@@ -176,7 +177,9 @@ def classify_profit_mode(context: Dict[str, Any]) -> Tuple[str, str, Tuple[str, 
     weakness_count = sum((weak_adx, weak_continuation, low_volume, di_tangled, weak_momentum, thin_liquidity, structure_broken))
     # RANGE_SCALP requires an identifiable range/weak regime plus more than one
     # supporting weakness, OR explicit thin-liquidity evidence plus weak trend data.
-    range_confirmed = regime_range and weakness_count >= 2 and adx is not None and continuation is not None
+    # An explicit range label plus two independent weakness observations is
+    # sufficient when at least one core trend metric is available.
+    range_confirmed = regime_range and weakness_count >= 2 and (adx is not None or continuation is not None)
     weak_market_confirmed = (
         weak_adx and weak_continuation and (low_volume or di_tangled or thin_liquidity)
     )
@@ -346,10 +349,12 @@ def thesis_failure_action(side: str, roe_pct: float, failure_score: float,
 
 
 def range_reversal_should_exit(context: Dict[str, Any]) -> Tuple[bool, str]:
-    """Capture a RANGE_SCALP only after >=0.25% favorable price movement and
-    a confirmed adverse liquidity sweep on a completed candle. The 0.50% tier
-    is preferred when already reached. ROE is deliberately not used as a
-    substitute for the requested underlying-price movement threshold.
+    """Capture range profit on a sweep or a stricter confirmed no-sweep reversal.
+
+    Both paths require >=0.25% favorable underlying-price movement and a newly
+    closed adverse candle. The no-sweep path additionally requires a rejection
+    candle, a stronger institutional reversal score, and closed-candle MACD/TSI/RSI
+    reversal confirmation. TREND_RIDE is always excluded.
     """
     ctx = context if isinstance(context, dict) else {}
     if str(ctx.get("profit_mode") or "").upper() != RANGE_MODE:
@@ -363,12 +368,18 @@ def range_reversal_should_exit(context: Dict[str, Any]) -> Tuple[bool, str]:
         return False, "favorable_price_move_below_0_25_pct"
     if not bool(ctx.get("adverse_closed_candle")):
         return False, "no_adverse_closed_candle"
-    if not bool(ctx.get("adverse_liquidity_sweep")):
-        return False, "no_confirmed_adverse_liquidity_sweep"
-    if score < 6.0:
-        return False, "reversal_evidence_below_threshold"
     tier = "0_50" if move_pct >= 0.50 else "0_25"
-    return True, f"range_scalp_{tier}_price_move_sweep_profit_capture"
+    if bool(ctx.get("adverse_liquidity_sweep")):
+        if score < 6.0:
+            return False, "reversal_evidence_below_threshold"
+        return True, f"range_scalp_{tier}_price_move_sweep_profit_capture"
+    if not bool(ctx.get("adverse_rejection_candle")):
+        return False, "no_sweep_and_no_confirmed_rejection_candle"
+    if score < 7.0:
+        return False, "no_sweep_reversal_score_below_strict_threshold"
+    if not bool(ctx.get("momentum_reversal_confirmed")):
+        return False, "no_sweep_momentum_reversal_not_confirmed"
+    return True, f"range_scalp_{tier}_price_move_confirmed_rejection_profit_capture"
 
 
 def adaptive_range_target_price(side: str, entry_price: float, atr: float,

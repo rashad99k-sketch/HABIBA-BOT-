@@ -2620,6 +2620,8 @@ class TradeManagementBoard:
                 "reversal_score": ctx.get("range_reversal_score", 0),
                 "adverse_closed_candle": bool(ctx.get("range_adverse_closed_candle", False)),
                 "adverse_liquidity_sweep": bool(ctx.get("range_adverse_liquidity_sweep", False)),
+                "adverse_rejection_candle": bool(ctx.get("range_adverse_rejection_candle", False)),
+                "momentum_reversal_confirmed": bool(strategy_momentum.get("reversal_confirmed", False)),
             })
             if _range_exit and remaining > 0:
                 return decision(
@@ -3739,6 +3741,7 @@ class LiveTradeManager:
                 STATE["range_reversal_score"] = 0.0
                 STATE["range_adverse_closed_candle"] = False
                 STATE["range_adverse_liquidity_sweep"] = False
+                STATE["range_adverse_rejection_candle"] = False
                 STATE["range_favorable_move_pct"] = 0.0
                 STATE["range_reversal_candle_ts"] = closed_candle_ts
                 try:
@@ -3768,6 +3771,20 @@ class LiveTradeManager:
                             _range_low < _range_prior_low and _range_close > _range_prior_low
                             and _range_lower_wick >= max(_range_body * 1.2, atr * 0.10)
                         )
+                        # No-sweep fallback: require a real rejection wick or
+                        # decisive opposite-body expansion, not candle color alone.
+                        _range_prior_body = abs(
+                            safe_float(_range_prior.iloc[-1].get("close"))
+                            - safe_float(_range_prior.iloc[-1].get("open"))
+                        ) if not _range_prior.empty else 0.0
+                        _range_rejection = bool(
+                            _range_adverse and (
+                                (_range_upper_wick >= max(_range_body * 0.8, atr * 0.08)
+                                 if side == "BUY" else
+                                 _range_lower_wick >= max(_range_body * 0.8, atr * 0.08))
+                                or (_range_prior_body > 0 and _range_body >= _range_prior_body * 1.25)
+                            )
+                        )
                         _range_move_pct = (
                             (mark_price - entry) / entry * 100.0 if side == "BUY"
                             else (entry - mark_price) / entry * 100.0
@@ -3778,11 +3795,23 @@ class LiveTradeManager:
                         STATE["range_reversal_score"] = safe_float(_range_score, 0.0)
                         STATE["range_adverse_closed_candle"] = bool(_range_adverse)
                         STATE["range_adverse_liquidity_sweep"] = bool(_range_sweep and _range_adverse)
+                        STATE["range_adverse_rejection_candle"] = bool(_range_rejection)
                         STATE["range_favorable_move_pct"] = max(0.0, safe_float(_range_move_pct, 0.0))
-                        if (current_mode == RANGE_MODE and _range_adverse and _range_sweep
-                                and _range_score >= 6 and _range_move_pct >= 0.25):
+                        _range_sweep_ready = bool(_range_sweep and _range_adverse and _range_score >= 6)
+                        _range_strategy_momentum = (
+                            STATE.get("strategy_momentum")
+                            if isinstance(STATE.get("strategy_momentum"), dict) else {}
+                        )
+                        _range_no_sweep_ready = bool(
+                            _range_rejection and _range_score >= 7
+                            and _range_strategy_momentum.get("status") == "READY"
+                            and _range_strategy_momentum.get("reversal_confirmed")
+                        )
+                        if (current_mode == RANGE_MODE and _range_move_pct >= 0.25
+                                and (_range_sweep_ready or _range_no_sweep_ready)):
+                            _range_path = "liquidity_sweep" if _range_sweep_ready else "confirmed_rejection_without_sweep"
                             log_execution(
-                                f"[RANGE_PROFIT_CAPTURE] {symbol} {side}: adverse liquidity sweep "
+                                f"[RANGE_PROFIT_CAPTURE] {symbol} {side}: {_range_path} "
                                 f"confirmed; favorable_move={_range_move_pct:.3f}% "
                                 f"tier={'0.50%' if _range_move_pct >= 0.50 else '0.25%'} "
                                 f"reversal_score={_range_score}; awaiting unified board decision",
@@ -4076,6 +4105,7 @@ class LiveTradeManager:
             "range_reversal_score": safe_float(STATE.get("range_reversal_score"), 0.0),
             "range_adverse_closed_candle": bool(STATE.get("range_adverse_closed_candle", False)),
             "range_adverse_liquidity_sweep": bool(STATE.get("range_adverse_liquidity_sweep", False)),
+            "range_adverse_rejection_candle": bool(STATE.get("range_adverse_rejection_candle", False)),
             "range_favorable_move_pct": safe_float(STATE.get("range_favorable_move_pct"), 0.0),
             "range_reversal_candle_ts": safe_float(STATE.get("range_reversal_candle_ts"), 0.0),
             "opposing_liquidity": {
