@@ -308,7 +308,7 @@ def test_range_profit_capture_requires_actual_adverse_liquidity_sweep():
         "adverse_closed_candle": True, "adverse_liquidity_sweep": False,
     }
     assert range_reversal_should_exit(ctx) == (
-        False, "no_confirmed_adverse_liquidity_sweep"
+        False, "no_sweep_and_no_confirmed_rejection_candle"
     )
 
 
