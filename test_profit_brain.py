@@ -269,3 +269,54 @@ def test_range_reversal_profit_capture_requires_valid_side_and_range_mode():
         "profit_mode": RANGE_MODE, "side": "HOLD", "roe": 4,
         "reversal_score": 9, "adverse_closed_candle": True,
     }) == (False, "invalid_side")
+
+
+
+def test_range_profit_capture_uses_price_move_threshold_not_roe():
+    from ggp_profit_brain import range_reversal_should_exit
+    base = {
+        "profit_mode": RANGE_MODE, "side": "BUY",
+        "favorable_move_pct": 0.25, "reversal_score": 6,
+        "adverse_closed_candle": True, "adverse_liquidity_sweep": True,
+    }
+    assert range_reversal_should_exit(base) == (
+        True, "range_scalp_0_25_price_move_sweep_profit_capture"
+    )
+    base["favorable_move_pct"] = 0.50
+    assert range_reversal_should_exit(base) == (
+        True, "range_scalp_0_50_price_move_sweep_profit_capture"
+    )
+
+
+def test_range_profit_capture_rejects_move_below_quarter_percent():
+    from ggp_profit_brain import range_reversal_should_exit
+    ctx = {
+        "profit_mode": RANGE_MODE, "side": "SELL",
+        "favorable_move_pct": 0.249, "reversal_score": 10,
+        "adverse_closed_candle": True, "adverse_liquidity_sweep": True,
+    }
+    assert range_reversal_should_exit(ctx) == (
+        False, "favorable_price_move_below_0_25_pct"
+    )
+
+
+def test_range_profit_capture_requires_actual_adverse_liquidity_sweep():
+    from ggp_profit_brain import range_reversal_should_exit
+    ctx = {
+        "profit_mode": RANGE_MODE, "side": "SELL",
+        "favorable_move_pct": 0.50, "reversal_score": 10,
+        "adverse_closed_candle": True, "adverse_liquidity_sweep": False,
+    }
+    assert range_reversal_should_exit(ctx) == (
+        False, "no_confirmed_adverse_liquidity_sweep"
+    )
+
+
+def test_range_profit_capture_is_suppressed_outside_range_mode():
+    from ggp_profit_brain import range_reversal_should_exit
+    ctx = {
+        "profit_mode": TREND_MODE, "side": "BUY",
+        "favorable_move_pct": 0.50, "reversal_score": 10,
+        "adverse_closed_candle": True, "adverse_liquidity_sweep": True,
+    }
+    assert range_reversal_should_exit(ctx) == (False, "not_range_scalp_mode")
