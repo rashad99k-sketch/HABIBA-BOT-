@@ -3798,10 +3798,14 @@ class LiveTradeManager:
                         STATE["range_adverse_rejection_candle"] = bool(_range_rejection)
                         STATE["range_favorable_move_pct"] = max(0.0, safe_float(_range_move_pct, 0.0))
                         _range_sweep_ready = bool(_range_sweep and _range_adverse and _range_score >= 6)
+                        _range_strategy_momentum = (
+                            STATE.get("strategy_momentum")
+                            if isinstance(STATE.get("strategy_momentum"), dict) else {}
+                        )
                         _range_no_sweep_ready = bool(
                             _range_rejection and _range_score >= 7
-                            and strategy_momentum.get("status") == "READY"
-                            and strategy_momentum.get("reversal_confirmed")
+                            and _range_strategy_momentum.get("status") == "READY"
+                            and _range_strategy_momentum.get("reversal_confirmed")
                         )
                         if (current_mode == RANGE_MODE and _range_move_pct >= 0.25
                                 and (_range_sweep_ready or _range_no_sweep_ready)):
