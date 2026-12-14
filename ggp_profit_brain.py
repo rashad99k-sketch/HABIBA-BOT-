@@ -348,7 +348,7 @@ def thesis_failure_action(side: str, roe_pct: float, failure_score: float,
 def range_reversal_should_exit(context: Dict[str, Any]) -> Tuple[bool, str]:
     """Exit a profitable RANGE_SCALP only on a confirmed adverse candle plus
     legacy institutional reversal evidence. Missing evidence never forces exit.
-    roe is margin ROE; MIN_RANGE_SCALP_NET_ROE is a conservative fee/slippage
+    roe is margin ROE; MIN_RANGE_SCALP_ROE_FLOOR is a conservative fee/slippage
     buffer, not a claim that gross exchange ROE is net realized PnL.
     """
     ctx = context if isinstance(context, dict) else {}
