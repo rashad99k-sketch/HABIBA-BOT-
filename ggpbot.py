@@ -2618,7 +2618,7 @@ class TradeManagementBoard:
                 "profit_mode": profit_mode, "side": side, "roe": roe,
                 "reversal_score": ctx.get("range_reversal_score", 0),
                 "adverse_closed_candle": bool(ctx.get("range_adverse_closed_candle", False)),
-                "min_net_roe": ctx.get("range_min_net_roe", 1.5),
+                "min_net_roe": ctx.get("range_min_roe_floor", 1.5),
             })
             if _range_exit and remaining > 0:
                 return decision(
@@ -2627,7 +2627,7 @@ class TradeManagementBoard:
                     close_reason="RANGE_SCALP_REVERSAL_PROFIT_CAPTURE",
                     reversal_score=safe_float(ctx.get("range_reversal_score"), 0.0),
                     reversal_candle_timestamp=safe_float(ctx.get("range_reversal_candle_ts"), 0.0),
-                    estimated_net_roe_floor=safe_float(ctx.get("range_min_net_roe"), 1.5),
+                    gross_roe_floor_for_fee_buffer=safe_float(ctx.get("range_min_roe_floor"), 1.5),
                 )
             scalp_target_status = str(ctx.get("scalp_target_status") or "UNKNOWN").upper()
             scalp_target = safe_float(ctx.get("scalp_target_price"), 0.0)
@@ -4044,7 +4044,7 @@ class LiveTradeManager:
             "range_reversal_score": safe_float(STATE.get("range_reversal_score"), 0.0),
             "range_adverse_closed_candle": bool(STATE.get("range_adverse_closed_candle", False)),
             "range_reversal_candle_ts": safe_float(STATE.get("range_reversal_candle_ts"), 0.0),
-            "range_min_net_roe": _env_float_range("MIN_RANGE_SCALP_NET_ROE", 1.5, 0.25, 10.0),
+            "range_min_roe_floor": _env_float_range("MIN_RANGE_SCALP_NET_ROE", 1.5, 0.25, 10.0),
             "opposing_liquidity": {
                 "status": STATE.get("opposing_liquidity_status", "UNKNOWN"),
                 "level": safe_float(STATE.get("opposing_liquidity_level"), 0.0),
