@@ -5741,6 +5741,8 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
         if amount <= 0:
             raise ValueError("Order amount rounded to zero")
 
+        # Keep the approved margin ceiling bound to the exact rounded amount
+        # and the fresh execution quote used by the final exchange-side check.
         bal = safe_api_call(ex.fetch_balance)
         if bal is None:
             return None
@@ -5772,7 +5774,43 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
                 stop_execution_buffer_pct=stop_buffer_pct,
             )
             required_margin = execution_check.required_margin
-            estimated_stop_loss = execution_check.estimated_stop_loss
+            # Reconcile quote/precision drift at the final execution boundary.
+            # Reduce to the largest exchange-precision quantity that fits the
+            # original approved cap; never relax the cap or increase the size.
+            if required_margin > target_margin_cap:
+                precision = (market.get("precision") or {}).get("amount")
+                step = (10.0 ** (-precision) if isinstance(precision, int) and not isinstance(precision, bool)
+                        else safe_float(precision, 0.0))
+                if step <= 0:
+                    raise ValueError(
+                        f"EXECUTION_MARGIN_CAP_EXCEEDED: margin={required_margin:.8f} "
+                        f"cap={target_margin_cap:.8f}; amount precision unavailable"
+                    )
+                max_safe_amount = (target_margin_cap * LEVERAGE) / (contract_size * price)
+                candidate_amount = float(ex.amount_to_precision(sym, max_safe_amount))
+                if candidate_amount > max_safe_amount:
+                    candidate_amount = float(ex.amount_to_precision(sym, max(0.0, candidate_amount - step)))
+                if candidate_amount <= 0 or candidate_amount >= amount:
+                    raise ValueError(
+                        f"EXECUTION_MARGIN_CAP_UNSATISFIABLE: margin={required_margin:.8f} "
+                        f"cap={target_margin_cap:.8f} qty={amount:.12g}"
+                    )
+                candidate_check = validate_execution_size(
+                    side=side, quantity=candidate_amount, price=price, contract_size=contract_size,
+                    stop_price=float(stop_loss), leverage=LEVERAGE,
+                    margin_cap_usdt=target_margin_cap,
+                    stop_execution_buffer_pct=stop_buffer_pct,
+                )
+                amount = candidate_amount
+                required_margin = candidate_check.required_margin
+                estimated_stop_loss = candidate_check.estimated_stop_loss
+                log_execution(
+                    f"[LIVE_SIZE_CAP_ADJUST] {sym} quantity clipped to exchange precision "
+                    f"at {amount:.10f}; margin={required_margin:.8f}/{target_margin_cap:.8f} USDT",
+                    "WARN",
+                )
+            else:
+                estimated_stop_loss = execution_check.estimated_stop_loss
             log_execution(
                 f"[LIVE_SIZE_RECHECK] {sym} qty={amount:.10f} price={price:.10f} "
                 f"margin={required_margin:.6f}/{target_margin_cap:.6f} "
@@ -6400,8 +6438,11 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         effective_stop_distance = abs(reference_price - structural_stop) + reference_price * (STOP_EXECUTION_BUFFER_PCT / 100.0)
         estimated_stop_loss = qty * contract_size * effective_stop_distance
         target_margin_cap = balance * sizing.allocation_pct
-        if margin > target_margin_cap * 1.000001:
-            raise ValueError("rounded quantity exceeds configured margin allocation cap")
+        if margin > target_margin_cap:
+            raise ValueError(
+                f"rounded quantity exceeds configured margin allocation cap: "
+                f"margin={margin:.8f} cap={target_margin_cap:.8f} USDT"
+            )
         min_qty = ((market.get("limits") or {}).get("amount") or {}).get("min") if market else None
         min_cost = ((market.get("limits") or {}).get("cost") or {}).get("min") if market else None
         if min_qty is not None and qty < float(min_qty):

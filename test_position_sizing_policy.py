@@ -578,3 +578,74 @@ def test_full_allocation_mode_uses_full_margin_target():
     assert result.binding_constraint == "ALLOCATION"
     assert result.final_notional == pytest.approx(result.target_notional)
 
+
+
+def test_execution_size_rejects_margin_over_cap_without_hidden_tolerance():
+    from ggp_position_sizing import validate_execution_size
+    with pytest.raises(ValueError, match="exceeds approved cap"):
+        validate_execution_size(
+            side="BUY", quantity=1.0, price=20.0, contract_size=1.0,
+            stop_price=19.0, leverage=20, margin_cap_usdt=0.999999999,
+            stop_execution_buffer_pct=0.05,
+        )
+
+
+def test_execution_size_accepts_exact_approved_margin_cap():
+    from ggp_position_sizing import validate_execution_size
+    result = validate_execution_size(
+        side="BUY", quantity=1.0, price=20.0, contract_size=1.0,
+        stop_price=19.0, leverage=20, margin_cap_usdt=1.0,
+        stop_execution_buffer_pct=0.05,
+    )
+    assert result.required_margin == pytest.approx(1.0)
+
+
+
+
+def test_open_position_reduces_exchange_rounding_drift_before_order_submission(monkeypatch):
+    import ggpbot
+
+    observed = {}
+    class FakeExchange:
+        def market(self, symbol):
+            return {"contractSize": 1.0, "precision": {"amount": 3}}
+        def amount_to_precision(self, symbol, amount):
+            return f"{float(amount):.3f}"
+        def fetch_balance(self):
+            return {"free": {"USDT": 10.0}}
+        def fetch_ticker(self, symbol):
+            return {"last": 20.0}
+
+    class FakeService:
+        def __init__(self, *args, **kwargs):
+            pass
+        def submit_market_entry(self, **kwargs):
+            observed.update(kwargs)
+            class Result:
+                state = ggpbot.ExecutionState.REJECTED
+                reason = "test-only-stop-before-order"
+            return Result()
+
+    monkeypatch.setattr(ggpbot, "PAPER_MODE", False)
+    monkeypatch.setattr(ggpbot, "MODE_LIVE", True)
+    monkeypatch.setattr(ggpbot, "ex", FakeExchange())
+    monkeypatch.setattr(ggpbot, "_entry_authorized_for", lambda *a, **k: True)
+    monkeypatch.setattr(ggpbot, "TradeExecutionService", FakeService)
+    monkeypatch.setattr(ggpbot, "safe_api_call", lambda fn, *a, **k: fn(*a, **k))
+    monkeypatch.setattr(ggpbot, "dynamic_spread_tolerance", lambda *a, **k: 1.0)
+    monkeypatch.setattr(ggpbot, "get_spread_bps", lambda *a, **k: 0.0)
+    monkeypatch.setattr(ggpbot, "_ACTIVE_TRADE", False)
+    monkeypatch.setattr(ggpbot, "log_execution", lambda *a, **k: None)
+
+    state = {
+        "max_margin_allocation_usdt": 1.0,
+        "stop_execution_buffer_pct": 0.05,
+    }
+    # Initial exchange-precision amount would require 1.0005 USDT at 20x.
+    result = ggpbot.open_position(
+        "BUY", 1.0005, "TEST/USDT", stop_loss=19.0,
+        trade_id="margin-cap-test", management_state=state,
+    )
+    assert result is None  # Fake service intentionally declines the order.
+    assert observed["quantity"] == pytest.approx(1.000)
+    assert observed["quantity"] * 20.0 / 20.0 <= 1.0
