@@ -345,6 +345,32 @@ def thesis_failure_action(side: str, roe_pct: float, failure_score: float,
     return "HOLD", "thesis_failure_not_confirmed"
 
 
+def range_reversal_should_exit(context: Dict[str, Any]) -> Tuple[bool, str]:
+    """Capture a RANGE_SCALP only after >=0.25% favorable price movement and
+    a confirmed adverse liquidity sweep on a completed candle. The 0.50% tier
+    is preferred when already reached. ROE is deliberately not used as a
+    substitute for the requested underlying-price movement threshold.
+    """
+    ctx = context if isinstance(context, dict) else {}
+    if str(ctx.get("profit_mode") or "").upper() != RANGE_MODE:
+        return False, "not_range_scalp_mode"
+    side = str(ctx.get("side") or "").upper()
+    if side not in {"BUY", "SELL"}:
+        return False, "invalid_side"
+    move_pct = _number(ctx.get("favorable_move_pct"), 0.0) or 0.0
+    score = _number(ctx.get("reversal_score"), 0.0) or 0.0
+    if move_pct < 0.25:
+        return False, "favorable_price_move_below_0_25_pct"
+    if not bool(ctx.get("adverse_closed_candle")):
+        return False, "no_adverse_closed_candle"
+    if not bool(ctx.get("adverse_liquidity_sweep")):
+        return False, "no_confirmed_adverse_liquidity_sweep"
+    if score < 6.0:
+        return False, "reversal_evidence_below_threshold"
+    tier = "0_50" if move_pct >= 0.50 else "0_25"
+    return True, f"range_scalp_{tier}_price_move_sweep_profit_capture"
+
+
 def adaptive_range_target_price(side: str, entry_price: float, atr: float,
                                 swing_levels: Iterable[float] = (),
                                 min_atr: float = 0.55, max_atr: float = 2.50,
