@@ -2411,7 +2411,8 @@ class InstitutionalTradeBrain:
 from enum import Enum as PyEnum
 from ggp_profit_brain import (classify_profit_mode, advance_profit_mode, range_target_price, target_reached,
                               select_range_target_pct, tp2_reassessment, thesis_failure_action,
-                              adaptive_trail_multiplier, ema_trend_context, adaptive_range_target_price, momentum_reversal_should_exit, trend_runner_should_defer_weak_tp2_exit,
+                              adaptive_trail_multiplier, ema_trend_context, adaptive_range_target_price,
+                              range_reversal_should_exit, momentum_reversal_should_exit, trend_runner_should_defer_weak_tp2_exit,
                               RANGE_MODE, TREND_MODE, STANDARD_MODE)
 
 class TradeDecisionType(PyEnum):
@@ -2613,6 +2614,21 @@ class TradeManagementBoard:
         # target. The exchange close still goes through the verified reduce-only
         # close service below; neutral and trend modes retain the two-stage plan.
         if profit_mode == "RANGE_SCALP":
+            _range_exit, _range_exit_reason = range_reversal_should_exit({
+                "profit_mode": profit_mode, "side": side, "roe": roe,
+                "reversal_score": ctx.get("range_reversal_score", 0),
+                "adverse_closed_candle": bool(ctx.get("range_adverse_closed_candle", False)),
+                "min_net_roe": ctx.get("range_min_net_roe", 1.5),
+            })
+            if _range_exit and remaining > 0:
+                return decision(
+                    TradeDecisionType.FULL_CLOSE,
+                    _range_exit_reason,
+                    close_reason="RANGE_SCALP_REVERSAL_PROFIT_CAPTURE",
+                    reversal_score=safe_float(ctx.get("range_reversal_score"), 0.0),
+                    reversal_candle_timestamp=safe_float(ctx.get("range_reversal_candle_ts"), 0.0),
+                    estimated_net_roe_floor=safe_float(ctx.get("range_min_net_roe"), 1.5),
+                )
             scalp_target_status = str(ctx.get("scalp_target_status") or "UNKNOWN").upper()
             scalp_target = safe_float(ctx.get("scalp_target_price"), 0.0)
             range_target = (
@@ -3713,6 +3729,39 @@ class LiveTradeManager:
                 current_mode = next_mode
                 STATE["profit_mode_reason"] = candidate_reason
                 STATE["profit_mode_evidence"] = list(candidate_evidence)
+                # Reuse the legacy institutional exit-score model only on a newly
+                # closed candle. It combines DI flip, ADX collapse, reclaim,
+                # exhaustion, momentum loss and failed continuation; candle color
+                # alone can never trigger a range profit exit.
+                STATE["range_reversal_score"] = 0.0
+                STATE["range_adverse_closed_candle"] = False
+                STATE["range_reversal_candle_ts"] = closed_candle_ts
+                try:
+                    _range_closed = _closed_candle_frame(raw_frame, INTERVAL)
+                    if _range_closed is not None and not _range_closed.empty and len(_range_closed) >= 20:
+                        _range_last = _range_closed.iloc[-1]
+                        _range_adverse = (
+                            safe_float(_range_last.get("close")) < safe_float(_range_last.get("open"))
+                            if side == "BUY" else
+                            safe_float(_range_last.get("close")) > safe_float(_range_last.get("open"))
+                        )
+                        _range_score = trend_engine.compute_exit_score_live(
+                            _range_closed.tail(100), side, entry, mark_price, atr
+                        )
+                        STATE["range_reversal_score"] = safe_float(_range_score, 0.0)
+                        STATE["range_adverse_closed_candle"] = bool(_range_adverse)
+                        if current_mode == RANGE_MODE and _range_adverse and _range_score >= 6:
+                            log_execution(
+                                f"[RANGE_PROFIT_CAPTURE] {symbol} {side}: adverse closed candle "
+                                f"+ institutional reversal score={_range_score}; awaiting unified board decision",
+                                "WARN",
+                            )
+                except Exception as _range_exit_error:
+                    log_execution(
+                        f"[RANGE_PROFIT_CAPTURE] {symbol}: evidence unavailable "
+                        f"({type(_range_exit_error).__name__})",
+                        "WARN", debounce_key=f"range_exit_evidence_{symbol}", debounce_sec=60,
+                    )
                 if changed:
                     STATE["scalp_single_exit_enabled"] = (next_mode == RANGE_MODE)
                     log_execution(
@@ -3992,6 +4041,10 @@ class LiveTradeManager:
             "scalp_target_selected_pct": safe_float(STATE.get("scalp_target_selected_pct"), 0.0),
             "scalp_target_selection_reason": str(STATE.get("scalp_target_selection_reason") or ""),
             "scalp_single_exit_enabled": bool(STATE.get("scalp_single_exit_enabled", False)),
+            "range_reversal_score": safe_float(STATE.get("range_reversal_score"), 0.0),
+            "range_adverse_closed_candle": bool(STATE.get("range_adverse_closed_candle", False)),
+            "range_reversal_candle_ts": safe_float(STATE.get("range_reversal_candle_ts"), 0.0),
+            "range_min_net_roe": _env_float_range("MIN_RANGE_SCALP_NET_ROE", 1.5, 0.25, 10.0),
             "opposing_liquidity": {
                 "status": STATE.get("opposing_liquidity_status", "UNKNOWN"),
                 "level": safe_float(STATE.get("opposing_liquidity_level"), 0.0),
