@@ -320,3 +320,52 @@ def test_range_profit_capture_is_suppressed_outside_range_mode():
         "adverse_closed_candle": True, "adverse_liquidity_sweep": True,
     }
     assert range_reversal_should_exit(ctx) == (False, "not_range_scalp_mode")
+
+
+def test_range_profit_capture_allows_confirmed_rejection_without_liquidity_sweep():
+    base = {
+        "profit_mode": RANGE_MODE, "side": "BUY",
+        "favorable_move_pct": 0.25, "reversal_score": 7,
+        "adverse_closed_candle": True, "adverse_liquidity_sweep": False,
+        "adverse_rejection_candle": True, "momentum_reversal_confirmed": True,
+    }
+    assert range_reversal_should_exit(base) == (
+        True, "range_scalp_0_25_price_move_confirmed_rejection_profit_capture"
+    )
+    base["side"] = "SELL"
+    base["favorable_move_pct"] = 0.50
+    assert range_reversal_should_exit(base) == (
+        True, "range_scalp_0_50_price_move_confirmed_rejection_profit_capture"
+    )
+
+
+def test_no_sweep_fallback_requires_all_independent_confirmations():
+    base = {
+        "profit_mode": RANGE_MODE, "side": "BUY",
+        "favorable_move_pct": 0.50, "reversal_score": 7,
+        "adverse_closed_candle": True, "adverse_liquidity_sweep": False,
+        "adverse_rejection_candle": True, "momentum_reversal_confirmed": False,
+    }
+    assert range_reversal_should_exit(base) == (
+        False, "no_sweep_momentum_reversal_not_confirmed"
+    )
+    base["momentum_reversal_confirmed"] = True
+    base["adverse_rejection_candle"] = False
+    assert range_reversal_should_exit(base) == (
+        False, "no_sweep_and_no_confirmed_rejection_candle"
+    )
+    base["adverse_rejection_candle"] = True
+    base["reversal_score"] = 6.9
+    assert range_reversal_should_exit(base) == (
+        False, "no_sweep_reversal_score_below_strict_threshold"
+    )
+
+
+def test_explicit_sideways_regime_can_confirm_with_one_missing_indicator():
+    mode, _, evidence = classify_profit_mode({
+        "side": "BUY", "regime": "SIDEWAYS", "trade_state": "UNKNOWN",
+        "adx": 15.0, "adx_slope": -1.0, "continuation_probability": None,
+        "volume_ratio": 0.60, "momentum_strength": 25.0,
+    })
+    assert mode == RANGE_MODE
+    assert "range_or_chop_regime" in evidence
