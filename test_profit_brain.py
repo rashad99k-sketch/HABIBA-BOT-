@@ -238,7 +238,7 @@ def test_range_reversal_profit_capture_rejects_missing_sweep_or_insufficient_mov
     assert range_reversal_should_exit(base)[0] is True
     base["adverse_liquidity_sweep"] = False
     assert range_reversal_should_exit(base) == (
-        False, "no_confirmed_adverse_liquidity_sweep"
+        False, "no_sweep_and_no_confirmed_rejection_candle"
     )
     base["adverse_liquidity_sweep"] = True
     base["favorable_move_pct"] = 0.20
