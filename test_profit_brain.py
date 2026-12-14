@@ -233,7 +233,7 @@ def test_range_reversal_profit_capture_requires_confirmed_adverse_candle_and_sco
     base = {
         "profit_mode": RANGE_MODE, "side": "BUY", "roe": 3.0,
         "reversal_score": 6, "adverse_closed_candle": True,
-        "min_net_roe": 1.5,
+        "min_roe_floor": 1.5,
     }
     assert range_reversal_should_exit(base) == (
         True, "range_scalp_confirmed_reversal_profit_capture"
@@ -258,7 +258,7 @@ def test_range_reversal_profit_capture_does_not_close_trend_or_unprofitable_trad
     weak_profit = {
         "profit_mode": RANGE_MODE, "side": "SELL", "roe": 0.5,
         "reversal_score": 9, "adverse_closed_candle": True,
-        "min_net_roe": 1.5,
+        "min_roe_floor": 1.5,
     }
     assert range_reversal_should_exit(trend)[0] is False
     assert range_reversal_should_exit(weak_profit) == (False, "profit_below_fee_buffer")
