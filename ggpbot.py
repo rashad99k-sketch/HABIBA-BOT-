@@ -2615,10 +2615,11 @@ class TradeManagementBoard:
         # close service below; neutral and trend modes retain the two-stage plan.
         if profit_mode == "RANGE_SCALP":
             _range_exit, _range_exit_reason = range_reversal_should_exit({
-                "profit_mode": profit_mode, "side": side, "roe": roe,
+                "profit_mode": profit_mode, "side": side,
+                "favorable_move_pct": ctx.get("range_favorable_move_pct", 0.0),
                 "reversal_score": ctx.get("range_reversal_score", 0),
                 "adverse_closed_candle": bool(ctx.get("range_adverse_closed_candle", False)),
-                "min_roe_floor": ctx.get("range_min_roe_floor", 1.5),
+                "adverse_liquidity_sweep": bool(ctx.get("range_adverse_liquidity_sweep", False)),
             })
             if _range_exit and remaining > 0:
                 return decision(
@@ -2626,8 +2627,10 @@ class TradeManagementBoard:
                     _range_exit_reason,
                     close_reason="RANGE_SCALP_REVERSAL_PROFIT_CAPTURE",
                     reversal_score=safe_float(ctx.get("range_reversal_score"), 0.0),
+                    favorable_price_move_pct=safe_float(ctx.get("range_favorable_move_pct"), 0.0),
+                    capture_tier="0.50%" if safe_float(ctx.get("range_favorable_move_pct"), 0.0) >= 0.50 else "0.25%",
+                    adverse_liquidity_sweep=True,
                     reversal_candle_timestamp=safe_float(ctx.get("range_reversal_candle_ts"), 0.0),
-                    gross_roe_floor_for_fee_buffer=safe_float(ctx.get("range_min_roe_floor"), 1.5),
                 )
             scalp_target_status = str(ctx.get("scalp_target_status") or "UNKNOWN").upper()
             scalp_target = safe_float(ctx.get("scalp_target_price"), 0.0)
@@ -3735,25 +3738,54 @@ class LiveTradeManager:
                 # alone can never trigger a range profit exit.
                 STATE["range_reversal_score"] = 0.0
                 STATE["range_adverse_closed_candle"] = False
+                STATE["range_adverse_liquidity_sweep"] = False
+                STATE["range_favorable_move_pct"] = 0.0
                 STATE["range_reversal_candle_ts"] = closed_candle_ts
                 try:
                     _range_closed = _closed_candle_frame(raw_frame, INTERVAL)
-                    if _range_closed is not None and not _range_closed.empty and len(_range_closed) >= 20:
+                    if _range_closed is not None and not _range_closed.empty and len(_range_closed) >= 20 and entry > 0:
                         _range_last = _range_closed.iloc[-1]
+                        _range_prior = _range_closed.iloc[-11:-1]
                         _range_adverse = (
                             safe_float(_range_last.get("close")) < safe_float(_range_last.get("open"))
                             if side == "BUY" else
                             safe_float(_range_last.get("close")) > safe_float(_range_last.get("open"))
+                        )
+                        _range_prior_high = safe_float(_range_prior["high"].max()) if not _range_prior.empty else 0.0
+                        _range_prior_low = safe_float(_range_prior["low"].min()) if not _range_prior.empty else 0.0
+                        _range_high = safe_float(_range_last.get("high"))
+                        _range_low = safe_float(_range_last.get("low"))
+                        _range_close = safe_float(_range_last.get("close"))
+                        _range_open = safe_float(_range_last.get("open"))
+                        _range_body = abs(_range_close - _range_open)
+                        _range_upper_wick = max(0.0, _range_high - max(_range_open, _range_close))
+                        _range_lower_wick = max(0.0, min(_range_open, _range_close) - _range_low)
+                        # BUY: sweep prior highs then reject back below; SELL: sweep prior lows then reclaim above.
+                        _range_sweep = (
+                            _range_high > _range_prior_high and _range_close < _range_prior_high
+                            and _range_upper_wick >= max(_range_body * 1.2, atr * 0.10)
+                            if side == "BUY" else
+                            _range_low < _range_prior_low and _range_close > _range_prior_low
+                            and _range_lower_wick >= max(_range_body * 1.2, atr * 0.10)
+                        )
+                        _range_move_pct = (
+                            (mark_price - entry) / entry * 100.0 if side == "BUY"
+                            else (entry - mark_price) / entry * 100.0
                         )
                         _range_score = trend_engine.compute_exit_score_live(
                             _range_closed.tail(100), side, entry, mark_price, atr
                         )
                         STATE["range_reversal_score"] = safe_float(_range_score, 0.0)
                         STATE["range_adverse_closed_candle"] = bool(_range_adverse)
-                        if current_mode == RANGE_MODE and _range_adverse and _range_score >= 6:
+                        STATE["range_adverse_liquidity_sweep"] = bool(_range_sweep and _range_adverse)
+                        STATE["range_favorable_move_pct"] = max(0.0, safe_float(_range_move_pct, 0.0))
+                        if (current_mode == RANGE_MODE and _range_adverse and _range_sweep
+                                and _range_score >= 6 and _range_move_pct >= 0.25):
                             log_execution(
-                                f"[RANGE_PROFIT_CAPTURE] {symbol} {side}: adverse closed candle "
-                                f"+ institutional reversal score={_range_score}; awaiting unified board decision",
+                                f"[RANGE_PROFIT_CAPTURE] {symbol} {side}: adverse liquidity sweep "
+                                f"confirmed; favorable_move={_range_move_pct:.3f}% "
+                                f"tier={'0.50%' if _range_move_pct >= 0.50 else '0.25%'} "
+                                f"reversal_score={_range_score}; awaiting unified board decision",
                                 "WARN",
                             )
                 except Exception as _range_exit_error:
@@ -4043,8 +4075,9 @@ class LiveTradeManager:
             "scalp_single_exit_enabled": bool(STATE.get("scalp_single_exit_enabled", False)),
             "range_reversal_score": safe_float(STATE.get("range_reversal_score"), 0.0),
             "range_adverse_closed_candle": bool(STATE.get("range_adverse_closed_candle", False)),
+            "range_adverse_liquidity_sweep": bool(STATE.get("range_adverse_liquidity_sweep", False)),
+            "range_favorable_move_pct": safe_float(STATE.get("range_favorable_move_pct"), 0.0),
             "range_reversal_candle_ts": safe_float(STATE.get("range_reversal_candle_ts"), 0.0),
-            "range_min_roe_floor": _env_float_range("MIN_RANGE_SCALP_ROE_FLOOR", 1.5, 0.25, 10.0),
             "opposing_liquidity": {
                 "status": STATE.get("opposing_liquidity_status", "UNKNOWN"),
                 "level": safe_float(STATE.get("opposing_liquidity_level"), 0.0),
