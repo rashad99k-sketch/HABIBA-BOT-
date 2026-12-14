@@ -5775,8 +5775,8 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
             )
             required_margin = execution_check.required_margin
             # Reconcile quote/precision drift at the final execution boundary.
-            # Reduce by one exchange precision step only; if even that cannot be
-            # represented safely, keep the hard fail-closed rejection.
+            # Reduce to the largest exchange-precision quantity that fits the
+            # original approved cap; never relax the cap or increase the size.
             if required_margin > target_margin_cap:
                 precision = (market.get("precision") or {}).get("amount")
                 step = (10.0 ** (-precision) if isinstance(precision, int) and not isinstance(precision, bool)
@@ -5786,7 +5786,10 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
                         f"EXECUTION_MARGIN_CAP_EXCEEDED: margin={required_margin:.8f} "
                         f"cap={target_margin_cap:.8f}; amount precision unavailable"
                     )
-                candidate_amount = float(ex.amount_to_precision(sym, max(0.0, amount - step)))
+                max_safe_amount = (target_margin_cap * LEVERAGE) / (contract_size * price)
+                candidate_amount = float(ex.amount_to_precision(sym, max_safe_amount))
+                if candidate_amount > max_safe_amount:
+                    candidate_amount = float(ex.amount_to_precision(sym, max(0.0, candidate_amount - step)))
                 if candidate_amount <= 0 or candidate_amount >= amount:
                     raise ValueError(
                         f"EXECUTION_MARGIN_CAP_UNSATISFIABLE: margin={required_margin:.8f} "
@@ -5800,12 +5803,14 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
                 )
                 amount = candidate_amount
                 required_margin = candidate_check.required_margin
+                estimated_stop_loss = candidate_check.estimated_stop_loss
                 log_execution(
-                    f"[LIVE_SIZE_CAP_ADJUST] {sym} rounded quantity reduced once "
-                    f"to {amount:.10f}; margin={required_margin:.8f}/{target_margin_cap:.8f} USDT",
+                    f"[LIVE_SIZE_CAP_ADJUST] {sym} quantity clipped to exchange precision "
+                    f"at {amount:.10f}; margin={required_margin:.8f}/{target_margin_cap:.8f} USDT",
                     "WARN",
                 )
-            estimated_stop_loss = execution_check.estimated_stop_loss
+            else:
+                estimated_stop_loss = execution_check.estimated_stop_loss
             log_execution(
                 f"[LIVE_SIZE_RECHECK] {sym} qty={amount:.10f} price={price:.10f} "
                 f"margin={required_margin:.6f}/{target_margin_cap:.6f} "
