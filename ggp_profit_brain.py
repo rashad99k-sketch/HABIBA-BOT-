@@ -346,10 +346,10 @@ def thesis_failure_action(side: str, roe_pct: float, failure_score: float,
 
 
 def range_reversal_should_exit(context: Dict[str, Any]) -> Tuple[bool, str]:
-    """Exit a profitable RANGE_SCALP only on a confirmed adverse candle plus
-    legacy institutional reversal evidence. Missing evidence never forces exit.
-    roe is margin ROE; MIN_RANGE_SCALP_ROE_FLOOR is a conservative fee/slippage
-    buffer, not a claim that gross exchange ROE is net realized PnL.
+    """Capture a RANGE_SCALP only after >=0.25% favorable price movement and
+    a confirmed adverse liquidity sweep on a completed candle. The 0.50% tier
+    is preferred when already reached. ROE is deliberately not used as a
+    substitute for the requested underlying-price movement threshold.
     """
     ctx = context if isinstance(context, dict) else {}
     if str(ctx.get("profit_mode") or "").upper() != RANGE_MODE:
@@ -357,16 +357,18 @@ def range_reversal_should_exit(context: Dict[str, Any]) -> Tuple[bool, str]:
     side = str(ctx.get("side") or "").upper()
     if side not in {"BUY", "SELL"}:
         return False, "invalid_side"
+    move_pct = _number(ctx.get("favorable_move_pct"), 0.0) or 0.0
     score = _number(ctx.get("reversal_score"), 0.0) or 0.0
-    roe = _number(ctx.get("roe"), 0.0) or 0.0
-    min_roe = _number(ctx.get("min_roe_floor"), 1.5) or 1.5
+    if move_pct < 0.25:
+        return False, "favorable_price_move_below_0_25_pct"
     if not bool(ctx.get("adverse_closed_candle")):
         return False, "no_adverse_closed_candle"
+    if not bool(ctx.get("adverse_liquidity_sweep")):
+        return False, "no_confirmed_adverse_liquidity_sweep"
     if score < 6.0:
         return False, "reversal_evidence_below_threshold"
-    if roe < min_roe:
-        return False, "profit_below_fee_buffer"
-    return True, "range_scalp_confirmed_reversal_profit_capture"
+    tier = "0_50" if move_pct >= 0.50 else "0_25"
+    return True, f"range_scalp_{tier}_price_move_sweep_profit_capture"
 
 
 def adaptive_range_target_price(side: str, entry_price: float, atr: float,
