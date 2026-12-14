@@ -5774,12 +5774,19 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
                 stop_execution_buffer_pct=stop_buffer_pct,
             )
             required_margin = execution_check.required_margin
-            # Reconcile a tiny quote/precision drift at the final execution boundary
-            # by reducing contracts only (never by raising the approved cap).
-            # This is the last safety gate before the existing order service.
+            # Reconcile quote/precision drift at the final execution boundary.
+            # Reduce by one exchange precision step only; if even that cannot be
+            # represented safely, keep the hard fail-closed rejection.
             if required_margin > target_margin_cap:
-                ratio = target_margin_cap / required_margin
-                candidate_amount = float(ex.amount_to_precision(sym, amount * ratio))
+                precision = (market.get("precision") or {}).get("amount")
+                step = (10.0 ** (-precision) if isinstance(precision, int) and not isinstance(precision, bool)
+                        else safe_float(precision, 0.0))
+                if step <= 0:
+                    raise ValueError(
+                        f"EXECUTION_MARGIN_CAP_EXCEEDED: margin={required_margin:.8f} "
+                        f"cap={target_margin_cap:.8f}; amount precision unavailable"
+                    )
+                candidate_amount = float(ex.amount_to_precision(sym, max(0.0, amount - step)))
                 if candidate_amount <= 0 or candidate_amount >= amount:
                     raise ValueError(
                         f"EXECUTION_MARGIN_CAP_UNSATISFIABLE: margin={required_margin:.8f} "
