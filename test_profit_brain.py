@@ -1,7 +1,7 @@
 from ggp_profit_brain import (
     RANGE_MODE, TREND_MODE, STANDARD_MODE,
     classify_profit_mode, advance_profit_mode, range_target_price, target_reached,
-    select_range_target_pct, tp2_reassessment,
+    select_range_target_pct, tp2_reassessment, range_reversal_should_exit,
 )
 from ggp_market_intelligence import build_scalp_target
 
@@ -226,3 +226,46 @@ def test_tp1_and_tp2_price_reach_policy_remains_directional_and_distinct():
     assert range_target_price("BUY", 100.0, 1.0) == 101.0
     assert range_target_price("SELL", 100.0, 0.5) == 99.5
     assert range_target_price("SELL", 100.0, 1.0) == 99.0
+
+
+
+def test_range_reversal_profit_capture_requires_confirmed_adverse_candle_and_score():
+    base = {
+        "profit_mode": RANGE_MODE, "side": "BUY", "roe": 3.0,
+        "reversal_score": 6, "adverse_closed_candle": True,
+        "min_net_roe": 1.5,
+    }
+    assert range_reversal_should_exit(base) == (
+        True, "range_scalp_confirmed_reversal_profit_capture"
+    )
+
+
+def test_range_reversal_profit_capture_rejects_single_candle_without_score():
+    ctx = {
+        "profit_mode": RANGE_MODE, "side": "SELL", "roe": 5.0,
+        "reversal_score": 2, "adverse_closed_candle": True,
+    }
+    should_exit, reason = range_reversal_should_exit(ctx)
+    assert not should_exit
+    assert reason == "reversal_evidence_below_threshold"
+
+
+def test_range_reversal_profit_capture_does_not_close_trend_or_unprofitable_trade():
+    trend = {
+        "profit_mode": TREND_MODE, "side": "BUY", "roe": 5.0,
+        "reversal_score": 9, "adverse_closed_candle": True,
+    }
+    weak_profit = {
+        "profit_mode": RANGE_MODE, "side": "SELL", "roe": 0.5,
+        "reversal_score": 9, "adverse_closed_candle": True,
+        "min_net_roe": 1.5,
+    }
+    assert range_reversal_should_exit(trend)[0] is False
+    assert range_reversal_should_exit(weak_profit) == (False, "profit_below_fee_buffer")
+
+
+def test_range_reversal_profit_capture_requires_valid_side_and_range_mode():
+    assert range_reversal_should_exit({
+        "profit_mode": RANGE_MODE, "side": "HOLD", "roe": 4,
+        "reversal_score": 9, "adverse_closed_candle": True,
+    }) == (False, "invalid_side")
