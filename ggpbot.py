@@ -2618,7 +2618,7 @@ class TradeManagementBoard:
                 "profit_mode": profit_mode, "side": side, "roe": roe,
                 "reversal_score": ctx.get("range_reversal_score", 0),
                 "adverse_closed_candle": bool(ctx.get("range_adverse_closed_candle", False)),
-                "min_net_roe": ctx.get("range_min_roe_floor", 1.5),
+                "min_roe_floor": ctx.get("range_min_roe_floor", 1.5),
             })
             if _range_exit and remaining > 0:
                 return decision(
