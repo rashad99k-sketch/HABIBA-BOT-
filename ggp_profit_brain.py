@@ -345,6 +345,30 @@ def thesis_failure_action(side: str, roe_pct: float, failure_score: float,
     return "HOLD", "thesis_failure_not_confirmed"
 
 
+def range_reversal_should_exit(context: Dict[str, Any]) -> Tuple[bool, str]:
+    """Exit a profitable RANGE_SCALP only on a confirmed adverse candle plus
+    legacy institutional reversal evidence. Missing evidence never forces exit.
+    roe is margin ROE; MIN_RANGE_SCALP_NET_ROE is a conservative fee/slippage
+    buffer, not a claim that gross exchange ROE is net realized PnL.
+    """
+    ctx = context if isinstance(context, dict) else {}
+    if str(ctx.get("profit_mode") or "").upper() != RANGE_MODE:
+        return False, "not_range_scalp_mode"
+    side = str(ctx.get("side") or "").upper()
+    if side not in {"BUY", "SELL"}:
+        return False, "invalid_side"
+    score = _number(ctx.get("reversal_score"), 0.0) or 0.0
+    roe = _number(ctx.get("roe"), 0.0) or 0.0
+    min_roe = _number(ctx.get("min_net_roe"), 1.5) or 1.5
+    if not bool(ctx.get("adverse_closed_candle")):
+        return False, "no_adverse_closed_candle"
+    if score < 6.0:
+        return False, "reversal_evidence_below_threshold"
+    if roe < min_roe:
+        return False, "profit_below_fee_buffer"
+    return True, "range_scalp_confirmed_reversal_profit_capture"
+
+
 def adaptive_range_target_price(side: str, entry_price: float, atr: float,
                                 swing_levels: Iterable[float] = (),
                                 min_atr: float = 0.55, max_atr: float = 2.50,
