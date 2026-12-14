@@ -4044,7 +4044,7 @@ class LiveTradeManager:
             "range_reversal_score": safe_float(STATE.get("range_reversal_score"), 0.0),
             "range_adverse_closed_candle": bool(STATE.get("range_adverse_closed_candle", False)),
             "range_reversal_candle_ts": safe_float(STATE.get("range_reversal_candle_ts"), 0.0),
-            "range_min_roe_floor": _env_float_range("MIN_RANGE_SCALP_NET_ROE", 1.5, 0.25, 10.0),
+            "range_min_roe_floor": _env_float_range("MIN_RANGE_SCALP_ROE_FLOOR", 1.5, 0.25, 10.0),
             "opposing_liquidity": {
                 "status": STATE.get("opposing_liquidity_status", "UNKNOWN"),
                 "level": safe_float(STATE.get("opposing_liquidity_level"), 0.0),
