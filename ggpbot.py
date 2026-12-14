@@ -6438,8 +6438,11 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         effective_stop_distance = abs(reference_price - structural_stop) + reference_price * (STOP_EXECUTION_BUFFER_PCT / 100.0)
         estimated_stop_loss = qty * contract_size * effective_stop_distance
         target_margin_cap = balance * sizing.allocation_pct
-        if margin > target_margin_cap * 1.000001:
-            raise ValueError("rounded quantity exceeds configured margin allocation cap")
+        if margin > target_margin_cap:
+            raise ValueError(
+                f"rounded quantity exceeds configured margin allocation cap: "
+                f"margin={margin:.8f} cap={target_margin_cap:.8f} USDT"
+            )
         min_qty = ((market.get("limits") or {}).get("amount") or {}).get("min") if market else None
         min_cost = ((market.get("limits") or {}).get("cost") or {}).get("min") if market else None
         if min_qty is not None and qty < float(min_qty):
