@@ -585,7 +585,7 @@ def test_execution_size_rejects_margin_over_cap_without_hidden_tolerance():
     with pytest.raises(ValueError, match="exceeds approved cap"):
         validate_execution_size(
             side="BUY", quantity=1.0, price=20.0, contract_size=1.0,
-            stop_price=19.0, leverage=20, margin_cap_usdt=0.999999,
+            stop_price=19.0, leverage=20, margin_cap_usdt=0.999999999,
             stop_execution_buffer_pct=0.05,
         )
 
