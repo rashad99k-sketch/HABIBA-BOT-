@@ -395,6 +395,8 @@ def test_single_exit_does_not_weaken_existing_two_stage_minimum():
 
 
 def test_single_exit_rejects_pool_without_minimum_target_room():
-    plan = build_scalp_target("SELL", 100.0, 99.20, candidates=(0.25, 0.5, 1.0), single_exit=True)
+    # 0.20% room is below the 0.25% minimum target plus 0.05% pool buffer.
+    plan = build_scalp_target("SELL", 100.0, 99.80, candidates=(0.25, 0.5, 1.0), single_exit=True)
     assert plan["status"] == "NO_TARGET"
+    assert plan["target_price"] == 0.0
 
