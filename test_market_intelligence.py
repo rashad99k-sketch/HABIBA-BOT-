@@ -936,7 +936,12 @@ def test_trade_management_board_uses_validated_scalp_target_and_strict_close_pat
 def test_scalp_target_distance_is_measured_from_entry_not_moving_mark():
     from pathlib import Path
     source = Path("ggpbot.py").read_text(encoding="utf-8")
-    assert 'build_scalp_target(side, entry, _pool.get("level"))' in source
+    import re
+    call = re.search(
+        r"build_scalp_target\(\s*side,\s*entry,\s*_pool\.get\(['\"]level['\"]\)",
+        source,
+    )
+    assert call, "target builder must use immutable entry and opposing pool level"
     assert 'if _existing_scalp_status == "VALID" and _existing_scalp_target > 0:' in source
     assert 'Keep a previously latched target through transient pool-data errors.' in source
     assert 'STATE.get("scalp_target_price")' in source
