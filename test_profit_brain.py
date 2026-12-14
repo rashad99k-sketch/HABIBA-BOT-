@@ -229,47 +229,47 @@ def test_tp1_and_tp2_price_reach_policy_remains_directional_and_distinct():
 
 
 
-def test_range_reversal_profit_capture_requires_confirmed_adverse_candle_and_score():
+def test_range_reversal_profit_capture_rejects_missing_sweep_or_insufficient_move():
     base = {
-        "profit_mode": RANGE_MODE, "side": "BUY", "roe": 3.0,
-        "reversal_score": 6, "adverse_closed_candle": True,
-        "min_roe_floor": 1.5,
+        "profit_mode": RANGE_MODE, "side": "BUY",
+        "favorable_move_pct": 0.25, "reversal_score": 6,
+        "adverse_closed_candle": True, "adverse_liquidity_sweep": True,
     }
+    assert range_reversal_should_exit(base)[0] is True
+    base["adverse_liquidity_sweep"] = False
     assert range_reversal_should_exit(base) == (
-        True, "range_scalp_confirmed_reversal_profit_capture"
+        False, "no_confirmed_adverse_liquidity_sweep"
+    )
+    base["adverse_liquidity_sweep"] = True
+    base["favorable_move_pct"] = 0.20
+    assert range_reversal_should_exit(base) == (
+        False, "favorable_price_move_below_0_25_pct"
     )
 
 
-def test_range_reversal_profit_capture_rejects_single_candle_without_score():
-    ctx = {
-        "profit_mode": RANGE_MODE, "side": "SELL", "roe": 5.0,
-        "reversal_score": 2, "adverse_closed_candle": True,
-    }
-    should_exit, reason = range_reversal_should_exit(ctx)
-    assert not should_exit
-    assert reason == "reversal_evidence_below_threshold"
-
-
-def test_range_reversal_profit_capture_does_not_close_trend_or_unprofitable_trade():
+def test_range_reversal_profit_capture_does_not_close_trend_or_weak_reversal():
     trend = {
-        "profit_mode": TREND_MODE, "side": "BUY", "roe": 5.0,
-        "reversal_score": 9, "adverse_closed_candle": True,
+        "profit_mode": TREND_MODE, "side": "BUY",
+        "favorable_move_pct": 0.50, "reversal_score": 9,
+        "adverse_closed_candle": True, "adverse_liquidity_sweep": True,
     }
-    weak_profit = {
-        "profit_mode": RANGE_MODE, "side": "SELL", "roe": 0.5,
-        "reversal_score": 9, "adverse_closed_candle": True,
-        "min_roe_floor": 1.5,
+    weak = {
+        "profit_mode": RANGE_MODE, "side": "SELL",
+        "favorable_move_pct": 0.50, "reversal_score": 2,
+        "adverse_closed_candle": True, "adverse_liquidity_sweep": True,
     }
     assert range_reversal_should_exit(trend)[0] is False
-    assert range_reversal_should_exit(weak_profit) == (False, "profit_below_fee_buffer")
+    assert range_reversal_should_exit(weak) == (
+        False, "reversal_evidence_below_threshold"
+    )
 
 
-def test_range_reversal_profit_capture_requires_valid_side_and_range_mode():
+def test_range_reversal_profit_capture_requires_valid_side():
     assert range_reversal_should_exit({
-        "profit_mode": RANGE_MODE, "side": "HOLD", "roe": 4,
-        "reversal_score": 9, "adverse_closed_candle": True,
+        "profit_mode": RANGE_MODE, "side": "HOLD",
+        "favorable_move_pct": 0.50, "reversal_score": 9,
+        "adverse_closed_candle": True, "adverse_liquidity_sweep": True,
     }) == (False, "invalid_side")
-
 
 
 def test_range_profit_capture_uses_price_move_threshold_not_roe():
