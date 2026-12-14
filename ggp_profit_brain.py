@@ -359,7 +359,7 @@ def range_reversal_should_exit(context: Dict[str, Any]) -> Tuple[bool, str]:
         return False, "invalid_side"
     score = _number(ctx.get("reversal_score"), 0.0) or 0.0
     roe = _number(ctx.get("roe"), 0.0) or 0.0
-    min_roe = _number(ctx.get("min_net_roe"), 1.5) or 1.5
+    min_roe = _number(ctx.get("min_roe_floor"), 1.5) or 1.5
     if not bool(ctx.get("adverse_closed_candle")):
         return False, "no_adverse_closed_candle"
     if score < 6.0:
