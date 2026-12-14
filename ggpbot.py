@@ -5741,6 +5741,8 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
         if amount <= 0:
             raise ValueError("Order amount rounded to zero")
 
+        # Keep the approved margin ceiling bound to the exact rounded amount
+        # and the fresh execution quote used by the final exchange-side check.
         bal = safe_api_call(ex.fetch_balance)
         if bal is None:
             return None
@@ -5772,6 +5774,30 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
                 stop_execution_buffer_pct=stop_buffer_pct,
             )
             required_margin = execution_check.required_margin
+            # Reconcile a tiny quote/precision drift at the final execution boundary
+            # by reducing contracts only (never by raising the approved cap).
+            # This is the last safety gate before the existing order service.
+            if required_margin > target_margin_cap:
+                ratio = target_margin_cap / required_margin
+                candidate_amount = float(ex.amount_to_precision(sym, amount * ratio))
+                if candidate_amount <= 0 or candidate_amount >= amount:
+                    raise ValueError(
+                        f"EXECUTION_MARGIN_CAP_UNSATISFIABLE: margin={required_margin:.8f} "
+                        f"cap={target_margin_cap:.8f} qty={amount:.12g}"
+                    )
+                candidate_check = validate_execution_size(
+                    side=side, quantity=candidate_amount, price=price, contract_size=contract_size,
+                    stop_price=float(stop_loss), leverage=LEVERAGE,
+                    margin_cap_usdt=target_margin_cap,
+                    stop_execution_buffer_pct=stop_buffer_pct,
+                )
+                amount = candidate_amount
+                required_margin = candidate_check.required_margin
+                log_execution(
+                    f"[LIVE_SIZE_CAP_ADJUST] {sym} rounded quantity reduced once "
+                    f"to {amount:.10f}; margin={required_margin:.8f}/{target_margin_cap:.8f} USDT",
+                    "WARN",
+                )
             estimated_stop_loss = execution_check.estimated_stop_loss
             log_execution(
                 f"[LIVE_SIZE_RECHECK] {sym} qty={amount:.10f} price={price:.10f} "
