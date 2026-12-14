@@ -3825,6 +3825,15 @@ class LiveTradeManager:
                     )
                 if changed:
                     STATE["scalp_single_exit_enabled"] = (next_mode == RANGE_MODE)
+                    if next_mode == RANGE_MODE:
+                        # Rebuild the latched target under the single-exit range policy.
+                        # A previous two-stage target must not survive the mode transition.
+                        STATE["scalp_target_status"] = "UNKNOWN"
+                        STATE["scalp_target_price"] = 0.0
+                        STATE["scalp_target_tp1_price"] = 0.0
+                        STATE["scalp_target_selected_pct"] = 0.0
+                        STATE["scalp_target_selection_reason"] = "range_mode_single_exit_replan"
+                        STATE["opposing_liquidity_timestamp"] = 0.0
                     log_execution(
                         f"[PROFIT_MODE_TRANSITION] {STATE.get('current_symbol')} {side}: "
                         f"{next_mode} confirmed on 2 distinct closed candles; "
@@ -3848,7 +3857,12 @@ class LiveTradeManager:
                         if _existing_scalp_status == "VALID" and _existing_scalp_target > 0:
                             pass
                         elif _pool.get("status") == "VALID":
-                            _scalp_plan = build_scalp_target(side, entry, _pool.get("level"))
+                            _single_exit_range = bool(STATE.get("scalp_single_exit_enabled"))
+                            _scalp_plan = build_scalp_target(
+                                side, entry, _pool.get("level"),
+                                candidates=(0.25, 0.5, 1.0) if _single_exit_range else (0.25, 0.5, 1.0, 2.0),
+                                single_exit=_single_exit_range,
+                            )
                             STATE["scalp_target_status"] = _scalp_plan.get("status", "UNKNOWN")
                             STATE["scalp_target_price"] = safe_float(_scalp_plan.get("target_price"), 0.0)
                             STATE["scalp_target_tp1_price"] = safe_float(_scalp_plan.get("tp1_target_price"), 0.0)
