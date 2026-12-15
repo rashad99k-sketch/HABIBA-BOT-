@@ -2808,7 +2808,10 @@ class TradeManagementBoard:
                 # For a one-shot scalp exit, require an independently verified
                 # opposing-liquidity target; an ATR fallback is not enough to
                 # liquidate the full position.
+                _cost_status = str(ctx.get("scalp_target_cost_status") or "UNKNOWN").upper()
+                _expected_net = safe_float(ctx.get("scalp_target_expected_net_pct"), -1.0)
                 if (scalp_target_status == "VALID" and scalp_target > 0
+                        and _cost_status == "VALID" and _expected_net >= 0.05
                         and entry > 0 and remaining > 0
                         and roe > 0.0 and target_reached(side, current, scalp_target)):
                     return decision(
@@ -4423,6 +4426,11 @@ class LiveTradeManager:
             "scalp_target_tp1_price": safe_float(STATE.get("scalp_target_tp1_price"), 0.0),
             "scalp_target_selected_pct": safe_float(STATE.get("scalp_target_selected_pct"), 0.0),
             "scalp_target_selection_reason": str(STATE.get("scalp_target_selection_reason") or ""),
+            "scalp_target_cost_status": str(STATE.get("scalp_target_cost_status") or "UNKNOWN"),
+            "scalp_target_estimated_cost_pct": safe_float(STATE.get("scalp_target_estimated_cost_pct"), 0.0),
+            "scalp_target_expected_net_pct": safe_float(STATE.get("scalp_target_expected_net_pct"), -1.0),
+            "scalp_target_cost_updated_at": safe_float(STATE.get("scalp_target_cost_updated_at"), 0.0),
+            "scalp_target_cost_breakdown": dict(STATE.get("scalp_target_cost_breakdown") or {}),
             "scalp_single_exit_enabled": bool(STATE.get("scalp_single_exit_enabled", False)),
             "range_reversal_score": safe_float(STATE.get("range_reversal_score"), 0.0),
             "range_adverse_closed_candle": bool(STATE.get("range_adverse_closed_candle", False)),
