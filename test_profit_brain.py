@@ -545,3 +545,12 @@ def test_tp1_deferral_is_disabled_for_late_entry_or_profit_protection_warning():
     assert should_defer_tp1(**healthy) is True
     assert should_defer_tp1(**healthy, late_entry=True) is False
     assert should_defer_tp1(**healthy, stop_risk_warning=True) is False
+
+
+def test_range_mode_keeps_two_stage_50_50_allocation_policy():
+    # Range mode changes target selection and exit sensitivity, never the
+    # user's fixed two-stage allocation contract.
+    source = open("ggpbot.py", encoding="utf-8").read()
+    assert 'STATE["scalp_single_exit_enabled"] = False' in source
+    assert 'STATE["scalp_single_exit_enabled"] = (next_mode == RANGE_MODE)' not in source
+    assert 'target_remaining = initial * 0.5' in source
