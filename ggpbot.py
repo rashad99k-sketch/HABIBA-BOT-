@@ -2527,6 +2527,17 @@ class TradeManagementBoard:
                 "scalp_target_tp1_price": safe_float(ctx.get("scalp_target_tp1_price"), 0.0),
                 "scalp_target_selected_pct": safe_float(ctx.get("scalp_target_selected_pct"), 0.0),
                 "scalp_single_exit_enabled": bool(ctx.get("scalp_single_exit_enabled", False)),
+                "adaptive_market_regime": str(ctx.get("range_live_market_regime") or "UNKNOWN"),
+                "entry_timing": str(ctx.get("range_live_entry_timing") or "UNKNOWN"),
+                "late_entry": bool(ctx.get("range_live_late_entry", False)),
+                "reversal_score": safe_float(ctx.get("range_live_reversal_score"), 0.0),
+                "capture_tier_pct": safe_float(ctx.get("range_live_capture_tier_pct"), 0.0),
+                "stop_risk_warning": bool(ctx.get("range_live_stop_risk_warning", False)),
+                "adx": safe_float(ctx.get("adx"), 0.0),
+                "di_plus": safe_float(ctx.get("di_plus"), 0.0),
+                "di_minus": safe_float(ctx.get("di_minus"), 0.0),
+                "macd_histogram": safe_float(ctx.get("adaptive_macd_histogram"), 0.0),
+                "tsi_spread": safe_float(ctx.get("adaptive_tsi_spread"), 0.0),
             }
             self._decision_history.append(meta)
             signature = (action.value, str(reason), symbol)
