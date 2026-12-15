@@ -3994,6 +3994,11 @@ class LiveTradeManager:
                         STATE["scalp_target_tp1_price"] = 0.0
                         STATE["scalp_target_selected_pct"] = 0.0
                         STATE["scalp_target_selection_reason"] = "range_mode_single_exit_replan"
+                        STATE["scalp_target_cost_status"] = "UNKNOWN"
+                        STATE["scalp_target_estimated_cost_pct"] = 0.0
+                        STATE["scalp_target_expected_net_pct"] = 0.0
+                        STATE["scalp_target_cost_updated_at"] = 0.0
+                        STATE["scalp_target_cost_breakdown"] = {}
                         STATE["opposing_liquidity_timestamp"] = 0.0
                     log_execution(
                         f"[PROFIT_MODE_TRANSITION] {STATE.get('current_symbol')} {side}: "
@@ -4015,31 +4020,70 @@ class LiveTradeManager:
                         _existing_scalp_status = str(STATE.get("scalp_target_status") or "UNKNOWN").upper()
                         # Latch the first valid entry-anchored target for this trade.
                         # Later swing-pool changes must never move a profit target farther away.
+                        _cost_updated_at = safe_float(STATE.get("scalp_target_cost_updated_at"), 0.0)
+                        _cost_snapshot_stale = (
+                            str(STATE.get("scalp_target_cost_status") or "UNKNOWN").upper() != "VALID"
+                            or _cost_updated_at <= 0
+                            or time.time() - _cost_updated_at > 6 * 3600
+                        )
                         _range_replan_required = (
                             bool(STATE.get("scalp_single_exit_enabled"))
-                            and str(STATE.get("scalp_target_selection_reason") or "")
-                                == "range_mode_single_exit_replan"
+                            and (
+                                str(STATE.get("scalp_target_selection_reason") or "")
+                                    == "range_mode_single_exit_replan"
+                                or _cost_snapshot_stale
+                            )
                         )
                         if (_existing_scalp_status == "VALID" and _existing_scalp_target > 0
                                 and not _range_replan_required):
                             pass
                         elif _pool.get("status") == "VALID":
                             _single_exit_range = bool(STATE.get("scalp_single_exit_enabled"))
-                            _scalp_plan = build_scalp_target(
-                                side, entry, _pool.get("level"),
-                                candidates=(0.25, 0.5, 1.0) if _single_exit_range else (0.25, 0.5, 1.0, 2.0),
-                                single_exit=_single_exit_range,
+                            _range_costs = (
+                                _range_execution_cost_snapshot(sym)
+                                if _single_exit_range else {"status": "NOT_REQUIRED"}
                             )
+                            if _single_exit_range:
+                                STATE["scalp_target_cost_status"] = str(_range_costs.get("status") or "INCOMPLETE")
+                                STATE["scalp_target_estimated_cost_pct"] = safe_float(_range_costs.get("round_trip_cost_pct"), 0.0)
+                                STATE["scalp_target_cost_updated_at"] = safe_float(_range_costs.get("updated_at"), 0.0)
+                                STATE["scalp_target_cost_breakdown"] = dict(_range_costs)
+                                _scalp_plan = build_scalp_target(
+                                    side, entry, _pool.get("level"),
+                                    candidates=(0.25, 0.5, 1.0),
+                                    single_exit=True,
+                                    estimated_round_trip_cost_pct=_range_costs.get("round_trip_cost_pct"),
+                                    minimum_net_profit_pct=0.05,
+                                    require_cost_model=True,
+                                )
+                            else:
+                                STATE["scalp_target_cost_status"] = "NOT_REQUIRED"
+                                STATE["scalp_target_estimated_cost_pct"] = 0.0
+                                STATE["scalp_target_expected_net_pct"] = 0.0
+                                STATE["scalp_target_cost_updated_at"] = time.time()
+                                STATE["scalp_target_cost_breakdown"] = {}
+                                _scalp_plan = build_scalp_target(
+                                    side, entry, _pool.get("level"),
+                                    candidates=(0.25, 0.5, 1.0, 2.0),
+                                    single_exit=False,
+                                )
                             STATE["scalp_target_status"] = _scalp_plan.get("status", "UNKNOWN")
                             STATE["scalp_target_price"] = safe_float(_scalp_plan.get("target_price"), 0.0)
                             STATE["scalp_target_tp1_price"] = safe_float(_scalp_plan.get("tp1_target_price"), 0.0)
                             STATE["scalp_target_selected_pct"] = safe_float(_scalp_plan.get("target_pct"), 0.0)
+                            STATE["scalp_target_expected_net_pct"] = safe_float(_scalp_plan.get("expected_net_profit_pct"), 0.0)
                             STATE["scalp_target_selection_reason"] = str(_scalp_plan.get("reason") or "target_not_available")
+                            if _single_exit_range and _range_costs.get("status") != "VALID":
+                                STATE["scalp_target_selection_reason"] = (
+                                    str(_range_costs.get("reason") or "range_cost_model_incomplete")
+                                )
                         else:
                             STATE["scalp_target_status"] = "NO_TARGET"
                             STATE["scalp_target_price"] = 0.0
                             STATE["scalp_target_tp1_price"] = 0.0
                             STATE["scalp_target_selected_pct"] = 0.0
+                            STATE["scalp_target_expected_net_pct"] = 0.0
+                            STATE["scalp_target_cost_status"] = "INCOMPLETE" if STATE.get("scalp_single_exit_enabled") else "NOT_REQUIRED"
                             STATE["scalp_target_selection_reason"] = "no_verified_opposing_pool"
                         record_trade_management_event(
                             "OPPOSING_LIQUIDITY_REFRESH", "OBSERVED",
@@ -4051,6 +4095,9 @@ class LiveTradeManager:
                             scalp_target_price=STATE.get("scalp_target_price", 0.0),
                             scalp_target_tp1_price=STATE.get("scalp_target_tp1_price", 0.0),
                             scalp_target_status=STATE.get("scalp_target_status", "UNKNOWN"),
+                            scalp_target_cost_status=STATE.get("scalp_target_cost_status", "UNKNOWN"),
+                            scalp_target_estimated_cost_pct=STATE.get("scalp_target_estimated_cost_pct", 0.0),
+                            scalp_target_expected_net_pct=STATE.get("scalp_target_expected_net_pct", 0.0),
                             reason=STATE["scalp_target_selection_reason"],
                         )
                     except Exception as _pool_error:
