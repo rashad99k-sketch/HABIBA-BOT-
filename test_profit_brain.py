@@ -487,16 +487,17 @@ def test_intrabar_range_capture_requires_valid_side_and_reversal_confirmation():
     assert weak == (False, "live_rejection_momentum_not_confirmed", "")
 
 
-def test_intrabar_range_capture_supports_two_percent_capture_tier():
+def test_range_scalp_capture_caps_single_target_at_one_percent():
     from ggp_profit_brain import range_intrabar_reversal_should_exit
     decision, _, tier = range_intrabar_reversal_should_exit({
         "profit_mode": RANGE_MODE, "side": "BUY",
         "favorable_excursion_pct": 2.1, "current_favorable_pct": 1.4,
         "live_retracement_confirmed": True, "live_liquidity_sweep": True,
+        "live_rejection_confirmed": True, "momentum_reversal_confirmed": True,
         "reversal_score": 8.0,
     })
     assert decision is True
-    assert tier == "2.00%"
+    assert tier == "1.00%"
 
 
 def test_intrabar_capture_never_closes_a_reversal_after_profit_has_been_lost():
