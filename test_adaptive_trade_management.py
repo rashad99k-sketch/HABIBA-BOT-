@@ -23,7 +23,7 @@ def test_sell_position_detects_long_lower_wick_and_liquidity_reclaim_intrabar():
     frame.loc[frame.index[-1], "volume"] = 180.0
     result = evaluate_trade_management_snapshot(
         frame,
-        {"open": 100.0, "high": 100.05, "low": 98.70, "close": 99.95, "volume": 180.0},
+        {"open": 99.90, "high": 100.05, "low": 98.70, "close": 99.95, "volume": 180.0},
         side="SELL", entry_price=100.0, mark_price=99.95, stop_price=101.5,
         entry_timestamp=0.0, profit_mode="RANGE_SCALP",
     )
@@ -40,7 +40,7 @@ def test_buy_position_detects_long_upper_wick_and_rejects_high_intrabar():
     frame.loc[frame.index[-1], "volume"] = 180.0
     result = evaluate_trade_management_snapshot(
         frame,
-        {"open": 100.0, "high": 101.30, "low": 99.95, "close": 100.05, "volume": 180.0},
+        {"open": 100.20, "high": 101.30, "low": 99.95, "close": 100.05, "volume": 180.0},
         side="BUY", entry_price=100.0, mark_price=100.05, stop_price=98.5,
         profit_mode="RANGE_SCALP",
     )
