@@ -741,3 +741,27 @@ def test_range_scalp_uses_target_owner_not_adaptive_profit_lock():
     assert candidate == 0.0
     assert reason == "profit_lock_not_applicable"
     assert floor == 0.0
+
+
+def test_multi_factor_closed_regime_is_used_by_the_existing_profit_mode_classifier():
+    from ggp_profit_brain import classify_profit_mode
+
+    range_mode, range_reason, range_evidence = classify_profit_mode({
+        "side": "BUY", "regime": "UNKNOWN", "adaptive_regime": "RANGE",
+        "trade_state": "UNKNOWN", "adx": 26.0, "adx_slope": 1.0,
+        "continuation_probability": 0.70, "di_plus": 28.0, "di_minus": 12.0,
+        "volume_ratio": 1.0, "momentum_strength": 60.0,
+        "structure_broken": False,
+    })
+    assert range_mode == RANGE_MODE
+    assert "closed_candle_multi_factor_range" in range_evidence
+
+    trend_mode, trend_reason, trend_evidence = classify_profit_mode({
+        "side": "SELL", "regime": "UNKNOWN", "adaptive_regime": "TREND",
+        "trade_state": "UNKNOWN", "adx": 28.0, "adx_slope": 1.0,
+        "continuation_probability": 0.70, "di_plus": 10.0, "di_minus": 30.0,
+        "volume_ratio": 1.1, "momentum_strength": 65.0,
+        "structure_broken": False,
+    })
+    assert trend_mode == TREND_MODE
+    assert "closed_candle_multi_factor_trend" in trend_evidence
