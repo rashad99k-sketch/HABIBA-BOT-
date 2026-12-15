@@ -175,7 +175,8 @@ def classify_profit_mode(context: Dict[str, Any]) -> Tuple[str, str, Tuple[str, 
         or adaptive_regime in {"TREND", "STRONG_TREND"}
     )
     confirmed_trend = (
-        not structure_broken
+        adaptive_regime != "RANGE"
+        and not structure_broken
         and regime_trend
         and adx is not None and adx >= 22.0
         and adx_slope is not None and adx_slope >= -1.5
