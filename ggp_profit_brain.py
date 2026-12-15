@@ -415,7 +415,7 @@ def range_intrabar_reversal_should_exit(context: Dict[str, Any]) -> Tuple[bool, 
     mode = str(ctx.get("profit_mode") or STANDARD_MODE).upper()
     late_entry = bool(ctx.get("late_entry", False))
     stop_risk = bool(ctx.get("stop_risk_warning", False))
-    if (mode == TREND_MODE and not late_entry and not stop_risk) or mode not in {RANGE_MODE, TREND_MODE, STANDARD_MODE}:
+    if mode == STANDARD_MODE or (mode == TREND_MODE and not late_entry and not stop_risk) or mode not in {RANGE_MODE, TREND_MODE}:
         return False, "trend_or_unsupported_mode", ""
     side = str(ctx.get("side") or "").upper()
     if side not in {"BUY", "SELL"}:
