@@ -1,5 +1,7 @@
 import numpy as np
 import pandas as pd
+import institutional_entry_system as ies
+import zone_quality_evaluator
 
 from institutional_entry_system import (
     INSTITUTIONAL_PRICE_ACTION,
@@ -10,6 +12,7 @@ from institutional_entry_system import (
     evaluate_zone_score,
     normalize_analysis,
     strategy_for_setup,
+    evaluate_golden_cross_setup,
 )
 
 
@@ -79,3 +82,73 @@ def test_unified_authorization_requires_entry_ready_event():
     assert reason == "authorized_existing_execution_path"
     assert auth.strategy == INSTITUTIONAL_PRICE_ACTION
     assert auth.authority == "UNIFIED_ENTRY_AUTHORITY"
+
+
+def test_golden_cross_outside_strong_zone_is_invalidated(monkeypatch):
+    frame = _frame(np.r_[np.linspace(100, 80, 110), np.linspace(80, 180, 6)])
+    cross_ts = int(frame.timestamp.iloc[110])
+    monkeypatch.setattr(ies, "detect_ema50_100_cross", lambda *args, **kwargs: {
+        "status": "CONFIRMED", "cross_timestamp": cross_ts, "cross_event_id": "cross-outside",
+        "direction": "BUY", "cross_age_bars": 2,
+    })
+    result = evaluate_golden_cross_setup(frame, "BUY", [{
+        "kind": "DEMAND", "low": 10, "high": 20, "strength": 9,
+    }])
+    assert result["state"] == OpportunityState.INVALIDATED.value
+    assert result["reason"] == "CROSS_OUTSIDE_STRONG_INSTITUTIONAL_ZONE"
+
+
+def test_golden_cross_inside_zone_retest_and_momentum_reaches_entry_ready(monkeypatch):
+    values = np.r_[np.linspace(100, 80, 110), [81, 82, 84, 86, 88, 90]]
+    frame = _frame(values)
+    cross_ts = int(frame.timestamp.iloc[110])
+    zone_low, zone_high = 80.5, 82.5
+    monkeypatch.setattr(ies, "detect_ema50_100_cross", lambda *args, **kwargs: {
+        "status": "CONFIRMED", "cross_timestamp": cross_ts, "cross_event_id": "cross-ready",
+        "direction": "BUY", "cross_age_bars": 2,
+    })
+    monkeypatch.setattr(ies, "_momentum", lambda x: {
+        "macd": 1.0, "macd_histogram": 1.0, "macd_direction": "BULLISH",
+        "tsi": 20.0, "tsi_direction": "BULLISH",
+    })
+    monkeypatch.setattr(ies, "_adx", lambda x: 30.0)
+    monkeypatch.setattr(zone_quality_evaluator, "evaluate_zone_quality", lambda *args, **kwargs: {
+        "status": "VALID", "score": 90, "classification": "STRONG INSTITUTIONAL ZONE",
+    })
+    frame.loc[111, "low"] = 81.0
+    frame.loc[111, "high"] = 83.5
+    frame.loc[111, "close"] = 83.0
+    frame.loc[111, "volume"] = 250.0
+    frame.loc[frame.index[-1], "volume"] = 250.0
+    result = evaluate_golden_cross_setup(frame, "BUY", [{
+        "kind": "DEMAND", "low": zone_low, "high": zone_high,
+        "strength": 9, "fresh": True,
+    }])
+    assert result["state"] == OpportunityState.ENTRY_READY.value
+    assert result["cross"]["cross_event_id"] == "cross-ready"
+    assert result["zone_event_id"]
+    assert all(result["confirmations"].values())
+
+
+def test_golden_cross_retest_failure_never_becomes_entry_ready(monkeypatch):
+    frame = _frame(np.r_[np.linspace(100, 80, 110), np.linspace(84, 95, 6)])
+    cross_ts = int(frame.timestamp.iloc[110])
+    monkeypatch.setattr(ies, "detect_ema50_100_cross", lambda *args, **kwargs: {
+        "status": "CONFIRMED", "cross_timestamp": cross_ts, "cross_event_id": "cross-no-retest",
+        "direction": "BUY", "cross_age_bars": 2,
+    })
+    monkeypatch.setattr(zone_quality_evaluator, "evaluate_zone_quality", lambda *args, **kwargs: {
+        "status": "VALID", "score": 90, "classification": "STRONG INSTITUTIONAL ZONE",
+    })
+    result = evaluate_golden_cross_setup(frame, "BUY", [{
+        "kind": "DEMAND", "low": 83.5, "high": 84.5, "strength": 9,
+    }])
+    assert result["state"] == OpportunityState.WAITING_FOR_RETEST.value
+    assert result["reason"] == "RETEST_FAILED_OR_PENDING"
+
+
+def test_strategy_contract_has_no_third_entry_strategy():
+    assert strategy_for_setup("INSTITUTIONAL_GOLDEN_CROSS") == INSTITUTIONAL_ZONE_GOLDEN_CROSS
+    assert strategy_for_setup("LIQUIDITY_SWEEP_REVERSAL") == INSTITUTIONAL_PRICE_ACTION
+    assert strategy_for_setup("EARLY_CROSS_CONTINUATION") == INSTITUTIONAL_ZONE_GOLDEN_CROSS
+    assert strategy_for_setup("EMA9_VWAP_STANDALONE") == "NONE"

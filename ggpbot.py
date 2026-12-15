@@ -9657,6 +9657,20 @@ function updateUI(d) {{
             let sideAnalyses = w.side_analyses || {{}};
             let buyHyp = sideAnalyses.BUY || {{}};
             let sellHyp = sideAnalyses.SELL || {{}};
+            const renderInstitutionalZone = (zone, fallbackLabel, color) => {{
+                zone = zone || {{}};
+                const bounds = Number.isFinite(Number(zone.low)) && Number.isFinite(Number(zone.high))
+                    ? `${{Number(zone.low).toPrecision(8)}}–${{Number(zone.high).toPrecision(8)}}` : "NOT IDENTIFIED";
+                return `<div style="flex:1;min-width:250px;padding:6px 8px;border-left:4px solid ${{zone.color || color}};background:${{zone.color || color}}22;border-radius:5px;">
+                    <b style="color:${{zone.color || color}}">${{zone.label || fallbackLabel}}</b> · ${{bounds}}<br>
+                    <small>Quality: ${{zone.quality_score ?? "?"}}/100 · ${{zone.classification || "UNKNOWN"}} · Retest: ${{zone.retest_status || "UNKNOWN"}}</small><br>
+                    <small>Invalidation: ${{zone.invalidation_status || "UNKNOWN"}}${{zone.invalidation_reason ? " · " + zone.invalidation_reason : ""}}</small>
+                </div>`;
+            }};
+            const institutionalZonesHtml = `<div style="display:flex;gap:7px;flex-wrap:wrap;margin:7px 0;">
+                ${{renderInstitutionalZone(w.strongest_buy_zone, "BUY DEMAND ZONE", "#14532d")}}
+                ${{renderInstitutionalZone(w.strongest_sell_zone, "SELL SUPPLY ZONE", "#7f1d1d")}}
+            </div>`;
             let reasonsStr = (w.evidence || w.reasons || []).join(", ");
             let rejectStr = (w.rejection_reasons || (w.rejection_reason ? [w.rejection_reason] : [])).join(", ");
             let priceText = Number.isFinite(Number(w.price)) ? Number(w.price).toPrecision(8) : "UNKNOWN";
@@ -9666,6 +9680,7 @@ function updateUI(d) {{
             let quality = w.data_quality || "UNKNOWN";
             wHtml += `<div style="margin-bottom:10px;border:1px solid #26364a;border-radius:8px;padding:8px;background:#101a29;">
               <div><b>${{sideIcon}} ${{w.symbol || sym}}</b> | ${{w.decision_setup_type || w.setup_type || w.trade_type || "UNCLASSIFIED"}} | Score: ${{w.score ?? w.discovery_score ?? "-"}} | <span style="color:${{stateColor}}">${{state}}</span></div>
+              ${{institutionalZonesHtml}}
               ${{locationHtml}}
               ${{srMapHtml}}
               <div style="font-size:17px;letter-spacing:2px;margin:4px 0;">${{iconRow}}</div>
@@ -11338,6 +11353,7 @@ def _entry_authorized_for(symbol, side, entry_type):
         "LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL",
         "EXHAUSTION_REVERSAL", "TREND_CONTINUATION_RETEST",
         "ACCEPTANCE_CONTINUATION", "EARLY_CROSS_CONTINUATION",
+        "INSTITUTIONAL_GOLDEN_CROSS",
     }
     try:
         canonical = roro_canonical_symbol(symbol)
@@ -11362,11 +11378,18 @@ def _entry_authorized_for(symbol, side, entry_type):
     ):
         return False
 
-    # EMA9/Session-VWAP continuation is the only path whose identity is a cross.
+    # Cross-based setups must carry the exact cross event identity selected by
+    # the unified authority. The legacy EMA9 label remains compatibility-only;
+    # the canonical path is EMA50/EMA100.
     # Independent institutional setups are bound to their own event_id and are
     # subsequently checked by _final_entry_proof for setup/retest/zone evidence.
     if setup_name == "EARLY_CROSS_CONTINUATION":
         cross_event_id = str(context.get("cross_event_id") or "").strip()
+        authorized_cross_event_id = str(authorization.get("cross_event_id") or "").strip()
+        return bool(cross_event_id and authorized_cross_event_id == cross_event_id)
+
+    if setup_name == "INSTITUTIONAL_GOLDEN_CROSS":
+        cross_event_id = str(context.get("golden_cross_event_id") or "").strip()
         authorized_cross_event_id = str(authorization.get("cross_event_id") or "").strip()
         return bool(cross_event_id and authorized_cross_event_id == cross_event_id)
 
@@ -11400,6 +11423,42 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
         return False, "closed_candle_or_execution_reference_invalid"
 
     setup_name = str(context.get("setup_type") or "").strip().upper()
+    if setup_name == "INSTITUTIONAL_GOLDEN_CROSS":
+        gate = context.get("zone_retest_gate") if isinstance(context.get("zone_retest_gate"), dict) else {}
+        golden = context.get("golden_cross") if isinstance(context.get("golden_cross"), dict) else {}
+        cross = golden.get("cross") if isinstance(golden.get("cross"), dict) else {}
+        zone = golden.get("zone") if isinstance(golden.get("zone"), dict) else {}
+        quality = golden.get("zone_quality") if isinstance(golden.get("zone_quality"), dict) else {}
+        retest = golden.get("retest") if isinstance(golden.get("retest"), dict) else {}
+        confirmations = golden.get("confirmations") if isinstance(golden.get("confirmations"), dict) else {}
+        try:
+            cross_ts = int(cross.get("cross_timestamp"))
+            retest_ts = int(retest.get("timestamp"))
+            zone_low = float(zone.get("low"))
+            zone_high = float(zone.get("high"))
+            score = float(quality.get("score"))
+        except (TypeError, ValueError, OverflowError):
+            return False, "golden_cross_event_zone_proof_missing"
+        if (
+            gate.get("allowed") is not True
+            or golden.get("state") != "ENTRY_READY"
+            or cross.get("status") != "CONFIRMED"
+            or not context.get("golden_cross_event_id")
+            or str(context.get("golden_cross_event_id")) != str(cross.get("cross_event_id"))
+            or str(gate.get("cross_event_id")) != str(cross.get("cross_event_id"))
+            or str(gate.get("zone_event_id")) != str(golden.get("zone_event_id"))
+            or cross_ts not in closed_timestamps
+            or retest_ts not in closed_timestamps
+            or not (cross_ts < retest_ts <= latest_ts)
+            or score < 70
+            or not confirmations or not all(confirmations.values())
+            or not (0 < zone_low < zone_high)
+        ):
+            return False, "golden_cross_event_zone_retest_or_confirmation_mismatch"
+        distance_to_zone = max(zone_low - current_price, 0.0, current_price - zone_high) / volatility
+        if distance_to_zone > 1.5:
+            return False, f"golden_cross_entry_chased_zone={distance_to_zone:.4f}ATR"
+        return True, f"golden_cross_verified zone_distance={distance_to_zone:.4f}ATR"
     if setup_name != "EARLY_CROSS_CONTINUATION":
         # Independent Reversal/Continuation engines authorize their own
         # pattern. The execution boundary independently verifies event freshness
@@ -11683,7 +11742,13 @@ def smart_opportunity_selection():
             )
             # The strict event-bound gate is authoritative; the older broad
             # 1.5-ATR zone scan is diagnostic and must not veto a valid cross retest.
-            if not actionable_locations and not cross_zone_anchor_valid:
+            golden_cross_gate_valid = (
+                str(cross_zone_gate.get("mode") or "").upper() == "GOLDEN_CROSS"
+                and cross_zone_gate.get("allowed") is True
+                and str(item.get("decision_setup_type") or item.get("setup_type") or "").upper()
+                == "INSTITUTIONAL_GOLDEN_CROSS"
+            )
+            if not actionable_locations and not cross_zone_anchor_valid and not golden_cross_gate_valid:
                 item["decision_state"] = "NO_CHASE"
                 item["rejection_reason"] = "ENTRY_WINDOW_MISSED_EXECUTION_PRICE_OUTSIDE_CROSS_AND_INSTITUTIONAL_ZONE"
                 log_execution(
@@ -11695,7 +11760,8 @@ def smart_opportunity_selection():
             setup = str(item.get("decision_setup_type") or item.get("setup_type", "")).upper()
             from early_cross_guard import is_authorized_early_cross
             early_cross_authorized = is_authorized_early_cross(setup, item.get("early_cross"))
-            if not ("REVERSAL" in setup or "CONTINUATION" in setup or early_cross_authorized):
+            if not ("REVERSAL" in setup or "CONTINUATION" in setup
+                    or setup == "INSTITUTIONAL_GOLDEN_CROSS" or early_cross_authorized):
                 item["decision_state"] = "REJECTED"
                 item["rejection_reason"] = "unsupported_setup_type"
                 continue
@@ -11723,7 +11789,8 @@ def smart_opportunity_selection():
                 item["decision_state"] = "REJECTED"
                 item["rejection_reason"] = "approved_entry_zone_identity_missing"
                 continue
-            _causal_zone = _entry_zone_identity or {}
+            _golden_zone = (item.get("golden_cross") or {}).get("zone") if isinstance(item.get("golden_cross"), dict) else {}
+            _causal_zone = _entry_zone_identity or (_golden_zone if isinstance(_golden_zone, dict) else {}) or {}
 
             _INSTITUTIONAL_ENTRY_CONTEXT = {
                 "setup_type": setup,
@@ -11731,8 +11798,10 @@ def smart_opportunity_selection():
                 "origin_timestamp": item.get("origin_timestamp"),
                 "evidence": evidence,
                 "early_cross": _early_cross,
+                "golden_cross": dict(item.get("golden_cross") or {}),
+                "golden_cross_event_id": item.get("golden_cross_event_id"),
                 "entry_zone_identity": _entry_zone_identity,
-                "cross_event_id": item.get("cross_event_id") or (item.get("early_cross") or {}).get("cross_event_id"),
+                "cross_event_id": item.get("golden_cross_event_id") or item.get("cross_event_id") or (item.get("early_cross") or {}).get("cross_event_id"),
                 "zone_retest_gate": dict(item.get("zone_retest_gate") or {}),
                 "independent_setup_gate": (
                     dict(item.get("zone_retest_gate") or {})
@@ -11765,7 +11834,7 @@ def smart_opportunity_selection():
                 "symbol": canonical, "side": side,
                 "authorization": {"authority": "UNIFIED_WATCHLIST", "event_id": event_id,
                                   "symbol": canonical, "side": side,
-                                  "cross_event_id": item.get("cross_event_id") or (item.get("early_cross") or {}).get("cross_event_id")},
+                                  "cross_event_id": item.get("golden_cross_event_id") or item.get("cross_event_id") or (item.get("early_cross") or {}).get("cross_event_id")},
             })
             _ENTRY_AUTHORITY_LOCAL.context = dict(_INSTITUTIONAL_ENTRY_CONTEXT)
             reason = "UNIFIED_INSTITUTIONAL_ENTRY | " + " | ".join(evidence)
