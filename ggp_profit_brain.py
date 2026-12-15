@@ -456,7 +456,6 @@ def adaptive_range_target_price(side: str, entry_price: float, atr: float,
     fallback_distance = 1.10 * volatility
     target = entry + fallback_distance if direction == "BUY" else entry - fallback_distance
     return round(target, 12), "atr_fallback_no_credible_nearby_liquidity"
-
 def _number(value: Any, default: Optional[float] = None) -> Optional[float]:
     try:
         result = float(value)
