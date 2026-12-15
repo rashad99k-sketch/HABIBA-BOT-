@@ -216,10 +216,23 @@ def advance_profit_mode(current_mode: str, candidate_mode: str,
 
 
 def momentum_reversal_should_exit(profit_mode: str, strategy_momentum_enabled: bool,
-                                  strategy_momentum: Dict[str, Any], roe: float) -> bool:
-    """MACD/TSI/RSI profit exit is suppressed only in a confirmed Trend Ride."""
+                                  strategy_momentum: Dict[str, Any], roe: float,
+                                  entry_quality: str = "UNKNOWN") -> bool:
+    """Legacy closed-candle exit, subordinate to the independent entry-quality policy.
+
+    EARLY_ENTRY/HEALTHY_PULLBACK remain protected; LATE_ENTRY must use the
+    stricter adaptive rejection + retracement + joint MACD/TSI path. RANGE_SCALP
+    keeps its existing dedicated reversal management.
+    """
     momentum = strategy_momentum if isinstance(strategy_momentum, dict) else {}
-    if str(profit_mode or STANDARD_MODE).upper() == TREND_MODE:
+    mode = str(profit_mode or STANDARD_MODE).upper()
+    quality = str(entry_quality or "UNKNOWN").upper()
+    if mode == RANGE_MODE:
+        return bool(strategy_momentum_enabled and momentum.get("status") == "READY"
+                    and momentum.get("reversal_confirmed") and _number(roe, 0.0) > 0.25)
+    if quality in {"EARLY_ENTRY", "HEALTHY_PULLBACK", "LATE_ENTRY"}:
+        return False
+    if mode == TREND_MODE:
         return False
     return bool(strategy_momentum_enabled and momentum.get("status") == "READY"
                 and momentum.get("reversal_confirmed") and _number(roe, 0.0) > 0.25)
