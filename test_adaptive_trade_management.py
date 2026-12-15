@@ -146,3 +146,46 @@ def test_unconfirmed_latest_wick_does_not_create_a_confirmed_swing():
     swing_high, swing_low = _latest_confirmed_swings(frame)
     assert swing_high is not None and swing_high < 150.0
     assert swing_low is not None and swing_low > 50.0
+
+
+
+def test_entry_quality_classifies_early_healthy_and_late_symmetrically_for_buy_and_sell():
+    from adaptive_trade_management import _classify_entry_quality
+
+    for side, sign in (("BUY", 1.0), ("SELL", -1.0)):
+        early = _classify_entry_quality(
+            side, 0.20*sign, 0.25*sign, 0.70*sign,
+            False, False, False,
+        )
+        healthy = _classify_entry_quality(
+            side, 0.95*sign, 0.75*sign, 1.80*sign,
+            True, False, False,
+        )
+        late = _classify_entry_quality(
+            side, 1.10*sign, 0.85*sign, 2.10*sign,
+            False, False, False,
+        )
+        assert early == "EARLY_ENTRY"
+        assert healthy == "HEALTHY_PULLBACK"
+        assert late == "LATE_ENTRY"
+
+
+def test_rejection_or_momentum_alone_does_not_make_entry_a_late_entry():
+    from adaptive_trade_management import _classify_entry_quality
+
+    assert _classify_entry_quality(
+        "BUY", 0.35, 0.30, 0.80, False, True, False
+    ) == "UNKNOWN"
+    assert _classify_entry_quality(
+        "SELL", -0.35, -0.30, -0.80, False, False, True
+    ) == "UNKNOWN"
+
+
+def test_macd_and_tsi_must_be_opposed_together_for_two_closed_bars():
+    from adaptive_trade_management import _momentum_reversal_confirmed
+
+    assert _momentum_reversal_confirmed("BUY", -0.8, -0.4, -2.0, -1.0)
+    assert _momentum_reversal_confirmed("SELL", 0.8, 0.4, 2.0, 1.0)
+    assert not _momentum_reversal_confirmed("BUY", -0.8, -0.4, 0.2, 0.4)
+    assert not _momentum_reversal_confirmed("SELL", 0.8, 0.4, -0.2, -0.4)
+    assert not _momentum_reversal_confirmed("BUY", -0.8, 0.1, -2.0, 0.5)
