@@ -2652,6 +2652,30 @@ class TradeManagementBoard:
                 self._last_visible_ts = self._last_decision_time
             return result
 
+        def range_net_capture_is_viable():
+            """Require fresh, cost-covered net profit before any RANGE full-close capture."""
+            if profit_mode != RANGE_MODE:
+                return True, "not_range_mode", 0.0
+            if side not in {"BUY", "SELL"} or entry <= 0 or current <= 0:
+                return False, "range_net_capture_price_unavailable", 0.0
+            if str(ctx.get("scalp_target_cost_status") or "UNKNOWN").upper() != "VALID":
+                return False, "range_net_capture_cost_snapshot_unavailable", 0.0
+            updated_at = safe_float(ctx.get("scalp_target_cost_updated_at"), 0.0)
+            age = time.time() - updated_at if updated_at > 0 else float("inf")
+            if updated_at <= 0 or age < 0 or age > 6 * 3600:
+                return False, "range_net_capture_cost_snapshot_stale", 0.0
+            cost_pct = safe_float(ctx.get("scalp_target_estimated_cost_pct"), -1.0)
+            if not math.isfinite(cost_pct) or cost_pct < 0:
+                return False, "range_net_capture_cost_value_invalid", 0.0
+            gross_pct = (
+                (current - entry) / entry * 100.0
+                if side == "BUY" else (entry - current) / entry * 100.0
+            )
+            net_pct = gross_pct - cost_pct
+            if not math.isfinite(net_pct) or net_pct < 0.05:
+                return False, "range_net_profit_below_minimum_after_costs", net_pct
+            return True, "range_net_profit_confirmed_after_costs", net_pct
+
         if ctx.get("execution_unresolved") or ctx.get("close_reconciliation_required") or ctx.get("recovery_hold"):
             return decision(TradeDecisionType.HOLD, "exchange_execution_or_recovery_unresolved")
         if ctx.get("emergency_exit"):
@@ -2740,16 +2764,19 @@ class TradeManagementBoard:
             "current_favorable_pct": safe_float(ctx.get("range_live_current_favorable_pct"), 0.0),
         })
         if _intrabar_exit and remaining > 0:
-            return decision(
-                TradeDecisionType.FULL_CLOSE,
-                _intrabar_reason,
-                close_reason="INTRABAR_REVERSAL_PROFIT_CAPTURE",
-                capture_tier=_intrabar_tier,
-                favorable_excursion_pct=safe_float(ctx.get("range_live_favorable_excursion_pct"), 0.0),
-                live_reversal_score=safe_float(ctx.get("range_live_reversal_score"), 0.0),
-                live_candle_timestamp=safe_float(ctx.get("range_live_candle_ts"), 0.0),
-                qty_to_close=remaining,
-            )
+            _range_net_ok, _range_net_reason, _range_net_pct = range_net_capture_is_viable()
+            if _range_net_ok:
+                return decision(
+                    TradeDecisionType.FULL_CLOSE,
+                    _intrabar_reason,
+                    close_reason="INTRABAR_REVERSAL_PROFIT_CAPTURE",
+                    capture_tier=_intrabar_tier,
+                    favorable_excursion_pct=safe_float(ctx.get("range_live_favorable_excursion_pct"), 0.0),
+                    live_reversal_score=safe_float(ctx.get("range_live_reversal_score"), 0.0),
+                    net_profit_pct=_range_net_pct if profit_mode == RANGE_MODE else None,
+                    live_candle_timestamp=safe_float(ctx.get("range_live_candle_ts"), 0.0),
+                    qty_to_close=remaining,
+                )
 
         if profit_mode == "RANGE_SCALP":
             _range_exit, _range_exit_reason = range_reversal_should_exit({
@@ -2762,16 +2789,19 @@ class TradeManagementBoard:
                 "momentum_reversal_confirmed": bool(strategy_momentum.get("reversal_confirmed", False)),
             })
             if _range_exit and remaining > 0:
-                return decision(
-                    TradeDecisionType.FULL_CLOSE,
-                    _range_exit_reason,
-                    close_reason="RANGE_SCALP_REVERSAL_PROFIT_CAPTURE",
-                    reversal_score=safe_float(ctx.get("range_reversal_score"), 0.0),
-                    favorable_price_move_pct=safe_float(ctx.get("range_favorable_move_pct"), 0.0),
-                    capture_tier="0.50%" if safe_float(ctx.get("range_favorable_move_pct"), 0.0) >= 0.50 else "0.25%",
-                    adverse_liquidity_sweep=True,
-                    reversal_candle_timestamp=safe_float(ctx.get("range_reversal_candle_ts"), 0.0),
-                )
+                _range_net_ok, _range_net_reason, _range_net_pct = range_net_capture_is_viable()
+                if _range_net_ok:
+                    return decision(
+                        TradeDecisionType.FULL_CLOSE,
+                        _range_exit_reason,
+                        close_reason="RANGE_SCALP_REVERSAL_PROFIT_CAPTURE",
+                        reversal_score=safe_float(ctx.get("range_reversal_score"), 0.0),
+                        favorable_price_move_pct=safe_float(ctx.get("range_favorable_move_pct"), 0.0),
+                        net_profit_pct=_range_net_pct,
+                        capture_tier="0.50%" if safe_float(ctx.get("range_favorable_move_pct"), 0.0) >= 0.50 else "0.25%",
+                        adverse_liquidity_sweep=True,
+                        reversal_candle_timestamp=safe_float(ctx.get("range_reversal_candle_ts"), 0.0),
+                    )
             scalp_target_status = str(ctx.get("scalp_target_status") or "UNKNOWN").upper()
             scalp_target = safe_float(ctx.get("scalp_target_price"), 0.0)
             range_target = (
@@ -2781,22 +2811,25 @@ class TradeManagementBoard:
             target_source = ("opposing_liquidity_scalp_target"
                              if scalp_target_status == "VALID" and scalp_target > 0
                              else "adaptive_range_fallback")
-            if bool(ctx.get("scalp_single_exit_enabled", False)):
-                # For a one-shot scalp exit, require an independently verified
+            if profit_mode == RANGE_MODE or bool(ctx.get("scalp_single_exit_enabled", False)):
+                # RANGE_SCALP is always a single 100% exit, including after recovery.
+                # Require a fresh opposing-liquidity target and net-positive economics.
                 # opposing-liquidity target; an ATR fallback is not enough to
                 # liquidate the full position.
                 _cost_status = str(ctx.get("scalp_target_cost_status") or "UNKNOWN").upper()
                 _expected_net = safe_float(ctx.get("scalp_target_expected_net_pct"), -1.0)
+                _range_net_ok, _range_net_reason, _range_net_pct = range_net_capture_is_viable()
                 if (scalp_target_status == "VALID" and scalp_target > 0
                         and _cost_status == "VALID" and _expected_net >= 0.05
-                        and entry > 0 and remaining > 0
-                        and roe > 0.0 and target_reached(side, current, scalp_target)):
+                        and _range_net_ok and entry > 0 and remaining > 0
+                        and target_reached(side, current, scalp_target)):
                     return decision(
                         TradeDecisionType.FULL_CLOSE,
                         "range_scalp_opposing_liquidity_single_full_exit",
                         close_reason="RANGE_SCALP_TARGET",
                         target_price=scalp_target,
                         qty_to_close=remaining,
+                        net_profit_pct=_range_net_pct,
                     )
                 return decision(
                     TradeDecisionType.HOLD,
