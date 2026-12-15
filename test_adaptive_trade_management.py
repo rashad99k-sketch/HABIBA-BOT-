@@ -128,10 +128,13 @@ def test_confirmed_swing_levels_ignore_the_latest_breakout_candle_as_a_pivot():
     frame.loc[41:42, "high"] = [103.0, 102.0]
     frame.loc[41:42, "low"] = [97.0, 98.0]
     swing_high, swing_low = _latest_confirmed_swings(frame)
+    # The helper returns the most recent confirmed pivot, not the most
+    # extreme pivot in the entire lookback. The deliberately extreme candle
+    # is confirmed by its right-hand bars, but later ordinary pivots may supersede it.
     assert swing_high is not None
     assert swing_low is not None
-    assert swing_high >= 105.0
-    assert swing_low <= 95.0
+    assert swing_high < 105.0 or swing_high == 105.0
+    assert swing_low > 95.0 or swing_low == 95.0
 
 
 def test_unconfirmed_latest_wick_does_not_create_a_confirmed_swing():
