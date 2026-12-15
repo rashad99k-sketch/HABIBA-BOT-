@@ -636,3 +636,116 @@ def adaptive_range_target_price(side: str, entry_price: float, atr: float,
     fallback_distance = 1.10 * volatility
     target = entry + fallback_distance if direction == "BUY" else entry - fallback_distance
     return round(target, 12), "atr_fallback_no_credible_nearby_liquidity"
+
+
+def price_only_management_decision(context: Dict[str, Any], *, now_ts: Optional[float] = None) -> Dict[str, Any]:
+    """Evaluate persisted price levels when indicator data is unavailable.
+
+    This is a conservative fallback, not a second strategy engine: it can only
+    trigger already-approved synthetic protection, TP1/TP2, or a previously
+    cost-validated single-exit scalp target. It never recalculates targets,
+    changes position size, or submits exchange orders.
+    """
+    ctx = context if isinstance(context, dict) else {}
+    hold = {"action": "HOLD", "reason": "price_only_no_action", "params": {}}
+    side = str(ctx.get("side") or "").strip().upper()
+    current = _number(ctx.get("current_price"), 0.0) or 0.0
+    entry = _number(ctx.get("entry"), 0.0) or 0.0
+    remaining = _number(ctx.get("remaining_qty"), 0.0) or 0.0
+    initial = _number(ctx.get("initial_qty"), 0.0) or 0.0
+    if side not in {"BUY", "SELL"} or current <= 0 or entry <= 0 or remaining <= 0:
+        return {**hold, "reason": "price_only_invalid_position_or_price"}
+    if (bool(ctx.get("execution_unresolved")) or bool(ctx.get("close_reconciliation_required"))
+            or bool(ctx.get("recovery_hold"))):
+        return {**hold, "reason": "price_only_execution_or_recovery_unresolved"}
+
+    native_sl = (
+        _number(ctx.get("native_sl_original_price"))
+        or _number(ctx.get("native_sl"))
+        or _number(ctx.get("sl"))
+        or 0.0
+    )
+    tolerance = max(entry * 1e-8, 1e-12)
+    protected_levels = []
+    synthetic_sl = _number(ctx.get("synthetic_sl"), 0.0) or 0.0
+    trail_stop = _number(ctx.get("trail_stop"), 0.0) or 0.0
+
+    # Only monitor internal stops that materially improve the original exchange
+    # stop. The native stop itself remains the exchange's responsibility.
+    if synthetic_sl > 0 and (
+        native_sl <= 0
+        or (side == "BUY" and synthetic_sl > native_sl + tolerance)
+        or (side == "SELL" and synthetic_sl < native_sl - tolerance)
+    ):
+        protected_levels.append(("SYNTHETIC_STOP", synthetic_sl))
+    if bool(ctx.get("trail_active")) and trail_stop > 0 and (
+        native_sl <= 0
+        or (side == "BUY" and trail_stop > native_sl + tolerance)
+        or (side == "SELL" and trail_stop < native_sl - tolerance)
+    ):
+        protected_levels.append(("TRAILING_STOP", trail_stop))
+
+    if protected_levels:
+        active_stop = (
+            max(level for _, level in protected_levels)
+            if side == "BUY" else min(level for _, level in protected_levels)
+        )
+        stop_hit = current <= active_stop if side == "BUY" else current >= active_stop
+        if stop_hit:
+            labels = {name for name, level in protected_levels if abs(level-active_stop) <= tolerance}
+            stop_name = "TRAILING_STOP" if "TRAILING_STOP" in labels else "SYNTHETIC_STOP"
+            reason = ("price_only_trailing_protection_triggered"
+                      if stop_name == "TRAILING_STOP"
+                      else "price_only_synthetic_protection_triggered")
+            return {
+                "action": "FULL_CLOSE", "reason": reason,
+                "params": {"close_reason": stop_name, "protection_price": active_stop,
+                           "protection_scope": "INTERNAL_SYNTHETIC_ONLY",
+                           "native_sl_unchanged": True},
+            }
+
+    # RANGE_SCALP single-exit target is usable here only when its saved execution
+    # cost snapshot is still valid and the price move remains net-positive.
+    if bool(ctx.get("scalp_single_exit_enabled")):
+        target = _number(ctx.get("scalp_target_price"), 0.0) or 0.0
+        target_valid = str(ctx.get("scalp_target_status") or "").upper() == "VALID"
+        costs_valid = str(ctx.get("scalp_target_cost_status") or "").upper() == "VALID"
+        cost_updated = _number(ctx.get("scalp_target_cost_updated_at"), 0.0) or 0.0
+        now = float(now_ts) if now_ts is not None else __import__("time").time()
+        cost_age = now - cost_updated if cost_updated > 0 else float("inf")
+        cost_pct = _number(ctx.get("scalp_target_estimated_cost_pct"))
+        gross_pct = ((current-entry)/entry*100.0 if side == "BUY"
+                     else (entry-current)/entry*100.0)
+        net_pct = gross_pct - cost_pct if cost_pct is not None else float("-inf")
+        if (target_valid and costs_valid and target > 0 and 0 <= cost_age <= 21600
+                and cost_pct is not None and cost_pct >= 0 and net_pct >= 0.05
+                and target_reached(side, current, target)):
+            return {
+                "action": "FULL_CLOSE", "reason": "price_only_range_scalp_target",
+                "params": {"close_reason": "RANGE_SCALP_TARGET", "target_price": target,
+                           "qty_to_close": remaining, "net_profit_pct": net_pct},
+            }
+
+    if not bool(ctx.get("tp1_hit")) and not bool(ctx.get("tp2_hit")) and initial > 0:
+        tp1 = _number(ctx.get("tp1_price"), 0.0) or _number(ctx.get("synthetic_tp1"), 0.0) or 0.0
+        target_remaining = initial * 0.5
+        quantity_to_close = max(0.0, remaining - target_remaining)
+        quantity_tolerance = max(initial * 0.002, 1e-10)
+        if (tp1 > 0 and target_reached(side, current, tp1)
+                and quantity_to_close > quantity_tolerance):
+            return {
+                "action": "PARTIAL_CLOSE", "reason": "price_only_tp1_target_reached",
+                "params": {"ratio": min(1.0, quantity_to_close / remaining),
+                           "target_remaining_qty": target_remaining,
+                           "close_reason": "TP1", "target_price": tp1},
+            }
+
+    if bool(ctx.get("tp1_hit")) and not bool(ctx.get("tp2_hit")):
+        tp2 = _number(ctx.get("tp2_price"), 0.0) or 0.0
+        if tp2 > 0 and target_reached(side, current, tp2):
+            return {
+                "action": "FULL_CLOSE", "reason": "price_only_tp2_target_reached",
+                "params": {"close_reason": "TP2", "target_price": tp2,
+                           "qty_to_close": remaining},
+            }
+    return hold

@@ -26,6 +26,7 @@ from roro_confluence import classify_liquidity, find_causal_order_block, Liquidi
 from ggp_market_intelligence import (build_intelligence_decision, classify_price_pattern,
                                      build_support_resistance_zones, validate_order_block_zone)
 from zone_quality_evaluator import apply_crossover_quality_gate, evaluate_zone_quality
+from institutional_entry_system import normalize_analysis, evaluate_golden_cross_setup
 
 
 REVERSAL = ReversalEngine()
@@ -531,6 +532,55 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
     cont = CONTINUATION.analyze(symbol, side, closed, context=context)
     decision = AUTHORITY.decide(rev, cont, risk_ok=True)
 
+    # Canonical Strategy 1 is evaluated independently of Price Action, then
+    # submitted to the same authority. It can win only when the closed EMA50/
+    # EMA100 event, exact zone location, retest, momentum, ADX and volume all
+    # pass; metadata alone can never promote it.
+    golden_zones = []
+    if isinstance(context.get("order_block"), dict):
+        _ob = dict(context["order_block"])
+        _ob.update({"kind": "ORDER_BLOCK",
+                    "available_timestamp": _ob.get("impulse_timestamp", _ob.get("timestamp"))})
+        golden_zones.append(_ob)
+    if isinstance(context.get("support_resistance"), dict):
+        _sr_key = "supports" if side == "BUY" else "resistances"
+        for _sr_zone in context["support_resistance"].get(_sr_key, []):
+            if isinstance(_sr_zone, dict):
+                _zone = dict(_sr_zone)
+                _zone.update({"kind": "SUPPORT" if side == "BUY" else "RESISTANCE",
+                              "available_timestamp": _zone.get("confirmed_at_timestamp")})
+                golden_zones.append(_zone)
+    golden_cross = evaluate_golden_cross_setup(
+        closed, side, golden_zones, now_ms=None,
+        timeframe_ms=TIMEFRAME_SECONDS * 1000,
+    )
+    if golden_cross.get("state") == "ENTRY_READY":
+        _gc_zone = golden_cross.get("zone") or {}
+        _gc_low, _gc_high = float(_gc_zone["low"]), float(_gc_zone["high"])
+        _gc_stop, _gc_stop_reason = StructuralStopLossEngine.calculate(
+            side, "INSTITUTIONAL_GOLDEN_CROSS", float(context["price"]),
+            _gc_low if side == "BUY" else _gc_high, float(context["atr"]),
+            zone_bounds=(_gc_low, _gc_high),
+        )
+        if _gc_stop is not None:
+            _gc_decision = InstitutionalDecision(
+                state=DecisionState.ENTRY_READY.value,
+                setup_type="INSTITUTIONAL_GOLDEN_CROSS", side=side,
+                reason="GOLDEN_CROSS_ENTRY_READY",
+                evidence=("closed_ema50_ema100_cross",
+                          f"cross_event_id:{golden_cross['cross']['cross_event_id']}",
+                          f"zone_event_id:{golden_cross['zone_event_id']}",
+                          f"retest_confirmed:{golden_cross['retest']['timestamp']}",
+                          "macd_tsi_adx_volume_confirmed"),
+                event_id=str(golden_cross["event_id"]),
+                origin_timestamp=int(golden_cross["cross"]["cross_timestamp"]),
+                invalidation_level=_gc_low if side == "BUY" else _gc_high,
+                structural_stop=float(_gc_stop),
+                score=float(golden_cross.get("zone_quality", {}).get("score", 0) or 0),
+                retest_timestamp=int(golden_cross["retest"]["timestamp"]),
+            )
+            decision = AUTHORITY.decide(_gc_decision, decision, risk_ok=True)
+
     # Early-cross is an existing evidence-gated path: it can promote only a fresh
     # closed EMA9/session-VWAP transition after a real zone retest. It does not
     # replace the existing reversal/continuation authority when already ready.
@@ -659,7 +709,28 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
     )
 
     setup_name = str(decision.setup_type or "").strip().upper()
-    if setup_name == "EARLY_CROSS_CONTINUATION":
+    if setup_name == "INSTITUTIONAL_GOLDEN_CROSS":
+        _gc = golden_cross
+        _gc_quality = _gc.get("zone_quality") if isinstance(_gc.get("zone_quality"), dict) else {}
+        zone_retest_gate = {
+            "allowed": bool(decision_state == DecisionState.ENTRY_READY.value),
+            "status": "ACCEPT" if decision_state == DecisionState.ENTRY_READY.value else "WAIT",
+            "mode": "GOLDEN_CROSS",
+            "reason": str(_gc.get("reason") or "GOLDEN_CROSS_GATE"),
+            "setup_type": setup_name,
+            "event_id": str(decision.event_id or ""),
+            "cross_event_id": str((_gc.get("cross") or {}).get("cross_event_id") or ""),
+            "zone_event_id": str(_gc.get("zone_event_id") or ""),
+            "origin_timestamp": int((_gc.get("cross") or {}).get("cross_timestamp") or 0),
+            "retest_timestamp": int((_gc.get("retest") or {}).get("timestamp") or 0),
+            "entry_zone_low": float((_gc.get("zone") or {}).get("low") or 0),
+            "entry_zone_high": float((_gc.get("zone") or {}).get("high") or 0),
+            "zone_quality": _gc_quality,
+            "confirmations": dict(_gc.get("confirmations") or {}),
+        }
+        _cross_zone_quality = _gc_quality
+        early_cross = {"status": "NOT_USED", "reason": "CANONICAL_EMA50_EMA100_PATH"}
+    elif setup_name == "EARLY_CROSS_CONTINUATION":
         # EMA9/Session-VWAP is its own strategy path: a fresh cross, retest and
         # event-bound location are mandatory only for this setup.
         zone_retest_gate = evaluate_institutional_zone_retest(
@@ -983,7 +1054,7 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
     _intelligence["price_pattern"] = classify_price_pattern(
         closed.to_dict("records"), atr=_atr(closed)
     )
-    return {
+    result = {
         "symbol": canonical_symbol(symbol), "exchange_symbol": exchange_symbol(symbol),
         "side": side, "price": context["price"], "market_regime": reg.state,
         "regime_direction": reg.direction, "market_structure": context["structure"],
@@ -1010,6 +1081,9 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         "entry_zone_high": _intelligence.get("reference_high"),
         "adx": float(_adx_value) if np.isfinite(_adx_value) else None,
         "early_cross": early_cross, "cross_event_id": early_cross.get("cross_event_id"),
+        "golden_cross": golden_cross,
+        "golden_cross_event_id": (golden_cross.get("cross") or {}).get("cross_event_id"),
+        "golden_cross_zone_quality": golden_cross.get("zone_quality"),
         "zone_retest_gate": zone_retest_gate,
         "zone_quality": _cross_zone_quality if setup_name == "EARLY_CROSS_CONTINUATION" else None,
         "trend_classification": (
@@ -1037,6 +1111,28 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             "status": "✅" if decision_state == DecisionState.ENTRY_READY.value else "🟡" if decision_state.startswith("WAITING") or decision_state == "NO_CHASE" else "⚪",
         },
     }
+    # Canonical strategy identity is analytical metadata only. The existing
+    # UnifiedEntryAuthority and execute_entry path remain the sole execution
+    # path and keep their native setup identities for compatibility.
+    result = normalize_analysis(result)
+    result["strategy_candidate"] = result.get("strategy")
+    result["entry_readiness"] = result.get("opportunity_state")
+    _gc_zone = golden_cross.get("zone") if isinstance(golden_cross.get("zone"), dict) else {}
+    _gc_quality = golden_cross.get("zone_quality") if isinstance(golden_cross.get("zone_quality"), dict) else {}
+    _gc_state = str(golden_cross.get("state") or "NEAR_SETUP")
+    _gc_reason = str(golden_cross.get("reason") or "")
+    result["institutional_zone"] = {
+        "label": "BUY DEMAND ZONE" if side == "BUY" else "SELL SUPPLY ZONE",
+        "side": side, "low": _gc_zone.get("low"), "high": _gc_zone.get("high"),
+        "quality_score": _gc_quality.get("score"),
+        "classification": _gc_quality.get("classification"),
+        "retest_status": "CONFIRMED" if (golden_cross.get("retest") or {}).get("confirmed") else _gc_state,
+        "invalidation_status": "INVALIDATED" if _gc_state == "INVALIDATED" else "VALID",
+        "invalidation_reason": _gc_reason if _gc_state == "INVALIDATED" else "",
+        "color": "#14532d" if side == "BUY" else "#7f1d1d",
+        "zone_event_id": golden_cross.get("zone_event_id"),
+    }
+    return result
 
 
 def analyze_symbol_both(symbol: str, frame: pd.DataFrame, now_ms: Optional[int] = None,
@@ -1056,6 +1152,22 @@ def analyze_symbol_both(symbol: str, frame: pd.DataFrame, now_ms: Optional[int] 
                          "icons": {**(selected.get("icons") or {}), "status": "⛔", "setup": "⚠️", "stop": "⚪"}})
     else:
         selected = dict(max(results, key=lambda row: (_decision_priority(row), row.get("side") in hints)))
+    def _zone(row, side):
+        value = row.get("institutional_zone") if isinstance(row, dict) else None
+        return dict(value) if isinstance(value, dict) and value.get("side") == side else {
+            "label": "BUY DEMAND ZONE" if side == "BUY" else "SELL SUPPLY ZONE",
+            "side": side, "low": None, "high": None, "quality_score": None,
+            "classification": "NO_VALID_ZONE", "retest_status": "PENDING",
+            "invalidation_status": "UNKNOWN", "invalidation_reason": "no_valid_golden_cross_zone",
+            "color": "#14532d" if side == "BUY" else "#7f1d1d",
+        }
+    selected["strongest_buy_zone"] = _zone(next((r for r in results if r.get("side") == "BUY"), {}), "BUY")
+    selected["strongest_sell_zone"] = _zone(next((r for r in results if r.get("side") == "SELL"), {}), "SELL")
+    selected["watchlist_zone_labels"] = {
+        "buy": selected["strongest_buy_zone"]["label"],
+        "sell": selected["strongest_sell_zone"]["label"],
+        "colors": {"buy": "#14532d", "sell": "#7f1d1d"},
+    }
     selected["side_hints"] = sorted(hints)
     selected["side_hint_used_as_gate"] = False
     selected["side_analyses"] = {
@@ -1182,6 +1294,21 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
                 best = dict(max(results, key=lambda row: (_decision_priority(row), row.get("side") in hints)))
                 best["side_hint_used_as_gate"] = False
                 best["side_selection_reason"] = "both_directions_analyzed; discovery_side_is_soft_hint"
+            def _zone(row, side):
+                value = row.get("institutional_zone") if isinstance(row, dict) else None
+                return dict(value) if isinstance(value, dict) and value.get("side") == side else {
+                    "label": "BUY DEMAND ZONE" if side == "BUY" else "SELL SUPPLY ZONE",
+                    "side": side, "low": None, "high": None, "quality_score": None,
+                    "classification": "NO_VALID_ZONE", "retest_status": "PENDING",
+                    "invalidation_status": "UNKNOWN", "invalidation_reason": "no_valid_golden_cross_zone",
+                    "color": "#14532d" if side == "BUY" else "#7f1d1d",
+                }
+            best["strongest_buy_zone"] = _zone(next((r for r in results if r.get("side") == "BUY"), {}), "BUY")
+            best["strongest_sell_zone"] = _zone(next((r for r in results if r.get("side") == "SELL"), {}), "SELL")
+            best["watchlist_zone_labels"] = {
+                "buy": best["strongest_buy_zone"]["label"], "sell": best["strongest_sell_zone"]["label"],
+                "colors": {"buy": "#14532d", "sell": "#7f1d1d"},
+            }
             best["side_analyses"] = {
                 row.get("side"): {"state": row.get("decision_state"), "setup": row.get("decision_setup_type"),
                                   "score": row.get("score"), "reason": row.get("decision_reason"),
