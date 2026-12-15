@@ -113,9 +113,11 @@ def test_golden_cross_zone_collection_keeps_all_directional_candidates():
         },
     }
     zones = bridge._golden_cross_zone_candidates(context, "BUY")
-    assert len(zones) == 4
-    assert {zone["kind"] for zone in zones} == {"ORDER_BLOCK", "SUPPORT"}
-    assert bridge._golden_cross_zone_candidates(context, "SELL")[-1]["kind"] == "RESISTANCE"
+    assert len(zones) == 3
+    assert {zone["kind"] for zone in zones} == {"ORDER_BLOCK"}
+    sell_zones = bridge._golden_cross_zone_candidates(context, "SELL")
+    assert len(sell_zones) == 3
+    assert {zone["kind"] for zone in sell_zones} == {"ORDER_BLOCK"}
 
 
 def test_analyze_symbol_rejects_weak_cross_zone_before_entry_authorization(monkeypatch):
@@ -149,3 +151,110 @@ def test_analyze_symbol_does_not_apply_crossover_quality_to_independent_setup(mo
     assert result["decision_state"] != bridge.DecisionState.ENTRY_READY.value
     assert result["zone_retest_gate"]["allowed"] is False
     assert result["early_cross"]["status"] == "NOT_USED"
+
+
+def test_golden_cross_does_not_accept_generic_support_resistance_as_institutional_zone(monkeypatch):
+    from institutional_entry_system import evaluate_golden_cross_setup, OpportunityState
+    import institutional_entry_system as ies
+    import zone_quality_evaluator
+
+    values = np.r_[np.linspace(100, 80, 110), [81, 82, 83]]
+    frame = pd.DataFrame({
+        "timestamp": np.arange(len(values), dtype=np.int64) * 900_000,
+        "open": values, "high": values + 0.5, "low": values - 0.5,
+        "close": values, "volume": np.full(len(values), 100.0),
+    })
+    cross_ts = int(frame.timestamp.iloc[110])
+    monkeypatch.setattr(ies, "detect_ema50_100_cross", lambda *args, **kwargs: {
+        "status": "CONFIRMED", "cross_timestamp": cross_ts,
+        "cross_event_id": "generic-support-must-not-authorize",
+        "direction": "BUY", "cross_age_bars": 2,
+    })
+    result = evaluate_golden_cross_setup(frame, "BUY", [{
+        "kind": "SUPPORT", "low": 80.5, "high": 82.5,
+        "strength": 10, "test_count": 0, "fresh": True,
+        "displacement_confirmed": True, "bos_confirmed": True,
+        "liquidity_sweep_confirmed": True, "fvg_confirmed": True,
+        "volume_confirmed": True, "volume_direction": "BULLISH",
+        "higher_timeframe_aligned": True, "opposing_room_confirmed": True,
+    }])
+    assert result["state"] == OpportunityState.INVALIDATED.value
+    assert result["reason"] == "CROSS_OUTSIDE_STRONG_INSTITUTIONAL_ZONE"
+
+
+def test_golden_cross_recalculates_zone_quality_with_exact_retest(monkeypatch):
+    import institutional_entry_system as ies
+    import zone_quality_evaluator
+
+    values = np.r_[np.linspace(100, 80, 110), [81, 82, 83]]
+    frame = pd.DataFrame({
+        "timestamp": np.arange(len(values), dtype=np.int64) * 900_000,
+        "open": values, "high": values + 0.5, "low": values - 0.5,
+        "close": values, "volume": np.full(len(values), 100.0),
+    })
+    cross_ts = int(frame.timestamp.iloc[110])
+    real_evaluator = zone_quality_evaluator.evaluate_zone_quality
+    calls = []
+
+    def record_quality(side, zone, candles, **kwargs):
+        calls.append(dict(kwargs.get("retest") or {}))
+        return real_evaluator(side, zone, candles, **kwargs)
+
+    monkeypatch.setattr(ies, "detect_ema50_100_cross", lambda *args, **kwargs: {
+        "status": "CONFIRMED", "cross_timestamp": cross_ts,
+        "cross_event_id": "retest-quality-cross", "direction": "BUY",
+        "cross_age_bars": 2,
+    })
+    monkeypatch.setattr(ies, "_momentum", lambda x: {
+        "macd": 1.0, "macd_histogram": 1.0, "macd_direction": "BULLISH",
+        "tsi": 20.0, "tsi_direction": "BULLISH",
+    })
+    monkeypatch.setattr(ies, "_adx", lambda x: 30.0)
+    monkeypatch.setattr(zone_quality_evaluator, "evaluate_zone_quality", record_quality)
+    frame.loc[111, ["open", "low", "high", "close"]] = [82.7, 82.6, 83.5, 83.0]
+    frame.loc[112, ["open", "low", "high", "close"]] = [82.0, 81.8, 83.5, 83.0]
+    frame.loc[111, "volume"] = 250.0
+    frame.loc[112, "volume"] = 250.0
+    result = ies.evaluate_golden_cross_setup(frame, "BUY", [{
+        "kind": "DEMAND", "low": 80.5, "high": 82.5, "strength": 9,
+        "test_count": 0, "fresh": True,
+        "displacement_confirmed": True, "bos_confirmed": True,
+        "liquidity_sweep_confirmed": True, "fvg_confirmed": True,
+        "volume_confirmed": True, "volume_direction": "BULLISH",
+        "higher_timeframe_aligned": True, "opposing_room_confirmed": True,
+    }])
+    assert len(calls) >= 2
+    assert calls[-1]["timestamp"] == int(frame.timestamp.iloc[112])
+    assert calls[-1]["cross_event_id"] == "retest-quality-cross"
+    assert result["state"] == ies.OpportunityState.ENTRY_READY.value
+
+
+def test_golden_cross_first_failed_retest_consumes_zone_without_later_reentry(monkeypatch):
+    import institutional_entry_system as ies
+    import zone_quality_evaluator
+
+    values = np.r_[np.linspace(100, 80, 110), [81, 82, 83, 84]]
+    frame = pd.DataFrame({
+        "timestamp": np.arange(len(values), dtype=np.int64) * 900_000,
+        "open": values, "high": values + 0.5, "low": values - 0.5,
+        "close": values, "volume": np.full(len(values), 100.0),
+    })
+    cross_ts = int(frame.timestamp.iloc[110])
+    monkeypatch.setattr(ies, "detect_ema50_100_cross", lambda *args, **kwargs: {
+        "status": "CONFIRMED", "cross_timestamp": cross_ts,
+        "cross_event_id": "failed-first-retest", "direction": "BUY",
+        "cross_age_bars": 2,
+    })
+    monkeypatch.setattr(zone_quality_evaluator, "evaluate_zone_quality", lambda *args, **kwargs: {
+        "status": "VALID", "score": 90, "classification": "STRONG BULLISH",
+        "evidence": {},
+    })
+    frame.loc[111, ["open", "low", "high", "close"]] = [82.7, 82.6, 83.5, 83.0]  # breakout
+    frame.loc[112, ["open", "low", "high", "close"]] = [83.0, 81.8, 83.5, 82.0]  # first touch fails
+    frame.loc[113, ["open", "low", "high", "close"]] = [82.0, 81.7, 83.5, 83.1]  # later touch rejects
+    result = ies.evaluate_golden_cross_setup(frame, "BUY", [{
+        "kind": "DEMAND", "low": 80.5, "high": 82.5, "strength": 9,
+        "test_count": 0, "fresh": True,
+    }])
+    assert result["state"] == ies.OpportunityState.INVALIDATED.value
+    assert result["reason"] == "FIRST_RETEST_FAILED_ZONE_CONSUMED"
