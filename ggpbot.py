@@ -11538,10 +11538,13 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
             or not (0 < zone_low < zone_high)
         ):
             return False, "golden_cross_event_zone_retest_or_confirmation_mismatch"
+        # A crossover is a setup signal, not an execution location. Entry must
+        # remain at the actual institutional zone/OB; being near the EMA cross
+        # cannot substitute for being at the zone.
         distance_to_zone = max(zone_low - current_price, 0.0, current_price - zone_high) / volatility
-        if distance_to_zone > 1.5:
-            return False, f"golden_cross_entry_chased_zone={distance_to_zone:.4f}ATR"
-        return True, f"golden_cross_verified zone_distance={distance_to_zone:.4f}ATR"
+        if distance_to_zone > 0.35:
+            return False, f"golden_cross_entry_outside_institutional_zone={distance_to_zone:.4f}ATR"
+        return True, f"golden_cross_verified institutional_zone_distance={distance_to_zone:.4f}ATR"
     if setup_name != "EARLY_CROSS_CONTINUATION":
         # Independent Reversal/Continuation engines authorize their own
         # pattern. The execution boundary independently verifies event freshness
@@ -11577,9 +11580,11 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
             or (
                 setup_name in {"LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL",
                                "EXHAUSTION_REVERSAL", "TREND_CONTINUATION_RETEST"}
-                and not (retest_ts > origin_ts and retest_ts in closed_timestamps and latest_ts >= retest_ts)
+                and not (retest_ts > origin_ts and retest_ts in closed_timestamps
+                         and retest_ts <= latest_ts and latest_ts - retest_ts <= timeframe_ms)
             )
-            or (retest_ts > 0 and (retest_ts not in closed_timestamps or retest_ts <= origin_ts or latest_ts < retest_ts))
+            or (retest_ts > 0 and (retest_ts not in closed_timestamps or retest_ts <= origin_ts
+                                   or latest_ts < retest_ts or latest_ts - retest_ts > timeframe_ms))
             or not context.get("evidence")
             or not all(math.isfinite(v) for v in (zone_low, zone_high, max_zone_distance))
             or zone_low <= 0 or zone_high <= zone_low or max_zone_distance <= 0
@@ -11601,12 +11606,17 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
                 or expected_direction not in structure_event
             ):
                 return False, "independent_continuation_bos_choch_retest_mismatch"
+        # Hard ceiling prevents permissive legacy gate settings (e.g. 1.5 ATR)
+        # from turning an old zone into a chase entry. The current price must be
+        # at/very near the exact zone that produced this setup.
         distance_to_zone = max(zone_low - current_price, 0.0, current_price - zone_high) / volatility
-        if distance_to_zone > max_zone_distance:
-            return False, f"independent_setup_entry_chased_zone={distance_to_zone:.4f}ATR"
+        effective_zone_distance = min(max_zone_distance, 0.35)
+        if distance_to_zone > effective_zone_distance:
+            return False, f"independent_setup_entry_outside_institutional_zone={distance_to_zone:.4f}ATR"
         return True, (
             f"independent_setup_verified setup={setup_name} "
-            f"zone_distance={distance_to_zone:.4f}ATR event_age_bars="
+            f"zone_distance={distance_to_zone:.4f}ATR retest_age_bars="
+            f"{(latest_ts - retest_ts) // timeframe_ms if retest_ts > 0 else 0} event_age_bars="
             f"{(latest_ts - origin_ts) // timeframe_ms}"
         )
 
@@ -11656,9 +11666,9 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
         or int(gate.get("trigger_timestamp") or 0) != trigger_ts
         or int(gate.get("cross_timestamp") or 0) != cross_ts
         or int(gate.get("zone_timestamp") or 0) != zone_ts
-        or str(gate.get("selected_anchor") or "") not in {"CROSS_ANCHOR", "INSTITUTIONAL_ZONE"}
+        or str(gate.get("selected_anchor") or "") != "INSTITUTIONAL_ZONE"
         or str(gate.get("retest_anchor") or "INSTITUTIONAL_ZONE") != retest_anchor
-        or retest_anchor not in {"INSTITUTIONAL_ZONE", "CROSS_RETEST"}
+        or retest_anchor != "INSTITUTIONAL_ZONE"
         or not all(math.isfinite(v) for v in (retest_anchor_low, retest_anchor_high, gate_anchor_low, gate_anchor_high))
         or retest_anchor_low <= 0 or retest_anchor_high <= retest_anchor_low
         or not math.isclose(retest_anchor_low, gate_anchor_low, rel_tol=0.0, abs_tol=1e-10)
@@ -11693,13 +11703,15 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
     distance_to_zone = max(zone_low - current_price, 0.0, current_price - zone_high) / volatility
     cross_low, cross_high = min(ema9, vwap), max(ema9, vwap)
     distance_to_cross = max(cross_low - current_price, 0.0, current_price - cross_high) / volatility
-    if distance_to_cross > max_cross_distance and distance_to_zone > max_zone_distance:
+    # EMA/VWAP proximity cannot replace institutional location. Cross must be
+    # confirmed at the approved OB/zone and the executable price must still be there.
+    if distance_to_zone > min(max_zone_distance, 0.35):
         return False, (
-            f"execution_price_chased_cross={distance_to_cross:.4f}ATR "
-            f"zone={distance_to_zone:.4f}ATR"
+            f"execution_price_outside_institutional_zone="
+            f"{distance_to_zone:.4f}ATR"
         )
     return True, (
-        f"cross_retest_verified anchor={'CROSS' if distance_to_cross <= max_cross_distance else 'ZONE'} "
+        f"cross_retest_verified anchor=INSTITUTIONAL_ZONE "
         f"cross={distance_to_cross:.4f}ATR zone={distance_to_zone:.4f}ATR"
     )
 
