@@ -2414,8 +2414,8 @@ from ggp_profit_brain import (classify_profit_mode, advance_profit_mode, range_t
                               select_range_target_pct, tp2_reassessment, thesis_failure_action,
                               adaptive_trail_multiplier, ema_trend_context, adaptive_range_target_price,
                               range_reversal_should_exit, range_intrabar_reversal_should_exit,
-                              adaptive_profit_lock_plan, momentum_reversal_should_exit,
-                              trend_runner_should_defer_weak_tp2_exit,
+                              adaptive_profit_lock_plan, estimate_range_execution_costs,
+                              momentum_reversal_should_exit, trend_runner_should_defer_weak_tp2_exit,
                               RANGE_MODE, TREND_MODE, STANDARD_MODE)
 
 class TradeDecisionType(PyEnum):
@@ -2476,6 +2476,115 @@ def _evaluate_open_trade_momentum(df, side):
         "rsi": float(rsi_tail[-1]),
         "reversal_confirmed": reversal,
         "closed_candle_timestamp": float(df["timestamp"].iloc[-1]) if "timestamp" in df.columns else None,
+    }
+
+
+def _range_execution_cost_snapshot(symbol):
+    """Estimate one conservative opening+closing cost snapshot for range targets.
+
+    This routine does not fetch an orderbook. It uses the spread captured at
+    entry plus an extra slippage allowance, account/market taker fees when
+    available (otherwise BingX's published base taker rate), and a fresh
+    funding rate. Missing/stale funding blocks a new target.
+    """
+    result = {"status": "INCOMPLETE", "reason": "range_cost_inputs_unavailable"}
+    exchange = globals().get("ex")
+    if exchange is None:
+        return result
+
+    # Fee APIs and market metadata report rates as fractions of notional.
+    taker_rate = None
+    fee_source = "UNKNOWN"
+    fee_reader = getattr(exchange, "fetch_trading_fee", None)
+    if callable(fee_reader):
+        try:
+            fee_data = fee_reader(symbol)
+            raw = fee_data.get("taker") if isinstance(fee_data, dict) else None
+            if raw is not None:
+                candidate = float(raw)
+                if math.isfinite(candidate) and 0.0 <= candidate <= 0.01:
+                    taker_rate = candidate
+                    fee_source = "ACCOUNT_TAKER_FEE"
+        except Exception:
+            pass
+    if taker_rate is None:
+        try:
+            market_data = exchange.market(symbol)
+            raw = market_data.get("taker") if isinstance(market_data, dict) else None
+            if raw is not None:
+                candidate = float(raw)
+                if math.isfinite(candidate) and 0.0 <= candidate <= 0.01:
+                    taker_rate = candidate
+                    fee_source = "MARKET_TAKER_FEE"
+        except Exception:
+            pass
+    if taker_rate is None:
+        # BingX published base Perpetual Futures taker fee; account/VIP pricing
+        # can differ, so this fallback is logged as an estimate rather than exact.
+        taker_rate = 0.0005
+        fee_source = "BINGX_BASE_TAKER_FALLBACK"
+
+    # Captured entry spread is reused; no new orderbook request is made while
+    # a trade is open. An absent quote uses a conservative explicit estimate.
+    spread_pct = safe_float(STATE.get("entry_spread_pct"), 0.0)
+    spread_source = "ENTRY_SPREAD_SNAPSHOT"
+    if spread_pct <= 0.0:
+        spread_pct = 0.05
+        spread_source = "CONSERVATIVE_SPREAD_FALLBACK"
+    slippage_pct = max(0.01, spread_pct * 0.25)
+
+    funding_reader = getattr(exchange, "fetch_funding_rate", None)
+    if not callable(funding_reader):
+        return {**result, "reason": "funding_rate_api_unavailable",
+                "fee_source": fee_source, "spread_source": spread_source}
+    try:
+        funding_data = funding_reader(symbol)
+    except Exception as exc:
+        return {**result, "reason": f"funding_rate_fetch_failed:{type(exc).__name__}",
+                "fee_source": fee_source, "spread_source": spread_source}
+    if not isinstance(funding_data, dict):
+        return {**result, "reason": "funding_rate_payload_invalid",
+                "fee_source": fee_source, "spread_source": spread_source}
+
+    raw_funding = funding_data.get("fundingRate")
+    if raw_funding is None:
+        raw_funding = funding_data.get("funding_rate")
+    try:
+        funding_rate = float(raw_funding)
+    except (TypeError, ValueError, OverflowError):
+        funding_rate = float("nan")
+    raw_ts = funding_data.get("timestamp")
+    try:
+        funding_ts = float(raw_ts)
+    except (TypeError, ValueError, OverflowError):
+        funding_ts = 0.0
+    if funding_ts > 1e12:
+        funding_ts /= 1000.0
+    funding_age = time.time() - funding_ts if funding_ts > 0 else float("inf")
+    if (
+        not math.isfinite(funding_rate) or abs(funding_rate) > 0.01
+        or funding_ts <= 0 or funding_age < -120.0 or funding_age > 12 * 3600
+    ):
+        return {**result, "reason": "funding_rate_missing_or_stale",
+                "fee_source": fee_source, "spread_source": spread_source,
+                "funding_age_sec": funding_age if math.isfinite(funding_age) else None}
+
+    cost = estimate_range_execution_costs(
+        taker_fee_pct=taker_rate * 100.0,
+        spread_pct=spread_pct,
+        slippage_pct=slippage_pct,
+        funding_pct=abs(funding_rate) * 100.0,
+    )
+    if cost.get("status") != "VALID":
+        return {**result, "reason": "range_cost_calculation_incomplete"}
+    return {
+        **cost,
+        "reason": "conservative_round_trip_estimate",
+        "fee_source": fee_source,
+        "spread_source": spread_source,
+        "funding_timestamp": funding_ts,
+        "funding_age_sec": max(0.0, funding_age),
+        "updated_at": time.time(),
     }
 
 
