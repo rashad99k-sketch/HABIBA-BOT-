@@ -528,14 +528,24 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
     if side not in {"BUY", "SELL"}:
         return {"symbol": canonical_symbol(symbol), "decision_state": "REJECTED", "rejection_reason": "invalid_side"}
     context = _build_context(closed, side)
-    rev = REVERSAL.analyze(symbol, side, closed, context=context)
-    cont = CONTINUATION.analyze(symbol, side, closed, context=context)
-    decision = AUTHORITY.decide(rev, cont, risk_ok=True)
+    # Single executable entry strategy: EMA50/EMA100 Golden Cross at a validated
+    # institutional zone, followed by a closed-candle breakout and healthy retest.
+    # Price Action and EMA9/Session-VWAP are intentionally non-executable.
+    rev = InstitutionalDecision(
+        state=DecisionState.WAITING_FOR_CONFIRMATION.value,
+        setup_type="INSTITUTIONAL_GOLDEN_CROSS", side=side,
+        reason="NON_CANONICAL_ENTRY_PATH_DISABLED",
+        rejection_reasons=("EMA50_EMA100_ZONE_ONLY",),
+    )
+    cont = rev
+    decision = InstitutionalDecision(
+        state=DecisionState.WAITING_FOR_CONFIRMATION.value,
+        setup_type="INSTITUTIONAL_GOLDEN_CROSS", side=side,
+        reason="WAITING_FOR_EMA50_EMA100_ZONE_CROSS",
+        rejection_reasons=("EMA50_EMA100_ZONE_ONLY",),
+    )
 
-    # Canonical Strategy 1 is evaluated independently of Price Action, then
-    # submitted to the same authority. It can win only when the closed EMA50/
-    # EMA100 event, exact zone location, retest, momentum, ADX and volume all
-    # pass; metadata alone can never promote it.
+    # Only the EMA50/EMA100 cross can produce an executable candidate.
     golden_zones = []
     if isinstance(context.get("order_block"), dict):
         _ob = dict(context["order_block"])
@@ -579,122 +589,16 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
                 score=float(golden_cross.get("zone_quality", {}).get("score", 0) or 0),
                 retest_timestamp=int(golden_cross["retest"]["timestamp"]),
             )
-            decision = AUTHORITY.decide(_gc_decision, decision, risk_ok=True)
+            decision = _gc_decision
 
     # Early-cross is an existing evidence-gated path: it can promote only a fresh
     # closed EMA9/session-VWAP transition after a real zone retest. It does not
     # replace the existing reversal/continuation authority when already ready.
     early_cross = {"status": "NOT_EVALUATED", "reason": "EXISTING_SETUP_ALREADY_ENTRY_READY"}
-    if decision.state != DecisionState.ENTRY_READY.value:
-        early_zones = []
-        if isinstance(context.get("order_block"), dict):
-            _ob = dict(context["order_block"])
-            _ob.update({
-                "kind": "ORDER_BLOCK",
-                "available_timestamp": _ob.get("impulse_timestamp", _ob.get("timestamp")),
-            })
-            early_zones.append(_ob)
-        if isinstance(context.get("fvg"), dict):
-            _fvg = dict(context["fvg"])
-            _fvg.update({
-                "kind": "FVG", "low": _fvg.get("lower"), "high": _fvg.get("upper"),
-                "available_timestamp": _fvg.get("timestamp"),
-            })
-            early_zones.append(_fvg)
-        _sr = context.get("support_resistance") if isinstance(context.get("support_resistance"), dict) else {}
-        _sr_key = "supports" if side == "BUY" else "resistances"
-        for _sr_zone in _sr.get(_sr_key, []) if isinstance(_sr.get(_sr_key, []), list) else []:
-            if isinstance(_sr_zone, dict):
-                _zone = dict(_sr_zone)
-                _zone.update({
-                    "kind": "SUPPORT" if side == "BUY" else "RESISTANCE",
-                    "available_timestamp": _zone.get("confirmed_at_timestamp"),
-                })
-                early_zones.append(_zone)
-        early_cross = evaluate_early_institutional_cross(
-            closed, side, early_zones, timeframe_seconds=TIMEFRAME_SECONDS, now_ms=now_ms,
-            market_regime=context.get("regime"),
-        )
-        if early_cross.get("status") == "ACCEPT":
-            _zone = early_cross["zone"]
-            _zone_bounds = (float(_zone["low"]), float(_zone["high"]))
-            _entry_price = float(context["price"])
-            _atr_value = float(context["atr"])
-            _extreme = _zone_bounds[0] if side == "BUY" else _zone_bounds[1]
-            try:
-                _stop, _stop_reason = StructuralStopLossEngine.calculate(
-                    side, "EARLY_CROSS_CONTINUATION", _entry_price, _extreme,
-                    _atr_value, zone_bounds=_zone_bounds,
-                )
-            except TypeError:
-                _stop, _stop_reason = StructuralStopLossEngine.calculate(
-                    side, "EARLY_CROSS_CONTINUATION", _entry_price, _extreme, _atr_value
-                )
-            if _stop is not None:
-                _cross_event_id = str(early_cross.get("cross_event_id") or
-                                      f"{side}:EMA9_SESSION_VWAP:{int(early_cross['cross_timestamp'])}")
-                _event_raw = f"{canonical_symbol(symbol)}|{_cross_event_id}".encode()
-                _event_id = hashlib.sha256(_event_raw).hexdigest()[:24]
-                _evidence = (
-                    "fresh_closed_ema9_session_vwap_cross",
-                    f"cross_event_id:{_cross_event_id}",
-                    f"retest_confirmed:{int(early_cross['retest_timestamp'])}",
-                    "ema9_aligned_with_cross",
-                    "session_vwap_directional_acceptance",
-                    f"adx_rising_at_cross:{early_cross['adx']}",
-                    f"directional_di_confirmed:{early_cross['plus_di']:.2f}/{early_cross['minus_di']:.2f}",
-                    "macd_tsi_supporting_at_cross",
-                    f"volume_participation:{early_cross['volume_ratio']}",
-                    f"strong_zone:{_zone['kind']}:{_zone['quality_score']}",
-                    "early_entry_no_chase_passed",
-                )
-                decision = InstitutionalDecision(
-                    state=DecisionState.ENTRY_READY.value,
-                    setup_type="EARLY_CROSS_CONTINUATION",
-                    side=side,
-                    reason="EARLY_INSTITUTIONAL_CROSS_CONFIRMED",
-                    evidence=_evidence,
-                    rejection_reasons=(),
-                    event_id=_event_id,
-                    origin_timestamp=int(early_cross["cross_timestamp"]),
-                    invalidation_level=float(_zone["low"] if side == "BUY" else _zone["high"]),
-                    structural_stop=float(_stop),
-                    score=min(100.0, 65.0 + float(_zone["quality_score"]) * 0.25),
-                    retest_timestamp=int(early_cross["retest_timestamp"]),
-                )
-                early_cross["stop_reason"] = _stop_reason
-            else:
-                early_cross = {
-                    **early_cross, "status": "WAIT",
-                    "reason": "EARLY_CROSS_STRUCTURAL_STOP_UNAVAILABLE",
-                }
-    # Revalidate the dedicated cross setup at the bridge boundary. Independent
-    # institutional engines retain their own setup-specific authorization below.
-    if (decision.state == DecisionState.ENTRY_READY.value
-            and str(decision.setup_type or "").strip().upper() == "EARLY_CROSS_CONTINUATION"):
-        early_zones = []
-        if isinstance(context.get("order_block"), dict):
-            _ob = dict(context["order_block"])
-            _ob.update({"kind": "ORDER_BLOCK",
-                        "available_timestamp": _ob.get("impulse_timestamp", _ob.get("timestamp"))})
-            early_zones.append(_ob)
-        if isinstance(context.get("fvg"), dict):
-            _fvg = dict(context["fvg"])
-            _fvg.update({"kind": "FVG", "low": _fvg.get("lower"), "high": _fvg.get("upper"),
-                         "available_timestamp": _fvg.get("timestamp")})
-            early_zones.append(_fvg)
-        _sr = context.get("support_resistance") if isinstance(context.get("support_resistance"), dict) else {}
-        _sr_key = "supports" if side == "BUY" else "resistances"
-        for _sr_zone in _sr.get(_sr_key, []) if isinstance(_sr.get(_sr_key, []), list) else []:
-            if isinstance(_sr_zone, dict):
-                _zone = dict(_sr_zone)
-                _zone.update({"kind": "SUPPORT" if side == "BUY" else "RESISTANCE",
-                              "available_timestamp": _zone.get("confirmed_at_timestamp")})
-                early_zones.append(_zone)
-        early_cross = evaluate_early_institutional_cross(
-            closed, side, early_zones, timeframe_seconds=TIMEFRAME_SECONDS, now_ms=now_ms,
-            market_regime=context.get("regime"),
-        )
+    # Legacy EMA9/Session-VWAP path is disabled in this single-strategy mode.
+    early_cross = {"status": "NOT_USED", "reason": "EMA50_EMA100_ZONE_ONLY"}
+
+    # Cross identity and zone/retest proof come only from the EMA50/EMA100 evaluator.
 
     # Directional location veto: do not short into a confirmed floor or buy into a confirmed ceiling.
     # This only changes ENTRY_READY to a retained WAIT state; it never creates the opposite trade.
