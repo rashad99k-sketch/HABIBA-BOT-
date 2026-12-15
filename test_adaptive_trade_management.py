@@ -85,7 +85,7 @@ def test_no_active_reversal_means_no_intrabar_profit_signal():
 
 
 def test_late_entry_is_classified_from_the_entry_candle_not_current_distance():
-    frame = _frame(trend=0.12)
+    frame = _frame(trend=0.20)
     entry_ts = float(frame["timestamp"].iloc[-1])
     entry = float(frame["close"].iloc[-1])
     result = evaluate_trade_management_snapshot(
@@ -205,15 +205,15 @@ def test_snapshot_classifies_late_entry_symmetrically_for_buy_and_sell(monkeypat
 
     for side, sign in (("BUY", 1.0), ("SELL", -1.0)):
         base = 100.0
-        directional_close = base + sign * np.r_[np.zeros(94), np.arange(1, 7) * 0.25]
+        directional_close = base + sign * np.r_[np.zeros(414), np.arange(1, 7) * 0.25]
         opens = np.r_[directional_close[0], directional_close[:-1]]
         frame = pd.DataFrame({
-            "timestamp": 1_800_000_000 + np.arange(100) * 60,
+            "timestamp": 1_800_000_000 + np.arange(420) * 60,
             "open": opens,
             "high": np.maximum(opens, directional_close) + 0.05,
             "low": np.minimum(opens, directional_close) - 0.05,
             "close": directional_close,
-            "volume": np.full(100, 100.0),
+            "volume": np.full(420, 100.0),
         })
         atr = pd.Series(np.full(len(frame), 0.25), index=frame.index)
         if side == "BUY":
@@ -261,7 +261,7 @@ def _regime_frame(side="BUY", trending=True, n=420):
     sign = 1.0 if side == "BUY" else -1.0
     x = np.arange(n, dtype=float)
     if trending:
-        close = 100.0 + sign * x * 0.30
+        close = 100.0 + sign * x * 0.03
         open_ = np.r_[close[0], close[:-1]]
         high = np.maximum(open_, close) + 0.02
         low = np.minimum(open_, close) - 0.02
