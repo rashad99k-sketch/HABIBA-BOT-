@@ -3806,6 +3806,40 @@ class LiveTradeManager:
             smart_money = SmartMoneyEngine.analyze_smart_money(df_live)
             momentum = MomentumFlowEngine.analyze_momentum_flow(df_live)
 
+            # Cache the stronger multi-factor regime once per closed candle.
+            # The later active-candle snapshot adds wick evidence; this closed-
+            # only copy feeds profit-mode selection without look-ahead.
+            _cached_adaptive_regime = STATE.get("adaptive_closed_regime_snapshot")
+            if (
+                not isinstance(_cached_adaptive_regime, dict)
+                or safe_float(_cached_adaptive_regime.get("closed_candle_ts"), 0.0) != closed_candle_ts
+            ):
+                try:
+                    _closed_regime_snapshot = evaluate_trade_management_snapshot(
+                        df_live, None, side=side, entry_price=entry,
+                        mark_price=mark_price,
+                        stop_price=(safe_float(STATE.get("synthetic_sl"), 0.0) or safe_float(STATE.get("sl"), 0.0)),
+                        entry_timestamp=safe_float(STATE.get("entry_time"), 0.0),
+                        peak_price=(safe_float(STATE.get("max_price"), entry) if side == "BUY"
+                                    else safe_float(STATE.get("min_price"), entry)),
+                        profit_mode=str(STATE.get("profit_mode") or STANDARD_MODE),
+                        leverage=safe_float(STATE.get("leverage"), 20.0),
+                        smart_money_state=dict(STATE.get("smart_money") or {}),
+                    )
+                    _closed_regime_snapshot["closed_candle_ts"] = closed_candle_ts
+                    STATE["adaptive_closed_regime_snapshot"] = dict(_closed_regime_snapshot)
+                except Exception:
+                    STATE["adaptive_closed_regime_snapshot"] = {
+                        "valid": False, "market_regime": "UNKNOWN",
+                        "closed_candle_ts": closed_candle_ts,
+                    }
+            _adaptive_regime = STATE.get("adaptive_closed_regime_snapshot")
+            adaptive_regime = (
+                str(_adaptive_regime.get("market_regime") or "UNKNOWN").upper()
+                if isinstance(_adaptive_regime, dict) and _adaptive_regime.get("valid")
+                else "UNKNOWN"
+            )
+
             regime = self.regime_classifier.classify(df_live, ob)
             trade_state = self.brain.update(smart_money, momentum, adx_now, regime)
             STATE["trade_state"] = trade_state
@@ -3854,7 +3888,8 @@ class LiveTradeManager:
             # Unified profit-mode policy: range scalp is allowed only with multiple
             # independent weakness/thin-liquidity observations. Missing data is NOT range.
             mode_context = {
-                "side": side, "regime": regime, "trade_state": trade_state,
+                "side": side, "regime": regime, "adaptive_regime": adaptive_regime,
+                "trade_state": trade_state,
             "market_intelligence": {
                 **(STATE.get("market_intelligence") or {}),
                 "zone_side": str(STATE.get("side") or "").upper(),
