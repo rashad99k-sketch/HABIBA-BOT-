@@ -264,3 +264,84 @@ def test_golden_cross_first_failed_retest_consumes_zone_without_later_reentry(mo
     }])
     assert result["state"] == ies.OpportunityState.INVALIDATED.value
     assert result["reason"] == "FIRST_RETEST_FAILED_ZONE_CONSUMED"
+
+
+def test_golden_cross_stale_first_retest_consumes_zone(monkeypatch):
+    import institutional_entry_system as ies
+    import zone_quality_evaluator
+
+    values = np.r_[np.linspace(100, 80, 110), [81, 82, 83, 84, 85]]
+    frame = pd.DataFrame({
+        "timestamp": np.arange(len(values), dtype=np.int64) * 900_000,
+        "open": values, "high": values + 0.5, "low": values - 0.5,
+        "close": values, "volume": np.full(len(values), 100.0),
+    })
+    cross_ts = int(frame.timestamp.iloc[110])
+    monkeypatch.setattr(ies, "detect_ema50_100_cross", lambda *args, **kwargs: {
+        "status": "CONFIRMED", "cross_timestamp": cross_ts,
+        "cross_event_id": "stale-first-retest", "direction": "BUY",
+        "cross_age_bars": 2,
+    })
+    monkeypatch.setattr(zone_quality_evaluator, "evaluate_zone_quality", lambda *args, **kwargs: {
+        "status": "VALID", "score": 90, "classification": "STRONG BULLISH",
+        "evidence": {},
+    })
+    frame.loc[111, ["open", "low", "high", "close"]] = [83.0, 82.7, 84.5, 84.0]  # breakout
+    frame.loc[112, ["open", "low", "high", "close"]] = [82.0, 81.8, 83.5, 83.0]  # first retest
+    frame.loc[113, ["open", "low", "high", "close"]] = [84.0, 83.7, 84.5, 84.2]
+    frame.loc[114, ["open", "low", "high", "close"]] = [84.2, 84.0, 85.0, 84.8]
+    result = ies.evaluate_golden_cross_setup(frame, "BUY", [{
+        "kind": "DEMAND", "low": 80.5, "high": 82.5, "strength": 9,
+        "test_count": 0, "fresh": True,
+        "displacement_confirmed": True, "bos_confirmed": True,
+        "liquidity_sweep_confirmed": True, "fvg_confirmed": True,
+        "volume_confirmed": True, "volume_direction": "BULLISH",
+        "higher_timeframe_aligned": True, "opposing_room_confirmed": True,
+    }])
+    assert result["state"] == ies.OpportunityState.INVALIDATED.value
+    assert result["reason"] == "RETEST_CONFIRMATION_STALE_ZONE_CONSUMED"
+
+
+def test_golden_cross_failed_best_zone_does_not_hide_another_valid_zone(monkeypatch):
+    import institutional_entry_system as ies
+    import zone_quality_evaluator
+
+    values = np.r_[np.linspace(100, 80, 110), [82, 83, 84]]
+    frame = pd.DataFrame({
+        "timestamp": np.arange(len(values), dtype=np.int64) * 900_000,
+        "open": values, "high": values + 0.5, "low": values - 0.5,
+        "close": values, "volume": np.full(len(values), 100.0),
+    })
+    cross_ts = int(frame.timestamp.iloc[110])
+    monkeypatch.setattr(ies, "detect_ema50_100_cross", lambda *args, **kwargs: {
+        "status": "CONFIRMED", "cross_timestamp": cross_ts,
+        "cross_event_id": "multiple-independent-zones", "direction": "BUY",
+        "cross_age_bars": 2,
+    })
+    monkeypatch.setattr(ies, "_momentum", lambda x: {
+        "macd": 1.0, "macd_histogram": 1.0, "macd_direction": "BULLISH",
+        "tsi": 20.0, "tsi_direction": "BULLISH",
+    })
+    monkeypatch.setattr(ies, "_adx", lambda x: 30.0)
+
+    def quality(side, zone, candles, **kwargs):
+        # The higher-ranked zone has a failed first retest. The second zone
+        # has a distinct boundary and the same candle rejects it successfully.
+        score = 95 if zone.get("zone_id") == "zone-a" else 90
+        return {"status": "VALID", "score": score,
+                "classification": "STRONG BULLISH", "evidence": {}}
+
+    monkeypatch.setattr(zone_quality_evaluator, "evaluate_zone_quality", quality)
+    frame.loc[111, ["open", "low", "high", "close"]] = [83.0, 82.7, 84.5, 84.0]  # breakout
+    frame.loc[112, ["open", "low", "high", "close"]] = [82.0, 80.8, 83.2, 82.8]  # zone-a fails; zone-b rejects
+    frame.loc[111, "volume"] = 250.0
+    frame.loc[112, "volume"] = 250.0
+    zones = [
+        {"zone_id": "zone-a", "kind": "DEMAND", "low": 80.5, "high": 83.0,
+         "strength": 9, "test_count": 0, "fresh": True},
+        {"zone_id": "zone-b", "kind": "DEMAND", "low": 81.0, "high": 82.5,
+         "strength": 9, "test_count": 0, "fresh": True},
+    ]
+    result = ies.evaluate_golden_cross_setup(frame, "BUY", zones)
+    assert result["state"] == ies.OpportunityState.ENTRY_READY.value
+    assert result["zone_event_id"] == "zone-b"
