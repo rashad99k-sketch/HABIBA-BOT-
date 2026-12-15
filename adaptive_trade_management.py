@@ -332,10 +332,13 @@ def evaluate_trade_management_snapshot(
                             direction, _num(hist_s.iloc[entry_i]), _num(hist_s.iloc[entry_i-1]),
                             _num(tsi_s.iloc[entry_i]), _num(tsi_s.iloc[entry_i-1]),
                         )
-                    entry_quality = _classify_entry_quality(
-                        direction, entry_ema_distance, entry_vwap_distance,
-                        pre_entry_move, entry_retest, entry_rejection_against,
-                        entry_momentum_opposed,
+                    entry_quality = (
+                        _classify_entry_quality(
+                            direction, entry_ema_distance, entry_vwap_distance,
+                            pre_entry_move, entry_retest, entry_rejection_against,
+                            entry_momentum_opposed,
+                        )
+                        if entry_vwap > 0.0 else "UNKNOWN"
                     )
                     entry_late = entry_quality == "LATE_ENTRY"
                     entry_timing = "LATE" if entry_late else "ON_TIME" if entry_quality != "UNKNOWN" else "UNKNOWN"
