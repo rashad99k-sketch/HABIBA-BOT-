@@ -407,6 +407,7 @@ def test_intrabar_range_capture_closes_buy_on_live_rejection_after_each_mfe_tier
             "profit_mode": RANGE_MODE, "side": "BUY",
             "favorable_excursion_pct": mfe, "current_favorable_pct": 0.10,
             "live_retracement_confirmed": True, "live_liquidity_sweep": True,
+            "live_rejection_confirmed": True, "momentum_reversal_confirmed": True,
             "reversal_score": 6.0,
         })
         assert decision is True
@@ -460,6 +461,7 @@ def test_intrabar_reversal_capture_is_available_in_standard_mode():
         "profit_mode": STANDARD_MODE, "side": "BUY",
         "favorable_excursion_pct": 0.30, "current_favorable_pct": 0.12,
         "live_retracement_confirmed": True, "live_liquidity_sweep": True,
+        "live_rejection_confirmed": True, "momentum_reversal_confirmed": True,
         "reversal_score": 6.0,
     })
     assert decision is True
@@ -516,7 +518,67 @@ def test_late_entry_can_be_managed_as_scalp_even_during_trend_regime():
         "profit_mode": TREND_MODE, "side": "BUY",
         "favorable_excursion_pct": 0.30, "current_favorable_pct": 0.12,
         "live_retracement_confirmed": True, "live_liquidity_sweep": True,
-        "reversal_score": 6.5, "late_entry": True,
+        "live_rejection_confirmed": True, "momentum_reversal_confirmed": True,
+        "reversal_score": 6.5, "late_entry": True, "entry_quality": "LATE_ENTRY",
     })
     assert decision is True
     assert tier == "0.25%"
+
+
+
+def test_stop_risk_warning_alone_never_closes_a_profitable_trend_position():
+    from ggp_profit_brain import range_intrabar_reversal_should_exit
+
+    decision, reason, tier = range_intrabar_reversal_should_exit({
+        "profit_mode": TREND_MODE, "side": "BUY",
+        "entry_quality": "LATE_ENTRY", "late_entry": True,
+        "favorable_excursion_pct": 0.80, "current_favorable_pct": 0.55,
+        "stop_risk_warning": True,
+        "live_retracement_confirmed": False,
+        "live_rejection_confirmed": False,
+        "live_liquidity_sweep": False,
+        "momentum_reversal_confirmed": False,
+        "reversal_score": 10.0,
+    })
+    assert decision is False
+    assert reason == "no_live_intrabar_retracement"
+    assert tier == ""
+
+
+def test_early_entry_and_healthy_pullback_preserve_trend_even_with_reversal_noise():
+    from ggp_profit_brain import range_intrabar_reversal_should_exit
+
+    for quality in ("EARLY_ENTRY", "HEALTHY_PULLBACK"):
+        decision, reason, tier = range_intrabar_reversal_should_exit({
+            "profit_mode": TREND_MODE, "side": "SELL",
+            "entry_quality": quality, "late_entry": False,
+            "favorable_excursion_pct": 0.90, "current_favorable_pct": 0.40,
+            "stop_risk_warning": True,
+            "live_retracement_confirmed": True,
+            "live_rejection_confirmed": True,
+            "live_liquidity_sweep": True,
+            "momentum_reversal_confirmed": True,
+            "reversal_score": 10.0,
+        })
+        assert decision is False
+        assert reason == "trend_entry_quality_protected"
+        assert tier == ""
+
+
+def test_late_entry_trend_exit_requires_rejection_retracement_and_joint_momentum():
+    from ggp_profit_brain import range_intrabar_reversal_should_exit
+
+    for side in ("BUY", "SELL"):
+        decision, reason, tier = range_intrabar_reversal_should_exit({
+            "profit_mode": TREND_MODE, "side": side,
+            "entry_quality": "LATE_ENTRY", "late_entry": True,
+            "favorable_excursion_pct": 0.60, "current_favorable_pct": 0.22,
+            "live_retracement_confirmed": True,
+            "live_rejection_confirmed": True,
+            "live_liquidity_sweep": False,
+            "momentum_reversal_confirmed": True,
+            "reversal_score": 7.5,
+        })
+        assert decision is True
+        assert tier == "0.50%"
+        assert "late_entry_profit_lock" in reason
