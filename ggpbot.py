@@ -3704,7 +3704,7 @@ class LiveTradeManager:
             STATE["range_live_rejection_confirmed"] = False
             STATE["range_live_reversal_score"] = 0.0
             STATE["range_live_candle_ts"] = 0.0
-            if current_mode in (RANGE_MODE, STANDARD_MODE) and entry > 0 and mark_price > 0:
+            if str(STATE.get("profit_mode") or STANDARD_MODE) in (RANGE_MODE, STANDARD_MODE) and entry > 0 and mark_price > 0:
                 try:
                     _live_bar = raw_frame.iloc[-1] if raw_frame is not None and not raw_frame.empty else None
                     _closed_for_live = _closed_candle_frame(raw_frame, INTERVAL)
