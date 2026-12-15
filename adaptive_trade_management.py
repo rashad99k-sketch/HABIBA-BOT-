@@ -95,10 +95,11 @@ def _classify_entry_quality(side: str, ema9_distance_atr: float, vwap_distance_a
     direction = str(side or "").upper()
     if direction not in {"BUY", "SELL"}:
         return "UNKNOWN"
-    sign = 1.0 if direction == "BUY" else -1.0
-    ema_extension = max(0.0, sign * _num(ema9_distance_atr))
-    vwap_extension = max(0.0, sign * _num(vwap_distance_atr))
-    prior_run = max(0.0, sign * _num(pre_entry_move_atr))
+    # Inputs are already normalized in the trade direction by the caller:
+    # positive always means extended in the position's favor for both BUY/SELL.
+    ema_extension = max(0.0, _num(ema9_distance_atr))
+    vwap_extension = max(0.0, _num(vwap_distance_atr))
+    prior_run = max(0.0, _num(pre_entry_move_atr))
 
     # A reclaimed EMA9/VWAP retest takes precedence over extension. This
     # protects orderly pullbacks even when the broader trend has travelled far.
