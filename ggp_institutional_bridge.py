@@ -1328,7 +1328,7 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
 
     eligible = []
     for symbol_key, row in out.items():
-        if not isinstance(row, dict) or row.get("setup_type") != "INSTITUTIONAL_GOLDEN_CROSS":
+        if not isinstance(row, dict) or str(row.get("decision_setup_type") or row.get("setup_type") or "").upper() != "INSTITUTIONAL_GOLDEN_CROSS":
             continue
         golden = row.get("golden_cross") if isinstance(row.get("golden_cross"), dict) else {}
         if golden.get("state") not in {"ENTRY_READY", "RETEST_CONFIRMED", "WAITING_FOR_RETEST"}:
@@ -1348,7 +1348,7 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
                           "event_id": row.get("event_id")})
     shortlist_symbols = {item["symbol"] for item in shortlist}
     for symbol_key, row in out.items():
-        if isinstance(row, dict) and row.get("setup_type") == "INSTITUTIONAL_GOLDEN_CROSS":
+        if isinstance(row, dict) and str(row.get("decision_setup_type") or row.get("setup_type") or "").upper() == "INSTITUTIONAL_GOLDEN_CROSS":
             row["watchlist_cross_shortlisted"] = symbol_key in shortlist_symbols
             if symbol_key not in shortlist_symbols:
                 row.pop("watchlist_cross_rank", None)
