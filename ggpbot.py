@@ -5958,50 +5958,72 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
                 raise ValueError("LIVE entry sizing metadata is incomplete or invalid")
             if stop_loss is None or not math.isfinite(float(stop_loss)) or float(stop_loss) <= 0:
                 raise ValueError("LIVE entry requires a valid structural stop")
-            execution_check = validate_execution_size(
-                side=side, quantity=amount, price=price, contract_size=contract_size,
-                stop_price=float(stop_loss), leverage=LEVERAGE,
-                margin_cap_usdt=target_margin_cap,
-                stop_execution_buffer_pct=stop_buffer_pct,
-            )
-            required_margin = execution_check.required_margin
-            # Reconcile quote/precision drift at the final execution boundary.
-            # Reduce to the largest exchange-precision quantity that fits the
-            # original approved cap; never relax the cap or increase the size.
+            # Reconcile live quote drift BEFORE the strict validator. The
+            # validator must remain fail-closed; calling it first would raise
+            # here and make the quantity-clipping path unreachable.
+            required_margin = (amount * contract_size * price) / LEVERAGE
             if required_margin > target_margin_cap:
-                precision = (market.get("precision") or {}).get("amount")
-                step = (10.0 ** (-precision) if isinstance(precision, int) and not isinstance(precision, bool)
-                        else safe_float(precision, 0.0))
-                if step <= 0:
-                    raise ValueError(
-                        f"EXECUTION_MARGIN_CAP_EXCEEDED: margin={required_margin:.8f} "
-                        f"cap={target_margin_cap:.8f}; amount precision unavailable"
-                    )
                 max_safe_amount = (target_margin_cap * LEVERAGE) / (contract_size * price)
                 candidate_amount = float(ex.amount_to_precision(sym, max_safe_amount))
-                if candidate_amount > max_safe_amount:
-                    candidate_amount = float(ex.amount_to_precision(sym, max(0.0, candidate_amount - step)))
-                if candidate_amount <= 0 or candidate_amount >= amount:
+                candidate_margin = (candidate_amount * contract_size * price) / LEVERAGE
+
+                # Some exchange precision modes round to the nearest increment.
+                # If that rounds above the cap, search downward through the
+                # exchange formatter for the greatest representable safe size.
+                if candidate_margin > target_margin_cap:
+                    low = 0.0
+                    high = max_safe_amount
+                    best_safe_amount = 0.0
+                    for _ in range(64):
+                        raw_amount = (low + high) / 2.0
+                        rounded_amount = float(ex.amount_to_precision(sym, raw_amount))
+                        rounded_margin = (rounded_amount * contract_size * price) / LEVERAGE
+                        if (
+                            math.isfinite(rounded_amount)
+                            and rounded_amount > 0
+                            and rounded_amount < amount
+                            and rounded_margin <= target_margin_cap
+                        ):
+                            best_safe_amount = rounded_amount
+                            low = raw_amount
+                        else:
+                            high = raw_amount
+                    candidate_amount = best_safe_amount
+
+                if (
+                    not math.isfinite(candidate_amount)
+                    or candidate_amount <= 0
+                    or candidate_amount >= amount
+                    or (candidate_amount * contract_size * price) / LEVERAGE > target_margin_cap
+                ):
                     raise ValueError(
                         f"EXECUTION_MARGIN_CAP_UNSATISFIABLE: margin={required_margin:.8f} "
                         f"cap={target_margin_cap:.8f} qty={amount:.12g}"
                     )
-                candidate_check = validate_execution_size(
+
+                execution_check = validate_execution_size(
                     side=side, quantity=candidate_amount, price=price, contract_size=contract_size,
                     stop_price=float(stop_loss), leverage=LEVERAGE,
                     margin_cap_usdt=target_margin_cap,
                     stop_execution_buffer_pct=stop_buffer_pct,
                 )
                 amount = candidate_amount
-                required_margin = candidate_check.required_margin
-                estimated_stop_loss = candidate_check.estimated_stop_loss
                 log_execution(
-                    f"[LIVE_SIZE_CAP_ADJUST] {sym} quantity clipped to exchange precision "
-                    f"at {amount:.10f}; margin={required_margin:.8f}/{target_margin_cap:.8f} USDT",
+                    f"[LIVE_SIZE_CAP_ADJUST] {sym} quantity reduced to exchange precision "
+                    f"at {amount:.10f}; margin={execution_check.required_margin:.8f}/"
+                    f"{target_margin_cap:.8f} USDT (approved cap unchanged)",
                     "WARN",
                 )
             else:
-                estimated_stop_loss = execution_check.estimated_stop_loss
+                execution_check = validate_execution_size(
+                    side=side, quantity=amount, price=price, contract_size=contract_size,
+                    stop_price=float(stop_loss), leverage=LEVERAGE,
+                    margin_cap_usdt=target_margin_cap,
+                    stop_execution_buffer_pct=stop_buffer_pct,
+                )
+
+            required_margin = execution_check.required_margin
+            estimated_stop_loss = execution_check.estimated_stop_loss
             log_execution(
                 f"[LIVE_SIZE_RECHECK] {sym} qty={amount:.10f} price={price:.10f} "
                 f"margin={required_margin:.6f}/{target_margin_cap:.6f} "

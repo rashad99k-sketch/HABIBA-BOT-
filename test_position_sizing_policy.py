@@ -602,7 +602,7 @@ def test_execution_size_accepts_exact_approved_margin_cap():
 
 
 
-def test_open_position_reduces_exchange_rounding_drift_before_order_submission(monkeypatch):
+def test_open_position_clips_live_price_margin_drift_before_strict_validation(monkeypatch):
     import ggpbot
 
     observed = {}
@@ -612,7 +612,7 @@ def test_open_position_reduces_exchange_rounding_drift_before_order_submission(m
         def amount_to_precision(self, symbol, amount):
             return f"{float(amount):.3f}"
         def fetch_balance(self):
-            return {"free": {"USDT": 10.0}}
+            return {"free": {"USDT": 20.0}}
         def fetch_ticker(self, symbol):
             return {"last": 20.0}
 
@@ -638,14 +638,15 @@ def test_open_position_reduces_exchange_rounding_drift_before_order_submission(m
     monkeypatch.setattr(ggpbot, "log_execution", lambda *a, **k: None)
 
     state = {
-        "max_margin_allocation_usdt": 1.0,
+        "max_margin_allocation_usdt": 11.11,
         "stop_execution_buffer_pct": 0.05,
     }
-    # Initial exchange-precision amount would require 1.0005 USDT at 20x.
+    # At the fresh execution quote, the already-sized amount needs 11.12878279
+    # USDT, slightly above the immutable 11.11 USDT authorization.
     result = ggpbot.open_position(
-        "BUY", 1.0005, "TEST/USDT", stop_loss=19.0,
+        "BUY", 11.12878279, "TEST/USDT", stop_loss=19.0,
         trade_id="margin-cap-test", management_state=state,
     )
     assert result is None  # Fake service intentionally declines the order.
-    assert observed["quantity"] == pytest.approx(1.000)
-    assert observed["quantity"] * 20.0 / 20.0 <= 1.0
+    assert observed["quantity"] == pytest.approx(11.110)
+    assert observed["quantity"] * 20.0 / 20.0 <= 11.11
