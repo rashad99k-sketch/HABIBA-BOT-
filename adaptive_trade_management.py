@@ -139,10 +139,11 @@ def evaluate_trade_management_snapshot(
         entry_ts = _num(entry_timestamp)
         if stamp_col and entry_ts > 0:
             stamps = pd.to_numeric(frame[stamp_col], errors="coerce")
-            if stamps.dropna().median() > 1e12:
-                entry_ts *= 1000.0
+            timestamp_scale = 1000.0 if stamps.dropna().median() > 1e12 else 1.0
+            if timestamp_scale > 1.0:
+                entry_ts *= timestamp_scale
             idx = (stamps-entry_ts).abs().idxmin()
-            if abs(_num(stamps.loc[idx])-entry_ts) <= 2 * 900_000:
+            if abs(_num(stamps.loc[idx])-entry_ts) <= 2 * 900.0 * timestamp_scale:
                 entry_i = frame.index.get_loc(idx)
                 e9_at = _num(ema9.loc[idx])
                 atr_at = _num(atr_s.loc[idx])
