@@ -146,3 +146,25 @@ def test_unconfirmed_latest_wick_does_not_create_a_confirmed_swing():
     swing_high, swing_low = _latest_confirmed_swings(frame)
     assert swing_high is not None and swing_high < 150.0
     assert swing_low is not None and swing_low > 50.0
+
+
+def test_structure_zone_context_finds_support_and_resistance():
+    from adaptive_trade_management import _structure_zone_context
+    frame = _frame()
+    for i, value in ((20,102.0),(35,102.05),(50,98.0),(65,98.04)):
+        frame.loc[i,"high"]=value
+        frame.loc[i,"low"]=value-0.2
+    result=_structure_zone_context(frame,"BUY",100.0,0.5)
+    assert result["resistance"]>100.0
+    assert result["support"]<100.0
+    assert result["resistance_strength"]>=1
+    assert result["support_strength"]>=1
+
+
+def test_zone_analysis_excludes_latest_unconfirmed_extreme():
+    from adaptive_trade_management import _structure_zone_context
+    frame=_frame()
+    frame.loc[frame.index[-1],"high"]=150.0
+    result=_structure_zone_context(frame,"BUY",100.0,0.5)
+    assert result["resistance"]<150.0
+    assert result["breakout_state"] in {"NONE","FALSE_BREAKOUT_UP","FALSE_BREAKOUT_DOWN","REAL_BREAKOUT_UP_PENDING_RETEST","REAL_BREAKOUT_DOWN_PENDING_RETEST","BREAKOUT_UP_RETEST_HELD","BREAKOUT_DOWN_RETEST_HELD"}
