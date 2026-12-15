@@ -106,7 +106,15 @@ def evaluate_trade_management_snapshot(
     delta = close.diff()
     gain = delta.clip(lower=0).ewm(alpha=1/14, adjust=False).mean()
     loss = (-delta.clip(upper=0)).ewm(alpha=1/14, adjust=False).mean()
-    rsi_s = 100.0 - 100.0 / (1.0 + gain / loss.replace(0, float("nan")))
+    # A monotonic rise has zero average loss and therefore RSI=100;
+    # a monotonic decline has zero average gain and RSI=0. Avoid NaN here:
+    # NaN was silently converted to the neutral default (50), hiding exhausted
+    # entries exactly when the late-entry guard needed the signal.
+    rs = gain / loss.replace(0, float("nan"))
+    rsi_s = 100.0 - 100.0 / (1.0 + rs)
+    rsi_s = rsi_s.mask((loss == 0) & (gain > 0), 100.0)
+    rsi_s = rsi_s.mask((gain == 0) & (loss > 0), 0.0)
+    rsi_s = rsi_s.mask((gain == 0) & (loss == 0), 50.0)
     vol_avg = frame["volume"].rolling(20).mean()
     atr = _num(atr_s.iloc[-1])
     adx = _num(adx_s.iloc[-1])
