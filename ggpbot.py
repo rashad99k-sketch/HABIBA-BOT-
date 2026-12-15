@@ -12222,6 +12222,12 @@ def _apply_open_snapshot(symbol, snap):
                 "qty": 0.0, "initial_qty": 0.0, "actual_filled_qty": 0.0,
                 "exchange_qty": snap.qty, "remaining_qty": snap.qty,
                 "current_symbol": symbol, "entry_time": 0.0,
+                # Without the original journal, entry timing is unknown. Never
+                # reuse a prior position's frozen classification for this exposure.
+                "entry_quality_snapshot": {},
+                "range_live_entry_quality": "UNKNOWN",
+                "range_live_entry_timing": "UNKNOWN",
+                "range_live_late_entry": False,
                 "recovery_hold": True, "recovery_reason": "OPEN_EXPOSURE_WITHOUT_RESTORED_JOURNAL",
             })
             TRADE_STATE.update({"in_position": True, "symbol": symbol, "side": snap.side,
