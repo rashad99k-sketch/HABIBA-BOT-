@@ -194,8 +194,19 @@ def evaluate_golden_cross_setup(
             continue
         candidate = dict(raw)
         candidate.setdefault("zone_id", f"zone:{direction}:{int(cross_ts)}:{low:.12g}:{high:.12g}")
-        candidate.setdefault("formation_timestamp", candidate.get("available_timestamp", cross_ts))
-        candidate.setdefault("fresh", True)
+        # Do not manufacture zone age or freshness from the crossover event.
+        # Missing provenance/test-count evidence must remain unknown and earn
+        # zero freshness points in evaluate_zone_quality.
+        if candidate.get("formation_timestamp") is None:
+            candidate["formation_timestamp"] = next(
+                (candidate.get(key) for key in (
+                    "zone_created_timestamp", "created_timestamp",
+                    "origin_timestamp", "created_at_timestamp", "available_timestamp",
+                ) if candidate.get(key) is not None),
+                None,
+            )
+        if candidate.get("fresh") is None:
+            candidate.pop("fresh", None)
         quality = evaluate_zone_quality(
             direction, candidate, x.to_dict("records"),
             crossover={"status": "ACCEPT", "timestamp": cross_ts,
