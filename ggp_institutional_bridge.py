@@ -26,6 +26,7 @@ from roro_confluence import classify_liquidity, find_causal_order_block, Liquidi
 from ggp_market_intelligence import (build_intelligence_decision, classify_price_pattern,
                                      build_support_resistance_zones, validate_order_block_zone)
 from zone_quality_evaluator import apply_crossover_quality_gate, evaluate_zone_quality
+from institutional_entry_system import normalize_analysis
 
 
 REVERSAL = ReversalEngine()
@@ -983,7 +984,7 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
     _intelligence["price_pattern"] = classify_price_pattern(
         closed.to_dict("records"), atr=_atr(closed)
     )
-    return {
+    result = {
         "symbol": canonical_symbol(symbol), "exchange_symbol": exchange_symbol(symbol),
         "side": side, "price": context["price"], "market_regime": reg.state,
         "regime_direction": reg.direction, "market_structure": context["structure"],
@@ -1037,6 +1038,13 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             "status": "✅" if decision_state == DecisionState.ENTRY_READY.value else "🟡" if decision_state.startswith("WAITING") or decision_state == "NO_CHASE" else "⚪",
         },
     }
+    # Canonical strategy identity is analytical metadata only. The existing
+    # UnifiedEntryAuthority and execute_entry path remain the sole execution
+    # path and keep their native setup identities for compatibility.
+    result = normalize_analysis(result)
+    result["strategy_candidate"] = result.get("strategy")
+    result["entry_readiness"] = result.get("opportunity_state")
+    return result
 
 
 def analyze_symbol_both(symbol: str, frame: pd.DataFrame, now_ms: Optional[int] = None,
