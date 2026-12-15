@@ -4149,8 +4149,8 @@ class LiveTradeManager:
                         STATE["opposing_liquidity_status"] = "UNKNOWN"
                         STATE["opposing_liquidity_level"] = 0.0
                         STATE["opposing_liquidity_distance_pct"] = 0.0
-                        # Preserve a latched target through transient pool errors
-                        # only while its cost snapshot is still fresh. If the
+                        # Keep a previously latched target through transient pool-data errors.
+                        # This remains safe only while its cost snapshot is fresh. If the
                         # economics expired, fail closed and invalidate the old
                         # target until fresh pool + fee + funding data are obtained.
                         _latched_target_valid = (
