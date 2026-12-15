@@ -113,6 +113,7 @@ def classify_profit_mode(context: Dict[str, Any]) -> Tuple[str, str, Tuple[str, 
 
     regime = str(ctx.get("regime") or "UNKNOWN").upper()
     state = str(ctx.get("trade_state") or "UNKNOWN").upper()
+    adaptive_regime = str(ctx.get("adaptive_regime") or "UNKNOWN").upper()
     adx = _number(ctx.get("adx"))
     adx_slope = _number(ctx.get("adx_slope"))
     continuation = _number(ctx.get("continuation_probability"))
@@ -129,7 +130,10 @@ def classify_profit_mode(context: Dict[str, Any]) -> Tuple[str, str, Tuple[str, 
     di_aligned = (plus > minus) if side == "BUY" and di_known else (minus > plus) if side == "SELL" and di_known else False
     di_spread = abs(plus - minus) if di_known else None
     range_labels = {"RANGE", "RANGE_CHOP", "CHOP", "CHOPPY", "COMPRESSION", "SIDEWAYS", "RANGING", "RANGE_BOUND", "LOW_VOLATILITY"}
-    regime_range = regime in range_labels or state in range_labels
+    regime_range = (
+        regime in range_labels or state in range_labels
+        or adaptive_regime == "RANGE"
+    )
     weak_adx = adx is not None and (adx < 18.0 or (adx < 20.0 and adx_slope is not None and adx_slope <= 0.0))
     weak_continuation = continuation is not None and continuation <= 0.48
     low_volume = volume_ratio is not None and volume_ratio <= 0.75
@@ -144,6 +148,10 @@ def classify_profit_mode(context: Dict[str, Any]) -> Tuple[str, str, Tuple[str, 
     evidence = []
     if regime_range:
         evidence.append("range_or_chop_regime")
+    if adaptive_regime == "RANGE":
+        evidence.append("closed_candle_multi_factor_range")
+    elif adaptive_regime == "TREND":
+        evidence.append("closed_candle_multi_factor_trend")
     if weak_adx:
         evidence.append("weak_or_falling_adx")
     if weak_continuation:
@@ -161,7 +169,11 @@ def classify_profit_mode(context: Dict[str, Any]) -> Tuple[str, str, Tuple[str, 
 
     # Trend riding requires several independent, side-aligned observations.
     momentum_support = (momentum_strength is not None and momentum_strength >= 55.0) or bool(ctx.get("trend_expansion", False))
-    regime_trend = regime in {"STRONG_TREND", "VERY_STRONG", "EXPANSION"} or state in {"TREND_RIDE", "EXPANSION", "HEALTHY_PULLBACK"}
+    regime_trend = (
+        regime in {"STRONG_TREND", "VERY_STRONG", "EXPANSION"}
+        or state in {"TREND_RIDE", "EXPANSION", "HEALTHY_PULLBACK"}
+        or adaptive_regime in {"TREND", "STRONG_TREND"}
+    )
     confirmed_trend = (
         not structure_broken
         and regime_trend
@@ -179,7 +191,12 @@ def classify_profit_mode(context: Dict[str, Any]) -> Tuple[str, str, Tuple[str, 
     # supporting weakness, OR explicit thin-liquidity evidence plus weak trend data.
     # An explicit range label plus two independent weakness observations is
     # sufficient when at least one core trend metric is available.
-    range_confirmed = regime_range and weakness_count >= 2 and (adx is not None or continuation is not None)
+    # The adaptive label is itself a multi-factor closed-candle decision;
+    # it can qualify range only after its independent evidence stack passed.
+    range_confirmed = (
+        adaptive_regime == "RANGE"
+        or (regime_range and weakness_count >= 2 and (adx is not None or continuation is not None))
+    )
     weak_market_confirmed = (
         weak_adx and weak_continuation and (low_volume or di_tangled or thin_liquidity)
     )
