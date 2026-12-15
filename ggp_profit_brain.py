@@ -559,6 +559,33 @@ def adaptive_profit_lock_plan(context: Dict[str, Any]) -> Tuple[float, str, floa
     return round(candidate, 12), label, round(floor_pct, 5)
 
 
+def estimate_range_execution_costs(
+    *, taker_fee_pct: float, spread_pct: float,
+    slippage_pct: float, funding_pct: float,
+) -> Dict[str, float]:
+    """Estimate conservative round-trip cost in underlying-price percentage.
+
+    The taker fee is the per-side fee; opening and closing are both charged.
+    Spread is the full quoted spread and slippage is an additional adverse-fill
+    allowance. Funding is absolute and assumes one settlement.
+    """
+    values = {
+        "taker_fee_pct": _number(taker_fee_pct),
+        "spread_pct": _number(spread_pct),
+        "slippage_pct": _number(slippage_pct),
+        "funding_pct": _number(funding_pct),
+    }
+    if any(value is None or value < 0 for value in values.values()):
+        return {"status": "INCOMPLETE"}
+    total = 2.0 * values["taker_fee_pct"] + values["spread_pct"] + values["slippage_pct"] + values["funding_pct"]
+    return {
+        "status": "VALID",
+        **{key: round(value, 6) for key, value in values.items()},
+        "round_trip_cost_pct": round(total, 6),
+        "funding_settlements_assumed": 1.0,
+    }
+
+
 def adaptive_range_target_price(side: str, entry_price: float, atr: float,
                                 swing_levels: Iterable[float] = (),
                                 min_atr: float = 0.55, max_atr: float = 2.50,
