@@ -2751,29 +2751,6 @@ class TradeManagementBoard:
                 qty_to_close=remaining,
             )
 
-        # A pre-TP1 MFE lock is still a Board decision, not a second exit
-        # manager. It only ratchets the internal synthetic stop; the verified
-        # exchange-native STOP_MARKET remains unchanged.
-        _lock_price, _lock_reason, _locked_floor_pct = adaptive_profit_lock_plan({
-            "side": side,
-            "entry": entry,
-            "current_price": current,
-            "synthetic_sl": ctx.get("synthetic_sl", 0.0),
-            "profit_mode": profit_mode,
-            "market_regime": str(ctx.get("range_live_market_regime") or ctx.get("regime") or "UNKNOWN"),
-            "entry_quality": str(ctx.get("range_live_entry_quality") or "UNKNOWN"),
-            "adaptive_management": ctx.get("adaptive_management", {}),
-        })
-        if _lock_price > 0 and remaining > 0:
-            return decision(
-                TradeDecisionType.LOCK_PROFITS,
-                _lock_reason,
-                new_sl=_lock_price,
-                locked_profit_pct=_locked_floor_pct,
-                protection_scope="SYNTHETIC_LOCAL_ONLY",
-                native_sl_unchanged=True,
-            )
-
         if profit_mode == "RANGE_SCALP":
             _range_exit, _range_exit_reason = range_reversal_should_exit({
                 "profit_mode": profit_mode, "side": side,
@@ -2889,6 +2866,29 @@ class TradeManagementBoard:
             if tp2_price > 0 and target_reached(side, current, tp2_price):
                 return decision(TradeDecisionType.FULL_CLOSE, "TP2_FINAL_50_PERCENT_RUNNER_TARGET",
                                 close_reason="TP2")
+
+        # Pre-TP1 MFE protection is subordinate to verified TP1/TP2 price hits.
+        # It ratchets only the local synthetic stop and never edits exchange SL.
+        if not tp1_hit:
+            _lock_price, _lock_reason, _locked_floor_pct = adaptive_profit_lock_plan({
+                "side": side,
+                "entry": entry,
+                "current_price": current,
+                "synthetic_sl": ctx.get("synthetic_sl", 0.0),
+                "profit_mode": profit_mode,
+                "market_regime": str(ctx.get("range_live_market_regime") or ctx.get("regime") or "UNKNOWN"),
+                "entry_quality": str(ctx.get("range_live_entry_quality") or "UNKNOWN"),
+                "adaptive_management": ctx.get("adaptive_management", {}),
+            })
+            if _lock_price > 0 and remaining > 0:
+                return decision(
+                    TradeDecisionType.LOCK_PROFITS,
+                    _lock_reason,
+                    new_sl=_lock_price,
+                    locked_profit_pct=_locked_floor_pct,
+                    protection_scope="SYNTHETIC_LOCAL_ONLY",
+                    native_sl_unchanged=True,
+                )
 
         # BE+ and trailing apply to the verified remaining runner only.
         if tp1_hit and not ctx.get("be_done"):
@@ -3813,6 +3813,8 @@ class LiveTradeManager:
             if (
                 not isinstance(_cached_adaptive_regime, dict)
                 or safe_float(_cached_adaptive_regime.get("closed_candle_ts"), 0.0) != closed_candle_ts
+                or str(_cached_adaptive_regime.get("symbol") or "") != str(symbol)
+                or str(_cached_adaptive_regime.get("side") or "").upper() != str(side).upper()
             ):
                 try:
                     _closed_regime_snapshot = evaluate_trade_management_snapshot(
@@ -3827,6 +3829,8 @@ class LiveTradeManager:
                         smart_money_state=dict(STATE.get("smart_money") or {}),
                     )
                     _closed_regime_snapshot["closed_candle_ts"] = closed_candle_ts
+                    _closed_regime_snapshot["symbol"] = str(symbol)
+                    _closed_regime_snapshot["side"] = str(side).upper()
                     STATE["adaptive_closed_regime_snapshot"] = dict(_closed_regime_snapshot)
                 except Exception:
                     STATE["adaptive_closed_regime_snapshot"] = {
