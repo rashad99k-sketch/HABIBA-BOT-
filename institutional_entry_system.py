@@ -279,14 +279,17 @@ def evaluate_golden_cross_setup(
             "failed_attempts_before": 0,
         }
         if not rejected:
-            base.update({
-                "state": OpportunityState.INVALIDATED.value,
-                "reason": "FIRST_RETEST_FAILED_ZONE_CONSUMED",
+            # Consume only this zone's failed first retest. Other independently
+            # qualified zones from the same cross may still provide a valid setup.
+            consumed_retest = {
                 "zone": selected, "zone_quality": provisional_quality,
                 "breakout": {"timestamp": int(x.timestamp.iloc[breakout_idx]), "confirmed": True},
                 "retest": retest,
-            })
-            return base
+            }
+            if "consumed_retests" not in locals():
+                consumed_retests = []
+            consumed_retests.append(consumed_retest)
+            continue
 
         # Re-evaluate the exact accepted retest on the closed candle, with the
         # crossover identity carried through the evaluator.
@@ -309,10 +312,17 @@ def evaluate_golden_cross_setup(
             return base
 
         if int(x.timestamp.iloc[-1]) - int(retest["timestamp"]) > int(timeframe_ms):
-            base.update({"state": OpportunityState.WAITING_FOR_RETEST.value,
-                         "reason": "RETEST_CONFIRMATION_STALE", "zone": selected,
-                         "zone_quality": final_quality, "retest": retest})
-            return base
+            # The first touch already happened; a stale confirmation must not
+            # remain pending forever or be revived by a later touch of this zone.
+            stale_retest = {
+                "zone": selected, "zone_quality": final_quality,
+                "breakout": {"timestamp": int(x.timestamp.iloc[breakout_idx]), "confirmed": True},
+                "retest": retest,
+            }
+            if "stale_retests" not in locals():
+                stale_retests = []
+            stale_retests.append(stale_retest)
+            continue
 
         momentum = _momentum(x)
         adx = _adx(x)
@@ -360,6 +370,27 @@ def evaluate_golden_cross_setup(
             "breakout": None if breakout_idx is None else {
                 "timestamp": int(x.timestamp.iloc[breakout_idx]), "confirmed": True
             },
+        })
+        return base
+
+    if "consumed_retests" in locals() and consumed_retests:
+        consumed = consumed_retests[0]
+        base.update({
+            "state": OpportunityState.INVALIDATED.value,
+            "reason": "FIRST_RETEST_FAILED_ZONE_CONSUMED",
+            "zone": consumed["zone"], "zone_quality": consumed["zone_quality"],
+            "breakout": consumed["breakout"], "retest": consumed["retest"],
+            "consumed_zone_count": len(consumed_retests),
+        })
+        return base
+    if "stale_retests" in locals() and stale_retests:
+        stale = stale_retests[0]
+        base.update({
+            "state": OpportunityState.INVALIDATED.value,
+            "reason": "RETEST_CONFIRMATION_STALE_ZONE_CONSUMED",
+            "zone": stale["zone"], "zone_quality": stale["zone_quality"],
+            "breakout": stale["breakout"], "retest": stale["retest"],
+            "stale_zone_count": len(stale_retests),
         })
         return base
 
