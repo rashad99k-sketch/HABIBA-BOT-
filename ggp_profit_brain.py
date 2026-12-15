@@ -216,10 +216,25 @@ def advance_profit_mode(current_mode: str, candidate_mode: str,
 
 
 def momentum_reversal_should_exit(profit_mode: str, strategy_momentum_enabled: bool,
-                                  strategy_momentum: Dict[str, Any], roe: float) -> bool:
-    """MACD/TSI/RSI profit exit is suppressed only in a confirmed Trend Ride."""
+                                  strategy_momentum: Dict[str, Any], roe: float,
+                                  entry_quality: str = "UNKNOWN") -> bool:
+    """Legacy closed-candle exit, subordinate to the independent entry-quality policy.
+
+    EARLY_ENTRY/HEALTHY_PULLBACK remain protected; LATE_ENTRY must use the
+    stricter adaptive rejection + retracement + joint MACD/TSI path. RANGE_SCALP
+    keeps its existing dedicated reversal management.
+    """
     momentum = strategy_momentum if isinstance(strategy_momentum, dict) else {}
-    if str(profit_mode or STANDARD_MODE).upper() == TREND_MODE:
+    mode = str(profit_mode or STANDARD_MODE).upper()
+    quality = str(entry_quality or "UNKNOWN").upper()
+    if mode == RANGE_MODE:
+        # RANGE_SCALP owns a single adaptive target plus its own confirmed
+        # closed-candle/intrabar reversal gates. Do not let this legacy path
+        # bypass rejection and retracement evidence.
+        return False
+    if quality in {"EARLY_ENTRY", "HEALTHY_PULLBACK", "LATE_ENTRY"}:
+        return False
+    if mode == TREND_MODE:
         return False
     return bool(strategy_momentum_enabled and momentum.get("status") == "READY"
                 and momentum.get("reversal_confirmed") and _number(roe, 0.0) > 0.25)
@@ -381,6 +396,64 @@ def range_reversal_should_exit(context: Dict[str, Any]) -> Tuple[bool, str]:
         return False, "no_sweep_momentum_reversal_not_confirmed"
     return True, f"range_scalp_{tier}_price_move_confirmed_rejection_profit_capture"
 
+
+
+def range_intrabar_reversal_should_exit(context: Dict[str, Any]) -> Tuple[bool, str, str]:
+    """Capture only after favorable MFE, live rejection, retracement and joint momentum reversal.
+
+    Stop proximity is informational and never bypasses reversal confirmation.
+    TREND_RIDE is protected unless the entry itself was independently classified
+    as LATE_ENTRY. RANGE_SCALP keeps its single-target 0.25/0.50/1.00% capture.
+    """
+    ctx = context if isinstance(context, dict) else {}
+    mode = str(ctx.get("profit_mode") or STANDARD_MODE).upper()
+    if mode not in {RANGE_MODE, TREND_MODE, STANDARD_MODE}:
+        return False, "trend_or_unsupported_mode", ""
+
+    entry_quality = str(ctx.get("entry_quality") or "").upper()
+    late_entry = bool(ctx.get("late_entry", False))
+    if mode == TREND_MODE:
+        # Legacy callers may provide the explicit late_entry flag only. A
+        # contradictory EARLY_ENTRY/HEALTHY_PULLBACK classification wins.
+        if entry_quality in {"EARLY_ENTRY", "HEALTHY_PULLBACK"}:
+            return False, "trend_entry_quality_protected", ""
+        if entry_quality != "LATE_ENTRY" and not late_entry:
+            return False, "trend_or_unsupported_mode", ""
+        if entry_quality and entry_quality != "LATE_ENTRY":
+            return False, "trend_entry_quality_protected", ""
+
+    side = str(ctx.get("side") or "").upper()
+    if side not in {"BUY", "SELL"}:
+        return False, "invalid_side", ""
+
+    mfe = _number(ctx.get("favorable_excursion_pct"), 0.0) or 0.0
+    if mfe < 0.25:
+        return False, "favorable_excursion_below_0_25_pct", ""
+    current_favorable = _number(ctx.get("current_favorable_pct"), 0.0) or 0.0
+    if current_favorable <= 0.0:
+        return False, "no_positive_live_profit_to_capture", ""
+    if not bool(ctx.get("live_retracement_confirmed")):
+        return False, "no_live_intrabar_retracement", ""
+
+    # A wick rejection or a sweep-and-reclaim is required. Neither MACD/TSI
+    # nor a counter candle may independently trigger a close.
+    has_live_rejection = bool(ctx.get("live_rejection_confirmed"))
+    if not has_live_rejection:
+        return False, "no_live_sweep_or_rejection", ""
+    if not bool(ctx.get("momentum_reversal_confirmed")):
+        return False, "live_rejection_momentum_not_confirmed", ""
+
+    score = _number(ctx.get("reversal_score"), 0.0) or 0.0
+    required_score = 6.0 if bool(ctx.get("live_liquidity_sweep")) else 7.0
+    if score < required_score:
+        return False, "live_reversal_score_below_threshold", ""
+
+    if mode == RANGE_MODE or mode == TREND_MODE:
+        tier = "1.00%" if mfe >= 1.0 else "0.50%" if mfe >= 0.5 else "0.25%"
+    else:
+        tier = "2.00%" if mfe >= 2.0 else "1.00%" if mfe >= 1.0 else "0.50%" if mfe >= 0.5 else "0.25%"
+    prefix = "late_entry_profit_lock" if mode == TREND_MODE else "intrabar"
+    return True, f"{prefix}_{tier.replace('.', '_').replace('%', '')}_confirmed_reversal_capture", tier
 
 def adaptive_range_target_price(side: str, entry_price: float, atr: float,
                                 swing_levels: Iterable[float] = (),
