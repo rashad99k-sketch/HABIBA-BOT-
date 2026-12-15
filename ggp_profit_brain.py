@@ -382,6 +382,48 @@ def range_reversal_should_exit(context: Dict[str, Any]) -> Tuple[bool, str]:
     return True, f"range_scalp_{tier}_price_move_confirmed_rejection_profit_capture"
 
 
+
+def range_intrabar_reversal_should_exit(context: Dict[str, Any]) -> Tuple[bool, str, str]:
+    """Exit a confirmed RANGE_SCALP intrabar after a favorable excursion and live rejection.
+
+    MFE is measured from the immutable entry using the active candle high/low,
+    not the current mark alone. A live retracement plus a sweep or independently
+    confirmed rejection is required; a favorable candle or wick by itself never
+    closes a position. TREND_RIDE is deliberately excluded.
+    """
+    ctx = context if isinstance(context, dict) else {}
+    mode = str(ctx.get("profit_mode") or STANDARD_MODE).upper()
+    late_entry = bool(ctx.get("late_entry", False))
+    stop_risk = bool(ctx.get("stop_risk_warning", False))
+    if (mode == TREND_MODE and not late_entry and not stop_risk) or mode not in {RANGE_MODE, TREND_MODE, STANDARD_MODE}:
+        return False, "trend_or_unsupported_mode", ""
+    side = str(ctx.get("side") or "").upper()
+    if side not in {"BUY", "SELL"}:
+        return False, "invalid_side", ""
+    mfe = _number(ctx.get("favorable_excursion_pct"), 0.0) or 0.0
+    score = _number(ctx.get("reversal_score"), 0.0) or 0.0
+    if mfe < 0.25:
+        return False, "favorable_excursion_below_0_25_pct", ""
+    tier = "2.00%" if mfe >= 2.0 else "1.00%" if mfe >= 1.0 else "0.50%" if mfe >= 0.5 else "0.25%"
+    current_favorable = _number(ctx.get("current_favorable_pct"), 0.0) or 0.0
+    if stop_risk and current_favorable > 0.0:
+        return True, "late_entry_or_stop_risk_profit_lock", tier
+    if current_favorable <= 0.0:
+        return False, "no_positive_live_profit_to_capture", ""
+    if not bool(ctx.get("live_retracement_confirmed")):
+        return False, "no_live_intrabar_retracement", ""
+    if bool(ctx.get("live_liquidity_sweep")):
+        if score < 6.0:
+            return False, "live_sweep_reversal_score_below_threshold", ""
+    else:
+        if not bool(ctx.get("live_rejection_confirmed")):
+            return False, "no_live_sweep_or_rejection", ""
+        if score < 7.0:
+            return False, "live_rejection_score_below_threshold", ""
+        if not bool(ctx.get("momentum_reversal_confirmed")):
+            return False, "live_rejection_momentum_not_confirmed", ""
+    return True, f"intrabar_{tier.replace('.', '_').replace('%', '')}_reversal_capture", tier
+
 def adaptive_range_target_price(side: str, entry_price: float, atr: float,
                                 swing_levels: Iterable[float] = (),
                                 min_atr: float = 0.55, max_atr: float = 2.50,
