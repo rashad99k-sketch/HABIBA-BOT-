@@ -1,0 +1,88 @@
+import numpy as np
+import pandas as pd
+
+from adaptive_trade_management import evaluate_trade_management_snapshot
+
+
+def _frame(n=100, trend=0.0):
+    x = np.arange(n, dtype=float)
+    close = 100.0 + trend * x + np.sin(x / 2.7) * 0.12
+    frame = pd.DataFrame({
+        "timestamp": 1_800_000_000 + x * 900,
+        "open": np.r_[close[0], close[:-1]],
+        "high": close + 0.18,
+        "low": close - 0.18,
+        "close": close,
+        "volume": np.full(n, 100.0),
+    })
+    return frame
+
+
+def test_sell_position_detects_long_lower_wick_and_liquidity_reclaim_intrabar():
+    frame = _frame()
+    frame.loc[frame.index[-1], "volume"] = 180.0
+    result = evaluate_trade_management_snapshot(
+        frame,
+        {"open": 100.0, "high": 100.05, "low": 98.70, "close": 99.95, "volume": 180.0},
+        side="SELL", entry_price=100.0, mark_price=99.95, stop_price=101.5,
+        entry_timestamp=0.0, profit_mode="RANGE_SCALP",
+    )
+    assert result["valid"] is True
+    assert result["favorable_excursion_pct"] >= 1.0
+    assert result["liquidity_sweep"] is True
+    assert result["rejection_confirmed"] is True
+    assert result["capture_tier_pct"] == 1.0
+    assert result["reversal_score"] >= 5.5
+
+
+def test_buy_position_detects_long_upper_wick_and_rejects_high_intrabar():
+    frame = _frame()
+    frame.loc[frame.index[-1], "volume"] = 180.0
+    result = evaluate_trade_management_snapshot(
+        frame,
+        {"open": 100.0, "high": 101.30, "low": 99.95, "close": 100.05, "volume": 180.0},
+        side="BUY", entry_price=100.0, mark_price=100.05, stop_price=98.5,
+        profit_mode="RANGE_SCALP",
+    )
+    assert result["valid"] is True
+    assert result["favorable_excursion_pct"] >= 1.0
+    assert result["rejection_confirmed"] is True
+    assert result["capture_tier_pct"] == 1.0
+
+
+def test_capture_tier_tracks_two_percent_underlying_move():
+    frame = _frame()
+    result = evaluate_trade_management_snapshot(
+        frame,
+        {"open": 100.0, "high": 102.2, "low": 99.95, "close": 100.1, "volume": 100.0},
+        side="BUY", entry_price=100.0, mark_price=100.1, stop_price=98.0,
+        profit_mode="RANGE_SCALP",
+    )
+    assert result["capture_tier_pct"] == 2.0
+    assert result["favorable_excursion_pct"] >= 2.0
+
+
+def test_no_active_reversal_means_no_intrabar_profit_signal():
+    frame = _frame()
+    result = evaluate_trade_management_snapshot(
+        frame,
+        {"open": 100.0, "high": 100.08, "low": 99.92, "close": 100.04, "volume": 100.0},
+        side="BUY", entry_price=100.0, mark_price=100.04, profit_mode="TWO_STAGE_50_50",
+    )
+    assert result["valid"] is True
+    assert result["reversal_confirmed"] is False
+    assert result["capture_tier_pct"] == 0.0
+
+
+def test_late_entry_is_classified_from_the_entry_candle_not_current_distance():
+    frame = _frame(trend=0.12)
+    entry_ts = float(frame["timestamp"].iloc[-1])
+    entry = float(frame["close"].iloc[-1])
+    result = evaluate_trade_management_snapshot(
+        frame,
+        {"open": entry, "high": entry + 0.3, "low": entry - 0.1, "close": entry - 0.05, "volume": 100.0},
+        side="BUY", entry_price=entry, mark_price=entry - 0.05,
+        stop_price=entry - 2.0, entry_timestamp=entry_ts, profit_mode="TREND_RIDE",
+    )
+    assert result["entry_timing"] == "LATE"
+    assert result["late_entry"] is True
