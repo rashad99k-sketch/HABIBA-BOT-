@@ -5047,6 +5047,21 @@ class LiveTradeManager:
             STATE["native_sl_verified"] = True
             STATE["native_sl_status"] = "VERIFIED"
             STATE["native_sl_verified_at"] = STATE["native_sl_last_check_ts"]
+            if not expected_id and result.get("order_id"):
+                STATE["native_sl_order_id"] = str(result["order_id"])
+                expected_id = STATE["native_sl_order_id"]
+            # Clear only the monitor's own hold after a fresh positive read.
+            # Any unrelated recovery/execution cause remains authoritative.
+            own_holds = {
+                "NATIVE_SL_CONTINUOUS_VERIFICATION_MISSING",
+                "NATIVE_SL_CONTINUOUS_VERIFICATION_UNKNOWN",
+            }
+            if STATE.get("recovery_reason") in own_holds:
+                if not STATE.get("execution_unresolved") and not STATE.get("close_reconciliation_required"):
+                    STATE["recovery_hold"] = False
+                    STATE["recovery_reason"] = ""
+                    if not STATE.get("external_close_detected"):
+                        globals()["RECOVERY_BLOCK_ENTRIES"] = False
             record_trade_management_event(
                 "NATIVE_SL_CONTINUOUS_CHECK", "VERIFIED", log_level="INFO",
                 symbol=symbol, side=STATE.get("side"), native_sl_order_id=expected_id,
@@ -5097,13 +5112,16 @@ class ExchangeReconciliationSupervisor:
                                   debounce_key="recon_missing_symbol", debounce_sec=60)
                     continue
                 result = self.exchange_sync.reconcile(symbol, STATE, force=True)
+                if result in {"BUSY", "UNKNOWN"}:
+                    log_execution(f"[RECON_SUPERVISOR] {symbol} reconciliation={result}; exposure retained and entries blocked", "ERROR",
+                                  debounce_key=f"recon_supervisor_unknown_{symbol}", debounce_sec=60)
+                    continue
+                if result == "FLAT":
+                    continue
                 protection = _live_manager.verify_native_protection(symbol)
                 if protection != "VERIFIED":
                     log_execution(f"[RECON_SUPERVISOR] {symbol}: native protection={protection}; management held",
                                   "CRITICAL", debounce_key=f"recon_native_protection_{symbol}", debounce_sec=15)
-                if result in {"BUSY", "UNKNOWN"}:
-                    log_execution(f"[RECON_SUPERVISOR] {symbol} state UNKNOWN; exposure retained and entries blocked", "ERROR",
-                                  debounce_key=f"recon_supervisor_unknown_{symbol}", debounce_sec=60)
             except Exception as exc:
                 log_execution(f"[RECON_SUPERVISOR] cycle failed: {type(exc).__name__}: {exc}", "ERROR",
                               debounce_key="recon_supervisor_cycle_error", debounce_sec=60)
