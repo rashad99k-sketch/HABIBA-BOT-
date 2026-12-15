@@ -76,6 +76,61 @@ def _latest_confirmed_swings(frame: pd.DataFrame, left: int = 2, right: int = 2)
     return swing_high, swing_low
 
 
+
+def _structure_zone_context(frame: pd.DataFrame, side: str, price: float, atr: float) -> Dict[str, Any]:
+    """Build confirmed swing structure and clustered support/resistance context."""
+    out = {"support":0.0,"resistance":0.0,"support_strength":0,"resistance_strength":0,
+           "nearest_opposing_zone":0.0,"opposing_zone_distance_atr":999.0,
+           "opposing_zone_near":False,"opposing_zone_strength":0,"structure_state":"UNKNOWN",
+           "breakout_state":"NONE","breakout_level":0.0,"breakout_retest":False,"zone_rejection":False}
+    if not isinstance(frame,pd.DataFrame) or len(frame)<15 or atr<=0 or price<=0: return out
+    hist=frame.iloc[:-1].tail(100)
+    highs=pd.to_numeric(hist["high"],errors="coerce").to_numpy(dtype=float)
+    lows=pd.to_numeric(hist["low"],errors="coerce").to_numpy(dtype=float)
+    piv_hi=[]; piv_lo=[]
+    for i in range(2,len(hist)-2):
+        hw,lw=highs[i-2:i+3],lows[i-2:i+3]
+        if not all(math.isfinite(x) for x in (*hw,*lw)): continue
+        if highs[i]>=max(hw) and (highs[i]>max(hw[:2]) or highs[i]>max(hw[3:])): piv_hi.append((i,float(highs[i])))
+        if lows[i]<=min(lw) and (lows[i]<min(lw[:2]) or lows[i]<min(lw[3:])): piv_lo.append((i,float(lows[i])))
+    tolerance=max(atr*0.30,price*0.0005)
+    def cluster(levels,above):
+        candidates=[v for _,v in levels if (v>price if above else v<price)]
+        if not candidates:return 0.0,0
+        groups=[]
+        for value in candidates:
+            group=next((g for g in groups if abs(value-sum(g)/len(g))<=tolerance),None)
+            if group is None:groups.append([value])
+            else:group.append(value)
+        groups.sort(key=lambda g:(abs(sum(g)/len(g)-price),-len(g)))
+        g=groups[0];return sum(g)/len(g),len(g)
+    resistance,rs=cluster(piv_hi,True);support,ss=cluster(piv_lo,False)
+    out.update({"support":support,"resistance":resistance,"support_strength":ss,"resistance_strength":rs})
+    if len(piv_hi)>=2 and len(piv_lo)>=2:
+        hh=piv_hi[-1][1]>piv_hi[-2][1];hl=piv_lo[-1][1]>piv_lo[-2][1]
+        lh=piv_hi[-1][1]<piv_hi[-2][1];ll=piv_lo[-1][1]<piv_lo[-2][1]
+        out["structure_state"]="HH_HL" if hh and hl else "LH_LL" if lh and ll else "EXPANDING" if hh and ll else "MIXED"
+    opposing=resistance if side=="BUY" else support; strength=rs if side=="BUY" else ss
+    if opposing>0:
+        d=abs(opposing-price)/atr
+        out.update({"nearest_opposing_zone":opposing,"opposing_zone_distance_atr":round(d,4),
+                    "opposing_zone_near":d<=0.45,"opposing_zone_strength":strength})
+    last,prev=frame.iloc[-1],frame.iloc[-2]
+    o,h,lo,cl=(_num(last[k]) for k in ("open","high","low","close"))
+    pclose=_num(prev["close"]);body=abs(cl-o);rng=max(h-lo,1e-12);body_ratio=body/rng
+    avgvol=_num(frame["volume"].tail(21).iloc[:-1].mean())
+    volratio=_num(last["volume"])/avgvol if avgvol>0 else 0.0
+    rh=max((v for _,v in piv_hi),default=0.0);rl=min((v for _,v in piv_lo),default=0.0)
+    if rh>0 and h>rh+0.10*atr and cl<=rh: out.update({"breakout_state":"FALSE_BREAKOUT_UP","breakout_level":rh})
+    elif rl>0 and lo<rl-0.10*atr and cl>=rl: out.update({"breakout_state":"FALSE_BREAKOUT_DOWN","breakout_level":rl})
+    elif rh>0 and cl>rh+0.15*atr and pclose<=rh and body_ratio>=0.55 and volratio>=1.10: out.update({"breakout_state":"REAL_BREAKOUT_UP_PENDING_RETEST","breakout_level":rh})
+    elif rl>0 and cl<rl-0.15*atr and pclose>=rl and body_ratio>=0.55 and volratio>=1.10: out.update({"breakout_state":"REAL_BREAKOUT_DOWN_PENDING_RETEST","breakout_level":rl})
+    elif rh>0 and pclose>rh and lo<=rh+0.20*atr and cl>rh: out.update({"breakout_state":"BREAKOUT_UP_RETEST_HELD","breakout_level":rh,"breakout_retest":True})
+    elif rl>0 and pclose<rl and h>=rl-0.20*atr and cl<rl: out.update({"breakout_state":"BREAKOUT_DOWN_RETEST_HELD","breakout_level":rl,"breakout_retest":True})
+    out["zone_rejection"]=bool(out["opposing_zone_near"] and ((side=="BUY" and cl<o and h-cl>=max(body*1.1,atr*0.10)) or (side=="SELL" and cl>o and cl-lo>=max(body*1.1,atr*0.10))))
+    return out
+
+
 def evaluate_trade_management_snapshot(
     closed_frame: Any,
     active_candle: Any,
@@ -107,7 +162,7 @@ def evaluate_trade_management_snapshot(
         "entry_market_regime": "UNKNOWN", "gross_roe_at_tier_pct": 0.0,
         "adx": 0.0, "di_plus": 0.0, "di_minus": 0.0,
         "macd_histogram": 0.0, "tsi_spread": 0.0, "rsi": 50.0,
-        "volume_ratio": 0.0, "atr": 0.0, "reason": "insufficient_valid_data",
+        "volume_ratio": 0.0, "atr": 0.0, "support": 0.0, "resistance": 0.0,\n        "support_strength": 0, "resistance_strength": 0, "nearest_opposing_zone": 0.0,\n        "opposing_zone_distance_atr": 999.0, "opposing_zone_near": False,\n        "opposing_zone_strength": 0, "structure_state": "UNKNOWN",\n        "breakout_state": "NONE", "breakout_level": 0.0, "breakout_retest": False,\n        "zone_rejection": False, "reason": "insufficient_valid_data",
     }
     if direction not in {"BUY", "SELL"} or not isinstance(closed_frame, pd.DataFrame):
         return result
@@ -312,7 +367,7 @@ def evaluate_trade_management_snapshot(
         "adx": round(adx, 3),
         "di_plus": round(plus, 3), "di_minus": round(minus, 3),
         "macd_histogram": hist_now, "tsi_spread": tsi_now, "rsi": round(rsi, 2),
-        "volume_ratio": round(volume_ratio, 3), "atr": atr,
+        "volume_ratio": round(volume_ratio, 3), "atr": atr,\n        **zone_context,
         "reason": ",".join(reasons) if reasons else "no_confirmed_reversal",
         "leverage": max(1.0, _num(leverage, 20.0)),
     })
