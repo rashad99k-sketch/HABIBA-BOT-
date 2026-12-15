@@ -2614,27 +2614,28 @@ class TradeManagementBoard:
         # Confirmed weak/range conditions use one conservative full-position
         # target. The exchange close still goes through the verified reduce-only
         # close service below; neutral and trend modes retain the two-stage plan.
+        _intrabar_exit, _intrabar_reason, _intrabar_tier = range_intrabar_reversal_should_exit({
+            "profit_mode": profit_mode, "side": side,
+            "favorable_excursion_pct": ctx.get("range_live_favorable_excursion_pct", 0.0),
+            "live_retracement_confirmed": bool(ctx.get("range_live_retracement_confirmed", False)),
+            "live_liquidity_sweep": bool(ctx.get("range_live_liquidity_sweep", False)),
+            "live_rejection_confirmed": bool(ctx.get("range_live_rejection_confirmed", False)),
+            "reversal_score": ctx.get("range_live_reversal_score", 0.0),
+            "momentum_reversal_confirmed": bool(strategy_momentum.get("reversal_confirmed", False)),
+        })
+        if _intrabar_exit and remaining > 0:
+            return decision(
+                TradeDecisionType.FULL_CLOSE,
+                _intrabar_reason,
+                close_reason="INTRABAR_REVERSAL_PROFIT_CAPTURE",
+                capture_tier=_intrabar_tier,
+                favorable_excursion_pct=safe_float(ctx.get("range_live_favorable_excursion_pct"), 0.0),
+                live_reversal_score=safe_float(ctx.get("range_live_reversal_score"), 0.0),
+                live_candle_timestamp=safe_float(ctx.get("range_live_candle_ts"), 0.0),
+                qty_to_close=remaining,
+            )
+
         if profit_mode == "RANGE_SCALP":
-            _intrabar_exit, _intrabar_reason, _intrabar_tier = range_intrabar_reversal_should_exit({
-                "profit_mode": profit_mode, "side": side,
-                "favorable_excursion_pct": ctx.get("range_live_favorable_excursion_pct", 0.0),
-                "live_retracement_confirmed": bool(ctx.get("range_live_retracement_confirmed", False)),
-                "live_liquidity_sweep": bool(ctx.get("range_live_liquidity_sweep", False)),
-                "live_rejection_confirmed": bool(ctx.get("range_live_rejection_confirmed", False)),
-                "reversal_score": ctx.get("range_live_reversal_score", 0.0),
-                "momentum_reversal_confirmed": bool(strategy_momentum.get("reversal_confirmed", False)),
-            })
-            if _intrabar_exit and remaining > 0:
-                return decision(
-                    TradeDecisionType.FULL_CLOSE,
-                    _intrabar_reason,
-                    close_reason="RANGE_SCALP_INTRABAR_REVERSAL_PROFIT_CAPTURE",
-                    capture_tier=_intrabar_tier,
-                    favorable_excursion_pct=safe_float(ctx.get("range_live_favorable_excursion_pct"), 0.0),
-                    live_reversal_score=safe_float(ctx.get("range_live_reversal_score"), 0.0),
-                    live_candle_timestamp=safe_float(ctx.get("range_live_candle_ts"), 0.0),
-                    qty_to_close=remaining,
-                )
             _range_exit, _range_exit_reason = range_reversal_should_exit({
                 "profit_mode": profit_mode, "side": side,
                 "favorable_move_pct": ctx.get("range_favorable_move_pct", 0.0),
@@ -3703,7 +3704,7 @@ class LiveTradeManager:
             STATE["range_live_rejection_confirmed"] = False
             STATE["range_live_reversal_score"] = 0.0
             STATE["range_live_candle_ts"] = 0.0
-            if current_mode == RANGE_MODE and entry > 0 and mark_price > 0:
+            if current_mode in (RANGE_MODE, STANDARD_MODE) and entry > 0 and mark_price > 0:
                 try:
                     _live_bar = raw_frame.iloc[-1] if raw_frame is not None and not raw_frame.empty else None
                     _closed_for_live = _closed_candle_frame(raw_frame, INTERVAL)
