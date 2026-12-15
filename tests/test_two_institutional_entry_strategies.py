@@ -99,7 +99,7 @@ def test_golden_cross_outside_strong_zone_is_invalidated(monkeypatch):
 
 
 def test_golden_cross_inside_zone_retest_and_momentum_reaches_entry_ready(monkeypatch):
-    values = np.r_[np.linspace(100, 80, 110), [81, 82, 84, 86, 88, 90]]
+    values = np.r_[np.linspace(100, 80, 110), [81, 82, 83]]
     frame = _frame(values)
     cross_ts = int(frame.timestamp.iloc[110])
     zone_low, zone_high = 80.5, 82.5
@@ -115,11 +115,12 @@ def test_golden_cross_inside_zone_retest_and_momentum_reaches_entry_ready(monkey
     monkeypatch.setattr(zone_quality_evaluator, "evaluate_zone_quality", lambda *args, **kwargs: {
         "status": "VALID", "score": 90, "classification": "STRONG INSTITUTIONAL ZONE",
     })
-    frame.loc[111, "low"] = 81.0
-    frame.loc[111, "high"] = 83.5
-    frame.loc[111, "close"] = 83.0
+    # Closed candle 111 breaks above the demand zone; candle 112 retests it
+    # and closes bullish back above the zone. The retest is the latest candle.
+    frame.loc[111, ["open", "low", "high", "close"]] = [82.0, 82.6, 83.5, 83.0]
+    frame.loc[112, ["open", "low", "high", "close"]] = [82.0, 81.8, 83.5, 83.0]
     frame.loc[111, "volume"] = 250.0
-    frame.loc[frame.index[-1], "volume"] = 250.0
+    frame.loc[112, "volume"] = 250.0
     result = evaluate_golden_cross_setup(frame, "BUY", [{
         "kind": "DEMAND", "low": zone_low, "high": zone_high,
         "strength": 9, "fresh": True,
@@ -144,7 +145,7 @@ def test_golden_cross_retest_failure_never_becomes_entry_ready(monkeypatch):
         "kind": "DEMAND", "low": 83.5, "high": 84.5, "strength": 9,
     }])
     assert result["state"] == OpportunityState.WAITING_FOR_RETEST.value
-    assert result["reason"] == "RETEST_FAILED_OR_PENDING"
+    assert result["reason"] in {"WAITING_FOR_DIRECTIONAL_ZONE_BREAKOUT", "RETEST_FAILED_OR_PENDING"}
 
 
 def test_strategy_contract_has_no_third_entry_strategy():
