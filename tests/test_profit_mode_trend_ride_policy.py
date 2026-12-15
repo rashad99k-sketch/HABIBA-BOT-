@@ -302,3 +302,20 @@ def test_range_cost_snapshot_blocks_missing_or_stale_funding(monkeypatch):
     stale = ggpbot._range_execution_cost_snapshot("TEST/USDT:USDT")
     assert stale["status"] == "INCOMPLETE"
     assert stale["reason"] == "funding_rate_missing_or_stale"
+
+
+def test_board_range_single_exit_refuses_latched_target_when_cost_snapshot_is_incomplete():
+    from ggpbot import TradeManagementBoard, TradeDecisionType
+
+    board = TradeManagementBoard()
+    decision = board.evaluate({
+        "side": "BUY", "entry": 100.0, "current_price": 100.80,
+        "remaining_qty": 2.0, "initial_qty": 2.0, "roe": 16.0,
+        "profit_mode": RANGE_MODE, "scalp_single_exit_enabled": True,
+        "scalp_target_status": "VALID", "scalp_target_price": 100.75,
+        "scalp_target_cost_status": "INCOMPLETE",
+        "scalp_target_expected_net_pct": 0.80,
+        "range_target_price": 100.75, "tp1_hit": False, "tp2_hit": False,
+    })
+    assert decision.action == TradeDecisionType.HOLD
+    assert decision.reason == "range_scalp_single_exit_waiting_for_verified_target"
