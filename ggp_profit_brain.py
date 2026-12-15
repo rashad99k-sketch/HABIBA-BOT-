@@ -456,24 +456,6 @@ def adaptive_range_target_price(side: str, entry_price: float, atr: float,
     fallback_distance = 1.10 * volatility
     target = entry + fallback_distance if direction == "BUY" else entry - fallback_distance
     return round(target, 12), "atr_fallback_no_credible_nearby_liquidity"
-"""Single, deterministic profit-mode policy for the GGP trade manager.
-
-This module makes no exchange calls and never sends orders. It only classifies
-trade-management mode and computes price targets; execution and fill verification
-remain in the existing GGP execution layer.
-"""
-from __future__ import annotations
-
-from dataclasses import dataclass
-from math import isfinite
-from typing import Any, Dict, Iterable, Optional, Tuple
-
-
-RANGE_PROFIT_TARGETS_PCT = (0.5, 1.0, 2.0)
-RANGE_MODE = "RANGE_SCALP"
-TREND_MODE = "TREND_RIDE"
-STANDARD_MODE = "TWO_STAGE_50_50"
-
 
 def _number(value: Any, default: Optional[float] = None) -> Optional[float]:
     try:
