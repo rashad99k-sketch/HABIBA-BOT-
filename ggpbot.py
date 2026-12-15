@@ -4031,6 +4031,8 @@ class LiveTradeManager:
                 mark_price=mark_price,
                 stop_price=(safe_float(STATE.get("synthetic_sl"), 0.0) or safe_float(STATE.get("sl"), 0.0)),
                 entry_timestamp=safe_float(STATE.get("entry_time"), 0.0),
+                peak_price=(safe_float(STATE.get("max_price"), entry) if side == "BUY"
+                            else safe_float(STATE.get("min_price"), entry)),
                 profit_mode=str(STATE.get("profit_mode") or STANDARD_MODE),
                 leverage=safe_float(STATE.get("leverage"), 20.0),
                 smart_money_state=dict(STATE.get("smart_money") or {}),
@@ -4053,6 +4055,8 @@ class LiveTradeManager:
                 log_execution(
                     f"[ADAPTIVE_MANAGEMENT] {symbol} {side} regime={_adaptive_snapshot.get('market_regime')} "
                     f"entry_timing={_adaptive_snapshot.get('entry_timing')} "
+                    f"entry_regime={_adaptive_snapshot.get('entry_market_regime')} "
+                    f"gross_tier_ROE={safe_float(_adaptive_snapshot.get('gross_roe_at_tier_pct')):.1f}% "
                     f"MFE={safe_float(_adaptive_snapshot.get('favorable_excursion_pct')):.3f}% "
                     f"tier={safe_float(_adaptive_snapshot.get('capture_tier_pct')):.2f}% "
                     f"reversal={_adaptive_snapshot.get('reversal_type')} "
