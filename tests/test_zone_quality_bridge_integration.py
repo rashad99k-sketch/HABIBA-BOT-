@@ -256,6 +256,10 @@ def test_golden_cross_first_failed_retest_consumes_zone_without_later_reentry(mo
     result = ies.evaluate_golden_cross_setup(frame, "BUY", [{
         "kind": "DEMAND", "low": 80.5, "high": 82.5, "strength": 9,
         "test_count": 0, "fresh": True,
+        "displacement_confirmed": True, "bos_confirmed": True,
+        "liquidity_sweep_confirmed": True, "fvg_confirmed": True,
+        "volume_confirmed": True, "volume_direction": "BULLISH",
+        "higher_timeframe_aligned": True, "opposing_room_confirmed": True,
     }])
     assert result["state"] == ies.OpportunityState.INVALIDATED.value
     assert result["reason"] == "FIRST_RETEST_FAILED_ZONE_CONSUMED"
