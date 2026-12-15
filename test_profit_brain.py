@@ -427,9 +427,21 @@ def test_intrabar_range_capture_never_overrides_confirmed_trend_ride():
         "reversal_score": 10.0,
     })
     assert decision is False
-    assert reason == "not_range_scalp_mode"
+    assert reason == "trend_or_unsupported_mode"
     assert tier == ""
 
+
+
+def test_intrabar_reversal_capture_is_available_in_standard_mode_but_not_trend_mode():
+    from ggp_profit_brain import range_intrabar_reversal_should_exit
+    decision, _, tier = range_intrabar_reversal_should_exit({
+        "profit_mode": STANDARD_MODE, "side": "BUY",
+        "favorable_excursion_pct": 0.30,
+        "live_retracement_confirmed": True,
+        "live_liquidity_sweep": True, "reversal_score": 6.0,
+    })
+    assert decision is True
+    assert tier == "0.25%"
 
 def test_intrabar_range_capture_requires_valid_side_and_reversal_confirmation():
     from ggp_profit_brain import range_intrabar_reversal_should_exit
