@@ -1,6 +1,7 @@
 """End-to-end regression for crossover quality at analyze_symbol boundary."""
 from types import SimpleNamespace
 
+import numpy as np
 import pandas as pd
 import pytest
 
