@@ -527,11 +527,12 @@ def test_single_exit_rejects_pool_without_minimum_target_room():
 
 def test_tp1_delay_requires_healthy_legacy_state_and_never_blocks_tp2_or_invalidations():
     from ggp_profit_brain import should_defer_tp1
-    assert should_defer_tp1(True, "TREND_RIDE", 0.72, 20, 1) is True
-    assert should_defer_tp1(True, "HEALTHY_PULLBACK", 0.60, 30, 2) is True
-    assert should_defer_tp1(True, "DISTRIBUTION", 0.80, 20, 0) is False
-    assert should_defer_tp1(True, "TREND_RIDE", 0.80, 60, 0) is False
-    assert should_defer_tp1(True, "TREND_RIDE", 0.80, 20, 3) is False
-    assert should_defer_tp1(True, "TREND_RIDE", 0.80, 20, 0, structure_broken=True) is False
-    assert should_defer_tp1(True, "TREND_RIDE", 0.80, 20, 0, tp2_reached=True) is False
-    assert should_defer_tp1(False, "TREND_RIDE", 0.80, 20, 0) is False
+    assert should_defer_tp1(True, "TREND_RIDE", 0.72, 20, 1, profit_mode=TREND_MODE) is True
+    assert should_defer_tp1(True, "HEALTHY_PULLBACK", 0.60, 30, 2, profit_mode=TREND_MODE) is True
+    assert should_defer_tp1(True, "DISTRIBUTION", 0.80, 20, 0, profit_mode=TREND_MODE) is False
+    assert should_defer_tp1(True, "TREND_RIDE", 0.80, 60, 0, profit_mode=TREND_MODE) is False
+    assert should_defer_tp1(True, "TREND_RIDE", 0.80, 20, 3, profit_mode=TREND_MODE) is False
+    assert should_defer_tp1(True, "TREND_RIDE", 0.80, 20, 0, structure_broken=True, profit_mode=TREND_MODE) is False
+    assert should_defer_tp1(True, "TREND_RIDE", 0.80, 20, 0, tp2_reached=True, profit_mode=TREND_MODE) is False
+    assert should_defer_tp1(False, "TREND_RIDE", 0.80, 20, 0, profit_mode=TREND_MODE) is False
+    assert should_defer_tp1(True, "ACCUMULATION", 0.80, 10, 0, profit_mode=RANGE_MODE) is False
