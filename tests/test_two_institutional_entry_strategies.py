@@ -154,6 +154,47 @@ def test_golden_cross_inside_zone_retest_and_momentum_reaches_entry_ready(monkey
     assert all(result["confirmations"].values())
 
 
+def test_golden_cross_missing_zone_freshness_is_not_inferred(monkeypatch):
+    values = np.r_[np.linspace(100, 80, 110), [81, 82, 83]]
+    frame = _frame(values)
+    cross_ts = int(frame.timestamp.iloc[110])
+    zone_low, zone_high = 80.5, 82.5
+    monkeypatch.setattr(ies, "detect_ema50_100_cross", lambda *args, **kwargs: {
+        "status": "CONFIRMED", "cross_timestamp": cross_ts, "cross_event_id": "cross-unknown-freshness",
+        "direction": "BUY", "cross_age_bars": 2,
+    })
+    monkeypatch.setattr(ies, "_momentum", lambda x: {
+        "macd": 1.0, "macd_histogram": 1.0, "macd_direction": "BULLISH",
+        "tsi": 20.0, "tsi_direction": "BULLISH",
+    })
+    monkeypatch.setattr(ies, "_adx", lambda x: 30.0)
+    # This fixture deliberately provides no test-count, touch-count, fresh flag,
+    # or zone-formation timestamp. The evaluator's freshness component must
+    # therefore award zero points instead of inferring freshness from the cross.
+    captured = {}
+    def capture_quality(side, candidate, *args, **kwargs):
+        captured["candidate"] = dict(candidate)
+        return zone_quality_evaluator.evaluate_zone_quality(
+            side, candidate, *args, **kwargs
+        )
+    monkeypatch.setattr(zone_quality_evaluator, "evaluate_zone_quality", capture_quality)
+    frame.loc[111, ["open", "low", "high", "close"]] = [82.7, 82.6, 83.5, 83.0]
+    frame.loc[112, ["open", "low", "high", "close"]] = [82.0, 81.8, 83.5, 83.0]
+    frame.loc[111, "volume"] = 250.0
+    frame.loc[112, "volume"] = 250.0
+    result = evaluate_golden_cross_setup(frame, "BUY", [{
+        "kind": "DEMAND", "low": zone_low, "high": zone_high,
+        "strength": 9, "displacement_confirmed": True, "bos_confirmed": True,
+        "liquidity_sweep_confirmed": True, "fvg_confirmed": True,
+        "volume_confirmed": True, "volume_direction": "BULLISH",
+    }])
+    assert "fresh" not in captured["candidate"]
+    assert captured["candidate"]["formation_timestamp"] is None
+    assert result["state"] != OpportunityState.ENTRY_READY.value
+    if result.get("zone_quality"):
+        assert result["zone_quality"]["evidence"]["zone_freshness"]["points"] == 0
+
+
 def test_golden_cross_retest_failure_never_becomes_entry_ready(monkeypatch):
     frame = _frame(np.r_[np.linspace(100, 80, 110), np.linspace(84, 95, 6)])
     cross_ts = int(frame.timestamp.iloc[110])
