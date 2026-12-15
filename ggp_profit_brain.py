@@ -422,7 +422,7 @@ def range_intrabar_reversal_should_exit(context: Dict[str, Any]) -> Tuple[bool, 
 
     # A wick rejection or a sweep-and-reclaim is required. Neither MACD/TSI
     # nor a counter candle may independently trigger a close.
-    has_live_rejection = bool(ctx.get("live_rejection_confirmed") or ctx.get("live_liquidity_sweep"))
+    has_live_rejection = bool(ctx.get("live_rejection_confirmed"))
     if not has_live_rejection:
         return False, "no_live_sweep_or_rejection", ""
     if not bool(ctx.get("momentum_reversal_confirmed")):
