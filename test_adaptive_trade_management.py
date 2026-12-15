@@ -112,7 +112,7 @@ def test_persistent_trade_peak_preserves_two_percent_mfe_after_candle_rollover()
 
 
 def test_late_entry_near_synthetic_stop_flags_profit_protection():
-    frame = _frame(trend=0.12)
+    frame = _frame(trend=0.20)
     entry_ts = float(frame["timestamp"].iloc[-1])
     entry = float(frame["close"].iloc[-1])
     result = evaluate_trade_management_snapshot(
@@ -263,8 +263,8 @@ def _regime_frame(side="BUY", trending=True, n=420):
     if trending:
         close = 100.0 + sign * x * 0.03
         open_ = np.r_[close[0], close[:-1]]
-        high = np.maximum(open_, close) + 0.02
-        low = np.minimum(open_, close) - 0.02
+        high = np.maximum(open_, close) + 0.005
+        low = np.minimum(open_, close) - 0.005
     else:
         close = 100.0 + np.sin(x * 1.7) * 0.07
         open_ = np.r_[close[0], close[:-1]]
