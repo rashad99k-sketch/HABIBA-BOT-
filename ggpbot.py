@@ -3694,11 +3694,11 @@ class LiveTradeManager:
         STATE["mark_price"] = mark_price
 
         # Strategy classification must use completed candles only.
-        # NOTE: the OHLCV limit MUST be >= the fetcher minimum (100); requesting
-        # fewer candles made fetch_ohlcv return None and froze every indicator at
-        # its entry value for the whole life of the trade.
+        # The adaptive regime classifier uses EMA200. Request enough bars
+        # to leave a meaningful closed-candle warm-up after excluding the
+        # still-forming candle; 401 rows normally provide 400 closed bars.
         try:
-            raw_frame, ohlcv_source = get_ohlcv_safe_meta(symbol, 120)
+            raw_frame, ohlcv_source = get_ohlcv_safe_meta(symbol, 401)
         except Exception as exc:
             # A market-data failure must never raise out of management: keep the
             # current protection (Native SL / TP) untouched and retry next cycle.
