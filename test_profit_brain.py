@@ -630,3 +630,138 @@ def test_liquidity_sweep_without_actual_adverse_rejection_never_closes():
     assert decision is False
     assert reason == "no_live_sweep_or_rejection"
     assert tier == ""
+
+
+def test_range_round_trip_cost_model_counts_both_taker_sides_and_funding():
+    from ggp_profit_brain import estimate_range_execution_costs
+
+    result = estimate_range_execution_costs(
+        taker_fee_pct=0.05, spread_pct=0.04,
+        slippage_pct=0.02, funding_pct=0.01,
+    )
+    assert result["status"] == "VALID"
+    assert result["round_trip_cost_pct"] == 0.17
+    assert result["funding_settlements_assumed"] == 1.0
+
+
+def test_range_round_trip_cost_model_fails_closed_on_missing_or_negative_inputs():
+    from ggp_profit_brain import estimate_range_execution_costs
+
+    assert estimate_range_execution_costs(
+        taker_fee_pct=0.05, spread_pct=0.04,
+        slippage_pct=0.02, funding_pct=None,
+    )["status"] == "INCOMPLETE"
+    assert estimate_range_execution_costs(
+        taker_fee_pct=0.05, spread_pct=-0.01,
+        slippage_pct=0.02, funding_pct=0.01,
+    )["status"] == "INCOMPLETE"
+
+
+def test_late_entry_profit_lock_is_symmetric_for_buy_and_sell():
+    from ggp_profit_brain import adaptive_profit_lock_plan
+
+    for side, current, stop in (("BUY", 100.20, 95.0), ("SELL", 99.80, 105.0)):
+        candidate, reason, floor = adaptive_profit_lock_plan({
+            "side": side, "entry": 100.0, "current_price": current,
+            "synthetic_sl": stop, "profit_mode": TREND_MODE,
+            "adaptive_management": {
+                "valid": True, "market_regime": "TRANSITION",
+                "entry_quality": "LATE_ENTRY",
+                "favorable_excursion_pct": 0.40, "current_favorable_pct": 0.20,
+                "stop_risk_warning": True, "retracement_confirmed": True,
+                "rejection_confirmed": False, "momentum_reversal_confirmed": False,
+                "reversal_confirmed": False, "reversal_score": 2.0,
+                "structure_break": False,
+            },
+        })
+        assert candidate > 0
+        assert reason == "late_entry_profit_lock"
+        assert floor >= 0.05
+        assert (100.0 < candidate < current) if side == "BUY" else (current < candidate < 100.0)
+
+
+def test_healthy_pullback_in_confirmed_trend_does_not_trigger_profit_lock():
+    from ggp_profit_brain import adaptive_profit_lock_plan
+
+    candidate, reason, floor = adaptive_profit_lock_plan({
+        "side": "BUY", "entry": 100.0, "current_price": 100.40,
+        "synthetic_sl": 95.0, "profit_mode": TREND_MODE,
+        "adaptive_management": {
+            "valid": True, "market_regime": "TREND",
+            "entry_quality": "HEALTHY_PULLBACK",
+            "favorable_excursion_pct": 1.50, "current_favorable_pct": 0.40,
+            "stop_risk_warning": False, "retracement_confirmed": True,
+            "rejection_confirmed": False, "momentum_reversal_confirmed": False,
+            "reversal_confirmed": False, "reversal_score": 1.0,
+            "structure_break": False,
+        },
+    })
+    assert candidate == 0.0
+    assert reason == "profit_lock_evidence_not_confirmed"
+    assert floor == 0.0
+
+
+def test_structural_break_can_ratchet_trend_profit_lock_without_forcing_market_close():
+    from ggp_profit_brain import adaptive_profit_lock_plan
+
+    candidate, reason, floor = adaptive_profit_lock_plan({
+        "side": "SELL", "entry": 100.0, "current_price": 99.60,
+        "synthetic_sl": 105.0, "profit_mode": TREND_MODE,
+        "adaptive_management": {
+            "valid": True, "market_regime": "TREND",
+            "entry_quality": "EARLY_ENTRY",
+            "favorable_excursion_pct": 1.50, "current_favorable_pct": 0.40,
+            "stop_risk_warning": False, "retracement_confirmed": True,
+            "rejection_confirmed": False, "momentum_reversal_confirmed": False,
+            "reversal_confirmed": False, "reversal_score": 3.0,
+            "structure_break": True,
+        },
+    })
+    assert candidate > 0
+    assert reason == "trend_reversal_profit_lock"
+    assert 0.15 <= floor < 0.40
+
+
+def test_range_scalp_uses_target_owner_not_adaptive_profit_lock():
+    from ggp_profit_brain import adaptive_profit_lock_plan
+
+    candidate, reason, floor = adaptive_profit_lock_plan({
+        "side": "BUY", "entry": 100.0, "current_price": 100.50,
+        "synthetic_sl": 95.0, "profit_mode": RANGE_MODE,
+        "adaptive_management": {
+            "valid": True, "market_regime": "RANGE",
+            "entry_quality": "LATE_ENTRY",
+            "favorable_excursion_pct": 0.50, "current_favorable_pct": 0.50,
+            "stop_risk_warning": True, "retracement_confirmed": True,
+            "rejection_confirmed": True, "momentum_reversal_confirmed": True,
+            "reversal_confirmed": True, "reversal_score": 8.0,
+            "structure_break": True,
+        },
+    })
+    assert candidate == 0.0
+    assert reason == "profit_lock_not_applicable"
+    assert floor == 0.0
+
+
+def test_multi_factor_closed_regime_is_used_by_the_existing_profit_mode_classifier():
+    from ggp_profit_brain import classify_profit_mode
+
+    range_mode, range_reason, range_evidence = classify_profit_mode({
+        "side": "BUY", "regime": "UNKNOWN", "adaptive_regime": "RANGE",
+        "trade_state": "UNKNOWN", "adx": 26.0, "adx_slope": 1.0,
+        "continuation_probability": 0.70, "di_plus": 28.0, "di_minus": 12.0,
+        "volume_ratio": 1.0, "momentum_strength": 60.0,
+        "structure_broken": False,
+    })
+    assert range_mode == RANGE_MODE
+    assert "closed_candle_multi_factor_range" in range_evidence
+
+    trend_mode, trend_reason, trend_evidence = classify_profit_mode({
+        "side": "SELL", "regime": "UNKNOWN", "adaptive_regime": "TREND",
+        "trade_state": "UNKNOWN", "adx": 28.0, "adx_slope": 1.0,
+        "continuation_probability": 0.70, "di_plus": 10.0, "di_minus": 30.0,
+        "volume_ratio": 1.1, "momentum_strength": 65.0,
+        "structure_broken": False,
+    })
+    assert trend_mode == TREND_MODE
+    assert "closed_candle_multi_factor_trend" in trend_evidence

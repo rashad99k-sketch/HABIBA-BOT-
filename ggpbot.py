@@ -2414,6 +2414,7 @@ from ggp_profit_brain import (classify_profit_mode, advance_profit_mode, range_t
                               select_range_target_pct, tp2_reassessment, thesis_failure_action,
                               adaptive_trail_multiplier, ema_trend_context, adaptive_range_target_price,
                               range_reversal_should_exit, range_intrabar_reversal_should_exit,
+                              adaptive_profit_lock_plan, estimate_range_execution_costs,
                               momentum_reversal_should_exit, trend_runner_should_defer_weak_tp2_exit,
                               RANGE_MODE, TREND_MODE, STANDARD_MODE)
 
@@ -2475,6 +2476,115 @@ def _evaluate_open_trade_momentum(df, side):
         "rsi": float(rsi_tail[-1]),
         "reversal_confirmed": reversal,
         "closed_candle_timestamp": float(df["timestamp"].iloc[-1]) if "timestamp" in df.columns else None,
+    }
+
+
+def _range_execution_cost_snapshot(symbol):
+    """Estimate one conservative opening+closing cost snapshot for range targets.
+
+    This routine does not fetch an orderbook. It uses the spread captured at
+    entry plus an extra slippage allowance, account/market taker fees when
+    available (otherwise BingX's published base taker rate), and a fresh
+    funding rate. Missing/stale funding blocks a new target.
+    """
+    result = {"status": "INCOMPLETE", "reason": "range_cost_inputs_unavailable"}
+    exchange = globals().get("ex")
+    if exchange is None:
+        return result
+
+    # Fee APIs and market metadata report rates as fractions of notional.
+    taker_rate = None
+    fee_source = "UNKNOWN"
+    fee_reader = getattr(exchange, "fetch_trading_fee", None)
+    if callable(fee_reader):
+        try:
+            fee_data = fee_reader(symbol)
+            raw = fee_data.get("taker") if isinstance(fee_data, dict) else None
+            if raw is not None:
+                candidate = float(raw)
+                if math.isfinite(candidate) and 0.0 <= candidate <= 0.01:
+                    taker_rate = candidate
+                    fee_source = "ACCOUNT_TAKER_FEE"
+        except Exception:
+            pass
+    if taker_rate is None:
+        try:
+            market_data = exchange.market(symbol)
+            raw = market_data.get("taker") if isinstance(market_data, dict) else None
+            if raw is not None:
+                candidate = float(raw)
+                if math.isfinite(candidate) and 0.0 <= candidate <= 0.01:
+                    taker_rate = candidate
+                    fee_source = "MARKET_TAKER_FEE"
+        except Exception:
+            pass
+    if taker_rate is None:
+        # BingX published base Perpetual Futures taker fee; account/VIP pricing
+        # can differ, so this fallback is logged as an estimate rather than exact.
+        taker_rate = 0.0005
+        fee_source = "BINGX_BASE_TAKER_FALLBACK"
+
+    # Captured entry spread is reused; no new orderbook request is made while
+    # a trade is open. An absent quote uses a conservative explicit estimate.
+    spread_pct = safe_float(STATE.get("entry_spread_pct"), 0.0)
+    spread_source = "ENTRY_SPREAD_SNAPSHOT"
+    if spread_pct <= 0.0:
+        spread_pct = 0.05
+        spread_source = "CONSERVATIVE_SPREAD_FALLBACK"
+    slippage_pct = max(0.01, spread_pct * 0.25)
+
+    funding_reader = getattr(exchange, "fetch_funding_rate", None)
+    if not callable(funding_reader):
+        return {**result, "reason": "funding_rate_api_unavailable",
+                "fee_source": fee_source, "spread_source": spread_source}
+    try:
+        funding_data = funding_reader(symbol)
+    except Exception as exc:
+        return {**result, "reason": f"funding_rate_fetch_failed:{type(exc).__name__}",
+                "fee_source": fee_source, "spread_source": spread_source}
+    if not isinstance(funding_data, dict):
+        return {**result, "reason": "funding_rate_payload_invalid",
+                "fee_source": fee_source, "spread_source": spread_source}
+
+    raw_funding = funding_data.get("fundingRate")
+    if raw_funding is None:
+        raw_funding = funding_data.get("funding_rate")
+    try:
+        funding_rate = float(raw_funding)
+    except (TypeError, ValueError, OverflowError):
+        funding_rate = float("nan")
+    raw_ts = funding_data.get("timestamp")
+    try:
+        funding_ts = float(raw_ts)
+    except (TypeError, ValueError, OverflowError):
+        funding_ts = 0.0
+    if funding_ts > 1e12:
+        funding_ts /= 1000.0
+    funding_age = time.time() - funding_ts if funding_ts > 0 else float("inf")
+    if (
+        not math.isfinite(funding_rate) or abs(funding_rate) > 0.01
+        or funding_ts <= 0 or funding_age < -120.0 or funding_age > 12 * 3600
+    ):
+        return {**result, "reason": "funding_rate_missing_or_stale",
+                "fee_source": fee_source, "spread_source": spread_source,
+                "funding_age_sec": funding_age if math.isfinite(funding_age) else None}
+
+    cost = estimate_range_execution_costs(
+        taker_fee_pct=taker_rate * 100.0,
+        spread_pct=spread_pct,
+        slippage_pct=slippage_pct,
+        funding_pct=abs(funding_rate) * 100.0,
+    )
+    if cost.get("status") != "VALID":
+        return {**result, "reason": "range_cost_calculation_incomplete"}
+    return {
+        **cost,
+        "reason": "conservative_round_trip_estimate",
+        "fee_source": fee_source,
+        "spread_source": spread_source,
+        "funding_timestamp": funding_ts,
+        "funding_age_sec": max(0.0, funding_age),
+        "updated_at": time.time(),
     }
 
 
@@ -2541,6 +2651,30 @@ class TradeManagementBoard:
                 self._last_visible_signature = signature
                 self._last_visible_ts = self._last_decision_time
             return result
+
+        def range_net_capture_is_viable():
+            """Require fresh, cost-covered net profit before any RANGE full-close capture."""
+            if profit_mode != RANGE_MODE:
+                return True, "not_range_mode", 0.0
+            if side not in {"BUY", "SELL"} or entry <= 0 or current <= 0:
+                return False, "range_net_capture_price_unavailable", 0.0
+            if str(ctx.get("scalp_target_cost_status") or "UNKNOWN").upper() != "VALID":
+                return False, "range_net_capture_cost_snapshot_unavailable", 0.0
+            updated_at = safe_float(ctx.get("scalp_target_cost_updated_at"), 0.0)
+            age = time.time() - updated_at if updated_at > 0 else float("inf")
+            if updated_at <= 0 or age < 0 or age > 6 * 3600:
+                return False, "range_net_capture_cost_snapshot_stale", 0.0
+            cost_pct = safe_float(ctx.get("scalp_target_estimated_cost_pct"), -1.0)
+            if not math.isfinite(cost_pct) or cost_pct < 0:
+                return False, "range_net_capture_cost_value_invalid", 0.0
+            gross_pct = (
+                (current - entry) / entry * 100.0
+                if side == "BUY" else (entry - current) / entry * 100.0
+            )
+            net_pct = gross_pct - cost_pct
+            if not math.isfinite(net_pct) or net_pct < 0.05:
+                return False, "range_net_profit_below_minimum_after_costs", net_pct
+            return True, "range_net_profit_confirmed_after_costs", net_pct
 
         if ctx.get("execution_unresolved") or ctx.get("close_reconciliation_required") or ctx.get("recovery_hold"):
             return decision(TradeDecisionType.HOLD, "exchange_execution_or_recovery_unresolved")
@@ -2630,16 +2764,19 @@ class TradeManagementBoard:
             "current_favorable_pct": safe_float(ctx.get("range_live_current_favorable_pct"), 0.0),
         })
         if _intrabar_exit and remaining > 0:
-            return decision(
-                TradeDecisionType.FULL_CLOSE,
-                _intrabar_reason,
-                close_reason="INTRABAR_REVERSAL_PROFIT_CAPTURE",
-                capture_tier=_intrabar_tier,
-                favorable_excursion_pct=safe_float(ctx.get("range_live_favorable_excursion_pct"), 0.0),
-                live_reversal_score=safe_float(ctx.get("range_live_reversal_score"), 0.0),
-                live_candle_timestamp=safe_float(ctx.get("range_live_candle_ts"), 0.0),
-                qty_to_close=remaining,
-            )
+            _range_net_ok, _range_net_reason, _range_net_pct = range_net_capture_is_viable()
+            if _range_net_ok:
+                return decision(
+                    TradeDecisionType.FULL_CLOSE,
+                    _intrabar_reason,
+                    close_reason="INTRABAR_REVERSAL_PROFIT_CAPTURE",
+                    capture_tier=_intrabar_tier,
+                    favorable_excursion_pct=safe_float(ctx.get("range_live_favorable_excursion_pct"), 0.0),
+                    live_reversal_score=safe_float(ctx.get("range_live_reversal_score"), 0.0),
+                    net_profit_pct=_range_net_pct if profit_mode == RANGE_MODE else None,
+                    live_candle_timestamp=safe_float(ctx.get("range_live_candle_ts"), 0.0),
+                    qty_to_close=remaining,
+                )
 
         if profit_mode == "RANGE_SCALP":
             _range_exit, _range_exit_reason = range_reversal_should_exit({
@@ -2652,16 +2789,19 @@ class TradeManagementBoard:
                 "momentum_reversal_confirmed": bool(strategy_momentum.get("reversal_confirmed", False)),
             })
             if _range_exit and remaining > 0:
-                return decision(
-                    TradeDecisionType.FULL_CLOSE,
-                    _range_exit_reason,
-                    close_reason="RANGE_SCALP_REVERSAL_PROFIT_CAPTURE",
-                    reversal_score=safe_float(ctx.get("range_reversal_score"), 0.0),
-                    favorable_price_move_pct=safe_float(ctx.get("range_favorable_move_pct"), 0.0),
-                    capture_tier="0.50%" if safe_float(ctx.get("range_favorable_move_pct"), 0.0) >= 0.50 else "0.25%",
-                    adverse_liquidity_sweep=True,
-                    reversal_candle_timestamp=safe_float(ctx.get("range_reversal_candle_ts"), 0.0),
-                )
+                _range_net_ok, _range_net_reason, _range_net_pct = range_net_capture_is_viable()
+                if _range_net_ok:
+                    return decision(
+                        TradeDecisionType.FULL_CLOSE,
+                        _range_exit_reason,
+                        close_reason="RANGE_SCALP_REVERSAL_PROFIT_CAPTURE",
+                        reversal_score=safe_float(ctx.get("range_reversal_score"), 0.0),
+                        favorable_price_move_pct=safe_float(ctx.get("range_favorable_move_pct"), 0.0),
+                        net_profit_pct=_range_net_pct,
+                        capture_tier="0.50%" if safe_float(ctx.get("range_favorable_move_pct"), 0.0) >= 0.50 else "0.25%",
+                        adverse_liquidity_sweep=True,
+                        reversal_candle_timestamp=safe_float(ctx.get("range_reversal_candle_ts"), 0.0),
+                    )
             scalp_target_status = str(ctx.get("scalp_target_status") or "UNKNOWN").upper()
             scalp_target = safe_float(ctx.get("scalp_target_price"), 0.0)
             range_target = (
@@ -2671,19 +2811,25 @@ class TradeManagementBoard:
             target_source = ("opposing_liquidity_scalp_target"
                              if scalp_target_status == "VALID" and scalp_target > 0
                              else "adaptive_range_fallback")
-            if bool(ctx.get("scalp_single_exit_enabled", False)):
-                # For a one-shot scalp exit, require an independently verified
+            if profit_mode == RANGE_MODE or bool(ctx.get("scalp_single_exit_enabled", False)):
+                # RANGE_SCALP is always a single 100% exit, including after recovery.
+                # Require a fresh opposing-liquidity target and net-positive economics.
                 # opposing-liquidity target; an ATR fallback is not enough to
                 # liquidate the full position.
+                _cost_status = str(ctx.get("scalp_target_cost_status") or "UNKNOWN").upper()
+                _expected_net = safe_float(ctx.get("scalp_target_expected_net_pct"), -1.0)
+                _range_net_ok, _range_net_reason, _range_net_pct = range_net_capture_is_viable()
                 if (scalp_target_status == "VALID" and scalp_target > 0
-                        and entry > 0 and remaining > 0
-                        and roe > 0.0 and target_reached(side, current, scalp_target)):
+                        and _cost_status == "VALID" and _expected_net >= 0.05
+                        and _range_net_ok and entry > 0 and remaining > 0
+                        and target_reached(side, current, scalp_target)):
                     return decision(
                         TradeDecisionType.FULL_CLOSE,
                         "range_scalp_opposing_liquidity_single_full_exit",
                         close_reason="RANGE_SCALP_TARGET",
                         target_price=scalp_target,
                         qty_to_close=remaining,
+                        net_profit_pct=_range_net_pct,
                     )
                 return decision(
                     TradeDecisionType.HOLD,
@@ -2753,6 +2899,29 @@ class TradeManagementBoard:
             if tp2_price > 0 and target_reached(side, current, tp2_price):
                 return decision(TradeDecisionType.FULL_CLOSE, "TP2_FINAL_50_PERCENT_RUNNER_TARGET",
                                 close_reason="TP2")
+
+        # Pre-TP1 MFE protection is subordinate to verified TP1/TP2 price hits.
+        # It ratchets only the local synthetic stop and never edits exchange SL.
+        if not tp1_hit:
+            _lock_price, _lock_reason, _locked_floor_pct = adaptive_profit_lock_plan({
+                "side": side,
+                "entry": entry,
+                "current_price": current,
+                "synthetic_sl": ctx.get("synthetic_sl", 0.0),
+                "profit_mode": profit_mode,
+                "market_regime": str(ctx.get("range_live_market_regime") or ctx.get("regime") or "UNKNOWN"),
+                "entry_quality": str(ctx.get("range_live_entry_quality") or "UNKNOWN"),
+                "adaptive_management": ctx.get("adaptive_management", {}),
+            })
+            if _lock_price > 0 and remaining > 0:
+                return decision(
+                    TradeDecisionType.LOCK_PROFITS,
+                    _lock_reason,
+                    new_sl=_lock_price,
+                    locked_profit_pct=_locked_floor_pct,
+                    protection_scope="SYNTHETIC_LOCAL_ONLY",
+                    native_sl_unchanged=True,
+                )
 
         # BE+ and trailing apply to the verified remaining runner only.
         if tp1_hit and not ctx.get("be_done"):
@@ -3525,11 +3694,11 @@ class LiveTradeManager:
         STATE["mark_price"] = mark_price
 
         # Strategy classification must use completed candles only.
-        # NOTE: the OHLCV limit MUST be >= the fetcher minimum (100); requesting
-        # fewer candles made fetch_ohlcv return None and froze every indicator at
-        # its entry value for the whole life of the trade.
+        # The adaptive regime classifier uses EMA200. Request enough bars
+        # to leave a meaningful closed-candle warm-up after excluding the
+        # still-forming candle; 401 rows normally provide 400 closed bars.
         try:
-            raw_frame, ohlcv_source = get_ohlcv_safe_meta(symbol, 120)
+            raw_frame, ohlcv_source = get_ohlcv_safe_meta(symbol, 401)
         except Exception as exc:
             # A market-data failure must never raise out of management: keep the
             # current protection (Native SL / TP) untouched and retry next cycle.
@@ -3670,6 +3839,44 @@ class LiveTradeManager:
             smart_money = SmartMoneyEngine.analyze_smart_money(df_live)
             momentum = MomentumFlowEngine.analyze_momentum_flow(df_live)
 
+            # Cache the stronger multi-factor regime once per closed candle.
+            # The later active-candle snapshot adds wick evidence; this closed-
+            # only copy feeds profit-mode selection without look-ahead.
+            _cached_adaptive_regime = STATE.get("adaptive_closed_regime_snapshot")
+            if (
+                not isinstance(_cached_adaptive_regime, dict)
+                or safe_float(_cached_adaptive_regime.get("closed_candle_ts"), 0.0) != closed_candle_ts
+                or str(_cached_adaptive_regime.get("symbol") or "") != str(symbol)
+                or str(_cached_adaptive_regime.get("side") or "").upper() != str(side).upper()
+            ):
+                try:
+                    _closed_regime_snapshot = evaluate_trade_management_snapshot(
+                        df_live, None, side=side, entry_price=entry,
+                        mark_price=mark_price,
+                        stop_price=(safe_float(STATE.get("synthetic_sl"), 0.0) or safe_float(STATE.get("sl"), 0.0)),
+                        entry_timestamp=safe_float(STATE.get("entry_time"), 0.0),
+                        peak_price=(safe_float(STATE.get("max_price"), entry) if side == "BUY"
+                                    else safe_float(STATE.get("min_price"), entry)),
+                        profit_mode=str(STATE.get("profit_mode") or STANDARD_MODE),
+                        leverage=safe_float(STATE.get("leverage"), 20.0),
+                        smart_money_state=dict(STATE.get("smart_money") or {}),
+                    )
+                    _closed_regime_snapshot["closed_candle_ts"] = closed_candle_ts
+                    _closed_regime_snapshot["symbol"] = str(symbol)
+                    _closed_regime_snapshot["side"] = str(side).upper()
+                    STATE["adaptive_closed_regime_snapshot"] = dict(_closed_regime_snapshot)
+                except Exception:
+                    STATE["adaptive_closed_regime_snapshot"] = {
+                        "valid": False, "market_regime": "UNKNOWN",
+                        "closed_candle_ts": closed_candle_ts,
+                    }
+            _adaptive_regime = STATE.get("adaptive_closed_regime_snapshot")
+            adaptive_regime = (
+                str(_adaptive_regime.get("market_regime") or "UNKNOWN").upper()
+                if isinstance(_adaptive_regime, dict) and _adaptive_regime.get("valid")
+                else "UNKNOWN"
+            )
+
             regime = self.regime_classifier.classify(df_live, ob)
             trade_state = self.brain.update(smart_money, momentum, adx_now, regime)
             STATE["trade_state"] = trade_state
@@ -3718,7 +3925,8 @@ class LiveTradeManager:
             # Unified profit-mode policy: range scalp is allowed only with multiple
             # independent weakness/thin-liquidity observations. Missing data is NOT range.
             mode_context = {
-                "side": side, "regime": regime, "trade_state": trade_state,
+                "side": side, "regime": regime, "adaptive_regime": adaptive_regime,
+                "trade_state": trade_state,
             "market_intelligence": {
                 **(STATE.get("market_intelligence") or {}),
                 "zone_side": str(STATE.get("side") or "").upper(),
@@ -3861,6 +4069,11 @@ class LiveTradeManager:
                         STATE["scalp_target_tp1_price"] = 0.0
                         STATE["scalp_target_selected_pct"] = 0.0
                         STATE["scalp_target_selection_reason"] = "range_mode_single_exit_replan"
+                        STATE["scalp_target_cost_status"] = "UNKNOWN"
+                        STATE["scalp_target_estimated_cost_pct"] = 0.0
+                        STATE["scalp_target_expected_net_pct"] = 0.0
+                        STATE["scalp_target_cost_updated_at"] = 0.0
+                        STATE["scalp_target_cost_breakdown"] = {}
                         STATE["opposing_liquidity_timestamp"] = 0.0
                     log_execution(
                         f"[PROFIT_MODE_TRANSITION] {STATE.get('current_symbol')} {side}: "
@@ -3870,6 +4083,15 @@ class LiveTradeManager:
                     )
                 # Build one opposing-liquidity snapshot from completed candles per candle.
                 if closed_candle_ts > safe_float(STATE.get("opposing_liquidity_timestamp"), 0.0):
+                    _cost_updated_at = safe_float(STATE.get("scalp_target_cost_updated_at"), 0.0)
+                    _cost_snapshot_stale = (
+                        bool(STATE.get("scalp_single_exit_enabled"))
+                        and (
+                            str(STATE.get("scalp_target_cost_status") or "UNKNOWN").upper() != "VALID"
+                            or _cost_updated_at <= 0
+                            or time.time() - _cost_updated_at > 6 * 3600
+                        )
+                    )
                     try:
                         _pool_data = build_liquidity_pools(df_live.tail(120).reset_index(drop=True))
                         _pool_levels = _pool_data.get("high_pools", []) if side == "BUY" else _pool_data.get("low_pools", [])
@@ -3884,29 +4106,62 @@ class LiveTradeManager:
                         # Later swing-pool changes must never move a profit target farther away.
                         _range_replan_required = (
                             bool(STATE.get("scalp_single_exit_enabled"))
-                            and str(STATE.get("scalp_target_selection_reason") or "")
-                                == "range_mode_single_exit_replan"
+                            and (
+                                str(STATE.get("scalp_target_selection_reason") or "")
+                                    == "range_mode_single_exit_replan"
+                                or _cost_snapshot_stale
+                            )
                         )
                         if (_existing_scalp_status == "VALID" and _existing_scalp_target > 0
                                 and not _range_replan_required):
                             pass
                         elif _pool.get("status") == "VALID":
                             _single_exit_range = bool(STATE.get("scalp_single_exit_enabled"))
-                            _scalp_plan = build_scalp_target(
-                                side, entry, _pool.get("level"),
-                                candidates=(0.25, 0.5, 1.0) if _single_exit_range else (0.25, 0.5, 1.0, 2.0),
-                                single_exit=_single_exit_range,
+                            _range_costs = (
+                                _range_execution_cost_snapshot(symbol)
+                                if _single_exit_range else {"status": "NOT_REQUIRED"}
                             )
+                            if _single_exit_range:
+                                STATE["scalp_target_cost_status"] = str(_range_costs.get("status") or "INCOMPLETE")
+                                STATE["scalp_target_estimated_cost_pct"] = safe_float(_range_costs.get("round_trip_cost_pct"), 0.0)
+                                STATE["scalp_target_cost_updated_at"] = safe_float(_range_costs.get("updated_at"), 0.0)
+                                STATE["scalp_target_cost_breakdown"] = dict(_range_costs)
+                                _scalp_plan = build_scalp_target(
+                                    side, entry, _pool.get("level"),
+                                    candidates=(0.25, 0.5, 1.0),
+                                    single_exit=True,
+                                    estimated_round_trip_cost_pct=_range_costs.get("round_trip_cost_pct"),
+                                    minimum_net_profit_pct=0.05,
+                                    require_cost_model=True,
+                                )
+                            else:
+                                STATE["scalp_target_cost_status"] = "NOT_REQUIRED"
+                                STATE["scalp_target_estimated_cost_pct"] = 0.0
+                                STATE["scalp_target_expected_net_pct"] = 0.0
+                                STATE["scalp_target_cost_updated_at"] = time.time()
+                                STATE["scalp_target_cost_breakdown"] = {}
+                                _scalp_plan = build_scalp_target(
+                                    side, entry, _pool.get("level"),
+                                    candidates=(0.25, 0.5, 1.0, 2.0),
+                                    single_exit=False,
+                                )
                             STATE["scalp_target_status"] = _scalp_plan.get("status", "UNKNOWN")
                             STATE["scalp_target_price"] = safe_float(_scalp_plan.get("target_price"), 0.0)
                             STATE["scalp_target_tp1_price"] = safe_float(_scalp_plan.get("tp1_target_price"), 0.0)
                             STATE["scalp_target_selected_pct"] = safe_float(_scalp_plan.get("target_pct"), 0.0)
+                            STATE["scalp_target_expected_net_pct"] = safe_float(_scalp_plan.get("expected_net_profit_pct"), 0.0)
                             STATE["scalp_target_selection_reason"] = str(_scalp_plan.get("reason") or "target_not_available")
+                            if _single_exit_range and _range_costs.get("status") != "VALID":
+                                STATE["scalp_target_selection_reason"] = (
+                                    str(_range_costs.get("reason") or "range_cost_model_incomplete")
+                                )
                         else:
                             STATE["scalp_target_status"] = "NO_TARGET"
                             STATE["scalp_target_price"] = 0.0
                             STATE["scalp_target_tp1_price"] = 0.0
                             STATE["scalp_target_selected_pct"] = 0.0
+                            STATE["scalp_target_expected_net_pct"] = 0.0
+                            STATE["scalp_target_cost_status"] = "INCOMPLETE" if STATE.get("scalp_single_exit_enabled") else "NOT_REQUIRED"
                             STATE["scalp_target_selection_reason"] = "no_verified_opposing_pool"
                         record_trade_management_event(
                             "OPPOSING_LIQUIDITY_REFRESH", "OBSERVED",
@@ -3918,6 +4173,9 @@ class LiveTradeManager:
                             scalp_target_price=STATE.get("scalp_target_price", 0.0),
                             scalp_target_tp1_price=STATE.get("scalp_target_tp1_price", 0.0),
                             scalp_target_status=STATE.get("scalp_target_status", "UNKNOWN"),
+                            scalp_target_cost_status=STATE.get("scalp_target_cost_status", "UNKNOWN"),
+                            scalp_target_estimated_cost_pct=STATE.get("scalp_target_estimated_cost_pct", 0.0),
+                            scalp_target_expected_net_pct=STATE.get("scalp_target_expected_net_pct", 0.0),
                             reason=STATE["scalp_target_selection_reason"],
                         )
                     except Exception as _pool_error:
@@ -3925,12 +4183,30 @@ class LiveTradeManager:
                         STATE["opposing_liquidity_level"] = 0.0
                         STATE["opposing_liquidity_distance_pct"] = 0.0
                         # Keep a previously latched target through transient pool-data errors.
-                        if not (str(STATE.get("scalp_target_status") or "").upper() == "VALID"
-                                and safe_float(STATE.get("scalp_target_price"), 0.0) > 0):
+                        # This remains safe only while its cost snapshot is fresh. If the
+                        # economics expired, fail closed and invalidate the old
+                        # target until fresh pool + fee + funding data are obtained.
+                        _latched_target_valid = (
+                            str(STATE.get("scalp_target_status") or "").upper() == "VALID"
+                            and safe_float(STATE.get("scalp_target_price"), 0.0) > 0
+                        )
+                        if bool(STATE.get("scalp_single_exit_enabled")) and _cost_snapshot_stale:
                             STATE["scalp_target_status"] = "UNKNOWN"
                             STATE["scalp_target_price"] = 0.0
                             STATE["scalp_target_tp1_price"] = 0.0
                             STATE["scalp_target_selected_pct"] = 0.0
+                            STATE["scalp_target_expected_net_pct"] = -1.0
+                            STATE["scalp_target_cost_status"] = "INCOMPLETE"
+                            STATE["scalp_target_cost_updated_at"] = 0.0
+                            STATE["scalp_target_cost_breakdown"] = {}
+                            STATE["scalp_target_selection_reason"] = "stale_cost_snapshot_pool_refresh_failed"
+                        elif not _latched_target_valid:
+                            STATE["scalp_target_status"] = "UNKNOWN"
+                            STATE["scalp_target_price"] = 0.0
+                            STATE["scalp_target_tp1_price"] = 0.0
+                            STATE["scalp_target_selected_pct"] = 0.0
+                            STATE["scalp_target_expected_net_pct"] = 0.0
+                            STATE["scalp_target_cost_status"] = "INCOMPLETE" if STATE.get("scalp_single_exit_enabled") else "NOT_REQUIRED"
                             STATE["scalp_target_selection_reason"] = "pool_analysis_error"
                         log_execution(
                             f"[OPPOSING_LIQUIDITY] {symbol}: {type(_pool_error).__name__}: {_pool_error}",
@@ -4091,8 +4367,18 @@ class LiveTradeManager:
                     "INFO", debounce_key=f"adaptive_management_{symbol}", debounce_sec=5,
                 )
         except Exception as _adaptive_error:
-            # Intelligence failure is fail-closed; exchange-native SL/TP and
-            # reconciliation continue untouched.
+            # Intelligence failure is fail-closed: invalidate the cached snapshot
+            # too, otherwise the Board could act on a previously valid stale MFE
+            # or reversal while this cycle's market data is unavailable.
+            STATE["adaptive_management_snapshot"] = {
+                "valid": False, "market_regime": "UNKNOWN",
+                "entry_quality": "UNKNOWN", "entry_timing": "UNKNOWN",
+                "reason": "snapshot_exception",
+            }
+            STATE["range_live_market_regime"] = "UNKNOWN"
+            STATE["range_live_entry_timing"] = "UNKNOWN"
+            STATE["range_live_entry_quality"] = "UNKNOWN"
+            STATE["range_live_candle_ts"] = 0.0
             STATE["range_live_favorable_excursion_pct"] = 0.0
             STATE["range_live_current_favorable_pct"] = 0.0
             STATE["range_live_capture_tier_pct"] = 0.0
@@ -4241,6 +4527,11 @@ class LiveTradeManager:
             "scalp_target_tp1_price": safe_float(STATE.get("scalp_target_tp1_price"), 0.0),
             "scalp_target_selected_pct": safe_float(STATE.get("scalp_target_selected_pct"), 0.0),
             "scalp_target_selection_reason": str(STATE.get("scalp_target_selection_reason") or ""),
+            "scalp_target_cost_status": str(STATE.get("scalp_target_cost_status") or "UNKNOWN"),
+            "scalp_target_estimated_cost_pct": safe_float(STATE.get("scalp_target_estimated_cost_pct"), 0.0),
+            "scalp_target_expected_net_pct": safe_float(STATE.get("scalp_target_expected_net_pct"), -1.0),
+            "scalp_target_cost_updated_at": safe_float(STATE.get("scalp_target_cost_updated_at"), 0.0),
+            "scalp_target_cost_breakdown": dict(STATE.get("scalp_target_cost_breakdown") or {}),
             "scalp_single_exit_enabled": bool(STATE.get("scalp_single_exit_enabled", False)),
             "range_reversal_score": safe_float(STATE.get("range_reversal_score"), 0.0),
             "range_adverse_closed_candle": bool(STATE.get("range_adverse_closed_candle", False)),
@@ -4481,10 +4772,15 @@ class LiveTradeManager:
                 # Policy: the exchange-native SL is immutable after entry.
                 # Profit protection is synthetic/local and closes through the
                 # strict reduce-only execution path; never cancel/replace venue SL.
-                event = "BREAKEVEN_APPLIED" if action == TradeDecisionType.BREAKEVEN else "TRAIL_UPDATED"
+                event = (
+                    "BREAKEVEN_APPLIED" if action == TradeDecisionType.BREAKEVEN
+                    else "PROFIT_LOCK_APPLIED" if action == TradeDecisionType.LOCK_PROFITS
+                    else "TRAIL_UPDATED"
+                )
                 record_trade_management_event(
                     event, "LOCAL_STATE_UPDATED",
                     log_level="INFO", **common, new_sl=new_sl,
+                    locked_profit_pct=params.get("locked_profit_pct"),
                     native_sl_unchanged=True,
                     native_sl_order_id=STATE.get("native_sl_order_id"),
                     protection_layer="INTERNAL_SYNTHETIC_ONLY")
@@ -6942,6 +7238,11 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "profit_mode": STANDARD_MODE, "profit_mode_reason": "awaiting_confirmed_market_regime", "profit_mode_evidence": [],
             "profit_mode_candidate": None, "profit_mode_candidate_count": 0, "profit_mode_last_candle_ts": 0.0,
             "scalp_single_exit_enabled": False,
+            "scalp_target_cost_status": "UNKNOWN",
+            "scalp_target_estimated_cost_pct": 0.0,
+            "scalp_target_expected_net_pct": 0.0,
+            "scalp_target_cost_updated_at": 0.0,
+            "scalp_target_cost_breakdown": {},
             "range_target_price": 0.0, "range_target_move_pct": 0.0, "range_target_reason": "",
             "opposing_liquidity_status": "UNKNOWN", "opposing_liquidity_level": 0.0,
             "opposing_liquidity_distance_pct": 0.0, "opposing_liquidity_timestamp": 0.0,
@@ -7086,6 +7387,11 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "profit_mode": STANDARD_MODE, "profit_mode_reason": "awaiting_confirmed_market_regime", "profit_mode_evidence": [],
             "profit_mode_candidate": None, "profit_mode_candidate_count": 0, "profit_mode_last_candle_ts": 0.0,
             "scalp_single_exit_enabled": False,
+            "scalp_target_cost_status": "UNKNOWN",
+            "scalp_target_estimated_cost_pct": 0.0,
+            "scalp_target_expected_net_pct": 0.0,
+            "scalp_target_cost_updated_at": 0.0,
+            "scalp_target_cost_breakdown": {},
             "range_target_price": 0.0, "range_target_move_pct": 0.0, "range_target_reason": "",
             "opposing_liquidity_status": "UNKNOWN", "opposing_liquidity_level": 0.0,
             "opposing_liquidity_distance_pct": 0.0, "opposing_liquidity_timestamp": 0.0,

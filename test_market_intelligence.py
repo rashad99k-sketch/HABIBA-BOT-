@@ -1313,3 +1313,38 @@ def test_zone_quality_contract_exposes_defense_and_exhaustion_metrics():
     source = Path("ggp_market_intelligence.py").read_text(encoding="utf-8")
     for field in zone_fields:
         assert f'"{field}"' in source
+
+
+def test_range_single_exit_cost_model_selects_largest_net_viable_target_for_buy_and_sell():
+    for side, pool in (("BUY", 101.20), ("SELL", 98.80)):
+        plan = build_scalp_target(
+            side, 100.0, pool, candidates=(0.25, 0.50, 1.00),
+            single_exit=True, estimated_round_trip_cost_pct=0.17,
+            minimum_net_profit_pct=0.05, require_cost_model=True,
+        )
+        assert plan["status"] == "VALID"
+        assert plan["target_pct"] == 1.0
+        assert plan["expected_net_profit_pct"] == 0.83
+        assert plan["tp1_target_price"] == 0.0
+        assert plan["target_price"] < pool if side == "BUY" else plan["target_price"] > pool
+
+
+def test_range_single_exit_rejects_target_when_costs_erase_minimum_net_profit():
+    plan = build_scalp_target(
+        "BUY", 100.0, 100.31, candidates=(0.25, 0.50, 1.00),
+        single_exit=True, estimated_round_trip_cost_pct=0.21,
+        minimum_net_profit_pct=0.05, require_cost_model=True,
+    )
+    assert plan["status"] == "NO_TARGET"
+    assert plan["expected_net_profit_pct"] == 0.04
+    assert plan["reason"] == "range_target_net_profit_below_minimum_after_costs"
+
+
+def test_range_single_exit_fails_closed_when_cost_model_is_missing():
+    plan = build_scalp_target(
+        "SELL", 100.0, 99.60, candidates=(0.25, 0.50, 1.00),
+        single_exit=True, estimated_round_trip_cost_pct=None,
+        minimum_net_profit_pct=0.05, require_cost_model=True,
+    )
+    assert plan["status"] == "NO_TARGET"
+    assert plan["reason"] == "range_target_cost_model_incomplete"

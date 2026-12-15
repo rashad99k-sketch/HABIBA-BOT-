@@ -190,18 +190,26 @@ def evaluate_trade_management_snapshot(
         "entry_market_regime": "UNKNOWN", "gross_roe_at_tier_pct": 0.0,
         "adx": 0.0, "di_plus": 0.0, "di_minus": 0.0,
         "macd_histogram": 0.0, "tsi_spread": 0.0, "rsi": 50.0,
-        "volume_ratio": 0.0, "atr": 0.0, "reason": "insufficient_valid_data",
+        "volume_ratio": 0.0, "atr": 0.0,
+        "efficiency_ratio": 0.0, "candle_overlap_ratio": 0.0,
+        "directional_persistence": 0.0, "atr_expansion_ratio": 0.0,
+        "closed_structure_break": False,
+        "reason": "insufficient_valid_data",
     }
     if direction not in {"BUY", "SELL"} or not isinstance(closed_frame, pd.DataFrame):
         return result
     required = {"open", "high", "low", "close", "volume"}
-    if not required.issubset(closed_frame.columns) or len(closed_frame) < 60:
+    # EMA200 is part of the trend-quality decision. Do not initialize it
+    # from a short 60-180 bar slice and treat that unstable value as confirmed.
+    # The manager requests 401 rows so one forming candle can be excluded while
+    # retaining 400 closed bars for a meaningful EMA200 warm-up.
+    if not required.issubset(closed_frame.columns) or len(closed_frame) < 400:
         return result
-    frame = closed_frame.tail(180).copy()
+    frame = closed_frame.tail(400).copy()
     for col in required:
         frame[col] = pd.to_numeric(frame[col], errors="coerce")
     frame = frame.dropna(subset=["open", "high", "low", "close", "volume"])
-    if len(frame) < 60 or (frame["close"] <= 0).any():
+    if len(frame) < 400 or (frame["close"] <= 0).any():
         return result
     entry, mark = _num(entry_price), _num(mark_price)
     if entry <= 0 or mark <= 0:
@@ -226,7 +234,8 @@ def evaluate_trade_management_snapshot(
     rsi_s = rsi_s.mask((loss == 0) & (gain > 0), 100.0)
     rsi_s = rsi_s.mask((gain == 0) & (loss > 0), 0.0)
     rsi_s = rsi_s.mask((gain == 0) & (loss == 0), 50.0)
-    vol_avg = frame["volume"].rolling(20).mean()
+    # Compare the latest closed candle's participation to prior bars only.
+    vol_avg = frame["volume"].shift(1).rolling(20, min_periods=10).mean()
     atr = _num(atr_s.iloc[-1])
     adx = _num(adx_s.iloc[-1])
     plus, minus = _num(plus_s.iloc[-1]), _num(minus_s.iloc[-1])
@@ -242,10 +251,70 @@ def evaluate_trade_management_snapshot(
     ema_aligned = (ema9.iloc[-1] > ema50.iloc[-1] > ema200.iloc[-1]) if direction == "BUY" else (ema9.iloc[-1] < ema50.iloc[-1] < ema200.iloc[-1])
     macd_support = hist_now > 0 if direction == "BUY" else hist_now < 0
     tsi_support = tsi_now > 0 if direction == "BUY" else tsi_now < 0
-    if adx < 18.0 or (adx < 20.0 and di_gap < 5.0 and not ema_aligned):
-        regime = "RANGE"
-    elif adx >= 22.0 and di_aligned and ema_aligned and macd_support and tsi_support:
+
+    # Multi-factor regime evidence from completed candles only. Efficiency ratio
+    # distinguishes directional travel from chop; overlap and persistence stop
+    # ADX alone from declaring a trend or a range.
+    recent_close = close.tail(21)
+    path_length = float(recent_close.diff().abs().sum())
+    efficiency_ratio = (
+        abs(float(recent_close.iloc[-1]) - float(recent_close.iloc[0])) / path_length
+        if path_length > 0 else 0.0
+    )
+    recent_ranges = frame.tail(20)
+    overlaps = []
+    for idx in range(1, len(recent_ranges)):
+        previous = recent_ranges.iloc[idx - 1]
+        current_bar = recent_ranges.iloc[idx]
+        overlap = max(
+            0.0,
+            min(float(previous["high"]), float(current_bar["high"]))
+            - max(float(previous["low"]), float(current_bar["low"])),
+        )
+        denominator = max(
+            min(
+                float(previous["high"] - previous["low"]),
+                float(current_bar["high"] - current_bar["low"]),
+            ),
+            1e-12,
+        )
+        overlaps.append(min(1.0, overlap / denominator))
+    candle_overlap_ratio = (sum(overlaps) / len(overlaps)) if overlaps else 1.0
+    directional_changes = close.diff().tail(8).dropna()
+    if direction == "BUY":
+        directional_persistence = float((directional_changes > 0).mean()) if len(directional_changes) else 0.0
+    else:
+        directional_persistence = float((directional_changes < 0).mean()) if len(directional_changes) else 0.0
+    atr_baseline = _num(atr_s.tail(20).mean())
+    atr_expansion_ratio = atr / atr_baseline if atr_baseline > 0 else 0.0
+
+    # A confirmed close beyond a previously confirmed swing is structural
+    # damage; an intrabar wick is not enough to demote a trend.
+    closed_swing_high, closed_swing_low = _latest_confirmed_swings(frame)
+    last_closed_price = _num(close.iloc[-1])
+    closed_structure_break = bool(
+        (direction == "BUY" and closed_swing_low is not None and last_closed_price < closed_swing_low)
+        or (direction == "SELL" and closed_swing_high is not None and last_closed_price > closed_swing_high)
+    )
+    trend_evidence = (
+        adx >= 22.0 and di_aligned and di_gap >= 4.0 and ema_aligned
+        and macd_support and tsi_support
+        and efficiency_ratio >= 0.30 and directional_persistence >= 0.625
+        and candle_overlap_ratio <= 0.68 and not closed_structure_break
+    )
+    range_evidence_count = sum((
+        adx < 18.0,
+        di_gap <= 4.0,
+        efficiency_ratio <= 0.24,
+        candle_overlap_ratio >= 0.58,
+        directional_persistence <= 0.50,
+        atr_expansion_ratio <= 0.92,
+        0.0 < volume_ratio <= 0.80,
+    ))
+    if trend_evidence:
         regime = "TREND"
+    elif range_evidence_count >= 3 and (efficiency_ratio <= 0.28 or candle_overlap_ratio >= 0.62):
+        regime = "RANGE"
     else:
         regime = "TRANSITION"
 
@@ -378,8 +447,18 @@ def evaluate_trade_management_snapshot(
     bar = active_candle if isinstance(active_candle, dict) else {}
     o, h, lo = _num(bar.get("open")), _num(bar.get("high")), _num(bar.get("low"))
     if not (o > 0 and h >= o and lo > 0 and lo <= o and h >= lo):
-        result.update({"valid": True, "market_regime": regime, "entry_timing": entry_timing,
-                       "late_entry": entry_late, "reason": "no_verified_active_candle"})
+        result.update({
+            "valid": True, "market_regime": regime, "entry_timing": entry_timing,
+            "late_entry": entry_late, "reason": "no_verified_active_candle",
+            "adx": round(adx, 3), "di_plus": round(plus, 3), "di_minus": round(minus, 3),
+            "macd_histogram": hist_now, "tsi_spread": tsi_now, "rsi": round(rsi, 2),
+            "volume_ratio": round(volume_ratio, 3), "atr": atr,
+            "efficiency_ratio": round(efficiency_ratio, 4),
+            "candle_overlap_ratio": round(candle_overlap_ratio, 4),
+            "directional_persistence": round(directional_persistence, 4),
+            "atr_expansion_ratio": round(atr_expansion_ratio, 4),
+            "closed_structure_break": closed_structure_break,
+        })
         return result
     body = abs(mark-o)
     upper_wick = max(0.0, h-max(o, mark))
@@ -477,6 +556,11 @@ def evaluate_trade_management_snapshot(
         "di_plus": round(plus, 3), "di_minus": round(minus, 3),
         "macd_histogram": hist_now, "tsi_spread": tsi_now, "rsi": round(rsi, 2),
         "volume_ratio": round(volume_ratio, 3), "atr": atr,
+        "efficiency_ratio": round(efficiency_ratio, 4),
+        "candle_overlap_ratio": round(candle_overlap_ratio, 4),
+        "directional_persistence": round(directional_persistence, 4),
+        "atr_expansion_ratio": round(atr_expansion_ratio, 4),
+        "closed_structure_break": closed_structure_break,
         "reason": ",".join(reasons) if reasons else "no_confirmed_reversal",
         "leverage": max(1.0, _num(leverage, 20.0)),
     })

@@ -113,6 +113,7 @@ def classify_profit_mode(context: Dict[str, Any]) -> Tuple[str, str, Tuple[str, 
 
     regime = str(ctx.get("regime") or "UNKNOWN").upper()
     state = str(ctx.get("trade_state") or "UNKNOWN").upper()
+    adaptive_regime = str(ctx.get("adaptive_regime") or "UNKNOWN").upper()
     adx = _number(ctx.get("adx"))
     adx_slope = _number(ctx.get("adx_slope"))
     continuation = _number(ctx.get("continuation_probability"))
@@ -129,7 +130,10 @@ def classify_profit_mode(context: Dict[str, Any]) -> Tuple[str, str, Tuple[str, 
     di_aligned = (plus > minus) if side == "BUY" and di_known else (minus > plus) if side == "SELL" and di_known else False
     di_spread = abs(plus - minus) if di_known else None
     range_labels = {"RANGE", "RANGE_CHOP", "CHOP", "CHOPPY", "COMPRESSION", "SIDEWAYS", "RANGING", "RANGE_BOUND", "LOW_VOLATILITY"}
-    regime_range = regime in range_labels or state in range_labels
+    regime_range = (
+        regime in range_labels or state in range_labels
+        or adaptive_regime == "RANGE"
+    )
     weak_adx = adx is not None and (adx < 18.0 or (adx < 20.0 and adx_slope is not None and adx_slope <= 0.0))
     weak_continuation = continuation is not None and continuation <= 0.48
     low_volume = volume_ratio is not None and volume_ratio <= 0.75
@@ -144,6 +148,10 @@ def classify_profit_mode(context: Dict[str, Any]) -> Tuple[str, str, Tuple[str, 
     evidence = []
     if regime_range:
         evidence.append("range_or_chop_regime")
+    if adaptive_regime == "RANGE":
+        evidence.append("closed_candle_multi_factor_range")
+    elif adaptive_regime == "TREND":
+        evidence.append("closed_candle_multi_factor_trend")
     if weak_adx:
         evidence.append("weak_or_falling_adx")
     if weak_continuation:
@@ -161,9 +169,14 @@ def classify_profit_mode(context: Dict[str, Any]) -> Tuple[str, str, Tuple[str, 
 
     # Trend riding requires several independent, side-aligned observations.
     momentum_support = (momentum_strength is not None and momentum_strength >= 55.0) or bool(ctx.get("trend_expansion", False))
-    regime_trend = regime in {"STRONG_TREND", "VERY_STRONG", "EXPANSION"} or state in {"TREND_RIDE", "EXPANSION", "HEALTHY_PULLBACK"}
+    regime_trend = (
+        regime in {"STRONG_TREND", "VERY_STRONG", "EXPANSION"}
+        or state in {"TREND_RIDE", "EXPANSION", "HEALTHY_PULLBACK"}
+        or adaptive_regime in {"TREND", "STRONG_TREND"}
+    )
     confirmed_trend = (
-        not structure_broken
+        adaptive_regime != "RANGE"
+        and not structure_broken
         and regime_trend
         and adx is not None and adx >= 22.0
         and adx_slope is not None and adx_slope >= -1.5
@@ -179,7 +192,12 @@ def classify_profit_mode(context: Dict[str, Any]) -> Tuple[str, str, Tuple[str, 
     # supporting weakness, OR explicit thin-liquidity evidence plus weak trend data.
     # An explicit range label plus two independent weakness observations is
     # sufficient when at least one core trend metric is available.
-    range_confirmed = regime_range and weakness_count >= 2 and (adx is not None or continuation is not None)
+    # The adaptive label is itself a multi-factor closed-candle decision;
+    # it can qualify range only after its independent evidence stack passed.
+    range_confirmed = (
+        adaptive_regime == "RANGE"
+        or (regime_range and weakness_count >= 2 and (adx is not None or continuation is not None))
+    )
     weak_market_confirmed = (
         weak_adx and weak_continuation and (low_volume or di_tangled or thin_liquidity)
     )
@@ -454,6 +472,137 @@ def range_intrabar_reversal_should_exit(context: Dict[str, Any]) -> Tuple[bool, 
         tier = "2.00%" if mfe >= 2.0 else "1.00%" if mfe >= 1.0 else "0.50%" if mfe >= 0.5 else "0.25%"
     prefix = "late_entry_profit_lock" if mode == TREND_MODE else "intrabar"
     return True, f"{prefix}_{tier.replace('.', '_').replace('%', '')}_confirmed_reversal_capture", tier
+
+
+def adaptive_profit_lock_plan(context: Dict[str, Any]) -> Tuple[float, str, float]:
+    """Return a monotonic synthetic profit-stop candidate for the existing Board.
+
+    This is deliberately not a close engine and never touches exchange orders.
+    It protects a portion of already-observed MFE only when the entry/regime and
+    independent retracement/reversal evidence justify it. RANGE_SCALP is excluded:
+    its verified single target remains the sole routine range exit.
+    """
+    ctx = context if isinstance(context, dict) else {}
+    direction = str(ctx.get("side") or "").upper()
+    mode = str(ctx.get("profit_mode") or STANDARD_MODE).upper()
+    if direction not in {"BUY", "SELL"} or mode == RANGE_MODE:
+        return 0.0, "profit_lock_not_applicable", 0.0
+
+    snapshot = ctx.get("adaptive_management")
+    if not isinstance(snapshot, dict) or not bool(snapshot.get("valid")):
+        return 0.0, "adaptive_snapshot_unavailable", 0.0
+
+    entry = _number(ctx.get("entry"), 0.0) or 0.0
+    current = _number(ctx.get("current_price"), 0.0) or 0.0
+    current_sl = _number(ctx.get("synthetic_sl"), 0.0) or 0.0
+    if entry <= 0 or current <= 0:
+        return 0.0, "profit_lock_price_unavailable", 0.0
+
+    regime = str(snapshot.get("market_regime") or ctx.get("market_regime") or "UNKNOWN").upper()
+    quality = str(snapshot.get("entry_quality") or ctx.get("entry_quality") or "UNKNOWN").upper()
+    mfe = _number(snapshot.get("favorable_excursion_pct"), 0.0) or 0.0
+    current_favorable = _number(snapshot.get("current_favorable_pct"), 0.0) or 0.0
+    retraced = bool(snapshot.get("retracement_confirmed"))
+    rejection = bool(snapshot.get("rejection_confirmed"))
+    momentum = bool(snapshot.get("momentum_reversal_confirmed"))
+    structure_break = bool(snapshot.get("structure_break") or snapshot.get("closed_structure_break"))
+    stop_warning = bool(snapshot.get("stop_risk_warning"))
+    reversal_confirmed = bool(snapshot.get("reversal_confirmed"))
+    reversal_score = _number(snapshot.get("reversal_score"), 0.0) or 0.0
+
+    if mfe <= 0 or current_favorable <= 0:
+        return 0.0, "no_open_profit_to_lock", 0.0
+
+    # Early entries and healthy pullbacks must be allowed to breathe in a
+    # proven trend. They are protected only after a real structural break or
+    # the complete adaptive reversal evidence has formed.
+    protected_entry = quality in {"EARLY_ENTRY", "HEALTHY_PULLBACK"}
+    strict_reversal = bool(
+        reversal_confirmed or (structure_break and retraced)
+        or (retraced and rejection and momentum and reversal_score >= 5.5)
+    )
+
+    if quality == "LATE_ENTRY":
+        eligible = (
+            mfe >= 0.25 and current_favorable >= 0.10
+            and (stop_warning or strict_reversal)
+        )
+        floor_fraction, minimum_floor, label = 0.50, 0.05, "late_entry_profit_lock"
+    elif regime == "TREND":
+        eligible = (
+            mfe >= 1.00 and current_favorable >= 0.25
+            and strict_reversal
+        )
+        floor_fraction, minimum_floor, label = 0.45, 0.15, "trend_reversal_profit_lock"
+    elif regime == "TRANSITION":
+        eligible = (
+            mfe >= 0.50 and current_favorable >= 0.15
+            and retraced and (strict_reversal or (rejection and momentum and reversal_score >= 4.0))
+        )
+        floor_fraction, minimum_floor, label = 0.35, 0.08, "transition_profit_lock"
+    else:
+        eligible = (
+            mfe >= 0.50 and current_favorable >= 0.15
+            and strict_reversal
+        )
+        floor_fraction, minimum_floor, label = 0.35, 0.08, "confirmed_weakening_profit_lock"
+
+    if protected_entry and regime == "TREND" and not strict_reversal:
+        eligible = False
+    if not eligible:
+        return 0.0, "profit_lock_evidence_not_confirmed", 0.0
+
+    # Keep a buffer below the current mark so the new synthetic stop does not
+    # immediately trigger because of quote noise or the same candle's retrace.
+    market_buffer_pct = max(0.03, current_favorable * 0.15)
+    maximum_floor = current_favorable - market_buffer_pct
+    floor_pct = min(mfe * floor_fraction, maximum_floor)
+    if floor_pct < minimum_floor:
+        return 0.0, "profit_lock_floor_too_close_to_market", 0.0
+
+    candidate = entry * (1.0 + floor_pct / 100.0) if direction == "BUY" else entry * (1.0 - floor_pct / 100.0)
+    # A profit stop must remain on the profitable side of entry and behind the
+    # current mark; never loosen the existing synthetic protection.
+    if direction == "BUY":
+        if candidate <= entry or candidate >= current:
+            return 0.0, "profit_lock_candidate_invalid_for_buy", 0.0
+        if current_sl > 0 and candidate <= current_sl + entry * 0.0005:
+            return 0.0, "existing_buy_stop_already_tighter", 0.0
+    else:
+        if candidate >= entry or candidate <= current:
+            return 0.0, "profit_lock_candidate_invalid_for_sell", 0.0
+        if current_sl > 0 and candidate >= current_sl - entry * 0.0005:
+            return 0.0, "existing_sell_stop_already_tighter", 0.0
+
+    return round(candidate, 12), label, round(floor_pct, 5)
+
+
+def estimate_range_execution_costs(
+    *, taker_fee_pct: float, spread_pct: float,
+    slippage_pct: float, funding_pct: float,
+) -> Dict[str, float]:
+    """Estimate conservative round-trip cost in underlying-price percentage.
+
+    The taker fee is the per-side fee; opening and closing are both charged.
+    Spread is the full quoted spread and slippage is an additional adverse-fill
+    allowance. Funding is absolute and assumes one settlement.
+    """
+    values = {
+        "taker_fee_pct": _number(taker_fee_pct),
+        "spread_pct": _number(spread_pct),
+        "slippage_pct": _number(slippage_pct),
+        "funding_pct": _number(funding_pct),
+    }
+    if any(value is None or value < 0 for value in values.values()):
+        return {"status": "INCOMPLETE"}
+    total = 2.0 * values["taker_fee_pct"] + values["spread_pct"] + values["slippage_pct"] + values["funding_pct"]
+    return {
+        "status": "VALID",
+        **{key: round(value, 6) for key, value in values.items()},
+        "round_trip_cost_pct": round(total, 6),
+        "funding_settlements_assumed": 1.0,
+    }
+
 
 def adaptive_range_target_price(side: str, entry_price: float, atr: float,
                                 swing_levels: Iterable[float] = (),

@@ -315,7 +315,8 @@ def select_scalp_target_pct(opposing_distance_pct, candidates=(0.25, 0.5, 1.0, 2
 
 def build_scalp_target(side, entry_price, opposing_pool_level,
                           candidates=(0.25, 0.5, 1.0, 2.0), pool_buffer_pct=0.05,
-                          single_exit=False):
+                          single_exit=False, estimated_round_trip_cost_pct=None,
+                          minimum_net_profit_pct=0.05, require_cost_model=False):
     """Build a fixed entry-anchored target strictly before opposing liquidity.
 
     The pool is selected beyond the live mark price; target distance is then
@@ -342,6 +343,28 @@ def build_scalp_target(side, entry_price, opposing_pool_level,
                 "entry_distance_pct": round(distance_pct, 6),
                 "reason": ("opposing_pool_too_close_for_single_exit_target"
                            if single_exit else "insufficient_room_for_two_stage_50_50_scalp_target")}
+
+    estimated_cost = _num(estimated_round_trip_cost_pct)
+    minimum_net = _num(minimum_net_profit_pct)
+    expected_net = selected - estimated_cost if estimated_cost is not None else None
+    if require_cost_model and (
+        estimated_cost is None or estimated_cost < 0
+        or minimum_net is None or minimum_net < 0
+    ):
+        return {"status": "NO_TARGET", "target_price": 0.0, "tp1_target_price": 0.0,
+                "target_pct": 0.0, "tp1_target_pct": 0.0,
+                "entry_distance_pct": round(distance_pct, 6),
+                "estimated_round_trip_cost_pct": estimated_cost,
+                "expected_net_profit_pct": None,
+                "reason": "range_target_cost_model_incomplete"}
+    if require_cost_model and expected_net < minimum_net:
+        return {"status": "NO_TARGET", "target_price": 0.0, "tp1_target_price": 0.0,
+                "target_pct": 0.0, "tp1_target_pct": 0.0,
+                "entry_distance_pct": round(distance_pct, 6),
+                "estimated_round_trip_cost_pct": estimated_cost,
+                "expected_net_profit_pct": round(expected_net, 6),
+                "reason": "range_target_net_profit_below_minimum_after_costs"}
+
     target = entry * (1.0 + selected / 100.0) if direction == "BUY" else entry * (1.0 - selected / 100.0)
     before_pool = target < pool if direction == "BUY" else target > pool
     if not before_pool:
@@ -353,6 +376,8 @@ def build_scalp_target(side, entry_price, opposing_pool_level,
         return {"status": "VALID", "target_price": round(float(target), 12),
                 "tp1_target_price": 0.0, "target_pct": float(selected),
                 "tp1_target_pct": 0.0, "entry_distance_pct": round(distance_pct, 6),
+                "estimated_round_trip_cost_pct": estimated_cost,
+                "expected_net_profit_pct": round(expected_net, 6) if expected_net is not None else None,
                 "reason": reason + "_entry_anchored_single_exit_before_opposing_pool"}
     tp1_pct = selected / 2.0
     tp1_target = entry * (1.0 + tp1_pct / 100.0) if direction == "BUY" else entry * (1.0 - tp1_pct / 100.0)
