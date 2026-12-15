@@ -4190,6 +4190,12 @@ class LiveTradeManager:
             "range_adverse_rejection_candle": bool(STATE.get("range_adverse_rejection_candle", False)),
             "range_favorable_move_pct": safe_float(STATE.get("range_favorable_move_pct"), 0.0),
             "range_reversal_candle_ts": safe_float(STATE.get("range_reversal_candle_ts"), 0.0),
+            "range_live_favorable_excursion_pct": safe_float(STATE.get("range_live_favorable_excursion_pct"), 0.0),
+            "range_live_retracement_confirmed": bool(STATE.get("range_live_retracement_confirmed", False)),
+            "range_live_liquidity_sweep": bool(STATE.get("range_live_liquidity_sweep", False)),
+            "range_live_rejection_confirmed": bool(STATE.get("range_live_rejection_confirmed", False)),
+            "range_live_reversal_score": safe_float(STATE.get("range_live_reversal_score"), 0.0),
+            "range_live_candle_ts": safe_float(STATE.get("range_live_candle_ts"), 0.0),
             "opposing_liquidity": {
                 "status": STATE.get("opposing_liquidity_status", "UNKNOWN"),
                 "level": safe_float(STATE.get("opposing_liquidity_level"), 0.0),
