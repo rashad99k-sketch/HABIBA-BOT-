@@ -200,6 +200,7 @@ def test_golden_cross_recalculates_zone_quality_with_exact_retest(monkeypatch):
         calls.append(dict(kwargs.get("retest") or {}))
         return real_evaluator(side, zone, candles, **kwargs)
 
+
     monkeypatch.setattr(ies, "detect_ema50_100_cross", lambda *args, **kwargs: {
         "status": "CONFIRMED", "cross_timestamp": cross_ts,
         "cross_event_id": "retest-quality-cross", "direction": "BUY",
