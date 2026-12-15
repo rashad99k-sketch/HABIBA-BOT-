@@ -172,11 +172,12 @@ def test_golden_cross_missing_zone_freshness_is_not_inferred(monkeypatch):
     # or zone-formation timestamp. The evaluator's freshness component must
     # therefore award zero points instead of inferring freshness from the cross.
     captured = {}
+    real_evaluate_zone_quality = zone_quality_evaluator.evaluate_zone_quality
+
     def capture_quality(side, candidate, *args, **kwargs):
         captured["candidate"] = dict(candidate)
-        return zone_quality_evaluator.evaluate_zone_quality(
-            side, candidate, *args, **kwargs
-        )
+        return real_evaluate_zone_quality(side, candidate, *args, **kwargs)
+
     monkeypatch.setattr(zone_quality_evaluator, "evaluate_zone_quality", capture_quality)
     frame.loc[111, ["open", "low", "high", "close"]] = [82.7, 82.6, 83.5, 83.0]
     frame.loc[112, ["open", "low", "high", "close"]] = [82.0, 81.8, 83.5, 83.0]
