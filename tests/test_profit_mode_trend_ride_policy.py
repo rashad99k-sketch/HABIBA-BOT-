@@ -2,8 +2,8 @@
 from ggp_profit_brain import (
     RANGE_MODE, TREND_MODE, STANDARD_MODE,
     advance_profit_mode, classify_profit_mode,
-    momentum_reversal_should_exit, adaptive_trail_multiplier,
-    trend_runner_should_defer_weak_tp2_exit,
+    momentum_reversal_should_exit, range_reversal_should_exit,
+    adaptive_trail_multiplier, trend_runner_should_defer_weak_tp2_exit,
 )
 
 
@@ -67,8 +67,17 @@ def test_range_mode_requires_explicit_two_candle_confirmation():
     assert (mode, pending, count, changed) == (RANGE_MODE, RANGE_MODE, 0, True)
 
 
-def test_confirmed_macd_tsi_rsi_reversal_exits_in_range_mode():
-    assert momentum_reversal_should_exit(RANGE_MODE, True, _reversal(), 1.0)
+def test_range_exit_uses_rejection_and_joint_momentum_gate_not_legacy_momentum_only():
+    # The legacy helper cannot bypass the dedicated range exit gate.
+    assert not momentum_reversal_should_exit(RANGE_MODE, True, _reversal(), 1.0)
+    decision, reason = range_reversal_should_exit({
+        "profit_mode": RANGE_MODE, "side": "BUY",
+        "favorable_move_pct": 0.60, "reversal_score": 7.0,
+        "adverse_closed_candle": True, "adverse_liquidity_sweep": False,
+        "adverse_rejection_candle": True, "momentum_reversal_confirmed": True,
+    })
+    assert decision is True
+    assert "confirmed_rejection" in reason
 
 
 def test_confirmed_macd_tsi_rsi_reversal_keeps_standard_mode_policy():
