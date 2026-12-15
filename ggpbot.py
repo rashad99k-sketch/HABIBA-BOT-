@@ -775,7 +775,8 @@ TOP_LIQUID_COUNT = 80
 SCANNER_UNIVERSE_MAX = _env_int_range("SCANNER_UNIVERSE_MAX", 80, 30, 100)
 INSTITUTIONAL_WATCHLIST_BATCH_SIZE = _env_int_range("INSTITUTIONAL_WATCHLIST_BATCH_SIZE", 12, 4, 24)
 INSTITUTIONAL_WATCHLIST_REFRESH_SECONDS = _env_int_range("INSTITUTIONAL_WATCHLIST_REFRESH_SECONDS", 20, 10, 300)
-INSTITUTIONAL_WATCHLIST_MAX_SYMBOLS = _env_int_range("INSTITUTIONAL_WATCHLIST_MAX_SYMBOLS", 120, 30, 150)
+# Keep the institutional shortlist aligned with the scanner's 20-40 candidate universe.
+INSTITUTIONAL_WATCHLIST_MAX_SYMBOLS = _env_int_range("INSTITUTIONAL_WATCHLIST_MAX_SYMBOLS", 40, 20, 40)
 
 MAX_SPREAD_PERCENT_DEFAULT = 0.08
 MAX_SPREAD_PERCENT_VOLATILE = 0.15
@@ -11432,12 +11433,8 @@ def _entry_authorized_for(symbol, side, entry_type):
     """Validate the Unified Watchlist capability using the identity native to the setup."""
     context = _get_institutional_entry_context()
     authorization = context.get("authorization")
-    allowed = {
-        "LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL",
-        "EXHAUSTION_REVERSAL", "TREND_CONTINUATION_RETEST",
-        "ACCEPTANCE_CONTINUATION", "EARLY_CROSS_CONTINUATION",
-        "INSTITUTIONAL_GOLDEN_CROSS",
-    }
+    # This deployment mode authorizes one entry family only.
+    allowed = {"INSTITUTIONAL_GOLDEN_CROSS"}
     try:
         canonical = roro_canonical_symbol(symbol)
     except Exception:
@@ -11506,6 +11503,8 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
         return False, "closed_candle_or_execution_reference_invalid"
 
     setup_name = str(context.get("setup_type") or "").strip().upper()
+    if setup_name != "INSTITUTIONAL_GOLDEN_CROSS":
+        return False, "ONLY_EMA50_EMA100_INSTITUTIONAL_ZONE_ENTRY_ENABLED"
     if setup_name == "INSTITUTIONAL_GOLDEN_CROSS":
         gate = context.get("zone_retest_gate") if isinstance(context.get("zone_retest_gate"), dict) else {}
         golden = context.get("golden_cross") if isinstance(context.get("golden_cross"), dict) else {}
@@ -11516,6 +11515,7 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
         confirmations = golden.get("confirmations") if isinstance(golden.get("confirmations"), dict) else {}
         try:
             cross_ts = int(cross.get("cross_timestamp"))
+            breakout_ts = int(retest.get("breakout_timestamp"))
             retest_ts = int(retest.get("timestamp"))
             zone_low = float(zone.get("low"))
             zone_high = float(zone.get("high"))
@@ -11531,8 +11531,10 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
             or str(gate.get("cross_event_id")) != str(cross.get("cross_event_id"))
             or str(gate.get("zone_event_id")) != str(golden.get("zone_event_id"))
             or cross_ts not in closed_timestamps
+            or breakout_ts not in closed_timestamps
             or retest_ts not in closed_timestamps
-            or not (cross_ts < retest_ts <= latest_ts)
+            or not (cross_ts < breakout_ts < retest_ts <= latest_ts)
+            or latest_ts - retest_ts > timeframe_ms
             or score < 70
             or not confirmations or not all(confirmations.values())
             or not (0 < zone_low < zone_high)

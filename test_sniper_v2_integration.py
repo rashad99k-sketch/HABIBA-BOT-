@@ -397,7 +397,7 @@ def test_entry_capability_is_bound_to_thread_event_symbol_side_and_setup(monkeyp
     symbol = "BTC/USDT:USDT"
     canonical = ggpbot.roro_canonical_symbol(symbol)
     event_id = "institutional-event-1"
-    cross_event_id = "BUY:EMA9_SESSION_VWAP:1700000000000:RETEST:1700000900000:TRIGGER:1700000900000:ZONE:test-zone"
+    cross_event_id = "BUY:EMA50_EMA100:1700000000000"
     context = {
         "entry_authority": "UNIFIED_WATCHLIST",
         "entry_type": "RORO_INSTITUTIONAL",
@@ -405,7 +405,8 @@ def test_entry_capability_is_bound_to_thread_event_symbol_side_and_setup(monkeyp
         "cross_event_id": cross_event_id,
         "symbol": canonical,
         "side": "BUY",
-        "setup_type": "TREND_CONTINUATION_RETEST",
+        "setup_type": "INSTITUTIONAL_GOLDEN_CROSS",
+        "golden_cross_event_id": cross_event_id,
         "authorization": {
             "authority": "UNIFIED_WATCHLIST",
             "event_id": event_id,
@@ -454,7 +455,7 @@ def test_independent_institutional_capability_does_not_require_cross_event_id(se
     }
     ggpbot._ENTRY_AUTHORITY_LOCAL.context = context
     try:
-        assert ggpbot._entry_authorized_for(symbol, "SELL", "RORO_INSTITUTIONAL")
+        assert not ggpbot._entry_authorized_for(symbol, "SELL", "RORO_INSTITUTIONAL")
     finally:
         ggpbot._ENTRY_AUTHORITY_LOCAL.context = None
 
@@ -482,7 +483,7 @@ def test_early_cross_capability_still_requires_exact_cross_identity():
     }
     ggpbot._ENTRY_AUTHORITY_LOCAL.context = context
     try:
-        assert ggpbot._entry_authorized_for(symbol, "BUY", "RORO_INSTITUTIONAL")
+        assert not ggpbot._entry_authorized_for(symbol, "BUY", "RORO_INSTITUTIONAL")
         context["authorization"]["cross_event_id"] = "different-cross-event"
         assert not ggpbot._entry_authorized_for(symbol, "BUY", "RORO_INSTITUTIONAL")
         context["authorization"].pop("cross_event_id")
@@ -526,8 +527,8 @@ def test_independent_capability_reaches_execute_entry_final_proof_without_cross_
     finally:
         ggpbot._ENTRY_AUTHORITY_LOCAL.context = None
     assert result is False
-    assert any("ENTRY_FINAL_PROOF_REJECT" in message for message in logs)
-    assert not any("ENTRY_AUTHORITY_REJECT" in message for message in logs)
+    assert any("ENTRY_AUTHORITY_REJECT" in message for message in logs)
+    assert not any("ENTRY_FINAL_PROOF_REJECT" in message for message in logs)
 
 
 def test_open_position_rejects_direct_order_without_capability(monkeypatch):

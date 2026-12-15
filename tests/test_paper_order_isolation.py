@@ -1,5 +1,6 @@
 """PAPER-mode order isolation: direct low-level calls must never hit CCXT create_order."""
 
+import pandas as pd
 import ggpbot
 
 
@@ -28,15 +29,37 @@ def test_direct_open_position_in_paper_mode_never_submits_exchange_order(monkeyp
     exchange = _ExchangeSpy()
     symbol = "BTC/USDT:USDT"
     canonical = ggpbot.roro_canonical_symbol(symbol)
-    cross_event_id = "BUY:EMA9_SESSION_VWAP:1700000000000:RETEST:1700000900000:TRIGGER:1700000900000:ZONE:test-zone"
+    cross_event_id = "BUY:EMA50_EMA100:1700000000000"
+    zone_id = "paper-zone-1"
+    latest_ts = 1_800_000_000_000
+    breakout_ts = latest_ts - 900_000
+    cross_ts = latest_ts - 1_800_000
     context = {
         "entry_authority": "UNIFIED_WATCHLIST",
         "entry_type": "RORO_INSTITUTIONAL",
-        "setup_type": "TREND_CONTINUATION_RETEST",
+        "setup_type": "INSTITUTIONAL_GOLDEN_CROSS",
         "event_id": "paper-direct-call-test-event",
         "cross_event_id": cross_event_id,
+        "golden_cross_event_id": cross_event_id,
         "symbol": canonical,
         "side": "BUY",
+        "final_entry_proof_required": True,
+        "timeframe_ms": 900_000,
+        "closed_candle_frame": pd.DataFrame({"timestamp": [cross_ts, breakout_ts, latest_ts]}),
+        "golden_cross": {
+            "state": "ENTRY_READY",
+            "cross": {"status": "CONFIRMED", "cross_timestamp": cross_ts,
+                      "cross_event_id": cross_event_id},
+            "zone": {"zone_id": zone_id, "low": 99.5, "high": 100.5},
+            "zone_quality": {"score": 85},
+            "zone_event_id": zone_id,
+            "retest": {"timestamp": latest_ts, "breakout_timestamp": breakout_ts,
+                       "confirmed": True},
+            "confirmations": {"macd": True, "tsi": True, "adx": True,
+                              "volume": True, "momentum": True},
+        },
+        "zone_retest_gate": {"allowed": True, "cross_event_id": cross_event_id,
+                             "zone_event_id": zone_id},
         "authorization": {
             "authority": "UNIFIED_WATCHLIST",
             "event_id": "paper-direct-call-test-event",

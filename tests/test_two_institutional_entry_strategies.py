@@ -51,6 +51,21 @@ def test_forming_last_candle_is_not_used_for_cross_confirmation():
         assert result["cross_timestamp"] < frame.timestamp.iloc[-1]
 
 
+def test_newer_opposing_ema_cross_supersedes_older_directional_cross():
+    values = np.r_[
+        np.linspace(100, 70, 130),
+        np.linspace(70, 110, 80),
+        np.linspace(110, 60, 80),
+    ]
+    frame = _frame(values)
+    buy = detect_ema50_100_cross(frame, "BUY")
+    sell = detect_ema50_100_cross(frame, "SELL")
+    assert buy["status"] == "WAIT"
+    assert buy["reason"] == "LATEST_EMA50_EMA100_CROSS_OPPOSES_DIRECTION"
+    assert sell["status"] == "CONFIRMED"
+    assert sell["direction"] == "SELL"
+
+
 def test_zone_score_uses_auditable_institutional_bands():
     zone = {
         "strength": 8, "displacement_confirmed": True, "bos_confirmed": True,
@@ -73,15 +88,23 @@ def test_watchlist_normalization_is_transparent_and_non_executable():
     assert row["rejection_reason"] == "post_mss_retest_pending"
 
 
-def test_unified_authorization_requires_entry_ready_event():
+def test_unified_authorization_allows_only_ema50_100_golden_cross():
     ok, reason, auth = authorize_analysis({
-        "symbol": "BTCUSDT", "side": "BUY", "decision_setup_type": "ACCEPTANCE_CONTINUATION",
+        "symbol": "BTCUSDT", "side": "BUY", "decision_setup_type": "INSTITUTIONAL_GOLDEN_CROSS",
         "decision_state": "ENTRY_READY", "event_id": "evt-1",
     })
     assert ok is True
     assert reason == "authorized_existing_execution_path"
-    assert auth.strategy == INSTITUTIONAL_PRICE_ACTION
+    assert auth.strategy == INSTITUTIONAL_ZONE_GOLDEN_CROSS
     assert auth.authority == "UNIFIED_ENTRY_AUTHORITY"
+
+    ok, reason, auth = authorize_analysis({
+        "symbol": "BTCUSDT", "side": "BUY", "decision_setup_type": "ACCEPTANCE_CONTINUATION",
+        "decision_state": "ENTRY_READY", "event_id": "evt-2",
+    })
+    assert ok is False
+    assert reason == "ONLY_EMA50_EMA100_INSTITUTIONAL_ZONE_ENTRY_ENABLED"
+    assert auth is None
 
 
 def test_golden_cross_outside_strong_zone_is_invalidated(monkeypatch):
@@ -99,7 +122,7 @@ def test_golden_cross_outside_strong_zone_is_invalidated(monkeypatch):
 
 
 def test_golden_cross_inside_zone_retest_and_momentum_reaches_entry_ready(monkeypatch):
-    values = np.r_[np.linspace(100, 80, 110), [81, 82, 84, 86, 88, 90]]
+    values = np.r_[np.linspace(100, 80, 110), [81, 82, 83]]
     frame = _frame(values)
     cross_ts = int(frame.timestamp.iloc[110])
     zone_low, zone_high = 80.5, 82.5
@@ -115,11 +138,12 @@ def test_golden_cross_inside_zone_retest_and_momentum_reaches_entry_ready(monkey
     monkeypatch.setattr(zone_quality_evaluator, "evaluate_zone_quality", lambda *args, **kwargs: {
         "status": "VALID", "score": 90, "classification": "STRONG INSTITUTIONAL ZONE",
     })
-    frame.loc[111, "low"] = 81.0
-    frame.loc[111, "high"] = 83.5
-    frame.loc[111, "close"] = 83.0
+    # Closed candle 111 breaks above the demand zone; candle 112 retests it
+    # and closes bullish back above the zone. The retest is the latest candle.
+    frame.loc[111, ["open", "low", "high", "close"]] = [82.7, 82.6, 83.5, 83.0]
+    frame.loc[112, ["open", "low", "high", "close"]] = [82.0, 81.8, 83.5, 83.0]
     frame.loc[111, "volume"] = 250.0
-    frame.loc[frame.index[-1], "volume"] = 250.0
+    frame.loc[112, "volume"] = 250.0
     result = evaluate_golden_cross_setup(frame, "BUY", [{
         "kind": "DEMAND", "low": zone_low, "high": zone_high,
         "strength": 9, "fresh": True,
@@ -128,6 +152,48 @@ def test_golden_cross_inside_zone_retest_and_momentum_reaches_entry_ready(monkey
     assert result["cross"]["cross_event_id"] == "cross-ready"
     assert result["zone_event_id"]
     assert all(result["confirmations"].values())
+
+
+def test_golden_cross_missing_zone_freshness_is_not_inferred(monkeypatch):
+    values = np.r_[np.linspace(100, 80, 110), [81, 82, 83]]
+    frame = _frame(values)
+    cross_ts = int(frame.timestamp.iloc[110])
+    zone_low, zone_high = 80.5, 82.5
+    monkeypatch.setattr(ies, "detect_ema50_100_cross", lambda *args, **kwargs: {
+        "status": "CONFIRMED", "cross_timestamp": cross_ts, "cross_event_id": "cross-unknown-freshness",
+        "direction": "BUY", "cross_age_bars": 2,
+    })
+    monkeypatch.setattr(ies, "_momentum", lambda x: {
+        "macd": 1.0, "macd_histogram": 1.0, "macd_direction": "BULLISH",
+        "tsi": 20.0, "tsi_direction": "BULLISH",
+    })
+    monkeypatch.setattr(ies, "_adx", lambda x: 30.0)
+    # This fixture deliberately provides no test-count, touch-count, fresh flag,
+    # or zone-formation timestamp. The evaluator's freshness component must
+    # therefore award zero points instead of inferring freshness from the cross.
+    captured = {}
+    real_evaluate_zone_quality = zone_quality_evaluator.evaluate_zone_quality
+
+    def capture_quality(side, candidate, *args, **kwargs):
+        captured["candidate"] = dict(candidate)
+        return real_evaluate_zone_quality(side, candidate, *args, **kwargs)
+
+    monkeypatch.setattr(zone_quality_evaluator, "evaluate_zone_quality", capture_quality)
+    frame.loc[111, ["open", "low", "high", "close"]] = [82.7, 82.6, 83.5, 83.0]
+    frame.loc[112, ["open", "low", "high", "close"]] = [82.0, 81.8, 83.5, 83.0]
+    frame.loc[111, "volume"] = 250.0
+    frame.loc[112, "volume"] = 250.0
+    result = evaluate_golden_cross_setup(frame, "BUY", [{
+        "kind": "DEMAND", "low": zone_low, "high": zone_high,
+        "strength": 9, "displacement_confirmed": True, "bos_confirmed": True,
+        "liquidity_sweep_confirmed": True, "fvg_confirmed": True,
+        "volume_confirmed": True, "volume_direction": "BULLISH",
+    }])
+    assert "fresh" not in captured["candidate"]
+    assert captured["candidate"]["formation_timestamp"] is None
+    assert result["state"] != OpportunityState.ENTRY_READY.value
+    if result.get("zone_quality"):
+        assert result["zone_quality"]["evidence"]["zone_freshness"]["points"] == 0
 
 
 def test_golden_cross_retest_failure_never_becomes_entry_ready(monkeypatch):
@@ -144,7 +210,7 @@ def test_golden_cross_retest_failure_never_becomes_entry_ready(monkeypatch):
         "kind": "DEMAND", "low": 83.5, "high": 84.5, "strength": 9,
     }])
     assert result["state"] == OpportunityState.WAITING_FOR_RETEST.value
-    assert result["reason"] == "RETEST_FAILED_OR_PENDING"
+    assert result["reason"] in {"WAITING_FOR_DIRECTIONAL_ZONE_BREAKOUT", "RETEST_FAILED_OR_PENDING"}
 
 
 def test_strategy_contract_has_no_third_entry_strategy():

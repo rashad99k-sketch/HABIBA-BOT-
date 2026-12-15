@@ -512,6 +512,55 @@ def _fvg_matches_side(fvg: Any, side: str) -> bool:
     )
 
 
+def _golden_cross_zone_candidates(context: Dict[str, Any], side: str) -> List[Dict[str, Any]]:
+    """Collect every existing directional institutional zone for cross comparison.
+
+    The canonical order-block detector may expose one primary block, while
+    upstream scanners/enrichers can provide candidate lists. Preserve all
+    candidates, normalize their bounds and deduplicate by identity/bounds.
+    """
+    direction = str(side or "").upper()
+    candidates: List[Dict[str, Any]] = []
+    ob_keys = ("order_block", "order_blocks", "institutional_zones",
+               "institutional_zone_candidates", "zone_candidates",
+               "demand_zones" if direction == "BUY" else "supply_zones")
+    for key in ob_keys:
+        value = context.get(key)
+        values = value if isinstance(value, list) else [value]
+        for raw in values:
+            if not isinstance(raw, dict):
+                continue
+            zone = dict(raw)
+            kind = str(zone.get("kind") or zone.get("type") or "").upper()
+            if key in {"order_block", "order_blocks"}:
+                kind = "ORDER_BLOCK"
+            elif key in {"demand_zones", "supply_zones"}:
+                kind = "DEMAND" if direction == "BUY" else "SUPPLY"
+            elif not kind and key.startswith("institutional"):
+                kind = "ORDER_BLOCK"
+            zone["kind"] = kind
+            zone["available_timestamp"] = zone.get(
+                "available_timestamp", zone.get("impulse_timestamp", zone.get("confirmed_at_timestamp", zone.get("timestamp")))
+            )
+            candidates.append(zone)
+    # Generic support/resistance levels are contextual guards, not institutional zones.
+    # Only feed zones whose source already identifies them as OB / demand / supply.
+    unique: Dict[tuple, Dict[str, Any]] = {}
+    for zone in candidates:
+        try:
+            low, high = float(zone.get("low")), float(zone.get("high"))
+        except (TypeError, ValueError):
+            continue
+        if not (0 < low < high):
+            continue
+        kind = str(zone.get("kind") or "").upper()
+        if kind not in {"ORDER_BLOCK", "DEMAND", "SUPPLY", "BULLISH", "BEARISH"}:
+            continue
+        key = (str(zone.get("zone_id") or zone.get("id") or ""), round(low, 12), round(high, 12), kind)
+        unique[key] = zone
+    return list(unique.values())
+
+
 def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
                    now_ms: Optional[int] = None) -> Dict[str, Any]:
     x = _frame(df)
@@ -528,28 +577,26 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
     if side not in {"BUY", "SELL"}:
         return {"symbol": canonical_symbol(symbol), "decision_state": "REJECTED", "rejection_reason": "invalid_side"}
     context = _build_context(closed, side)
-    rev = REVERSAL.analyze(symbol, side, closed, context=context)
-    cont = CONTINUATION.analyze(symbol, side, closed, context=context)
-    decision = AUTHORITY.decide(rev, cont, risk_ok=True)
+    # Single executable entry strategy: EMA50/EMA100 Golden Cross at a validated
+    # institutional zone, followed by a closed-candle breakout and healthy retest.
+    # Price Action and EMA9/Session-VWAP are intentionally non-executable.
+    rev = InstitutionalDecision(
+        state=DecisionState.WAITING_FOR_CONFIRMATION.value,
+        setup_type="INSTITUTIONAL_GOLDEN_CROSS", side=side,
+        reason="NON_CANONICAL_ENTRY_PATH_DISABLED",
+        rejection_reasons=("EMA50_EMA100_ZONE_ONLY",),
+    )
+    cont = rev
+    decision = InstitutionalDecision(
+        state=DecisionState.WAITING_FOR_CONFIRMATION.value,
+        setup_type="INSTITUTIONAL_GOLDEN_CROSS", side=side,
+        reason="WAITING_FOR_EMA50_EMA100_ZONE_CROSS",
+        rejection_reasons=("EMA50_EMA100_ZONE_ONLY",),
+    )
 
-    # Canonical Strategy 1 is evaluated independently of Price Action, then
-    # submitted to the same authority. It can win only when the closed EMA50/
-    # EMA100 event, exact zone location, retest, momentum, ADX and volume all
-    # pass; metadata alone can never promote it.
-    golden_zones = []
-    if isinstance(context.get("order_block"), dict):
-        _ob = dict(context["order_block"])
-        _ob.update({"kind": "ORDER_BLOCK",
-                    "available_timestamp": _ob.get("impulse_timestamp", _ob.get("timestamp"))})
-        golden_zones.append(_ob)
-    if isinstance(context.get("support_resistance"), dict):
-        _sr_key = "supports" if side == "BUY" else "resistances"
-        for _sr_zone in context["support_resistance"].get(_sr_key, []):
-            if isinstance(_sr_zone, dict):
-                _zone = dict(_sr_zone)
-                _zone.update({"kind": "SUPPORT" if side == "BUY" else "RESISTANCE",
-                              "available_timestamp": _zone.get("confirmed_at_timestamp")})
-                golden_zones.append(_zone)
+    # Compare all existing directional OB/zone candidates for this symbol;
+    # never let the first returned zone win merely because it appears first.
+    golden_zones = _golden_cross_zone_candidates(context, side)
     golden_cross = evaluate_golden_cross_setup(
         closed, side, golden_zones, now_ms=None,
         timeframe_ms=TIMEFRAME_SECONDS * 1000,
@@ -579,122 +626,12 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
                 score=float(golden_cross.get("zone_quality", {}).get("score", 0) or 0),
                 retest_timestamp=int(golden_cross["retest"]["timestamp"]),
             )
-            decision = AUTHORITY.decide(_gc_decision, decision, risk_ok=True)
+            decision = _gc_decision
 
-    # Early-cross is an existing evidence-gated path: it can promote only a fresh
-    # closed EMA9/session-VWAP transition after a real zone retest. It does not
-    # replace the existing reversal/continuation authority when already ready.
-    early_cross = {"status": "NOT_EVALUATED", "reason": "EXISTING_SETUP_ALREADY_ENTRY_READY"}
-    if decision.state != DecisionState.ENTRY_READY.value:
-        early_zones = []
-        if isinstance(context.get("order_block"), dict):
-            _ob = dict(context["order_block"])
-            _ob.update({
-                "kind": "ORDER_BLOCK",
-                "available_timestamp": _ob.get("impulse_timestamp", _ob.get("timestamp")),
-            })
-            early_zones.append(_ob)
-        if isinstance(context.get("fvg"), dict):
-            _fvg = dict(context["fvg"])
-            _fvg.update({
-                "kind": "FVG", "low": _fvg.get("lower"), "high": _fvg.get("upper"),
-                "available_timestamp": _fvg.get("timestamp"),
-            })
-            early_zones.append(_fvg)
-        _sr = context.get("support_resistance") if isinstance(context.get("support_resistance"), dict) else {}
-        _sr_key = "supports" if side == "BUY" else "resistances"
-        for _sr_zone in _sr.get(_sr_key, []) if isinstance(_sr.get(_sr_key, []), list) else []:
-            if isinstance(_sr_zone, dict):
-                _zone = dict(_sr_zone)
-                _zone.update({
-                    "kind": "SUPPORT" if side == "BUY" else "RESISTANCE",
-                    "available_timestamp": _zone.get("confirmed_at_timestamp"),
-                })
-                early_zones.append(_zone)
-        early_cross = evaluate_early_institutional_cross(
-            closed, side, early_zones, timeframe_seconds=TIMEFRAME_SECONDS, now_ms=now_ms,
-            market_regime=context.get("regime"),
-        )
-        if early_cross.get("status") == "ACCEPT":
-            _zone = early_cross["zone"]
-            _zone_bounds = (float(_zone["low"]), float(_zone["high"]))
-            _entry_price = float(context["price"])
-            _atr_value = float(context["atr"])
-            _extreme = _zone_bounds[0] if side == "BUY" else _zone_bounds[1]
-            try:
-                _stop, _stop_reason = StructuralStopLossEngine.calculate(
-                    side, "EARLY_CROSS_CONTINUATION", _entry_price, _extreme,
-                    _atr_value, zone_bounds=_zone_bounds,
-                )
-            except TypeError:
-                _stop, _stop_reason = StructuralStopLossEngine.calculate(
-                    side, "EARLY_CROSS_CONTINUATION", _entry_price, _extreme, _atr_value
-                )
-            if _stop is not None:
-                _cross_event_id = str(early_cross.get("cross_event_id") or
-                                      f"{side}:EMA9_SESSION_VWAP:{int(early_cross['cross_timestamp'])}")
-                _event_raw = f"{canonical_symbol(symbol)}|{_cross_event_id}".encode()
-                _event_id = hashlib.sha256(_event_raw).hexdigest()[:24]
-                _evidence = (
-                    "fresh_closed_ema9_session_vwap_cross",
-                    f"cross_event_id:{_cross_event_id}",
-                    f"retest_confirmed:{int(early_cross['retest_timestamp'])}",
-                    "ema9_aligned_with_cross",
-                    "session_vwap_directional_acceptance",
-                    f"adx_rising_at_cross:{early_cross['adx']}",
-                    f"directional_di_confirmed:{early_cross['plus_di']:.2f}/{early_cross['minus_di']:.2f}",
-                    "macd_tsi_supporting_at_cross",
-                    f"volume_participation:{early_cross['volume_ratio']}",
-                    f"strong_zone:{_zone['kind']}:{_zone['quality_score']}",
-                    "early_entry_no_chase_passed",
-                )
-                decision = InstitutionalDecision(
-                    state=DecisionState.ENTRY_READY.value,
-                    setup_type="EARLY_CROSS_CONTINUATION",
-                    side=side,
-                    reason="EARLY_INSTITUTIONAL_CROSS_CONFIRMED",
-                    evidence=_evidence,
-                    rejection_reasons=(),
-                    event_id=_event_id,
-                    origin_timestamp=int(early_cross["cross_timestamp"]),
-                    invalidation_level=float(_zone["low"] if side == "BUY" else _zone["high"]),
-                    structural_stop=float(_stop),
-                    score=min(100.0, 65.0 + float(_zone["quality_score"]) * 0.25),
-                    retest_timestamp=int(early_cross["retest_timestamp"]),
-                )
-                early_cross["stop_reason"] = _stop_reason
-            else:
-                early_cross = {
-                    **early_cross, "status": "WAIT",
-                    "reason": "EARLY_CROSS_STRUCTURAL_STOP_UNAVAILABLE",
-                }
-    # Revalidate the dedicated cross setup at the bridge boundary. Independent
-    # institutional engines retain their own setup-specific authorization below.
-    if (decision.state == DecisionState.ENTRY_READY.value
-            and str(decision.setup_type or "").strip().upper() == "EARLY_CROSS_CONTINUATION"):
-        early_zones = []
-        if isinstance(context.get("order_block"), dict):
-            _ob = dict(context["order_block"])
-            _ob.update({"kind": "ORDER_BLOCK",
-                        "available_timestamp": _ob.get("impulse_timestamp", _ob.get("timestamp"))})
-            early_zones.append(_ob)
-        if isinstance(context.get("fvg"), dict):
-            _fvg = dict(context["fvg"])
-            _fvg.update({"kind": "FVG", "low": _fvg.get("lower"), "high": _fvg.get("upper"),
-                         "available_timestamp": _fvg.get("timestamp")})
-            early_zones.append(_fvg)
-        _sr = context.get("support_resistance") if isinstance(context.get("support_resistance"), dict) else {}
-        _sr_key = "supports" if side == "BUY" else "resistances"
-        for _sr_zone in _sr.get(_sr_key, []) if isinstance(_sr.get(_sr_key, []), list) else []:
-            if isinstance(_sr_zone, dict):
-                _zone = dict(_sr_zone)
-                _zone.update({"kind": "SUPPORT" if side == "BUY" else "RESISTANCE",
-                              "available_timestamp": _zone.get("confirmed_at_timestamp")})
-                early_zones.append(_zone)
-        early_cross = evaluate_early_institutional_cross(
-            closed, side, early_zones, timeframe_seconds=TIMEFRAME_SECONDS, now_ms=now_ms,
-            market_regime=context.get("regime"),
-        )
+    # Legacy EMA9/Session-VWAP authorization is deliberately disabled.
+    early_cross = {"status": "NOT_USED", "reason": "EMA50_EMA100_ZONE_ONLY"}
+
+    # Cross identity and zone/retest proof come only from the EMA50/EMA100 evaluator.
 
     # Directional location veto: do not short into a confirmed floor or buy into a confirmed ceiling.
     # This only changes ENTRY_READY to a retained WAIT state; it never creates the opposite trade.
@@ -1358,4 +1295,68 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
     memory["unified_watchlist_last_update"] = now
     memory["unified_watchlist_last_batch_count"] = len(selected)
     memory["unified_watchlist_source_count"] = len(items)
+
+    # Global comparison across the existing 20-40 discovery universe. Only
+    # fully analyzed Golden Cross candidates enter the ranked shortlist; discovery
+    # score alone can never make a row executable.
+    def _cross_rank(row):
+        golden = row.get("golden_cross") if isinstance(row.get("golden_cross"), dict) else {}
+        quality = golden.get("zone_quality") if isinstance(golden.get("zone_quality"), dict) else {}
+        cross = golden.get("cross") if isinstance(golden.get("cross"), dict) else {}
+        confirmations = golden.get("confirmations") if isinstance(golden.get("confirmations"), dict) else {}
+        liquidity = row.get("liquidity") if isinstance(row.get("liquidity"), dict) else {}
+        def number(value, default=0.0):
+            try:
+                result = float(value)
+                return result if np.isfinite(result) else default
+            except (TypeError, ValueError, OverflowError):
+                return default
+        quality_score = max(0.0, min(100.0, number(quality.get("score"))))
+        discovery = max(0.0, min(100.0, number(row.get("discovery_score"))))
+        volume = max(0.0, min(3.0, number(golden.get("volume_ratio"))))
+        adx = max(0.0, min(50.0, number(golden.get("adx"))))
+        liquidity_score = max(0.0, min(100.0, number(liquidity.get("confidence"))))
+        ready = row.get("decision_state") == DecisionState.ENTRY_READY.value
+        confirmation_ratio = (
+            sum(bool(confirmations.get(key)) for key in ("macd", "tsi", "adx", "volume", "momentum")) / 5.0
+            if confirmations else 0.0
+        )
+        # Institutional zone quality and actual confirmations dominate;
+        # discovery score is only a small tie-breaker.
+        score = (quality_score * 0.50 + confirmation_ratio * 100.0 * 0.15
+                 + min(100.0, volume * 50.0) * 0.10
+                 + min(100.0, adx * 2.0) * 0.10 + liquidity_score * 0.10
+                 + discovery * 0.05 + (10.0 if ready else 0.0))
+        return round(score, 4)
+
+    eligible = []
+    for symbol_key, row in out.items():
+        if not isinstance(row, dict) or str(row.get("decision_setup_type") or row.get("setup_type") or "").upper() != "INSTITUTIONAL_GOLDEN_CROSS":
+            continue
+        golden = row.get("golden_cross") if isinstance(row.get("golden_cross"), dict) else {}
+        if golden.get("state") not in {"ENTRY_READY", "RETEST_CONFIRMED", "WAITING_FOR_RETEST"}:
+            continue
+        rank_score = _cross_rank(row)
+        row["watchlist_cross_rank_score"] = rank_score
+        eligible.append((rank_score, symbol_key, row))
+    eligible.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    shortlist_size = min(10, len(eligible))
+    shortlist = []
+    for rank, (rank_score, symbol_key, row) in enumerate(eligible[:shortlist_size], start=1):
+        row["watchlist_cross_rank"] = rank
+        row["watchlist_cross_shortlisted"] = True
+        shortlist.append({"symbol": symbol_key, "side": row.get("side"),
+                          "rank": rank, "score": rank_score,
+                          "state": row.get("decision_state"),
+                          "event_id": row.get("event_id")})
+    shortlist_symbols = {item["symbol"] for item in shortlist}
+    for symbol_key, row in out.items():
+        if isinstance(row, dict) and str(row.get("decision_setup_type") or row.get("setup_type") or "").upper() == "INSTITUTIONAL_GOLDEN_CROSS":
+            row["watchlist_cross_shortlisted"] = symbol_key in shortlist_symbols
+            if symbol_key not in shortlist_symbols:
+                row.pop("watchlist_cross_rank", None)
+                row.pop("watchlist_cross_rank_score", None)
+    memory["watchlist_golden_cross_shortlist"] = shortlist
+    memory["watchlist_golden_cross_shortlist_updated_at"] = now
+    memory["watchlist_golden_cross_candidate_count"] = len(eligible)
     return out
