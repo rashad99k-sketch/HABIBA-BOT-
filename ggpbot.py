@@ -3884,7 +3884,10 @@ class LiveTradeManager:
                         "WARN", debounce_key=f"range_exit_evidence_{symbol}", debounce_sec=60,
                     )
                 if changed:
-                    STATE["scalp_single_exit_enabled"] = (next_mode == RANGE_MODE)
+                    # Keep the user's fixed two-stage 50/50 policy in every regime.
+                    # RANGE_SCALP changes target selection and capture timing, not the
+                    # allocation contract or the number of profit-taking stages.
+                    STATE["scalp_single_exit_enabled"] = False
                     if next_mode == RANGE_MODE:
                         # Rebuild the latched target under the single-exit range policy.
                         # A previous two-stage target must not survive the mode transition.
@@ -3892,7 +3895,7 @@ class LiveTradeManager:
                         STATE["scalp_target_price"] = 0.0
                         STATE["scalp_target_tp1_price"] = 0.0
                         STATE["scalp_target_selected_pct"] = 0.0
-                        STATE["scalp_target_selection_reason"] = "range_mode_single_exit_replan"
+                        STATE["scalp_target_selection_reason"] = "range_mode_two_stage_replan"
                         STATE["opposing_liquidity_timestamp"] = 0.0
                     log_execution(
                         f"[PROFIT_MODE_TRANSITION] {STATE.get('current_symbol')} {side}: "
