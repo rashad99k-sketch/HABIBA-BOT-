@@ -153,17 +153,15 @@ def test_entry_quality_classifies_early_healthy_and_late_symmetrically_for_buy_a
     from adaptive_trade_management import _classify_entry_quality
 
     for side, sign in (("BUY", 1.0), ("SELL", -1.0)):
+        # The snapshot has already normalized extension to the position side.
         early = _classify_entry_quality(
-            side, 0.20*sign, 0.25*sign, 0.70*sign,
-            False, False, False,
+            side, 0.20, 0.25, 0.70, False, False, False,
         )
         healthy = _classify_entry_quality(
-            side, 0.95*sign, 0.75*sign, 1.80*sign,
-            True, False, False,
+            side, 0.95, 0.75, 1.80, True, False, False,
         )
         late = _classify_entry_quality(
-            side, 1.10*sign, 0.85*sign, 2.10*sign,
-            False, False, False,
+            side, 1.10, 0.85, 2.10, False, False, False,
         )
         assert early == "EARLY_ENTRY"
         assert healthy == "HEALTHY_PULLBACK"
@@ -177,7 +175,7 @@ def test_rejection_or_momentum_alone_does_not_make_entry_a_late_entry():
         "BUY", 0.35, 0.30, 0.80, False, True, False
     ) == "UNKNOWN"
     assert _classify_entry_quality(
-        "SELL", -0.35, -0.30, -0.80, False, False, True
+        "SELL", 0.35, 0.30, 0.80, False, False, True
     ) == "UNKNOWN"
 
 
