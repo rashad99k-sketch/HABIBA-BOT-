@@ -235,15 +235,16 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
     tp2 = price * (1 + 0.02) if side == "BUY" else price * (1 - 0.02)
     canonical = ggpbot.roro_canonical_symbol("DOGE/USDT")
     event_id = f"position-sizing-{side.lower()}"
-    cross_event_id = f"{side}:EMA9_SESSION_VWAP:1700000000000:RETEST:1700000900000:TRIGGER:1700000900000:ZONE:test-zone"
+    cross_event_id = f"{side}:EMA50_EMA100:1700000000000"
     ggpbot._ENTRY_AUTHORITY_LOCAL.context = {
         "entry_authority": "UNIFIED_WATCHLIST",
         "entry_type": "RORO_INSTITUTIONAL",
         "event_id": event_id,
         "cross_event_id": cross_event_id,
+        "golden_cross_event_id": cross_event_id,
         "symbol": canonical,
         "side": side,
-        "setup_type": "TREND_CONTINUATION_RETEST",
+        "setup_type": "INSTITUTIONAL_GOLDEN_CROSS",
         "authorization": {
             "authority": "UNIFIED_WATCHLIST",
             "event_id": event_id,
