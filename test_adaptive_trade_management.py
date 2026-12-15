@@ -245,3 +245,83 @@ def test_snapshot_classifies_late_entry_symmetrically_for_buy_and_sell(monkeypat
         assert result["entry_ema9_distance_atr"] > 0.0
         assert result["entry_vwap_distance_atr"] > 0.0
         assert result["pre_entry_move_atr"] > 1.5
+
+
+def _regime_frame(side="BUY", trending=True, n=100):
+    sign = 1.0 if side == "BUY" else -1.0
+    x = np.arange(n, dtype=float)
+    if trending:
+        close = 100.0 + sign * x * 0.30
+        open_ = np.r_[close[0], close[:-1]]
+        high = np.maximum(open_, close) + 0.02
+        low = np.minimum(open_, close) - 0.02
+    else:
+        close = 100.0 + np.sin(x * 1.7) * 0.07
+        open_ = np.r_[close[0], close[:-1]]
+        high = np.full(n, 100.20)
+        low = np.full(n, 99.80)
+    return pd.DataFrame({
+        "timestamp": 1_800_000_000 + x * 900,
+        "open": open_, "high": high, "low": low,
+        "close": close, "volume": np.full(n, 100.0),
+    })
+
+
+def _patch_regime_inputs(monkeypatch, frame, side, *, adx_value, di_gap=20.0):
+    import adaptive_trade_management as atm
+
+    n = len(frame)
+    sign = 1.0 if side == "BUY" else -1.0
+    atr = pd.Series(np.full(n, 0.34), index=frame.index)
+    plus_value = 30.0 if side == "BUY" else 10.0
+    minus_value = 10.0 if side == "BUY" else 30.0
+    if di_gap <= 4.0:
+        plus_value = 20.0
+        minus_value = 20.0 + (1.0 if side == "BUY" else -1.0)
+    plus = pd.Series(np.full(n, plus_value), index=frame.index)
+    minus = pd.Series(np.full(n, minus_value), index=frame.index)
+    adx = pd.Series(np.full(n, adx_value), index=frame.index)
+    histogram = pd.Series(np.full(n, sign * (0.50 if side == "BUY" else 0.50)), index=frame.index)
+    tsi = pd.Series(np.full(n, sign * 2.0), index=frame.index)
+    monkeypatch.setattr(atm, "_directional_indicators", lambda df, period=14: (atr, plus, minus, adx))
+    monkeypatch.setattr(atm, "_momentum", lambda df: (histogram, tsi))
+
+
+def test_closed_candle_regime_detects_trend_symmetrically_for_buy_and_sell(monkeypatch):
+    for side in ("BUY", "SELL"):
+        frame = _regime_frame(side, trending=True)
+        _patch_regime_inputs(monkeypatch, frame, side, adx_value=28.0)
+        result = evaluate_trade_management_snapshot(
+            frame, None, side=side, entry_price=float(frame.close.iloc[-1]),
+            mark_price=float(frame.close.iloc[-1]), profit_mode="TREND_RIDE",
+        )
+        assert result["valid"] is True
+        assert result["market_regime"] == "TREND"
+        assert result["efficiency_ratio"] > 0.90
+        assert result["directional_persistence"] == 1.0
+        assert result["candle_overlap_ratio"] < 0.20
+
+
+def test_adx_alone_does_not_force_trend_or_range_classification(monkeypatch):
+    # Low ADX with efficient, persistent, non-overlapping direction is TRANSITION,
+    # not an automatic range classification.
+    frame = _regime_frame("BUY", trending=True)
+    _patch_regime_inputs(monkeypatch, frame, "BUY", adx_value=16.0)
+    result = evaluate_trade_management_snapshot(
+        frame, None, side="BUY", entry_price=float(frame.close.iloc[-1]),
+        mark_price=float(frame.close.iloc[-1]), profit_mode="TWO_STAGE_50_50",
+    )
+    assert result["market_regime"] == "TRANSITION"
+
+    # High ADX with poor efficiency, high candle overlap and tangled DI is RANGE,
+    # proving that ADX by itself cannot declare a trend.
+    frame = _regime_frame("SELL", trending=False)
+    _patch_regime_inputs(monkeypatch, frame, "SELL", adx_value=30.0, di_gap=1.0)
+    result = evaluate_trade_management_snapshot(
+        frame, None, side="SELL", entry_price=float(frame.close.iloc[-1]),
+        mark_price=float(frame.close.iloc[-1]), profit_mode="TWO_STAGE_50_50",
+    )
+    assert result["market_regime"] == "RANGE"
+    assert result["efficiency_ratio"] < 0.28
+    assert result["candle_overlap_ratio"] > 0.80
+    assert result["directional_persistence"] <= 0.50
