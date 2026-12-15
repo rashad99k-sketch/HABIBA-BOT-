@@ -197,7 +197,9 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
 
     logs = []
     monkeypatch.setattr(ggpbot, "PAPER_MODE", True)
-    # This suite isolates position-sizing behavior; authorization is covered separately.
+    # This suite isolates position-sizing behavior; authorization and final proof
+    # are covered by dedicated entry-capability tests.
+    monkeypatch.setattr(ggpbot, "_entry_authorized_for", lambda *a, **k: True)
     monkeypatch.setattr(ggpbot, "_final_entry_proof", lambda *a, **k: (True, "sizing-test-only"))
     monkeypatch.setattr(ggpbot, "MODE_LIVE", False)
     ggpbot.paper["balance"] = balance
