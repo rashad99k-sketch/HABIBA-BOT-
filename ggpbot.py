@@ -2414,7 +2414,8 @@ from ggp_profit_brain import (classify_profit_mode, advance_profit_mode, range_t
                               select_range_target_pct, tp2_reassessment, thesis_failure_action,
                               adaptive_trail_multiplier, ema_trend_context, adaptive_range_target_price,
                               range_reversal_should_exit, range_intrabar_reversal_should_exit,
-                              momentum_reversal_should_exit, trend_runner_should_defer_weak_tp2_exit,
+                              adaptive_profit_lock_plan, momentum_reversal_should_exit,
+                              trend_runner_should_defer_weak_tp2_exit,
                               RANGE_MODE, TREND_MODE, STANDARD_MODE)
 
 class TradeDecisionType(PyEnum):
@@ -2639,6 +2640,29 @@ class TradeManagementBoard:
                 live_reversal_score=safe_float(ctx.get("range_live_reversal_score"), 0.0),
                 live_candle_timestamp=safe_float(ctx.get("range_live_candle_ts"), 0.0),
                 qty_to_close=remaining,
+            )
+
+        # A pre-TP1 MFE lock is still a Board decision, not a second exit
+        # manager. It only ratchets the internal synthetic stop; the verified
+        # exchange-native STOP_MARKET remains unchanged.
+        _lock_price, _lock_reason, _locked_floor_pct = adaptive_profit_lock_plan({
+            "side": side,
+            "entry": entry,
+            "current_price": current,
+            "synthetic_sl": ctx.get("synthetic_sl", 0.0),
+            "profit_mode": profit_mode,
+            "market_regime": str(ctx.get("range_live_market_regime") or ctx.get("regime") or "UNKNOWN"),
+            "entry_quality": str(ctx.get("range_live_entry_quality") or "UNKNOWN"),
+            "adaptive_management": ctx.get("adaptive_management", {}),
+        })
+        if _lock_price > 0 and remaining > 0:
+            return decision(
+                TradeDecisionType.LOCK_PROFITS,
+                _lock_reason,
+                new_sl=_lock_price,
+                locked_profit_pct=_locked_floor_pct,
+                protection_scope="SYNTHETIC_LOCAL_ONLY",
+                native_sl_unchanged=True,
             )
 
         if profit_mode == "RANGE_SCALP":
@@ -4481,10 +4505,15 @@ class LiveTradeManager:
                 # Policy: the exchange-native SL is immutable after entry.
                 # Profit protection is synthetic/local and closes through the
                 # strict reduce-only execution path; never cancel/replace venue SL.
-                event = "BREAKEVEN_APPLIED" if action == TradeDecisionType.BREAKEVEN else "TRAIL_UPDATED"
+                event = (
+                    "BREAKEVEN_APPLIED" if action == TradeDecisionType.BREAKEVEN
+                    else "PROFIT_LOCK_APPLIED" if action == TradeDecisionType.LOCK_PROFITS
+                    else "TRAIL_UPDATED"
+                )
                 record_trade_management_event(
                     event, "LOCAL_STATE_UPDATED",
                     log_level="INFO", **common, new_sl=new_sl,
+                    locked_profit_pct=params.get("locked_profit_pct"),
                     native_sl_unchanged=True,
                     native_sl_order_id=STATE.get("native_sl_order_id"),
                     protection_layer="INTERNAL_SYNTHETIC_ONLY")
