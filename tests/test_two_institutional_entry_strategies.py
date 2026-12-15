@@ -125,7 +125,7 @@ def test_golden_cross_inside_zone_retest_and_momentum_reaches_entry_ready(monkey
     })
     # Closed candle 111 breaks above the demand zone; candle 112 retests it
     # and closes bullish back above the zone. The retest is the latest candle.
-    frame.loc[111, ["open", "low", "high", "close"]] = [82.0, 82.6, 83.5, 83.0]
+    frame.loc[111, ["open", "low", "high", "close"]] = [82.7, 82.6, 83.5, 83.0]
     frame.loc[112, ["open", "low", "high", "close"]] = [82.0, 81.8, 83.5, 83.0]
     frame.loc[111, "volume"] = 250.0
     frame.loc[112, "volume"] = 250.0
