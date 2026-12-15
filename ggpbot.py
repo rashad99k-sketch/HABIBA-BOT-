@@ -4029,10 +4029,11 @@ class LiveTradeManager:
             _adaptive_snapshot = evaluate_trade_management_snapshot(
                 df_live, _active_bar_payload, side=side, entry_price=entry,
                 mark_price=mark_price,
-                stop_price=safe_float(STATE.get("synthetic_sl"), safe_float(STATE.get("sl"), 0.0)),
+                stop_price=(safe_float(STATE.get("synthetic_sl"), 0.0) or safe_float(STATE.get("sl"), 0.0)),
                 entry_timestamp=safe_float(STATE.get("entry_time"), 0.0),
                 profit_mode=str(STATE.get("profit_mode") or STANDARD_MODE),
                 leverage=safe_float(STATE.get("leverage"), 20.0),
+                smart_money_state=dict(STATE.get("smart_money") or {}),
             )
             STATE["adaptive_management_snapshot"] = dict(_adaptive_snapshot)
             STATE["range_live_favorable_excursion_pct"] = safe_float(_adaptive_snapshot.get("favorable_excursion_pct"), 0.0)
@@ -4065,6 +4066,10 @@ class LiveTradeManager:
         except Exception as _adaptive_error:
             # Intelligence failure is fail-closed; exchange-native SL/TP and
             # reconciliation continue untouched.
+            STATE["range_live_favorable_excursion_pct"] = 0.0
+            STATE["range_live_current_favorable_pct"] = 0.0
+            STATE["range_live_capture_tier_pct"] = 0.0
+            STATE["range_live_late_entry"] = False
             STATE["range_live_retracement_confirmed"] = False
             STATE["range_live_liquidity_sweep"] = False
             STATE["range_live_rejection_confirmed"] = False
