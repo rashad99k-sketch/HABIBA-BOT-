@@ -199,13 +199,17 @@ def evaluate_trade_management_snapshot(
     if direction not in {"BUY", "SELL"} or not isinstance(closed_frame, pd.DataFrame):
         return result
     required = {"open", "high", "low", "close", "volume"}
-    if not required.issubset(closed_frame.columns) or len(closed_frame) < 60:
+    # EMA200 is part of the trend-quality decision. Do not initialize it
+    # from a short 60-180 bar slice and treat that unstable value as confirmed.
+    # The manager requests 401 rows so one forming candle can be excluded while
+    # retaining 400 closed bars for a meaningful EMA200 warm-up.
+    if not required.issubset(closed_frame.columns) or len(closed_frame) < 400:
         return result
-    frame = closed_frame.tail(180).copy()
+    frame = closed_frame.tail(400).copy()
     for col in required:
         frame[col] = pd.to_numeric(frame[col], errors="coerce")
     frame = frame.dropna(subset=["open", "high", "low", "close", "volume"])
-    if len(frame) < 60 or (frame["close"] <= 0).any():
+    if len(frame) < 400 or (frame["close"] <= 0).any():
         return result
     entry, mark = _num(entry_price), _num(mark_price)
     if entry <= 0 or mark <= 0:
