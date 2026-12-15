@@ -212,6 +212,7 @@ def evaluate_trade_management_snapshot(
     volume_ratio = _num(frame["volume"].iloc[-1] / vol_avg.iloc[-1]) if _num(vol_avg.iloc[-1]) > 0 else 0.0
     if atr <= 0 or not all(math.isfinite(x) for x in (adx, plus, minus, hist_now, tsi_now, rsi)):
         return result
+    zone_context = _structure_zone_context(frame, direction, mark, atr)
 
     di_gap = abs(plus-minus)
     di_aligned = plus > minus if direction == "BUY" else minus > plus
@@ -354,6 +355,12 @@ def evaluate_trade_management_snapshot(
     if structure_break:
         score += 2.0
         reasons.append("active_price_breaks_last_closed_structure")
+    if zone_context.get("zone_rejection"):
+        score += 1.5
+        reasons.append("rejection_at_opposing_support_resistance_zone")
+    if str(zone_context.get("breakout_state", "")).startswith("FALSE_BREAKOUT"):
+        score += 1.0
+        reasons.append("failed_breakout_reclaim")
     confirmed = bool(retraced and (sweep or wick_rejection or structure_break) and score >= (7.0 if regime == "TREND" and not entry_late else 5.5))
     stop_near = bool(_num(stop_price) > 0 and distance_to_stop <= max((atr/entry)*0.50*100.0, 0.10))
     stop_warning = bool(current_move > 0 and ((stop_near and (confirmed or entry_late)) or (entry_late and mfe >= 0.25 and pullback >= max(0.10, mfe*0.50))))
