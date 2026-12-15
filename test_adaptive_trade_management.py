@@ -115,3 +115,31 @@ def test_late_entry_near_synthetic_stop_flags_profit_protection():
     assert result["late_entry"] is True
     assert result["stop_risk_warning"] is True
     assert result["distance_to_stop_pct"] < 0.2
+
+
+
+def test_confirmed_swing_levels_ignore_the_latest_breakout_candle_as_a_pivot():
+    from adaptive_trade_management import _latest_confirmed_swings
+
+    frame = _frame()
+    # Add a clear pivot high/low with two confirmation candles on each side.
+    frame.loc[40, "high"] = 105.0
+    frame.loc[40, "low"] = 95.0
+    frame.loc[41:42, "high"] = [103.0, 102.0]
+    frame.loc[41:42, "low"] = [97.0, 98.0]
+    swing_high, swing_low = _latest_confirmed_swings(frame)
+    assert swing_high is not None
+    assert swing_low is not None
+    assert swing_high >= 105.0
+    assert swing_low <= 95.0
+
+
+def test_unconfirmed_latest_wick_does_not_create_a_confirmed_swing():
+    from adaptive_trade_management import _latest_confirmed_swings
+
+    frame = _frame()
+    frame.loc[frame.index[-1], "high"] = 150.0
+    frame.loc[frame.index[-1], "low"] = 50.0
+    swing_high, swing_low = _latest_confirmed_swings(frame)
+    assert swing_high is not None and swing_high < 150.0
+    assert swing_low is not None and swing_low > 50.0
