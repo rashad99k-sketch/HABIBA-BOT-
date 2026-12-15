@@ -1320,10 +1320,16 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
         adx = max(0.0, min(50.0, number(golden.get("adx"))))
         liquidity_score = max(0.0, min(100.0, number(liquidity.get("confidence"))))
         ready = row.get("decision_state") == DecisionState.ENTRY_READY.value
-        # Confirmation quality dominates; scanner score is only a small tie-breaker.
-        score = (quality_score * 0.55 + min(100.0, volume * 50.0) * 0.15
+        confirmation_ratio = (
+            sum(bool(confirmations.get(key)) for key in ("macd", "tsi", "adx", "volume", "momentum")) / 5.0
+            if confirmations else 0.0
+        )
+        # Institutional zone quality and actual confirmations dominate;
+        # discovery score is only a small tie-breaker.
+        score = (quality_score * 0.50 + confirmation_ratio * 100.0 * 0.15
+                 + min(100.0, volume * 50.0) * 0.10
                  + min(100.0, adx * 2.0) * 0.10 + liquidity_score * 0.10
-                 + discovery * 0.10 + (10.0 if ready else 0.0))
+                 + discovery * 0.05 + (10.0 if ready else 0.0))
         return round(score, 4)
 
     eligible = []
