@@ -370,6 +370,130 @@ def test_explicit_sideways_regime_can_confirm_with_one_missing_indicator():
     assert mode == RANGE_MODE
     assert "range_or_chop_regime" in evidence
 
+
+def test_intrabar_range_capture_closes_buy_on_live_rejection_after_each_mfe_tier():
+    from ggp_profit_brain import range_intrabar_reversal_should_exit
+    for mfe, expected in ((0.25, "0.25%"), (0.50, "0.50%"), (1.00, "1.00%")):
+        decision, reason, tier = range_intrabar_reversal_should_exit({
+            "profit_mode": RANGE_MODE, "side": "BUY",
+            "favorable_excursion_pct": mfe, "current_favorable_pct": 0.10,
+            "live_retracement_confirmed": True, "live_liquidity_sweep": True,
+            "reversal_score": 6.0,
+        })
+        assert decision is True
+        assert tier == expected
+        assert "intrabar" in reason
+
+
+def test_intrabar_range_capture_handles_sell_rejection_without_waiting_for_close():
+    from ggp_profit_brain import range_intrabar_reversal_should_exit
+    decision, reason, tier = range_intrabar_reversal_should_exit({
+        "profit_mode": RANGE_MODE, "side": "SELL",
+        "favorable_excursion_pct": 0.55, "current_favorable_pct": 0.20,
+        "live_retracement_confirmed": True, "live_liquidity_sweep": False,
+        "live_rejection_confirmed": True, "reversal_score": 7.0,
+        "momentum_reversal_confirmed": True,
+    })
+    assert decision is True
+    assert tier == "0.50%"
+    assert "intrabar" in reason
+
+
+def test_intrabar_range_capture_does_not_close_on_favorable_move_without_reversal():
+    from ggp_profit_brain import range_intrabar_reversal_should_exit
+    decision, reason, tier = range_intrabar_reversal_should_exit({
+        "profit_mode": RANGE_MODE, "side": "BUY",
+        "favorable_excursion_pct": 1.0, "current_favorable_pct": 0.8,
+        "live_retracement_confirmed": False, "live_liquidity_sweep": False,
+        "live_rejection_confirmed": False, "reversal_score": 10.0,
+    })
+    assert decision is False
+    assert reason == "no_live_intrabar_retracement"
+    assert tier == ""
+
+
+def test_intrabar_range_capture_never_overrides_confirmed_trend_ride():
+    from ggp_profit_brain import range_intrabar_reversal_should_exit
+    decision, reason, tier = range_intrabar_reversal_should_exit({
+        "profit_mode": TREND_MODE, "side": "BUY",
+        "favorable_excursion_pct": 1.2, "current_favorable_pct": 1.0,
+        "live_retracement_confirmed": True, "live_liquidity_sweep": True,
+        "reversal_score": 10.0,
+    })
+    assert decision is False
+    assert reason == "trend_or_unsupported_mode"
+    assert tier == ""
+
+
+def test_intrabar_reversal_capture_does_not_override_neutral_two_stage_policy():
+    from ggp_profit_brain import range_intrabar_reversal_should_exit
+    decision, reason, tier = range_intrabar_reversal_should_exit({
+        "profit_mode": STANDARD_MODE, "side": "BUY",
+        "favorable_excursion_pct": 0.30, "current_favorable_pct": 0.12,
+        "live_retracement_confirmed": True, "live_liquidity_sweep": True,
+        "reversal_score": 6.0,
+    })
+    assert decision is False
+    assert reason == "trend_or_unsupported_mode"
+    assert tier == ""
+
+
+def test_intrabar_range_capture_requires_valid_side_and_reversal_confirmation():
+    from ggp_profit_brain import range_intrabar_reversal_should_exit
+    invalid = range_intrabar_reversal_should_exit({
+        "profit_mode": RANGE_MODE, "side": "FLAT",
+        "favorable_excursion_pct": 0.5, "current_favorable_pct": 0.2,
+        "live_retracement_confirmed": True, "live_liquidity_sweep": True,
+        "reversal_score": 10,
+    })
+    weak = range_intrabar_reversal_should_exit({
+        "profit_mode": RANGE_MODE, "side": "SELL",
+        "favorable_excursion_pct": 0.5, "current_favorable_pct": 0.2,
+        "live_retracement_confirmed": True, "live_liquidity_sweep": False,
+        "live_rejection_confirmed": True, "reversal_score": 8,
+        "momentum_reversal_confirmed": False,
+    })
+    assert invalid == (False, "invalid_side", "")
+    assert weak == (False, "live_rejection_momentum_not_confirmed", "")
+
+
+def test_intrabar_range_capture_supports_two_percent_capture_tier():
+    from ggp_profit_brain import range_intrabar_reversal_should_exit
+    decision, _, tier = range_intrabar_reversal_should_exit({
+        "profit_mode": RANGE_MODE, "side": "BUY",
+        "favorable_excursion_pct": 2.1, "current_favorable_pct": 1.4,
+        "live_retracement_confirmed": True, "live_liquidity_sweep": True,
+        "reversal_score": 8.0,
+    })
+    assert decision is True
+    assert tier == "2.00%"
+
+
+def test_intrabar_capture_never_closes_a_reversal_after_profit_has_been_lost():
+    from ggp_profit_brain import range_intrabar_reversal_should_exit
+    decision, reason, tier = range_intrabar_reversal_should_exit({
+        "profit_mode": RANGE_MODE, "side": "SELL",
+        "favorable_excursion_pct": 0.8, "current_favorable_pct": -0.05,
+        "live_retracement_confirmed": True, "live_liquidity_sweep": True,
+        "reversal_score": 10.0,
+    })
+    assert decision is False
+    assert reason == "no_positive_live_profit_to_capture"
+    assert tier == ""
+
+
+def test_late_entry_can_be_managed_as_scalp_even_during_trend_regime():
+    from ggp_profit_brain import range_intrabar_reversal_should_exit
+    decision, _, tier = range_intrabar_reversal_should_exit({
+        "profit_mode": TREND_MODE, "side": "BUY",
+        "favorable_excursion_pct": 0.30, "current_favorable_pct": 0.12,
+        "live_retracement_confirmed": True, "live_liquidity_sweep": True,
+        "reversal_score": 6.5, "late_entry": True,
+    })
+    assert decision is True
+    assert tier == "0.25%"
+
+
 def test_range_single_exit_accepts_quarter_percent_without_changing_two_stage_policy():
     buy = build_scalp_target("BUY", 100.0, 100.40, candidates=(0.25, 0.5, 1.0), single_exit=True)
     sell = build_scalp_target("SELL", 100.0, 99.60, candidates=(0.25, 0.5, 1.0), single_exit=True)
@@ -400,3 +524,33 @@ def test_single_exit_rejects_pool_without_minimum_target_room():
     assert plan["status"] == "NO_TARGET"
     assert plan["target_price"] == 0.0
 
+
+def test_tp1_delay_requires_healthy_legacy_state_and_never_blocks_tp2_or_invalidations():
+    from ggp_profit_brain import should_defer_tp1
+    assert should_defer_tp1(True, "TREND_RIDE", 0.72, 20, 1, profit_mode=TREND_MODE) is True
+    assert should_defer_tp1(True, "HEALTHY_PULLBACK", 0.60, 30, 2, profit_mode=TREND_MODE) is True
+    assert should_defer_tp1(True, "DISTRIBUTION", 0.80, 20, 0, profit_mode=TREND_MODE) is False
+    assert should_defer_tp1(True, "TREND_RIDE", 0.80, 60, 0, profit_mode=TREND_MODE) is False
+    assert should_defer_tp1(True, "TREND_RIDE", 0.80, 20, 3, profit_mode=TREND_MODE) is False
+    assert should_defer_tp1(True, "TREND_RIDE", 0.80, 20, 0, structure_broken=True, profit_mode=TREND_MODE) is False
+    assert should_defer_tp1(True, "TREND_RIDE", 0.80, 20, 0, tp2_reached=True, profit_mode=TREND_MODE) is False
+    assert should_defer_tp1(False, "TREND_RIDE", 0.80, 20, 0, profit_mode=TREND_MODE) is False
+    assert should_defer_tp1(True, "ACCUMULATION", 0.80, 10, 0, profit_mode=RANGE_MODE) is False
+
+
+def test_tp1_deferral_is_disabled_for_late_entry_or_profit_protection_warning():
+    from ggp_profit_brain import should_defer_tp1
+    healthy = dict(delay_tp1=True, trade_state="TREND_RIDE", continuation_probability=0.80,
+                   distribution_risk=10, exit_warning=0, profit_mode=TREND_MODE)
+    assert should_defer_tp1(**healthy) is True
+    assert should_defer_tp1(**healthy, late_entry=True) is False
+    assert should_defer_tp1(**healthy, stop_risk_warning=True) is False
+
+
+def test_range_mode_keeps_two_stage_50_50_allocation_policy():
+    # Range mode changes target selection and exit sensitivity, never the
+    # user's fixed two-stage allocation contract.
+    source = open("ggpbot.py", encoding="utf-8").read()
+    assert 'STATE["scalp_single_exit_enabled"] = False' in source
+    assert 'STATE["scalp_single_exit_enabled"] = (next_mode == RANGE_MODE)' not in source
+    assert 'target_remaining = initial * 0.5' in source

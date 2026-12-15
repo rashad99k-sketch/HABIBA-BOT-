@@ -225,6 +225,31 @@ def momentum_reversal_should_exit(profit_mode: str, strategy_momentum_enabled: b
                 and momentum.get("reversal_confirmed") and _number(roe, 0.0) > 0.25)
 
 
+
+def should_defer_tp1(delay_tp1: bool, trade_state: str, continuation_probability: float,
+                     distribution_risk: float, exit_warning: int,
+                     structure_broken: bool = False, tp2_reached: bool = False,
+                     profit_mode: str = STANDARD_MODE,
+                     late_entry: bool = False,
+                     stop_risk_warning: bool = False) -> bool:
+    """Delay the 50% TP1 only while the original trend thesis remains healthy.
+
+    Never defer through structural invalidation, confirmed distribution/exit
+    pressure, or an already-reached TP2. This preserves the legacy patience
+    behavior without allowing TP1 to be postponed indefinitely.
+    """
+    if (str(profit_mode or STANDARD_MODE).upper() != TREND_MODE
+            or not bool(delay_tp1) or bool(structure_broken) or bool(tp2_reached)
+            or bool(late_entry) or bool(stop_risk_warning)):
+        return False
+    state = str(trade_state or "UNKNOWN").upper()
+    if state not in {"ACCUMULATION", "EXPANSION", "TREND_RIDE", "HEALTHY_PULLBACK"}:
+        return False
+    continuation = _number(continuation_probability, 0.0) or 0.0
+    distribution = _number(distribution_risk, 100.0)
+    warning = int(_number(exit_warning, 99) or 0)
+    return continuation >= 0.58 and distribution is not None and distribution < 45.0 and warning < 3
+
 def trend_runner_should_defer_weak_tp2_exit(profit_mode: str, reason: str,
                                                side: str, structure_broken: bool,
                                                adx: float, continuation: float,
@@ -381,6 +406,48 @@ def range_reversal_should_exit(context: Dict[str, Any]) -> Tuple[bool, str]:
         return False, "no_sweep_momentum_reversal_not_confirmed"
     return True, f"range_scalp_{tier}_price_move_confirmed_rejection_profit_capture"
 
+
+
+def range_intrabar_reversal_should_exit(context: Dict[str, Any]) -> Tuple[bool, str, str]:
+    """Exit a confirmed RANGE_SCALP intrabar after a favorable excursion and live rejection.
+
+    MFE is measured from the immutable entry using the active candle high/low,
+    not the current mark alone. A live retracement plus a sweep or independently
+    confirmed rejection is required; a favorable candle or wick by itself never
+    closes a position. TREND_RIDE is deliberately excluded.
+    """
+    ctx = context if isinstance(context, dict) else {}
+    mode = str(ctx.get("profit_mode") or STANDARD_MODE).upper()
+    late_entry = bool(ctx.get("late_entry", False))
+    stop_risk = bool(ctx.get("stop_risk_warning", False))
+    if mode == STANDARD_MODE or (mode == TREND_MODE and not late_entry and not stop_risk) or mode not in {RANGE_MODE, TREND_MODE}:
+        return False, "trend_or_unsupported_mode", ""
+    side = str(ctx.get("side") or "").upper()
+    if side not in {"BUY", "SELL"}:
+        return False, "invalid_side", ""
+    mfe = _number(ctx.get("favorable_excursion_pct"), 0.0) or 0.0
+    score = _number(ctx.get("reversal_score"), 0.0) or 0.0
+    if mfe < 0.25:
+        return False, "favorable_excursion_below_0_25_pct", ""
+    tier = "2.00%" if mfe >= 2.0 else "1.00%" if mfe >= 1.0 else "0.50%" if mfe >= 0.5 else "0.25%"
+    current_favorable = _number(ctx.get("current_favorable_pct"), 0.0) or 0.0
+    if stop_risk and current_favorable > 0.0:
+        return True, "late_entry_or_stop_risk_profit_lock", tier
+    if current_favorable <= 0.0:
+        return False, "no_positive_live_profit_to_capture", ""
+    if not bool(ctx.get("live_retracement_confirmed")):
+        return False, "no_live_intrabar_retracement", ""
+    if bool(ctx.get("live_liquidity_sweep")):
+        if score < 6.0:
+            return False, "live_sweep_reversal_score_below_threshold", ""
+    else:
+        if not bool(ctx.get("live_rejection_confirmed")):
+            return False, "no_live_sweep_or_rejection", ""
+        if score < 7.0:
+            return False, "live_rejection_score_below_threshold", ""
+        if not bool(ctx.get("momentum_reversal_confirmed")):
+            return False, "live_rejection_momentum_not_confirmed", ""
+    return True, f"intrabar_{tier.replace('.', '_').replace('%', '')}_reversal_capture", tier
 
 def adaptive_range_target_price(side: str, entry_price: float, atr: float,
                                 swing_levels: Iterable[float] = (),
