@@ -2622,7 +2622,11 @@ class TradeManagementBoard:
             "live_liquidity_sweep": bool(ctx.get("range_live_liquidity_sweep", False)),
             "live_rejection_confirmed": bool(ctx.get("range_live_rejection_confirmed", False)),
             "reversal_score": ctx.get("range_live_reversal_score", 0.0),
-            "momentum_reversal_confirmed": bool(strategy_momentum.get("reversal_confirmed", False)),
+            "momentum_reversal_confirmed": bool(ctx.get("range_live_momentum_reversal_confirmed", False)
+                                               or strategy_momentum.get("reversal_confirmed", False)),
+            "late_entry": bool(ctx.get("range_live_late_entry", False)),
+            "stop_risk_warning": bool(ctx.get("range_live_stop_risk_warning", False)),
+            "current_favorable_pct": safe_float(ctx.get("range_live_current_favorable_pct"), 0.0),
         })
         if _intrabar_exit and remaining > 0:
             return decision(
@@ -4218,6 +4222,13 @@ class LiveTradeManager:
             "range_live_rejection_confirmed": bool(STATE.get("range_live_rejection_confirmed", False)),
             "range_live_reversal_score": safe_float(STATE.get("range_live_reversal_score"), 0.0),
             "range_live_candle_ts": safe_float(STATE.get("range_live_candle_ts"), 0.0),
+            "range_live_current_favorable_pct": safe_float(STATE.get("range_live_current_favorable_pct"), 0.0),
+            "range_live_momentum_reversal_confirmed": bool(STATE.get("range_live_momentum_reversal_confirmed", False)),
+            "range_live_stop_risk_warning": bool(STATE.get("range_live_stop_risk_warning", False)),
+            "range_live_late_entry": bool(STATE.get("range_live_late_entry", False)),
+            "range_live_market_regime": str(STATE.get("range_live_market_regime") or "UNKNOWN"),
+            "range_live_entry_timing": str(STATE.get("range_live_entry_timing") or "UNKNOWN"),
+            "range_live_capture_tier_pct": safe_float(STATE.get("range_live_capture_tier_pct"), 0.0),
             "opposing_liquidity": {
                 "status": STATE.get("opposing_liquidity_status", "UNKNOWN"),
                 "level": safe_float(STATE.get("opposing_liquidity_level"), 0.0),
