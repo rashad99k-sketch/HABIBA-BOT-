@@ -583,3 +583,32 @@ def test_late_entry_trend_exit_requires_rejection_retracement_and_joint_momentum
         assert decision is True
         assert tier == "0.50%"
         assert "late_entry_profit_lock" in reason
+
+
+
+def test_entry_quality_protects_early_and_healthy_positions_from_legacy_momentum_exit():
+    from ggp_profit_brain import momentum_reversal_should_exit
+
+    signal = {"status": "READY", "reversal_confirmed": True}
+    for quality in ("EARLY_ENTRY", "HEALTHY_PULLBACK"):
+        assert not momentum_reversal_should_exit(
+            STANDARD_MODE, True, signal, 12.0, entry_quality=quality
+        )
+
+
+def test_late_entry_uses_adaptive_confluence_instead_of_legacy_momentum_exit():
+    from ggp_profit_brain import momentum_reversal_should_exit
+
+    signal = {"status": "READY", "reversal_confirmed": True}
+    assert not momentum_reversal_should_exit(
+        STANDARD_MODE, True, signal, 12.0, entry_quality="LATE_ENTRY"
+    )
+
+
+def test_range_scalp_retains_its_dedicated_momentum_reversal_exit():
+    from ggp_profit_brain import momentum_reversal_should_exit
+
+    signal = {"status": "READY", "reversal_confirmed": True}
+    assert momentum_reversal_should_exit(
+        RANGE_MODE, True, signal, 1.0, entry_quality="EARLY_ENTRY"
+    )
