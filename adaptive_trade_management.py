@@ -50,6 +50,83 @@ def _momentum(frame: pd.DataFrame):
 
 
 
+def _session_vwap(frame: pd.DataFrame) -> pd.Series:
+    """Calculate OHLC4 session VWAP using UTC day boundaries and positive volume."""
+    if not isinstance(frame, pd.DataFrame) or "timestamp" not in frame.columns:
+        return pd.Series(float("nan"), index=frame.index, dtype=float)
+    stamps = pd.to_numeric(frame["timestamp"], errors="coerce")
+    valid_stamps = stamps.dropna()
+    if valid_stamps.empty:
+        return pd.Series(float("nan"), index=frame.index, dtype=float)
+    scale = 86_400_000.0 if float(valid_stamps.median()) > 1e12 else 86_400.0
+    session_key = (stamps // scale).where(stamps.notna())
+    typical = (
+        pd.to_numeric(frame["open"], errors="coerce")
+        + pd.to_numeric(frame["high"], errors="coerce")
+        + pd.to_numeric(frame["low"], errors="coerce")
+        + pd.to_numeric(frame["close"], errors="coerce")
+    ) / 4.0
+    volume = pd.to_numeric(frame["volume"], errors="coerce").clip(lower=0.0)
+    cumulative_pv = (typical * volume).groupby(session_key).cumsum()
+    cumulative_volume = volume.groupby(session_key).cumsum().replace(0.0, float("nan"))
+    return cumulative_pv / cumulative_volume
+
+
+def _momentum_reversal_confirmed(side: str, hist_now: float, hist_prev: float,
+                                 tsi_now: float, tsi_prev: float) -> bool:
+    """Require MACD histogram and TSI to remain adverse for two closed bars."""
+    direction = str(side or "").upper()
+    if direction not in {"BUY", "SELL"}:
+        return False
+    sign = 1.0 if direction == "BUY" else -1.0
+    h_now, h_prev = hist_now * sign, hist_prev * sign
+    t_now, t_prev = tsi_now * sign, tsi_prev * sign
+    return bool(
+        h_now < 0.0 and h_prev < 0.0
+        and t_now < 0.0 and t_prev < 0.0
+        and h_now <= h_prev and t_now <= t_prev
+    )
+
+
+def _classify_entry_quality(side: str, ema9_distance_atr: float, vwap_distance_atr: float,
+                            pre_entry_move_atr: float, retest_confirmed: bool,
+                            rejection_against: bool, momentum_opposed: bool) -> str:
+    """Classify immutable entry quality from directional, ATR-normalized evidence."""
+    direction = str(side or "").upper()
+    if direction not in {"BUY", "SELL"}:
+        return "UNKNOWN"
+    sign = 1.0 if direction == "BUY" else -1.0
+    ema_extension = max(0.0, sign * _num(ema9_distance_atr))
+    vwap_extension = max(0.0, sign * _num(vwap_distance_atr))
+    prior_run = max(0.0, sign * _num(pre_entry_move_atr))
+
+    # A reclaimed EMA9/VWAP retest takes precedence over extension. This
+    # protects orderly pullbacks even when the broader trend has travelled far.
+    if retest_confirmed and not momentum_opposed:
+        return "HEALTHY_PULLBACK"
+
+    # Late means price has travelled away from both dynamic references without
+    # a valid retest. A single stretched EMA reading is not enough.
+    if (
+        not retest_confirmed
+        and ema_extension >= 0.85
+        and vwap_extension >= 0.60
+        and prior_run >= 1.50
+    ):
+        return "LATE_ENTRY"
+
+    # Early entries are close to both references and before a material run.
+    if (
+        ema_extension <= 0.60
+        and vwap_extension <= 0.60
+        and prior_run <= 1.25
+        and not rejection_against
+        and not momentum_opposed
+    ):
+        return "EARLY_ENTRY"
+    return "UNKNOWN"
+
+
 def _latest_confirmed_swings(frame: pd.DataFrame, left: int = 2, right: int = 2):
     """Return the latest confirmed pivot high/low using only closed history.
 
@@ -97,7 +174,12 @@ def evaluate_trade_management_snapshot(
     direction = str(side or "").upper()
     result: Dict[str, Any] = {
         "valid": False, "market_regime": "UNKNOWN", "entry_timing": "UNKNOWN",
+        "entry_quality": "UNKNOWN", "management_profile": "UNKNOWN",
         "late_entry": False, "reversal_score": 0.0, "reversal_confirmed": False,
+        "momentum_reversal_confirmed": False, "entry_retest_confirmed": False,
+        "entry_rejection_against": False, "entry_momentum_opposed": False,
+        "entry_ema9_distance_atr": 0.0, "entry_vwap_distance_atr": 0.0,
+        "pre_entry_move_atr": 0.0, "entry_ema9": 0.0, "entry_vwap": 0.0,
         "reversal_type": "NONE", "favorable_excursion_pct": 0.0,
         "current_favorable_pct": 0.0, "pullback_pct": 0.0,
         "retracement_confirmed": False, "liquidity_sweep": False,
@@ -130,6 +212,7 @@ def evaluate_trade_management_snapshot(
     ema9 = close.ewm(span=9, adjust=False).mean()
     ema50 = close.ewm(span=50, adjust=False).mean()
     ema200 = close.ewm(span=200, adjust=False).mean()
+    vwap_s = _session_vwap(frame)
     delta = close.diff()
     gain = delta.clip(lower=0).ewm(alpha=1/14, adjust=False).mean()
     loss = (-delta.clip(upper=0)).ewm(alpha=1/14, adjust=False).mean()
@@ -165,43 +248,97 @@ def evaluate_trade_management_snapshot(
     else:
         regime = "TRANSITION"
 
-    # Locate the actual entry candle when timestamps are available; never label
-    # an entry late from today's distance after the trade has already evolved.
+    # Resolve the original entry candle, not the current mark. Entry timing is
+    # therefore stable as the open trade evolves.
     entry_late = False
     entry_timing = "UNKNOWN"
+    entry_quality = "UNKNOWN"
+    entry_i = None
+    entry_ema9 = entry_vwap = 0.0
+    entry_ema_distance = entry_vwap_distance = pre_entry_move = 0.0
+    entry_retest = entry_rejection_against = entry_momentum_opposed = False
     try:
-        stamp_col = "timestamp" if "timestamp" in frame.columns else None
         entry_ts = _num(entry_timestamp)
-        if stamp_col and entry_ts > 0:
-            stamps = pd.to_numeric(frame[stamp_col], errors="coerce")
-            timestamp_scale = 1000.0 if stamps.dropna().median() > 1e12 else 1.0
-            if timestamp_scale > 1.0:
-                entry_ts *= timestamp_scale
-            idx = (stamps-entry_ts).abs().idxmin()
-            if abs(_num(stamps.loc[idx])-entry_ts) <= 2 * 900.0 * timestamp_scale:
-                entry_i = frame.index.get_loc(idx)
-                e9_at = _num(ema9.loc[idx])
+        if "timestamp" in frame.columns and entry_ts > 0:
+            stamps = pd.to_numeric(frame["timestamp"], errors="coerce")
+            valid_stamps = stamps.dropna()
+            timestamp_scale = 1000.0 if not valid_stamps.empty and float(valid_stamps.median()) > 1e12 else 1.0
+            normalized_entry_ts = entry_ts * timestamp_scale
+            idx = (stamps-normalized_entry_ts).abs().idxmin()
+            if abs(_num(stamps.loc[idx])-normalized_entry_ts) <= 2 * 900.0 * timestamp_scale:
+                entry_i = int(frame.index.get_loc(idx))
+                entry_ema9 = _num(ema9.loc[idx])
+                entry_vwap = _num(vwap_s.loc[idx])
                 atr_at = _num(atr_s.loc[idx])
                 rsi_at = _num(rsi_s.loc[idx], 50.0)
-                if atr_at > 0 and e9_at > 0:
-                    extension = abs(entry-e9_at) / atr_at
-                    directional_exhaustion = (rsi_at >= 68 and direction == "BUY") or (rsi_at <= 32 and direction == "SELL")
-                    late_extension = extension >= 1.25
-                    if entry_i >= 3:
-                        local = frame.iloc[max(0, entry_i-20):entry_i+1]
-                        span = max(_num(local["high"].max())-_num(local["low"].min()), atr_at)
-                        location = (entry-_num(local["low"].min()))/span
-                        near_edge = location >= 0.85 if direction == "BUY" else location <= 0.15
-                    else:
-                        near_edge = False
-                    # A fresh entry printed at the edge of the recent range while RSI is
-                    # exhausted is itself a late-entry condition, even if the
-                    # close is not far from EMA9 (common in fast, orderly trends).
-                    entry_late = bool(
-                        (late_extension and (directional_exhaustion or near_edge))
-                        or (near_edge and directional_exhaustion)
+                sign = 1.0 if direction == "BUY" else -1.0
+                if atr_at > 0 and entry_ema9 > 0:
+                    entry_ema_distance = sign * (entry-entry_ema9) / atr_at
+                    entry_vwap_distance = sign * (entry-entry_vwap) / atr_at if entry_vwap > 0 else 0.0
+                    start_i = max(0, entry_i-6)
+                    start_close = _num(frame["close"].iloc[start_i])
+                    pre_entry_move = sign * (entry-start_close) / atr_at if start_close > 0 else 0.0
+
+                    # A retest needs a real touch into EMA9/VWAP tolerance and
+                    # a close back in trade direction. A passing wick alone is
+                    # not a retest confirmation.
+                    for candidate_i in range(max(0, entry_i-4), entry_i+1):
+                        row = frame.iloc[candidate_i]
+                        candidate_atr = _num(atr_s.iloc[candidate_i])
+                        if candidate_atr <= 0:
+                            continue
+                        bar_open = _num(row["open"])
+                        bar_high = _num(row["high"])
+                        bar_low = _num(row["low"])
+                        bar_close = _num(row["close"])
+                        levels = [
+                            _num(ema9.iloc[candidate_i]),
+                            _num(vwap_s.iloc[candidate_i]),
+                        ]
+                        for level in levels:
+                            if level <= 0:
+                                continue
+                            tolerance = max(candidate_atr*0.20, entry*0.0003)
+                            touched = bar_low <= level+tolerance and bar_high >= level-tolerance
+                            reclaimed = (
+                                bar_close > bar_open and bar_close >= level
+                                if direction == "BUY"
+                                else bar_close < bar_open and bar_close <= level
+                            )
+                            if touched and reclaimed:
+                                entry_retest = True
+                                break
+                        if entry_retest:
+                            break
+
+                    entry_row = frame.iloc[entry_i]
+                    entry_open = _num(entry_row["open"])
+                    entry_high = _num(entry_row["high"])
+                    entry_low = _num(entry_row["low"])
+                    entry_close = _num(entry_row["close"])
+                    entry_body = abs(entry_close-entry_open)
+                    entry_upper_wick = max(0.0, entry_high-max(entry_open, entry_close))
+                    entry_lower_wick = max(0.0, min(entry_open, entry_close)-entry_low)
+                    entry_rejection_against = bool(
+                        (direction == "BUY" and entry_close < entry_open
+                         and entry_upper_wick >= max(entry_body*1.25, atr_at*0.12))
+                        or
+                        (direction == "SELL" and entry_close > entry_open
+                         and entry_lower_wick >= max(entry_body*1.25, atr_at*0.12))
                     )
-                    entry_timing = "LATE" if entry_late else "ON_TIME"
+                    if entry_i >= 1:
+                        entry_momentum_opposed = _momentum_reversal_confirmed(
+                            direction, _num(hist_s.iloc[entry_i]), _num(hist_s.iloc[entry_i-1]),
+                            _num(tsi_s.iloc[entry_i]), _num(tsi_s.iloc[entry_i-1]),
+                        )
+                    entry_quality = _classify_entry_quality(
+                        direction, entry_ema_distance, entry_vwap_distance,
+                        pre_entry_move, entry_retest, entry_rejection_against,
+                        entry_momentum_opposed,
+                    )
+                    entry_late = entry_quality == "LATE_ENTRY"
+                    entry_timing = "LATE" if entry_late else "ON_TIME" if entry_quality != "UNKNOWN" else "UNKNOWN"
+
                     entry_adx = _num(adx_s.loc[idx])
                     entry_plus = _num(plus_s.loc[idx])
                     entry_minus = _num(minus_s.loc[idx])
@@ -219,6 +356,19 @@ def evaluate_trade_management_snapshot(
                     result["entry_market_regime"] = entry_regime
     except (TypeError, ValueError, KeyError, IndexError):
         pass
+
+    entry_evidence = {
+        "entry_quality": entry_quality,
+        "management_profile": "RANGE_SCALP" if str(profit_mode or "").upper() == "RANGE_SCALP" else entry_quality,
+        "entry_ema9": entry_ema9, "entry_vwap": entry_vwap,
+        "entry_ema9_distance_atr": round(entry_ema_distance, 4),
+        "entry_vwap_distance_atr": round(entry_vwap_distance, 4),
+        "pre_entry_move_atr": round(pre_entry_move, 4),
+        "entry_retest_confirmed": bool(entry_retest),
+        "entry_rejection_against": bool(entry_rejection_against),
+        "entry_momentum_opposed": bool(entry_momentum_opposed),
+    }
+    result.update(entry_evidence)
 
     # Active candle is used only if a current OHLC row is explicitly supplied.
     bar = active_candle if isinstance(active_candle, dict) else {}
@@ -258,6 +408,9 @@ def evaluate_trade_management_snapshot(
     min_retrace = max(atr*0.10, entry*0.0005)
     retraced = pullback*entry/100.0 >= min_retrace
     wick_rejection = reversal_wick >= max(body*1.25, atr*0.12) and opposing_bar
+    sweep_rejection = bool(sweep and opposing_bar)
+    live_rejection = bool(wick_rejection or sweep_rejection)
+    momentum_reversal = _momentum_reversal_confirmed(direction, hist_now, hist_prev, tsi_now, tsi_prev)
     volume_impulse = volume_ratio >= 1.15
     adx_fading = _num(adx_s.iloc[-1])- _num(adx_s.iloc[-2]) < 0
     score = 0.0
@@ -294,17 +447,24 @@ def evaluate_trade_management_snapshot(
     if structure_break:
         score += 2.0
         reasons.append("active_price_breaks_last_closed_structure")
-    confirmed = bool(retraced and (sweep or wick_rejection or structure_break) and score >= (7.0 if regime == "TREND" and not entry_late else 5.5))
+    confirmed = bool(
+        retraced and (sweep or wick_rejection or structure_break)
+        and momentum_reversal
+        and score >= (7.0 if regime == "TREND" and not entry_late else 5.5)
+    )
     stop_near = bool(_num(stop_price) > 0 and distance_to_stop <= max((atr/entry)*0.50*100.0, 0.10))
     stop_warning = bool(current_move > 0 and ((stop_near and (confirmed or entry_late)) or (entry_late and mfe >= 0.25 and pullback >= max(0.10, mfe*0.50))))
     tier = max((x for x in (0.25, 0.50, 1.00, 2.00) if mfe >= x), default=0.0)
     result.update({
         "valid": True, "market_regime": regime, "entry_timing": entry_timing,
+        "entry_quality": entry_quality,
+        "management_profile": "RANGE_SCALP" if str(profit_mode or "").upper() == "RANGE_SCALP" else entry_quality,
         "late_entry": entry_late, "reversal_score": round(score, 2),
-        "reversal_confirmed": confirmed, "reversal_type": "LIQUIDITY_SWEEP" if sweep else "WICK_REJECTION" if wick_rejection else "STRUCTURE_BREAK" if structure_break else "MOMENTUM_FADE" if momentum_fading else "NONE",
+        "reversal_confirmed": confirmed,
+        "momentum_reversal_confirmed": momentum_reversal, "reversal_type": "LIQUIDITY_SWEEP" if sweep else "WICK_REJECTION" if wick_rejection else "STRUCTURE_BREAK" if structure_break else "MOMENTUM_FADE" if momentum_fading else "NONE",
         "favorable_excursion_pct": round(mfe, 5), "current_favorable_pct": round(current_move, 5),
         "pullback_pct": round(pullback, 5), "retracement_confirmed": retraced,
-        "liquidity_sweep": bool(sweep), "rejection_confirmed": bool(wick_rejection),
+        "liquidity_sweep": bool(sweep), "rejection_confirmed": live_rejection,
         "capture_tier_pct": tier, "stop_distance_pct": round(stop_distance, 5),
         "stop_risk_warning": stop_warning, "distance_to_stop_pct": round(distance_to_stop, 5),
         "structure_break": structure_break, "entry_market_regime": result.get("entry_market_regime", "UNKNOWN"),
