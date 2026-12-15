@@ -187,3 +187,61 @@ def test_macd_and_tsi_must_be_opposed_together_for_two_closed_bars():
     assert not _momentum_reversal_confirmed("BUY", -0.8, -0.4, 0.2, 0.4)
     assert not _momentum_reversal_confirmed("SELL", 0.8, 0.4, -0.2, -0.4)
     assert not _momentum_reversal_confirmed("BUY", -0.8, 0.1, -2.0, 0.5)
+
+
+
+def test_snapshot_classifies_late_entry_symmetrically_for_buy_and_sell(monkeypatch):
+    import adaptive_trade_management as atm
+
+    for side, sign in (("BUY", 1.0), ("SELL", -1.0)):
+        base = 100.0
+        directional_close = base + sign * np.r_[np.zeros(94), np.arange(1, 7) * 0.25]
+        opens = np.r_[directional_close[0], directional_close[:-1]]
+        frame = pd.DataFrame({
+            "timestamp": 1_800_000_000 + np.arange(100) * 60,
+            "open": opens,
+            "high": np.maximum(opens, directional_close) + 0.05,
+            "low": np.minimum(opens, directional_close) - 0.05,
+            "close": directional_close,
+            "volume": np.full(100, 100.0),
+        })
+        atr = pd.Series(np.full(len(frame), 0.25), index=frame.index)
+        if side == "BUY":
+            plus = pd.Series(np.full(len(frame), 30.0), index=frame.index)
+            minus = pd.Series(np.full(len(frame), 10.0), index=frame.index)
+            hist = pd.Series(np.full(len(frame), 0.5), index=frame.index)
+            tsi = pd.Series(np.full(len(frame), 2.0), index=frame.index)
+            active = {"open": directional_close[-1], "high": directional_close[-1] + 0.05,
+                      "low": directional_close[-1] - 0.02, "close": directional_close[-1] + 0.02,
+                      "volume": 100.0}
+            mark = directional_close[-1] + 0.02
+            stop = directional_close[-1] - 2.0
+        else:
+            plus = pd.Series(np.full(len(frame), 10.0), index=frame.index)
+            minus = pd.Series(np.full(len(frame), 30.0), index=frame.index)
+            hist = pd.Series(np.full(len(frame), -0.5), index=frame.index)
+            tsi = pd.Series(np.full(len(frame), -2.0), index=frame.index)
+            active = {"open": directional_close[-1], "high": directional_close[-1] + 0.02,
+                      "low": directional_close[-1] - 0.05, "close": directional_close[-1] - 0.02,
+                      "volume": 100.0}
+            mark = directional_close[-1] - 0.02
+            stop = directional_close[-1] + 2.0
+        adx = pd.Series(np.full(len(frame), 30.0), index=frame.index)
+        monkeypatch.setattr(
+            atm, "_directional_indicators",
+            lambda df, period=14: (atr, plus, minus, adx),
+        )
+        monkeypatch.setattr(atm, "_momentum", lambda df: (hist, tsi))
+
+        result = atm.evaluate_trade_management_snapshot(
+            frame, active, side=side, entry_price=float(directional_close[-1]),
+            mark_price=float(mark), stop_price=float(stop),
+            entry_timestamp=float(frame["timestamp"].iloc[-1]),
+            profit_mode="TREND_RIDE",
+        )
+        assert result["valid"] is True
+        assert result["entry_quality"] == "LATE_ENTRY"
+        assert result["late_entry"] is True
+        assert result["entry_ema9_distance_atr"] > 0.0
+        assert result["entry_vwap_distance_atr"] > 0.0
+        assert result["pre_entry_move_atr"] > 1.5
