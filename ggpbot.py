@@ -2412,7 +2412,8 @@ from enum import Enum as PyEnum
 from ggp_profit_brain import (classify_profit_mode, advance_profit_mode, range_target_price, target_reached,
                               select_range_target_pct, tp2_reassessment, thesis_failure_action,
                               adaptive_trail_multiplier, ema_trend_context, adaptive_range_target_price,
-                              range_reversal_should_exit, momentum_reversal_should_exit, trend_runner_should_defer_weak_tp2_exit,
+                              range_reversal_should_exit, range_intrabar_reversal_should_exit,
+                              momentum_reversal_should_exit, trend_runner_should_defer_weak_tp2_exit,
                               RANGE_MODE, TREND_MODE, STANDARD_MODE)
 
 class TradeDecisionType(PyEnum):
@@ -2614,6 +2615,26 @@ class TradeManagementBoard:
         # target. The exchange close still goes through the verified reduce-only
         # close service below; neutral and trend modes retain the two-stage plan.
         if profit_mode == "RANGE_SCALP":
+            _intrabar_exit, _intrabar_reason, _intrabar_tier = range_intrabar_reversal_should_exit({
+                "profit_mode": profit_mode, "side": side,
+                "favorable_excursion_pct": ctx.get("range_live_favorable_excursion_pct", 0.0),
+                "live_retracement_confirmed": bool(ctx.get("range_live_retracement_confirmed", False)),
+                "live_liquidity_sweep": bool(ctx.get("range_live_liquidity_sweep", False)),
+                "live_rejection_confirmed": bool(ctx.get("range_live_rejection_confirmed", False)),
+                "reversal_score": ctx.get("range_live_reversal_score", 0.0),
+                "momentum_reversal_confirmed": bool(strategy_momentum.get("reversal_confirmed", False)),
+            })
+            if _intrabar_exit and remaining > 0:
+                return decision(
+                    TradeDecisionType.FULL_CLOSE,
+                    _intrabar_reason,
+                    close_reason="RANGE_SCALP_INTRABAR_REVERSAL_PROFIT_CAPTURE",
+                    capture_tier=_intrabar_tier,
+                    favorable_excursion_pct=safe_float(ctx.get("range_live_favorable_excursion_pct"), 0.0),
+                    live_reversal_score=safe_float(ctx.get("range_live_reversal_score"), 0.0),
+                    live_candle_timestamp=safe_float(ctx.get("range_live_candle_ts"), 0.0),
+                    qty_to_close=remaining,
+                )
             _range_exit, _range_exit_reason = range_reversal_should_exit({
                 "profit_mode": profit_mode, "side": side,
                 "favorable_move_pct": ctx.get("range_favorable_move_pct", 0.0),
