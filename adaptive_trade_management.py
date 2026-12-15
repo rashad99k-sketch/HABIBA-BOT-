@@ -159,7 +159,13 @@ def evaluate_trade_management_snapshot(
                         near_edge = location >= 0.85 if direction == "BUY" else location <= 0.15
                     else:
                         near_edge = False
-                    entry_late = bool(late_extension and (directional_exhaustion or near_edge))
+                    # A fresh entry printed at the edge of the recent range while RSI is
+                    # exhausted is itself a late-entry condition, even if the
+                    # close is not far from EMA9 (common in fast, orderly trends).
+                    entry_late = bool(
+                        (late_extension and (directional_exhaustion or near_edge))
+                        or (near_edge and directional_exhaustion)
+                    )
                     entry_timing = "LATE" if entry_late else "ON_TIME"
                     entry_adx = _num(adx_s.loc[idx])
                     entry_plus = _num(plus_s.loc[idx])
