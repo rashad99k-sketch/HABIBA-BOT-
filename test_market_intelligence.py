@@ -1331,7 +1331,7 @@ def test_range_single_exit_cost_model_selects_largest_net_viable_target_for_buy_
 
 def test_range_single_exit_rejects_target_when_costs_erase_minimum_net_profit():
     plan = build_scalp_target(
-        "BUY", 100.0, 100.30, candidates=(0.25, 0.50, 1.00),
+        "BUY", 100.0, 100.31, candidates=(0.25, 0.50, 1.00),
         single_exit=True, estimated_round_trip_cost_pct=0.21,
         minimum_net_profit_pct=0.05, require_cost_model=True,
     )
