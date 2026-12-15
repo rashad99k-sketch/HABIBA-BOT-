@@ -149,6 +149,7 @@ def test_trend_runner_tp2_grace_requires_directional_di_alignment():
 
 
 def test_board_range_scalp_closes_full_position_once_at_verified_target():
+    import time
     from ggpbot import TradeManagementBoard, TradeDecisionType
     board = TradeManagementBoard()
     decision = board.evaluate({
@@ -157,6 +158,8 @@ def test_board_range_scalp_closes_full_position_once_at_verified_target():
         "profit_mode": RANGE_MODE, "scalp_single_exit_enabled": True,
         "scalp_target_status": "VALID", "scalp_target_price": 100.75,
         "scalp_target_cost_status": "VALID", "scalp_target_expected_net_pct": 0.08,
+        "scalp_target_estimated_cost_pct": 0.15,
+        "scalp_target_cost_updated_at": time.time(),
         "range_target_price": 100.75, "tp1_hit": False, "tp2_hit": False,
     })
     assert decision.action == TradeDecisionType.FULL_CLOSE
@@ -319,3 +322,113 @@ def test_board_range_single_exit_refuses_latched_target_when_cost_snapshot_is_in
     })
     assert decision.action == TradeDecisionType.HOLD
     assert decision.reason == "range_scalp_single_exit_waiting_for_verified_target"
+
+
+
+def test_range_intrabar_capture_requires_net_profit_after_costs_for_buy_and_sell():
+    import time
+    from ggpbot import TradeManagementBoard, TradeDecisionType
+
+    board = TradeManagementBoard()
+    for side, mark in (("BUY", 100.21), ("SELL", 99.79)):
+        decision = board.evaluate({
+            "side": side, "entry": 100.0, "current_price": mark,
+            "remaining_qty": 2.0, "initial_qty": 2.0, "roe": 4.2,
+            "profit_mode": RANGE_MODE, "scalp_single_exit_enabled": True,
+            "scalp_target_status": "UNKNOWN", "scalp_target_price": 0.0,
+            "scalp_target_cost_status": "VALID",
+            "scalp_target_estimated_cost_pct": 0.15,
+            "scalp_target_cost_updated_at": time.time(),
+            "scalp_target_expected_net_pct": 0.08,
+            "range_live_favorable_excursion_pct": 0.60,
+            "range_live_current_favorable_pct": 0.21,
+            "range_live_retracement_confirmed": True,
+            "range_live_liquidity_sweep": True,
+            "range_live_rejection_confirmed": True,
+            "range_live_momentum_reversal_confirmed": True,
+            "range_live_reversal_score": 8.0,
+        })
+        assert decision.action == TradeDecisionType.FULL_CLOSE
+        assert decision.params["qty_to_close"] == 2.0
+        assert decision.params["net_profit_pct"] >= 0.05
+
+
+def test_range_intrabar_capture_refuses_gross_profit_below_round_trip_costs():
+    import time
+    from ggpbot import TradeManagementBoard, TradeDecisionType
+
+    board = TradeManagementBoard()
+    decision = board.evaluate({
+        "side": "BUY", "entry": 100.0, "current_price": 100.10,
+        "remaining_qty": 2.0, "initial_qty": 2.0, "roe": 2.0,
+        "profit_mode": RANGE_MODE, "scalp_single_exit_enabled": True,
+        "scalp_target_status": "UNKNOWN", "scalp_target_price": 0.0,
+        "scalp_target_cost_status": "VALID",
+        "scalp_target_estimated_cost_pct": 0.15,
+        "scalp_target_cost_updated_at": time.time(),
+        "scalp_target_expected_net_pct": 0.08,
+        "range_live_favorable_excursion_pct": 0.60,
+        "range_live_current_favorable_pct": 0.10,
+        "range_live_retracement_confirmed": True,
+        "range_live_liquidity_sweep": True,
+        "range_live_rejection_confirmed": True,
+        "range_live_momentum_reversal_confirmed": True,
+        "range_live_reversal_score": 8.0,
+    })
+    assert decision.action == TradeDecisionType.HOLD
+    assert decision.reason == "range_scalp_single_exit_waiting_for_verified_target"
+
+
+def test_range_intrabar_capture_refuses_stale_cost_snapshot():
+    import time
+    from ggpbot import TradeManagementBoard, TradeDecisionType
+
+    board = TradeManagementBoard()
+    decision = board.evaluate({
+        "side": "SELL", "entry": 100.0, "current_price": 99.70,
+        "remaining_qty": 2.0, "initial_qty": 2.0, "roe": 6.0,
+        "profit_mode": RANGE_MODE, "scalp_single_exit_enabled": True,
+        "scalp_target_status": "UNKNOWN", "scalp_target_price": 0.0,
+        "scalp_target_cost_status": "VALID",
+        "scalp_target_estimated_cost_pct": 0.10,
+        "scalp_target_cost_updated_at": time.time() - 7 * 3600,
+        "scalp_target_expected_net_pct": 0.08,
+        "range_live_favorable_excursion_pct": 0.60,
+        "range_live_current_favorable_pct": 0.30,
+        "range_live_retracement_confirmed": True,
+        "range_live_liquidity_sweep": True,
+        "range_live_rejection_confirmed": True,
+        "range_live_momentum_reversal_confirmed": True,
+        "range_live_reversal_score": 8.0,
+    })
+    assert decision.action == TradeDecisionType.HOLD
+
+
+def test_closed_candle_range_reversal_also_requires_net_profit_after_costs():
+    import time
+    from ggpbot import TradeManagementBoard, TradeDecisionType
+
+    board = TradeManagementBoard()
+    common = {
+        "side": "BUY", "entry": 100.0, "remaining_qty": 2.0,
+        "initial_qty": 2.0, "roe": 2.0,
+        "profit_mode": RANGE_MODE, "scalp_single_exit_enabled": True,
+        "scalp_target_status": "UNKNOWN", "scalp_target_price": 0.0,
+        "scalp_target_cost_status": "VALID",
+        "scalp_target_estimated_cost_pct": 0.15,
+        "scalp_target_cost_updated_at": time.time(),
+        "scalp_target_expected_net_pct": 0.08,
+        "range_favorable_move_pct": 0.50,
+        "range_reversal_score": 8.0,
+        "range_adverse_closed_candle": True,
+        "range_adverse_liquidity_sweep": True,
+        "range_adverse_rejection_candle": True,
+        "strategy_momentum_enabled": False,
+    }
+    blocked = board.evaluate({**common, "current_price": 100.10})
+    assert blocked.action == TradeDecisionType.HOLD
+
+    allowed = board.evaluate({**common, "current_price": 100.21})
+    assert allowed.action == TradeDecisionType.FULL_CLOSE
+    assert allowed.params["net_profit_pct"] >= 0.05
+
