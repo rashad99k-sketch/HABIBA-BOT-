@@ -225,6 +225,26 @@ def momentum_reversal_should_exit(profit_mode: str, strategy_momentum_enabled: b
                 and momentum.get("reversal_confirmed") and _number(roe, 0.0) > 0.25)
 
 
+
+def should_defer_tp1(delay_tp1: bool, trade_state: str, continuation_probability: float,
+                     distribution_risk: float, exit_warning: int,
+                     structure_broken: bool = False, tp2_reached: bool = False) -> bool:
+    """Delay the 50% TP1 only while the original trend thesis remains healthy.
+
+    Never defer through structural invalidation, confirmed distribution/exit
+    pressure, or an already-reached TP2. This preserves the legacy patience
+    behavior without allowing TP1 to be postponed indefinitely.
+    """
+    if not bool(delay_tp1) or bool(structure_broken) or bool(tp2_reached):
+        return False
+    state = str(trade_state or "UNKNOWN").upper()
+    if state not in {"ACCUMULATION", "EXPANSION", "TREND_RIDE", "HEALTHY_PULLBACK"}:
+        return False
+    continuation = _number(continuation_probability, 0.0) or 0.0
+    distribution = _number(distribution_risk, 100.0)
+    warning = int(_number(exit_warning, 99) or 0)
+    return continuation >= 0.58 and distribution is not None and distribution < 45.0 and warning < 3
+
 def trend_runner_should_defer_weak_tp2_exit(profit_mode: str, reason: str,
                                                side: str, structure_broken: bool,
                                                adx: float, continuation: float,
