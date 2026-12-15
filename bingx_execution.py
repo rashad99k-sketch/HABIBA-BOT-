@@ -498,6 +498,86 @@ class TradeExecutionService:
                     return ordered[0] if ordered else (next(iter(row_ids)) if row_ids else None)
         return None
 
+    def verify_native_stop_state(self, *, symbol: str, side: str, quantity: float,
+                                trigger_price: float, position_side: str,
+                                expected_order_id: Optional[str] = None) -> Dict[str, Any]:
+        """Continuously verify the original native stop with an explicit tri-state result.
+
+        VERIFIED means a fresh successful open-orders read found an active stop
+        matching symbol, close side, position side, trigger and covering quantity.
+        MISSING means at least one query succeeded but no exact matching stop exists.
+        UNKNOWN means every supported read path failed; it is never reported as safe.
+        """
+        from bingx_protection import (
+            extract_open_order_records, is_matching_native_stop_order,
+            native_order_identifiers,
+        )
+        side = str(side or "").upper()
+        if side not in {"BUY", "SELL"}:
+            return {"status": "UNKNOWN", "reason": "invalid_position_side", "order_id": None}
+        try:
+            qty, trigger = float(quantity), float(trigger_price)
+        except (TypeError, ValueError, OverflowError):
+            return {"status": "UNKNOWN", "reason": "invalid_stop_scope", "order_id": None}
+        if not (math.isfinite(qty) and qty > 0 and math.isfinite(trigger) and trigger > 0):
+            return {"status": "UNKNOWN", "reason": "invalid_stop_scope", "order_id": None}
+        close_side = "sell" if side == "BUY" else "buy"
+        try:
+            market_id = (self.exchange.market(symbol) or {}).get("id") or symbol
+        except Exception:
+            market_id = symbol
+
+        rows, successful_reads = [], 0
+        fetch_open = getattr(self.exchange, "fetch_open_orders", None)
+        if callable(fetch_open):
+            for args in ((symbol,), (symbol, None, None, {"type": "STOP_MARKET"})):
+                try:
+                    response = fetch_open(*args)
+                    if isinstance(response, list):
+                        successful_reads += 1
+                        rows.extend(response)
+                except TypeError:
+                    continue
+                except Exception as exc:
+                    self.logger(f"native stop monitor unified read failed: {type(exc).__name__}: {exc}")
+        raw_method = getattr(self.exchange, "swapV2PrivateGetTradeOpenOrders", None)
+        if callable(raw_method):
+            for native_type in ("STOP_MARKET", "TRIGGER_MARKET"):
+                try:
+                    response = raw_method({"symbol": market_id, "type": native_type})
+                    successful_reads += 1
+                    rows.extend(extract_open_order_records(response))
+                except Exception as exc:
+                    self.logger(f"native stop monitor {native_type} read failed: {type(exc).__name__}: {exc}")
+
+        seen = set()
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            ids = native_order_identifiers(row)
+            if ids and ids.issubset(seen):
+                continue
+            seen.update(ids)
+            if not is_matching_native_stop_order(
+                row, symbol=symbol, position_side=position_side,
+                close_side=close_side.upper(), trigger_price=trigger,
+                required_qty=qty,
+            ):
+                continue
+            if expected_order_id and str(expected_order_id) not in ids:
+                continue
+            order_id = str(expected_order_id) if expected_order_id else next(iter(ids), None)
+            return {"status": "VERIFIED", "reason": "native_stop_active_and_exactly_matched",
+                    "order_id": order_id, "checked_at": time.time(),
+                    "query_paths_succeeded": successful_reads}
+        if successful_reads:
+            return {"status": "MISSING", "reason": "native_stop_not_found_or_scope_mismatch",
+                    "order_id": None, "checked_at": time.time(),
+                    "query_paths_succeeded": successful_reads}
+        return {"status": "UNKNOWN", "reason": "all_open_order_queries_failed",
+                "order_id": None, "checked_at": time.time(),
+                "query_paths_succeeded": 0}
+
     def _active_stop_id_at(self, *, symbol: str, close_side: str, position_side: str,
                            trigger_price: float, quantity: float) -> Optional[str]:
         """Return the id of any active native stop matching the given trigger/qty."""
