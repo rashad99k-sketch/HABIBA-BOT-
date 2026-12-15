@@ -156,6 +156,7 @@ def test_board_range_scalp_closes_full_position_once_at_verified_target():
         "remaining_qty": 2.0, "initial_qty": 2.0, "roe": 0.75,
         "profit_mode": RANGE_MODE, "scalp_single_exit_enabled": True,
         "scalp_target_status": "VALID", "scalp_target_price": 100.75,
+        "scalp_target_cost_status": "VALID", "scalp_target_expected_net_pct": 0.08,
         "range_target_price": 100.75, "tp1_hit": False, "tp2_hit": False,
     })
     assert decision.action == TradeDecisionType.FULL_CLOSE
@@ -171,12 +172,14 @@ def test_board_range_scalp_does_not_close_without_valid_target_or_positive_profi
         "remaining_qty": 2.0, "initial_qty": 2.0, "roe": 0.80,
         "profit_mode": RANGE_MODE, "scalp_single_exit_enabled": True,
         "scalp_target_status": "UNKNOWN", "scalp_target_price": 0.0,
+        "scalp_target_cost_status": "UNKNOWN", "scalp_target_expected_net_pct": -1.0,
         "range_target_price": 0.0,
     }
     decision = board.evaluate(base)
     assert decision.action == TradeDecisionType.HOLD
     base.update({
         "scalp_target_status": "VALID", "scalp_target_price": 100.75,
+        "scalp_target_cost_status": "VALID", "scalp_target_expected_net_pct": 0.08,
         "range_target_price": 100.75, "current_price": 100.75, "roe": -0.10,
     })
     decision = board.evaluate(base)
@@ -199,3 +202,56 @@ def test_board_trend_ride_keeps_two_stage_tp1_tp2_policy():
     })
     assert decision.action == TradeDecisionType.PARTIAL_CLOSE
     assert decision.params["target_remaining_qty"] == 1.0
+
+
+def test_board_routes_late_entry_mfe_protection_as_single_lock_decision():
+    from ggpbot import TradeManagementBoard, TradeDecisionType
+
+    board = TradeManagementBoard()
+    snapshot = {
+        "valid": True, "market_regime": "TRANSITION",
+        "entry_quality": "LATE_ENTRY",
+        "favorable_excursion_pct": 0.40, "current_favorable_pct": 0.20,
+        "stop_risk_warning": True, "retracement_confirmed": True,
+        "rejection_confirmed": False, "momentum_reversal_confirmed": False,
+        "reversal_confirmed": False, "reversal_score": 2.0,
+        "structure_break": False,
+    }
+    decision = board.evaluate({
+        "side": "BUY", "entry": 100.0, "current_price": 100.20,
+        "remaining_qty": 2.0, "initial_qty": 2.0, "roe": 4.0,
+        "profit_mode": TREND_MODE, "synthetic_sl": 95.0,
+        "strategy_momentum_enabled": False, "tp1_hit": False, "tp2_hit": False,
+        "range_live_market_regime": "TRANSITION",
+        "range_live_entry_quality": "LATE_ENTRY",
+        "adaptive_management": snapshot,
+    })
+    assert decision.action == TradeDecisionType.LOCK_PROFITS
+    assert decision.params["new_sl"] > 100.0
+    assert decision.params["new_sl"] < 100.20
+    assert decision.params["native_sl_unchanged"] is True
+
+
+def test_board_does_not_lock_healthy_pullback_in_confirmed_trend():
+    from ggpbot import TradeManagementBoard, TradeDecisionType
+
+    board = TradeManagementBoard()
+    snapshot = {
+        "valid": True, "market_regime": "TREND",
+        "entry_quality": "HEALTHY_PULLBACK",
+        "favorable_excursion_pct": 1.50, "current_favorable_pct": 0.40,
+        "stop_risk_warning": False, "retracement_confirmed": True,
+        "rejection_confirmed": False, "momentum_reversal_confirmed": False,
+        "reversal_confirmed": False, "reversal_score": 1.0,
+        "structure_break": False,
+    }
+    decision = board.evaluate({
+        "side": "SELL", "entry": 100.0, "current_price": 99.60,
+        "remaining_qty": 2.0, "initial_qty": 2.0, "roe": 4.0,
+        "profit_mode": TREND_MODE, "synthetic_sl": 105.0,
+        "strategy_momentum_enabled": False, "tp1_hit": False, "tp2_hit": False,
+        "range_live_market_regime": "TREND",
+        "range_live_entry_quality": "HEALTHY_PULLBACK",
+        "adaptive_management": snapshot,
+    })
+    assert decision.action != TradeDecisionType.LOCK_PROFITS
