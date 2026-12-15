@@ -543,14 +543,8 @@ def _golden_cross_zone_candidates(context: Dict[str, Any], side: str) -> List[Di
                 "available_timestamp", zone.get("impulse_timestamp", zone.get("confirmed_at_timestamp", zone.get("timestamp")))
             )
             candidates.append(zone)
-    sr = context.get("support_resistance") if isinstance(context.get("support_resistance"), dict) else {}
-    sr_key = "supports" if direction == "BUY" else "resistances"
-    for raw in sr.get(sr_key, []) if isinstance(sr.get(sr_key, []), list) else []:
-        if isinstance(raw, dict):
-            zone = dict(raw)
-            zone["kind"] = "SUPPORT" if direction == "BUY" else "RESISTANCE"
-            zone["available_timestamp"] = zone.get("confirmed_at_timestamp", zone.get("timestamp"))
-            candidates.append(zone)
+    # Generic support/resistance levels are contextual guards, not institutional zones.
+    # Only feed zones whose source already identifies them as OB / demand / supply.
     unique: Dict[tuple, Dict[str, Any]] = {}
     for zone in candidates:
         try:
@@ -559,7 +553,10 @@ def _golden_cross_zone_candidates(context: Dict[str, Any], side: str) -> List[Di
             continue
         if not (0 < low < high):
             continue
-        key = (str(zone.get("zone_id") or zone.get("id") or ""), round(low, 12), round(high, 12), str(zone.get("kind")))
+        kind = str(zone.get("kind") or "").upper()
+        if kind not in {"ORDER_BLOCK", "DEMAND", "SUPPLY", "BULLISH", "BEARISH"}:
+            continue
+        key = (str(zone.get("zone_id") or zone.get("id") or ""), round(low, 12), round(high, 12), kind)
         unique[key] = zone
     return list(unique.values())
 
