@@ -86,3 +86,32 @@ def test_late_entry_is_classified_from_the_entry_candle_not_current_distance():
     )
     assert result["entry_timing"] == "LATE"
     assert result["late_entry"] is True
+
+
+def test_persistent_trade_peak_preserves_two_percent_mfe_after_candle_rollover():
+    frame = _frame()
+    result = evaluate_trade_management_snapshot(
+        frame,
+        {"open": 100.0, "high": 100.2, "low": 100.0, "close": 100.1, "volume": 100.0},
+        side="BUY", entry_price=100.0, mark_price=100.4, peak_price=102.0,
+        stop_price=99.0, profit_mode="TWO_STAGE_50_50",
+    )
+    assert result["favorable_excursion_pct"] == 2.0
+    assert result["capture_tier_pct"] == 2.0
+    assert result["current_favorable_pct"] > 0.0
+
+
+def test_late_entry_near_synthetic_stop_flags_profit_protection():
+    frame = _frame(trend=0.12)
+    entry_ts = float(frame["timestamp"].iloc[-1])
+    entry = float(frame["close"].iloc[-1])
+    result = evaluate_trade_management_snapshot(
+        frame,
+        {"open": entry, "high": entry + 0.4, "low": entry - 0.1, "close": entry + 0.2, "volume": 100.0},
+        side="BUY", entry_price=entry, mark_price=entry + 0.2,
+        stop_price=entry + 0.05, entry_timestamp=entry_ts,
+        peak_price=entry + 0.4, profit_mode="TREND_RIDE",
+    )
+    assert result["late_entry"] is True
+    assert result["stop_risk_warning"] is True
+    assert result["distance_to_stop_pct"] < 0.2
