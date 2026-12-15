@@ -51,6 +51,21 @@ def test_forming_last_candle_is_not_used_for_cross_confirmation():
         assert result["cross_timestamp"] < frame.timestamp.iloc[-1]
 
 
+def test_newer_opposing_ema_cross_supersedes_older_directional_cross():
+    values = np.r_[
+        np.linspace(100, 70, 130),
+        np.linspace(70, 110, 80),
+        np.linspace(110, 60, 80),
+    ]
+    frame = _frame(values)
+    buy = detect_ema50_100_cross(frame, "BUY")
+    sell = detect_ema50_100_cross(frame, "SELL")
+    assert buy["status"] == "WAIT"
+    assert buy["reason"] == "LATEST_EMA50_EMA100_CROSS_OPPOSES_DIRECTION"
+    assert sell["status"] == "CONFIRMED"
+    assert sell["direction"] == "SELL"
+
+
 def test_zone_score_uses_auditable_institutional_bands():
     zone = {
         "strength": 8, "displacement_confirmed": True, "bos_confirmed": True,
