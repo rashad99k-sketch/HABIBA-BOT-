@@ -2415,6 +2415,7 @@ from ggp_profit_brain import (classify_profit_mode, advance_profit_mode, range_t
                               adaptive_trail_multiplier, ema_trend_context, adaptive_range_target_price,
                               range_reversal_should_exit, range_intrabar_reversal_should_exit,
                               momentum_reversal_should_exit, trend_runner_should_defer_weak_tp2_exit,
+                              should_defer_tp1,
                               RANGE_MODE, TREND_MODE, STANDARD_MODE)
 
 class TradeDecisionType(PyEnum):
@@ -2735,6 +2736,24 @@ class TradeManagementBoard:
         if not tp1_hit and remaining > 0 and initial > 0:
             tp1_price = safe_float(ctx.get("tp1_price", ctx.get("synthetic_tp1")), 0.0)
             if tp1_price > 0 and target_reached(side, current, tp1_price):
+                _tp2_price_for_delay = safe_float(ctx.get("tp2_price"), 0.0)
+                _tp2_already_reached = bool(
+                    _tp2_price_for_delay > 0 and target_reached(side, current, _tp2_price_for_delay)
+                )
+                _defer_tp1 = should_defer_tp1(
+                    bool(ctx.get("delay_tp1", False)), trade_state, continuation,
+                    safe_float(ctx.get("distribution_risk", smart.get("distribution_risk", 0.0))),
+                    int(safe_float(ctx.get("exit_warning", 0))),
+                    bool(ctx.get("structure_broken", False)), _tp2_already_reached,
+                )
+                if _defer_tp1:
+                    return decision(
+                        TradeDecisionType.HOLD,
+                        "TP1_DEFERRED_HEALTHY_INSTITUTIONAL_CONTINUATION",
+                        tp1_price=tp1_price, tp2_price=_tp2_price_for_delay,
+                        continuation_probability=continuation,
+                        distribution_risk=safe_float(ctx.get("distribution_risk", smart.get("distribution_risk", 0.0))),
+                    )
                 target_remaining = initial * 0.5
                 tolerance = max(initial * 0.002, 1e-10)
                 qty_to_close = max(0.0, remaining - target_remaining)
@@ -4280,6 +4299,7 @@ class LiveTradeManager:
             "close_reconciliation_required": STATE.get("close_reconciliation_required", False),
             "recovery_hold": STATE.get("recovery_hold", False),
             "smart_trail_mult": self.brain.get_trail_multiplier(),
+            "delay_tp1": bool(STATE.get("delay_tp1", False)),
             "peak_roe": safe_float(STATE.get("peak_roe"), 0.0),
             "peak_drawdown_roe": safe_float(STATE.get("peak_drawdown_roe"), 0.0),
             "distribution_risk": safe_float(smart_money.get("distribution_risk", 0.0)),
