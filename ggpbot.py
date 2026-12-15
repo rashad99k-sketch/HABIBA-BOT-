@@ -5758,7 +5758,7 @@ STATE = {
     "peak_drawdown_roe": 0.0,
     "ema_profit_state": "INSUFFICIENT_DATA",
     "entry_quality_snapshot": {},
-            "profit_mode": STANDARD_MODE, "profit_mode_reason": "awaiting_confirmed_market_regime", "profit_mode_evidence": [],
+    "profit_mode": STANDARD_MODE, "profit_mode_reason": "awaiting_confirmed_market_regime", "profit_mode_evidence": [],
     "profit_mode_candidate": None, "profit_mode_candidate_count": 0, "profit_mode_last_candle_ts": 0.0,
     "scalp_single_exit_enabled": False,
     "range_target_price": 0.0, "range_target_move_pct": 0.0, "range_target_reason": "",
