@@ -765,3 +765,146 @@ def test_multi_factor_closed_regime_is_used_by_the_existing_profit_mode_classifi
     })
     assert trend_mode == TREND_MODE
     assert "closed_candle_multi_factor_trend" in trend_evidence
+
+
+def test_price_only_fallback_triggers_only_improved_buy_synthetic_stop():
+    from ggp_profit_brain import price_only_management_decision
+    result = price_only_management_decision({
+        "side": "BUY", "entry": 100, "current_price": 101.05,
+        "native_sl_original_price": 98, "synthetic_sl": 101.10,
+        "remaining_qty": 5, "initial_qty": 10,
+    })
+    assert result["action"] == "FULL_CLOSE"
+    assert result["params"]["close_reason"] == "SYNTHETIC_STOP"
+
+
+def test_price_only_fallback_triggers_only_improved_sell_trailing_stop():
+    from ggp_profit_brain import price_only_management_decision
+    result = price_only_management_decision({
+        "side": "SELL", "entry": 100, "current_price": 98.90,
+        "native_sl_original_price": 102, "synthetic_sl": 99.0,
+        "trail_stop": 98.95, "trail_active": True,
+        "remaining_qty": 4, "initial_qty": 8,
+    })
+    assert result["action"] == "FULL_CLOSE"
+    assert result["params"]["close_reason"] == "TRAILING_STOP"
+
+
+def test_price_only_fallback_never_duplicates_the_unchanged_native_stop():
+    from ggp_profit_brain import price_only_management_decision
+    result = price_only_management_decision({
+        "side": "BUY", "entry": 100, "current_price": 98,
+        "native_sl_original_price": 98, "synthetic_sl": 98,
+        "remaining_qty": 5, "initial_qty": 10,
+    })
+    assert result["action"] == "HOLD"
+
+
+def test_price_only_fallback_keeps_the_better_of_synthetic_and_trailing_stops():
+    from ggp_profit_brain import price_only_management_decision
+    result = price_only_management_decision({
+        "side": "BUY", "entry": 100, "current_price": 102.0,
+        "native_sl_original_price": 98, "synthetic_sl": 101.0,
+        "trail_stop": 102.1, "trail_active": True,
+        "remaining_qty": 5, "initial_qty": 10,
+    })
+    assert result["action"] == "FULL_CLOSE"
+    assert result["params"]["close_reason"] == "TRAILING_STOP"
+    assert result["params"]["protection_price"] == 102.1
+
+
+def test_price_only_fallback_tp1_reduces_to_half_of_original_quantity():
+    from ggp_profit_brain import price_only_management_decision
+    result = price_only_management_decision({
+        "side": "BUY", "entry": 100, "current_price": 101,
+        "remaining_qty": 10, "initial_qty": 10,
+        "tp1_price": 101, "tp1_hit": False,
+    })
+    assert result["action"] == "PARTIAL_CLOSE"
+    assert result["params"]["target_remaining_qty"] == 5
+    assert result["params"]["ratio"] == 0.5
+
+
+def test_price_only_fallback_tp1_accounts_for_previously_verified_partial_fill():
+    from ggp_profit_brain import price_only_management_decision
+    result = price_only_management_decision({
+        "side": "SELL", "entry": 100, "current_price": 99,
+        "remaining_qty": 7, "initial_qty": 10,
+        "tp1_price": 99, "tp1_hit": False,
+    })
+    assert result["action"] == "PARTIAL_CLOSE"
+    assert result["params"]["target_remaining_qty"] == 5
+    assert result["params"]["ratio"] == 2 / 7
+
+
+def test_price_only_fallback_does_not_repeat_tp1_when_half_quantity_already_remains():
+    from ggp_profit_brain import price_only_management_decision
+    result = price_only_management_decision({
+        "side": "BUY", "entry": 100, "current_price": 102,
+        "remaining_qty": 5, "initial_qty": 10,
+        "tp1_price": 101, "tp1_hit": False,
+    })
+    assert result["action"] == "HOLD"
+
+
+def test_price_only_fallback_never_executes_tp2_before_tp1():
+    from ggp_profit_brain import price_only_management_decision
+    result = price_only_management_decision({
+        "side": "BUY", "entry": 100, "current_price": 103,
+        "remaining_qty": 10, "initial_qty": 10,
+        "tp1_price": 101, "tp2_price": 103, "tp1_hit": False,
+    })
+    assert result["action"] == "PARTIAL_CLOSE"
+    assert result["params"]["close_reason"] == "TP1"
+
+
+def test_price_only_fallback_closes_verified_runner_at_tp2():
+    from ggp_profit_brain import price_only_management_decision
+    result = price_only_management_decision({
+        "side": "SELL", "entry": 100, "current_price": 97,
+        "remaining_qty": 5, "initial_qty": 10, "tp1_hit": True,
+        "tp2_price": 97,
+    })
+    assert result["action"] == "FULL_CLOSE"
+    assert result["params"]["close_reason"] == "TP2"
+
+
+def test_price_only_range_single_exit_requires_fresh_cost_validation():
+    from ggp_profit_brain import price_only_management_decision
+    ctx = {
+        "side": "BUY", "entry": 100, "current_price": 100.5,
+        "remaining_qty": 5, "initial_qty": 5,
+        "scalp_single_exit_enabled": True, "scalp_target_status": "VALID",
+        "scalp_target_price": 100.5, "scalp_target_cost_status": "VALID",
+        "scalp_target_cost_updated_at": 1000, "scalp_target_estimated_cost_pct": 0.1,
+    }
+    result = price_only_management_decision(ctx, now_ts=1001)
+    assert result["action"] == "FULL_CLOSE"
+    assert result["params"]["close_reason"] == "RANGE_SCALP_TARGET"
+    ctx["scalp_target_cost_updated_at"] = 0
+    assert price_only_management_decision(ctx, now_ts=1001)["action"] == "HOLD"
+
+
+def test_price_only_fallback_blocks_unresolved_or_recovery_held_positions():
+    from ggp_profit_brain import price_only_management_decision
+    base = {
+        "side": "BUY", "entry": 100, "current_price": 101.2,
+        "native_sl_original_price": 98, "synthetic_sl": 101.1,
+        "remaining_qty": 5, "initial_qty": 10,
+    }
+    for field in ("execution_unresolved", "close_reconciliation_required", "recovery_hold"):
+        ctx = dict(base)
+        ctx[field] = True
+        assert price_only_management_decision(ctx)["action"] == "HOLD"
+
+
+def test_price_only_fallback_rejects_invalid_price_or_direction():
+    from ggp_profit_brain import price_only_management_decision
+    assert price_only_management_decision({
+        "side": "HOLD", "entry": 100, "current_price": 101,
+        "remaining_qty": 5, "initial_qty": 10,
+    })["action"] == "HOLD"
+    assert price_only_management_decision({
+        "side": "BUY", "entry": 100, "current_price": 0,
+        "remaining_qty": 5, "initial_qty": 10,
+    })["action"] == "HOLD"

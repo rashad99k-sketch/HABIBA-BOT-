@@ -2416,7 +2416,7 @@ from ggp_profit_brain import (classify_profit_mode, advance_profit_mode, range_t
                               range_reversal_should_exit, range_intrabar_reversal_should_exit,
                               adaptive_profit_lock_plan, estimate_range_execution_costs,
                               momentum_reversal_should_exit, trend_runner_should_defer_weak_tp2_exit,
-                              RANGE_MODE, TREND_MODE, STANDARD_MODE)
+                              price_only_management_decision, RANGE_MODE, TREND_MODE, STANDARD_MODE)
 
 class TradeDecisionType(PyEnum):
     NO_ACTION = "NO_ACTION"
@@ -2596,6 +2596,34 @@ class TradeManagementBoard:
         self._decision_history = deque(maxlen=200)
         self._last_visible_signature = None
         self._last_visible_ts = 0.0
+
+    def evaluate_price_only_protection(self, context: Dict) -> TradeDecision:
+        """Fallback decisions from persisted price levels when indicators are stale/unavailable."""
+        plan = price_only_management_decision(context)
+        action_name = str(plan.get("action") or "HOLD").upper()
+        action = getattr(TradeDecisionType, action_name, TradeDecisionType.HOLD)
+        decision = TradeDecision(action, params=dict(plan.get("params") or {}),
+                                 reason=str(plan.get("reason") or "price_only_no_action"))
+        self._last_decision = decision
+        self._last_decision_time = time.time()
+        meta = {
+            "at": self._last_decision_time, "event_type": "BOARD_DECISION",
+            "action": action.value, "reason": decision.reason,
+            "symbol": str((context or {}).get("symbol") or STATE.get("current_symbol") or ""),
+            "side": str((context or {}).get("side") or "").upper(),
+            "price": safe_float((context or {}).get("current_price"), 0.0),
+            "profit_mode": str((context or {}).get("profit_mode") or "TWO_STAGE_50_50"),
+            "source": "PRICE_ONLY_PROTECTION_FALLBACK",
+        }
+        self._decision_history.append(meta)
+        if action != TradeDecisionType.HOLD:
+            record_trade_management_event(
+                "BOARD_DECISION", "DECIDED", log_level="WARN",
+                symbol=meta["symbol"], side=meta["side"], price=meta["price"],
+                profit_mode=meta["profit_mode"], reason=decision.reason,
+                source="PRICE_ONLY_PROTECTION_FALLBACK",
+            )
+        return decision
 
     def evaluate(self, context: Dict) -> TradeDecision:
         ctx = context if isinstance(context, dict) else {}
@@ -3673,6 +3701,48 @@ class LiveTradeManager:
             "INFO", debounce_key=f"profit_brain_status_{symbol}", debounce_sec=15
         )
 
+    def _run_price_only_protection(self, symbol, current_price):
+        """Keep persisted internal stops/targets live when indicator data is unusable."""
+        if (not STATE.get("open") or STATE.get("execution_unresolved")
+                or STATE.get("close_reconciliation_required") or STATE.get("recovery_hold")):
+            return False
+        if not PAPER_MODE and not STATE.get("native_sl_verified"):
+            return False
+        context = {
+            "symbol": symbol, "side": STATE.get("side"),
+            "current_price": current_price, "entry": STATE.get("entry"),
+            "remaining_qty": STATE.get("remaining_qty", STATE.get("qty")),
+            "initial_qty": STATE.get("initial_qty", STATE.get("actual_filled_qty", STATE.get("qty"))),
+            "native_sl_original_price": STATE.get("native_sl_original_price", STATE.get("sl")),
+            "native_sl": STATE.get("sl"),
+            "synthetic_sl": STATE.get("synthetic_sl"),
+            "trail_stop": STATE.get("trail_stop"),
+            "trail_active": STATE.get("trail_activated", False),
+            "tp1_hit": STATE.get("tp1_hit", False), "tp2_hit": STATE.get("tp2_hit", False),
+            "tp1_price": STATE.get("tp1_price", STATE.get("synthetic_tp1")),
+            "synthetic_tp1": STATE.get("synthetic_tp1"), "tp2_price": STATE.get("tp2_price"),
+            "profit_mode": STATE.get("profit_mode", STANDARD_MODE),
+            "scalp_single_exit_enabled": STATE.get("scalp_single_exit_enabled", False),
+            "scalp_target_status": STATE.get("scalp_target_status"),
+            "scalp_target_price": STATE.get("scalp_target_price"),
+            "scalp_target_cost_status": STATE.get("scalp_target_cost_status"),
+            "scalp_target_cost_updated_at": STATE.get("scalp_target_cost_updated_at"),
+            "scalp_target_estimated_cost_pct": STATE.get("scalp_target_estimated_cost_pct"),
+            "execution_unresolved": STATE.get("execution_unresolved", False),
+            "close_reconciliation_required": STATE.get("close_reconciliation_required", False),
+            "recovery_hold": STATE.get("recovery_hold", False),
+        }
+        decision = self.board.evaluate_price_only_protection(context)
+        if decision.action == TradeDecisionType.HOLD:
+            return False
+        log_execution(
+            f"[PROFIT_BRAIN_PRICE_ONLY] {symbol} {context['side']} action={decision.action.value} "
+            f"reason={decision.reason}; indicator data unavailable, persisted price protection used",
+            "WARN", debounce_key=f"price_only_management_{symbol}", debounce_sec=2,
+        )
+        self._execute_decision(decision, symbol)
+        return True
+
     def _apply_management(self, symbol, now):
         if not STATE.get("open"):
             return
@@ -3685,7 +3755,9 @@ class LiveTradeManager:
             return
 
         # Always refresh the mark price for live exit checks; cached trade state is only a fallback.
-        mark_price = safe_float(get_ticker_safe(symbol), 0.0)
+        live_ticker_price = safe_float(get_ticker_safe(symbol), 0.0)
+        price_only_tick_valid = live_ticker_price > 0
+        mark_price = live_ticker_price
         if mark_price <= 0:
             mark_price = safe_float(STATE.get("mark_price"), 0.0)
         if mark_price <= 0:
@@ -3707,6 +3779,8 @@ class LiveTradeManager:
                 f"keep current protection (Native SL unchanged)",
                 "WARN", debounce_key=f"mkt_fetch_error_{symbol}", debounce_sec=30)
             STATE["last_market_data_freshness"] = "INVALID"
+            if price_only_tick_valid:
+                self._run_price_only_protection(symbol, mark_price)
             return
         df_live = _closed_candle_frame(raw_frame, INTERVAL)
         received = 0 if raw_frame is None else int(len(raw_frame))
@@ -3744,6 +3818,8 @@ class LiveTradeManager:
                 f"  Cache Status: {'HIT' if ohlcv_source == 'CACHE_HIT' else 'MISS'}\n"
                 f"  -> insufficient completed candles; keep current protection (Native SL unchanged)",
                 "WARN", debounce_key=f"mkt_insufficient_{symbol}", debounce_sec=30)
+            if price_only_tick_valid:
+                self._run_price_only_protection(symbol, mark_price)
             return
         # Freshness relative to the last closed candle we processed.
         prev_closed = safe_float(STATE.get("last_management_closed_candle_ts"), 0.0)
@@ -4468,6 +4544,8 @@ class LiveTradeManager:
             return
         if not _decision_allowed:
             self.last_decision_blocked_reason = "stale_or_missing_market_data"
+            if price_only_tick_valid:
+                self._run_price_only_protection(symbol, mark_price)
             log_execution(
                 f"[DECISION_BLOCKED] {symbol}: market data {_freshness}"
                 f"{' missing=' + ','.join(_missing) if _missing else ''}; "
