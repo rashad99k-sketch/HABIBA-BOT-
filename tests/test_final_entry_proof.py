@@ -100,7 +100,7 @@ def test_final_proof_rejects_execution_price_chased_away_from_cross_and_zone():
     context = _context()
     ok, reason = _final_entry_proof(context, "BUY", execution_price=102.0, atr_value=1.0)
     assert ok is False
-    assert "execution_price_chased" in reason
+    assert "execution_price_outside_institutional_zone" in reason
 
 
 def test_final_proof_rejects_side_mismatch_and_missing_final_proof_flag():
@@ -198,7 +198,7 @@ def test_independent_setup_rejects_late_chase_outside_its_original_zone():
     context = _independent_context("LIQUIDITY_SWEEP_REVERSAL")
     ok, reason = _final_entry_proof(context, "BUY", 102.1, 1.0)
     assert not ok
-    assert "independent_setup_entry_chased_zone" in reason
+    assert "independent_setup_entry_outside_institutional_zone" in reason
 
 
 def test_independent_setup_rejects_missing_or_stale_event_proof():
