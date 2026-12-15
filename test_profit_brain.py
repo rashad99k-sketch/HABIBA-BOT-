@@ -536,3 +536,12 @@ def test_tp1_delay_requires_healthy_legacy_state_and_never_blocks_tp2_or_invalid
     assert should_defer_tp1(True, "TREND_RIDE", 0.80, 20, 0, tp2_reached=True, profit_mode=TREND_MODE) is False
     assert should_defer_tp1(False, "TREND_RIDE", 0.80, 20, 0, profit_mode=TREND_MODE) is False
     assert should_defer_tp1(True, "ACCUMULATION", 0.80, 10, 0, profit_mode=RANGE_MODE) is False
+
+
+def test_tp1_deferral_is_disabled_for_late_entry_or_profit_protection_warning():
+    from ggp_profit_brain import should_defer_tp1
+    healthy = dict(delay_tp1=True, trade_state="TREND_RIDE", continuation_probability=0.80,
+                   distribution_risk=10, exit_warning=0, profit_mode=TREND_MODE)
+    assert should_defer_tp1(**healthy) is True
+    assert should_defer_tp1(**healthy, late_entry=True) is False
+    assert should_defer_tp1(**healthy, stop_risk_warning=True) is False
