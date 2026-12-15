@@ -36,7 +36,7 @@ def _context(side="BUY"):
         "structure_zone_kind": "ORDER_BLOCK",
         "structure_event": "BULLISH_BOS" if side == "BUY" else "BEARISH_BOS",
         "max_zone_distance_atr": 0.12, "max_cross_distance_atr": 0.20,
-        "selected_anchor": "CROSS_ANCHOR",
+        "selected_anchor": "INSTITUTIONAL_ZONE",
     }
     return {
         "setup_type": "EARLY_CROSS_CONTINUATION",
