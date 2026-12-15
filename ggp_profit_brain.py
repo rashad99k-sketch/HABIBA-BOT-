@@ -393,7 +393,9 @@ def range_intrabar_reversal_should_exit(context: Dict[str, Any]) -> Tuple[bool, 
     """
     ctx = context if isinstance(context, dict) else {}
     mode = str(ctx.get("profit_mode") or STANDARD_MODE).upper()
-    if mode == TREND_MODE or mode not in {RANGE_MODE, STANDARD_MODE}:
+    late_entry = bool(ctx.get("late_entry", False))
+    stop_risk = bool(ctx.get("stop_risk_warning", False))
+    if (mode == TREND_MODE and not late_entry and not stop_risk) or mode not in {RANGE_MODE, TREND_MODE, STANDARD_MODE}:
         return False, "trend_or_unsupported_mode", ""
     side = str(ctx.get("side") or "").upper()
     if side not in {"BUY", "SELL"}:
@@ -402,6 +404,10 @@ def range_intrabar_reversal_should_exit(context: Dict[str, Any]) -> Tuple[bool, 
     score = _number(ctx.get("reversal_score"), 0.0) or 0.0
     if mfe < 0.25:
         return False, "favorable_excursion_below_0_25_pct", ""
+    tier = "2.00%" if mfe >= 2.0 else "1.00%" if mfe >= 1.0 else "0.50%" if mfe >= 0.5 else "0.25%"
+    current_favorable = _number(ctx.get("current_favorable_pct"), 0.0) or 0.0
+    if stop_risk and current_favorable > 0.0:
+        return True, "late_entry_or_stop_risk_profit_lock", tier
     if not bool(ctx.get("live_retracement_confirmed")):
         return False, "no_live_intrabar_retracement", ""
     if bool(ctx.get("live_liquidity_sweep")):
@@ -414,8 +420,7 @@ def range_intrabar_reversal_should_exit(context: Dict[str, Any]) -> Tuple[bool, 
             return False, "live_rejection_score_below_threshold", ""
         if not bool(ctx.get("momentum_reversal_confirmed")):
             return False, "live_rejection_momentum_not_confirmed", ""
-    tier = "1.00%" if mfe >= 1.0 else "0.50%" if mfe >= 0.5 else "0.25%"
-    return True, f"range_scalp_intrabar_{tier.replace('.', '_').replace('%', '')}_reversal_capture", tier
+    return True, f"intrabar_{tier.replace('.', '_').replace('%', '')}_reversal_capture", tier
 
 def adaptive_range_target_price(side: str, entry_price: float, atr: float,
                                 swing_levels: Iterable[float] = (),
