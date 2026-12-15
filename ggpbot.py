@@ -2682,26 +2682,8 @@ class TradeManagementBoard:
             target_source = ("opposing_liquidity_scalp_target"
                              if scalp_target_status == "VALID" and scalp_target > 0
                              else "adaptive_range_fallback")
-            if bool(ctx.get("scalp_single_exit_enabled", False)):
-                # For a one-shot scalp exit, require an independently verified
-                # opposing-liquidity target; an ATR fallback is not enough to
-                # liquidate the full position.
-                if (scalp_target_status == "VALID" and scalp_target > 0
-                        and entry > 0 and remaining > 0
-                        and roe > 0.0 and target_reached(side, current, scalp_target)):
-                    return decision(
-                        TradeDecisionType.FULL_CLOSE,
-                        "range_scalp_opposing_liquidity_single_full_exit",
-                        close_reason="RANGE_SCALP_TARGET",
-                        target_price=scalp_target,
-                        qty_to_close=remaining,
-                    )
-                return decision(
-                    TradeDecisionType.HOLD,
-                    "range_scalp_single_exit_waiting_for_verified_target",
-                    target_price=range_target,
-                    target_source=target_source,
-                )
+            # Range mode also follows the fixed two-stage 50/50 policy.
+            # A single full-position scalp exit is intentionally not an execution path.
             tp1_hit = bool(ctx.get("tp1_hit"))
             tp2_hit = bool(ctx.get("tp2_hit"))
             if range_target > 0 and entry > 0:
@@ -12838,7 +12820,7 @@ def startup_trade_recovery():
                       "tp1_price": tp1, "tp2_price": tp2, "exchange_state": "OPEN",
                       "recovery_hold": False, "execution_unresolved": False,
                       "close_reconciliation_required": False, "close_verified": False,
-                      "scalp_single_exit_enabled": bool(saved.get("scalp_single_exit_enabled", False))})
+                      "scalp_single_exit_enabled": False})
         paper["position"] = {"side": side, "entry": entry, "qty": initial_qty,
                              "remaining_qty": remaining_qty, "recovered": True, "trade_id": trade_id}
         TRADE_STATE.update({"in_position": True, "symbol": symbol, "side": side,
