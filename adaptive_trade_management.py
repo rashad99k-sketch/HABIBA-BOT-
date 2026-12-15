@@ -102,7 +102,7 @@ def _classify_entry_quality(side: str, ema9_distance_atr: float, vwap_distance_a
 
     # A reclaimed EMA9/VWAP retest takes precedence over extension. This
     # protects orderly pullbacks even when the broader trend has travelled far.
-    if retest_confirmed and not momentum_opposed:
+    if retest_confirmed and not rejection_against and not momentum_opposed:
         return "HEALTHY_PULLBACK"
 
     # Late means price has travelled away from both dynamic references without
@@ -282,7 +282,7 @@ def evaluate_trade_management_snapshot(
                     # A retest needs a real touch into EMA9/VWAP tolerance and
                     # a close back in trade direction. A passing wick alone is
                     # not a retest confirmation.
-                    for candidate_i in range(max(0, entry_i-4), entry_i+1):
+                    for candidate_i in range(max(0, entry_i-2), entry_i+1):
                         row = frame.iloc[candidate_i]
                         candidate_atr = _num(atr_s.iloc[candidate_i])
                         if candidate_atr <= 0:
