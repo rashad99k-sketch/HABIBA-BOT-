@@ -612,3 +612,21 @@ def test_range_scalp_retains_its_dedicated_momentum_reversal_exit():
     assert momentum_reversal_should_exit(
         RANGE_MODE, True, signal, 1.0, entry_quality="EARLY_ENTRY"
     )
+
+
+
+def test_liquidity_sweep_without_actual_adverse_rejection_never_closes():
+    from ggp_profit_brain import range_intrabar_reversal_should_exit
+
+    decision, reason, tier = range_intrabar_reversal_should_exit({
+        "profit_mode": RANGE_MODE, "side": "BUY",
+        "favorable_excursion_pct": 0.80, "current_favorable_pct": 0.40,
+        "live_retracement_confirmed": True,
+        "live_liquidity_sweep": True,
+        "live_rejection_confirmed": False,
+        "momentum_reversal_confirmed": True,
+        "reversal_score": 10.0,
+    })
+    assert decision is False
+    assert reason == "no_live_sweep_or_rejection"
+    assert tier == ""
