@@ -228,8 +228,10 @@ def momentum_reversal_should_exit(profit_mode: str, strategy_momentum_enabled: b
     mode = str(profit_mode or STANDARD_MODE).upper()
     quality = str(entry_quality or "UNKNOWN").upper()
     if mode == RANGE_MODE:
-        return bool(strategy_momentum_enabled and momentum.get("status") == "READY"
-                    and momentum.get("reversal_confirmed") and _number(roe, 0.0) > 0.25)
+        # RANGE_SCALP owns a single adaptive target plus its own confirmed
+        # closed-candle/intrabar reversal gates. Do not let this legacy path
+        # bypass rejection and retracement evidence.
+        return False
     if quality in {"EARLY_ENTRY", "HEALTHY_PULLBACK", "LATE_ENTRY"}:
         return False
     if mode == TREND_MODE:
