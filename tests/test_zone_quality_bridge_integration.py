@@ -100,6 +100,24 @@ def _patch_analyzer(monkeypatch, decision, cross_result):
     return frame, ts
 
 
+def test_golden_cross_zone_collection_keeps_all_directional_candidates():
+    context = {
+        "order_block": {"low": 99.0, "high": 100.0, "strength": 8},
+        "order_blocks": [
+            {"zone_id": "ob-2", "low": 98.0, "high": 99.0},
+            {"zone_id": "ob-3", "low": 97.0, "high": 98.0},
+        ],
+        "support_resistance": {
+            "supports": [{"low": 96.0, "high": 97.0, "strength": 7}],
+            "resistances": [{"low": 102.0, "high": 103.0}],
+        },
+    }
+    zones = bridge._golden_cross_zone_candidates(context, "BUY")
+    assert len(zones) == 4
+    assert {zone["kind"] for zone in zones} == {"ORDER_BLOCK", "SUPPORT"}
+    assert bridge._golden_cross_zone_candidates(context, "SELL")[-1]["kind"] == "RESISTANCE"
+
+
 def test_analyze_symbol_rejects_weak_cross_zone_before_entry_authorization(monkeypatch):
     frame, ts = _market_frame()
     decision = _Decision(origin_ts=ts[-2], retest_ts=ts[-1])
