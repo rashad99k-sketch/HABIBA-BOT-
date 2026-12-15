@@ -4050,6 +4050,15 @@ class LiveTradeManager:
                     )
                 # Build one opposing-liquidity snapshot from completed candles per candle.
                 if closed_candle_ts > safe_float(STATE.get("opposing_liquidity_timestamp"), 0.0):
+                    _cost_updated_at = safe_float(STATE.get("scalp_target_cost_updated_at"), 0.0)
+                    _cost_snapshot_stale = (
+                        bool(STATE.get("scalp_single_exit_enabled"))
+                        and (
+                            str(STATE.get("scalp_target_cost_status") or "UNKNOWN").upper() != "VALID"
+                            or _cost_updated_at <= 0
+                            or time.time() - _cost_updated_at > 6 * 3600
+                        )
+                    )
                     try:
                         _pool_data = build_liquidity_pools(df_live.tail(120).reset_index(drop=True))
                         _pool_levels = _pool_data.get("high_pools", []) if side == "BUY" else _pool_data.get("low_pools", [])
@@ -4062,12 +4071,6 @@ class LiveTradeManager:
                         _existing_scalp_status = str(STATE.get("scalp_target_status") or "UNKNOWN").upper()
                         # Latch the first valid entry-anchored target for this trade.
                         # Later swing-pool changes must never move a profit target farther away.
-                        _cost_updated_at = safe_float(STATE.get("scalp_target_cost_updated_at"), 0.0)
-                        _cost_snapshot_stale = (
-                            str(STATE.get("scalp_target_cost_status") or "UNKNOWN").upper() != "VALID"
-                            or _cost_updated_at <= 0
-                            or time.time() - _cost_updated_at > 6 * 3600
-                        )
                         _range_replan_required = (
                             bool(STATE.get("scalp_single_exit_enabled"))
                             and (
@@ -4146,9 +4149,25 @@ class LiveTradeManager:
                         STATE["opposing_liquidity_status"] = "UNKNOWN"
                         STATE["opposing_liquidity_level"] = 0.0
                         STATE["opposing_liquidity_distance_pct"] = 0.0
-                        # Keep a previously latched target through transient pool-data errors.
-                        if not (str(STATE.get("scalp_target_status") or "").upper() == "VALID"
-                                and safe_float(STATE.get("scalp_target_price"), 0.0) > 0):
+                        # Preserve a latched target through transient pool errors
+                        # only while its cost snapshot is still fresh. If the
+                        # economics expired, fail closed and invalidate the old
+                        # target until fresh pool + fee + funding data are obtained.
+                        _latched_target_valid = (
+                            str(STATE.get("scalp_target_status") or "").upper() == "VALID"
+                            and safe_float(STATE.get("scalp_target_price"), 0.0) > 0
+                        )
+                        if bool(STATE.get("scalp_single_exit_enabled")) and _cost_snapshot_stale:
+                            STATE["scalp_target_status"] = "UNKNOWN"
+                            STATE["scalp_target_price"] = 0.0
+                            STATE["scalp_target_tp1_price"] = 0.0
+                            STATE["scalp_target_selected_pct"] = 0.0
+                            STATE["scalp_target_expected_net_pct"] = -1.0
+                            STATE["scalp_target_cost_status"] = "INCOMPLETE"
+                            STATE["scalp_target_cost_updated_at"] = 0.0
+                            STATE["scalp_target_cost_breakdown"] = {}
+                            STATE["scalp_target_selection_reason"] = "stale_cost_snapshot_pool_refresh_failed"
+                        elif not _latched_target_valid:
                             STATE["scalp_target_status"] = "UNKNOWN"
                             STATE["scalp_target_price"] = 0.0
                             STATE["scalp_target_tp1_price"] = 0.0
