@@ -2746,6 +2746,8 @@ class TradeManagementBoard:
                     int(safe_float(ctx.get("exit_warning", 0))),
                     bool(ctx.get("structure_broken", False)), _tp2_already_reached,
                     profit_mode=profit_mode,
+                    late_entry=bool(ctx.get("range_live_late_entry", False)),
+                    stop_risk_warning=bool(ctx.get("range_live_stop_risk_warning", False)),
                 )
                 if _defer_tp1:
                     return decision(
