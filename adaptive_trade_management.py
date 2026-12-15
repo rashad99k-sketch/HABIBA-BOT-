@@ -120,7 +120,7 @@ def _structure_zone_context(frame: pd.DataFrame, side: str, price: float, atr: f
     pclose=_num(prev["close"]);body=abs(cl-o);rng=max(h-lo,1e-12);body_ratio=body/rng
     avgvol=_num(frame["volume"].tail(21).iloc[:-1].mean())
     volratio=_num(last["volume"])/avgvol if avgvol>0 else 0.0
-    rh=max((v for _,v in piv_hi),default=0.0);rl=min((v for _,v in piv_lo),default=0.0)
+    rh=piv_hi[-1][1] if piv_hi else 0.0;rl=piv_lo[-1][1] if piv_lo else 0.0
     if rh>0 and h>rh+0.10*atr and cl<=rh: out.update({"breakout_state":"FALSE_BREAKOUT_UP","breakout_level":rh})
     elif rl>0 and lo<rl-0.10*atr and cl>=rl: out.update({"breakout_state":"FALSE_BREAKOUT_DOWN","breakout_level":rl})
     elif rh>0 and cl>rh+0.15*atr and pclose<=rh and body_ratio>=0.55 and volratio>=1.10: out.update({"breakout_state":"REAL_BREAKOUT_UP_PENDING_RETEST","breakout_level":rh})
