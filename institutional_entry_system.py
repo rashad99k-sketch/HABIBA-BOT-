@@ -124,16 +124,25 @@ def detect_ema50_100_cross(frame: pd.DataFrame, side: str, *, now_ms: Optional[i
     ema50 = x.close.ewm(span=50, adjust=False, min_periods=50).mean()
     ema100 = x.close.ewm(span=100, adjust=False, min_periods=100).mean()
     cross_idx = None
-    # Select the newest confirmed cross in the permitted freshness window.
+    cross_direction = None
+    # The latest cross of either direction owns the regime. An older BUY cross
+    # cannot remain executable after a newer SELL cross (and vice versa).
     for idx in range(len(x) - 1, max(0, len(x) - max(1, int(max_age_bars)) - 2), -1):
         prev_gap = float(ema50.iloc[idx - 1] - ema100.iloc[idx - 1])
         gap = float(ema50.iloc[idx] - ema100.iloc[idx])
-        crossed = prev_gap <= 0 < gap if direction == "BUY" else prev_gap >= 0 > gap
-        if crossed:
-            cross_idx = idx
+        if prev_gap <= 0 < gap:
+            cross_idx, cross_direction = idx, "BUY"
+            break
+        if prev_gap >= 0 > gap:
+            cross_idx, cross_direction = idx, "SELL"
             break
     if cross_idx is None:
         return {"status": "WAIT", "reason": "NO_FRESH_EMA50_EMA100_CROSS", "strategy": INSTITUTIONAL_ZONE_GOLDEN_CROSS,
+            "ema50": float(ema50.iloc[-1]), "ema100": float(ema100.iloc[-1])}
+    if cross_direction != direction:
+        return {"status": "WAIT", "reason": "LATEST_EMA50_EMA100_CROSS_OPPOSES_DIRECTION",
+            "strategy": INSTITUTIONAL_ZONE_GOLDEN_CROSS, "direction": cross_direction,
+            "cross_timestamp": int(x.timestamp.iloc[cross_idx]),
             "ema50": float(ema50.iloc[-1]), "ema100": float(ema100.iloc[-1])}
     ts = int(x.timestamp.iloc[cross_idx])
     event_id = hashlib.sha256(f"{ts}|{direction}|EMA50_100".encode()).hexdigest()[:24]
