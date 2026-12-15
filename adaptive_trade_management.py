@@ -49,6 +49,33 @@ def _momentum(frame: pd.DataFrame):
     return hist, tsi_spread
 
 
+
+def _latest_confirmed_swings(frame: pd.DataFrame, left: int = 2, right: int = 2):
+    """Return the latest confirmed pivot high/low using only closed history.
+
+    A pivot is eligible only after its right-hand confirmation candles exist.
+    The final row is excluded from pivot candidates so a just-closed breakout
+    candle cannot define the level it is simultaneously breaking.
+    """
+    if not isinstance(frame, pd.DataFrame) or len(frame) < left + right + 5:
+        return None, None
+    history = frame.iloc[:-1]
+    highs = pd.to_numeric(history["high"], errors="coerce").to_numpy(dtype=float)
+    lows = pd.to_numeric(history["low"], errors="coerce").to_numpy(dtype=float)
+    swing_high = None
+    swing_low = None
+    for i in range(left, len(history) - right):
+        h_window = highs[i-left:i+right+1]
+        l_window = lows[i-left:i+right+1]
+        if not (math.isfinite(highs[i]) and math.isfinite(lows[i])):
+            continue
+        if highs[i] >= max(h_window) and (highs[i] > max(h_window[:left]) or highs[i] > max(h_window[left+1:])):
+            swing_high = float(highs[i])
+        if lows[i] <= min(l_window) and (lows[i] < min(l_window[:left]) or lows[i] < min(l_window[left+1:])):
+            swing_low = float(lows[i])
+    return swing_high, swing_low
+
+
 def evaluate_trade_management_snapshot(
     closed_frame: Any,
     active_candle: Any,
@@ -255,9 +282,14 @@ def evaluate_trade_management_snapshot(
     if smart_opposed: score += 1.0; reasons.append("smart_money_flow_opposes_position")
     stop_distance = abs(entry-_num(stop_price))/entry*100.0 if _num(stop_price) > 0 else 0.0
     distance_to_stop = abs(mark-_num(stop_price))/entry*100.0 if _num(stop_price) > 0 else 999.0
+    # Structural invalidation is measured against the latest confirmed swing,
+    # not the immediately preceding candle's noise. The close must break the
+    # level; an intrabar wick is only reversal evidence, never a confirmed BOS.
+    swing_high, swing_low = _latest_confirmed_swings(frame)
+    last_closed = _num(frame["close"].iloc[-1])
     structure_break = bool(
-        (direction == "BUY" and mark < _num(frame["low"].iloc[-1]))
-        or (direction == "SELL" and mark > _num(frame["high"].iloc[-1]))
+        (direction == "BUY" and swing_low is not None and last_closed < swing_low)
+        or (direction == "SELL" and swing_high is not None and last_closed > swing_high)
     )
     if structure_break:
         score += 2.0
