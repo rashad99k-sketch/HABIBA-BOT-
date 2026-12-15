@@ -4,7 +4,7 @@ import pandas as pd
 from adaptive_trade_management import evaluate_trade_management_snapshot
 
 
-def _frame(n=100, trend=0.0):
+def _frame(n=420, trend=0.0):
     x = np.arange(n, dtype=float)
     close = 100.0 + trend * x + np.sin(x / 2.7) * 0.12
     frame = pd.DataFrame({
@@ -16,6 +16,16 @@ def _frame(n=100, trend=0.0):
         "volume": np.full(n, 100.0),
     })
     return frame
+
+
+def test_insufficient_closed_history_fails_closed_for_ema200_regime():
+    result = evaluate_trade_management_snapshot(
+        _frame(n=399), None, side="BUY", entry_price=100.0,
+        mark_price=100.1, stop_price=98.0,
+    )
+    assert result["valid"] is False
+    assert result["market_regime"] == "UNKNOWN"
+    assert result["reason"] == "insufficient_valid_data"
 
 
 def test_sell_position_detects_long_lower_wick_and_liquidity_reclaim_intrabar():
@@ -247,7 +257,7 @@ def test_snapshot_classifies_late_entry_symmetrically_for_buy_and_sell(monkeypat
         assert result["pre_entry_move_atr"] > 1.5
 
 
-def _regime_frame(side="BUY", trending=True, n=100):
+def _regime_frame(side="BUY", trending=True, n=420):
     sign = 1.0 if side == "BUY" else -1.0
     x = np.arange(n, dtype=float)
     if trending:
