@@ -382,35 +382,60 @@ def range_reversal_should_exit(context: Dict[str, Any]) -> Tuple[bool, str]:
     return True, f"range_scalp_{tier}_price_move_confirmed_rejection_profit_capture"
 
 
-def adaptive_range_target_price(side: str, entry_price: float, atr: float,
-                                swing_levels: Iterable[float] = (),
-                                min_atr: float = 0.55, max_atr: float = 2.50,
-                                pool_buffer_atr: float = 0.10) -> Tuple[float, str]:
-    """Choose a range target from the nearest opposing swing-liquidity pool.
 
-    Only levels beyond entry are considered. A target is placed just before the
-    pool; if no credible nearby pool exists, use a conservative ATR fallback.
-    This is a price target planner only; it never submits or modifies orders.
+def range_intrabar_reversal_should_exit(context: Dict[str, Any]) -> Tuple[bool, str, str]:
+    """Exit a confirmed RANGE_SCALP intrabar after a favorable excursion and live rejection.
+
+    MFE is measured from the immutable entry using the active candle high/low,
+    not the current mark alone. A live retracement plus a sweep or independently
+    confirmed rejection is required; a favorable candle or wick by itself never
+    closes a position. TREND_RIDE is deliberately excluded.
     """
-    direction = str(side or "").upper()
+    ctx = context if isinstance(context, dict) else {}
+    mode = str(ctx.get("profit_mode") or STANDARD_MODE).upper()
+    late_entry = bool(ctx.get("late_entry", False))
+    stop_risk = bool(ctx.get("stop_risk_warning", False))
+    if (mode == TREND_MODE and not late_entry and not stop_risk) or mode not in {RANGE_MODE, TREND_MODE, STANDARD_MODE}:
+        return False, "trend_or_unsupported_mode", ""
+    side = str(ctx.get("side") or "").upper()
+    if side not in {"BUY", "SELL"}:
+        return False, "invalid_side", ""
+    mfe = _number(ctx.get("favorable_excursion_pct"), 0.0) or 0.0
+    score = _number(ctx.get("reversal_score"), 0.0) or 0.0
+    if mfe < 0.25:
+        return False, "favorable_excursion_below_0_25_pct", ""
+    tier = "2.00%" if mfe >= 2.0 else "1.00%" if mfe >= 1.0 else "0.50%" if mfe >= 0.5 else "0.25%"
+    current_favorable = _number(ctx.get("current_favorable_pct"), 0.0) or 0.0
+    if stop_risk and current_favorable > 0.0:
+        return True, "late_entry_or_stop_risk_profit_lock", tier
+    if current_favorable <= 0.0:
+        return False, "no_positive_live_profit_to_capture", ""
+    if not bool(ctx.get("live_retracement_confirmed")):
+        return False, "no_live_intrabar_retracement", ""
+    if bool(ctx.get("live_liquidity_sweep")):
+        if score < 6.0:
+            return False, "live_sweep_reversal_score_below_threshold", ""
+    else:
+        if not bool(ctx.get("live_rejection_confirmed")):
+            return False, "no_live_sweep_or_rejection", ""
+        if score < 7.0:
+            return False, "live_rejection_score_below_threshold", ""
+        if not bool(ctx.get("momentum_reversal_confirmed")):
+            return False, "live_rejection_momentum_not_confirmed", ""
+    return True, f"intrabar_{tier.replace('.', '_').replace('%', '')}_reversal_capture", tier
+
+def adaptive_range_target_price(side: str, entry_price: float, atr: float,
+                                 swing_levels: Iterable[float] = (),
+                                 min_atr: float = 0.55, max_atr: float = 2.50) -> float:
+    side = str(side or "").upper()
     entry = _number(entry_price, 0.0) or 0.0
-    volatility = _number(atr, 0.0) or 0.0
-    if direction not in {"BUY", "SELL"} or entry <= 0 or volatility <= 0:
-        return 0.0, "adaptive_target_insufficient_data"
-    levels = []
-    for raw in swing_levels or ():
-        level = _number(raw)
-        if level is None or level <= 0:
-            continue
-        distance = (level - entry) if direction == "BUY" else (entry - level)
-        if min_atr * volatility <= distance <= max_atr * volatility:
-            levels.append((distance, level))
+    atr_value = _number(atr, 0.0) or 0.0
+    if side not in {"BUY", "SELL"} or entry <= 0 or atr_value <= 0:
+        return 0.0
+    distance = atr_value * max(min_atr, min(max_atr, 1.0))
+    levels = [float(v) for v in (swing_levels or []) if _number(v) is not None and ((v > entry) if side == "BUY" else (v < entry))]
     if levels:
-        distance, level = min(levels, key=lambda item: item[0])
-        buffer = min(pool_buffer_atr * volatility, distance * 0.20)
-        target = level - buffer if direction == "BUY" else level + buffer
-        if (direction == "BUY" and target > entry) or (direction == "SELL" and target < entry):
-            return round(target, 12), "nearest_opposing_swing_liquidity_pool"
-    fallback_distance = 1.10 * volatility
-    target = entry + fallback_distance if direction == "BUY" else entry - fallback_distance
-    return round(target, 12), "atr_fallback_no_credible_nearby_liquidity"
+        level = min(levels) if side == "BUY" else max(levels)
+        distance = min(distance, abs(level-entry))
+    return round(entry + distance if side == "BUY" else entry-distance, 12)
+

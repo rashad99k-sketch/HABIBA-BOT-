@@ -87,6 +87,7 @@ from ggp_market_intelligence import (
     build_support_resistance_zones,
 )
 from ggp_institutional_bridge import build_liquidity_pools
+from adaptive_trade_management import evaluate_trade_management_snapshot
 from location_authority import validate_location_zone
 from trend_momentum_authority import evaluate_trend_momentum_gate
 
@@ -2412,7 +2413,8 @@ from enum import Enum as PyEnum
 from ggp_profit_brain import (classify_profit_mode, advance_profit_mode, range_target_price, target_reached,
                               select_range_target_pct, tp2_reassessment, thesis_failure_action,
                               adaptive_trail_multiplier, ema_trend_context, adaptive_range_target_price,
-                              range_reversal_should_exit, momentum_reversal_should_exit, trend_runner_should_defer_weak_tp2_exit,
+                              range_reversal_should_exit, range_intrabar_reversal_should_exit,
+                              momentum_reversal_should_exit, trend_runner_should_defer_weak_tp2_exit,
                               RANGE_MODE, TREND_MODE, STANDARD_MODE)
 
 class TradeDecisionType(PyEnum):
@@ -2613,6 +2615,31 @@ class TradeManagementBoard:
         # Confirmed weak/range conditions use one conservative full-position
         # target. The exchange close still goes through the verified reduce-only
         # close service below; neutral and trend modes retain the two-stage plan.
+        _intrabar_exit, _intrabar_reason, _intrabar_tier = range_intrabar_reversal_should_exit({
+            "profit_mode": profit_mode, "side": side,
+            "favorable_excursion_pct": ctx.get("range_live_favorable_excursion_pct", 0.0),
+            "live_retracement_confirmed": bool(ctx.get("range_live_retracement_confirmed", False)),
+            "live_liquidity_sweep": bool(ctx.get("range_live_liquidity_sweep", False)),
+            "live_rejection_confirmed": bool(ctx.get("range_live_rejection_confirmed", False)),
+            "reversal_score": ctx.get("range_live_reversal_score", 0.0),
+            "momentum_reversal_confirmed": bool(ctx.get("range_live_momentum_reversal_confirmed", False)
+                                               or strategy_momentum.get("reversal_confirmed", False)),
+            "late_entry": bool(ctx.get("range_live_late_entry", False)),
+            "stop_risk_warning": bool(ctx.get("range_live_stop_risk_warning", False)),
+            "current_favorable_pct": safe_float(ctx.get("range_live_current_favorable_pct"), 0.0),
+        })
+        if _intrabar_exit and remaining > 0:
+            return decision(
+                TradeDecisionType.FULL_CLOSE,
+                _intrabar_reason,
+                close_reason="INTRABAR_REVERSAL_PROFIT_CAPTURE",
+                capture_tier=_intrabar_tier,
+                favorable_excursion_pct=safe_float(ctx.get("range_live_favorable_excursion_pct"), 0.0),
+                live_reversal_score=safe_float(ctx.get("range_live_reversal_score"), 0.0),
+                live_candle_timestamp=safe_float(ctx.get("range_live_candle_ts"), 0.0),
+                qty_to_close=remaining,
+            )
+
         if profit_mode == "RANGE_SCALP":
             _range_exit, _range_exit_reason = range_reversal_should_exit({
                 "profit_mode": profit_mode, "side": side,
@@ -3987,6 +4014,76 @@ class LiveTradeManager:
                 hold_quality=STATE.get("hold_quality", "UNKNOWN")
             )
 
+        # Adaptive trade intelligence runs every management cycle (2-5s),
+        # independently of the slower closed-candle indicator refresh cadence.
+        _active_bar_payload = None
+        try:
+            if current_candle_ts is not None and raw_frame is not None and not raw_frame.empty:
+                _candidate_bar = raw_frame.iloc[-1]
+                _candidate_ts = safe_float(_candidate_bar.get("timestamp"), 0.0)
+                if _candidate_ts > 1e12:
+                    _candidate_ts /= 1000.0
+                if abs(_candidate_ts - safe_float(current_candle_ts)) <= 1.0:
+                    _active_bar_payload = {key: safe_float(_candidate_bar.get(key), 0.0)
+                                           for key in ("open", "high", "low", "close", "volume")}
+            _adaptive_snapshot = evaluate_trade_management_snapshot(
+                df_live, _active_bar_payload, side=side, entry_price=entry,
+                mark_price=mark_price,
+                stop_price=(safe_float(STATE.get("synthetic_sl"), 0.0) or safe_float(STATE.get("sl"), 0.0)),
+                entry_timestamp=safe_float(STATE.get("entry_time"), 0.0),
+                peak_price=(safe_float(STATE.get("max_price"), entry) if side == "BUY"
+                            else safe_float(STATE.get("min_price"), entry)),
+                profit_mode=str(STATE.get("profit_mode") or STANDARD_MODE),
+                leverage=safe_float(STATE.get("leverage"), 20.0),
+                smart_money_state=dict(STATE.get("smart_money") or {}),
+            )
+            STATE["adaptive_management_snapshot"] = dict(_adaptive_snapshot)
+            STATE["range_live_favorable_excursion_pct"] = safe_float(_adaptive_snapshot.get("favorable_excursion_pct"), 0.0)
+            STATE["range_live_current_favorable_pct"] = safe_float(_adaptive_snapshot.get("current_favorable_pct"), 0.0)
+            STATE["range_live_retracement_confirmed"] = bool(_adaptive_snapshot.get("retracement_confirmed", False))
+            STATE["range_live_liquidity_sweep"] = bool(_adaptive_snapshot.get("liquidity_sweep", False))
+            STATE["range_live_rejection_confirmed"] = bool(_adaptive_snapshot.get("rejection_confirmed", False))
+            STATE["range_live_reversal_score"] = safe_float(_adaptive_snapshot.get("reversal_score"), 0.0)
+            STATE["range_live_momentum_reversal_confirmed"] = bool(_adaptive_snapshot.get("reversal_confirmed", False))
+            STATE["range_live_stop_risk_warning"] = bool(_adaptive_snapshot.get("stop_risk_warning", False))
+            STATE["range_live_late_entry"] = bool(_adaptive_snapshot.get("late_entry", False))
+            STATE["range_live_market_regime"] = str(_adaptive_snapshot.get("market_regime") or "UNKNOWN")
+            STATE["range_live_entry_timing"] = str(_adaptive_snapshot.get("entry_timing") or "UNKNOWN")
+            STATE["range_live_capture_tier_pct"] = safe_float(_adaptive_snapshot.get("capture_tier_pct"), 0.0)
+            STATE["range_live_candle_ts"] = safe_float(current_candle_ts, 0.0) if _active_bar_payload else 0.0
+            if _adaptive_snapshot.get("valid") and _active_bar_payload:
+                log_execution(
+                    f"[ADAPTIVE_MANAGEMENT] {symbol} {side} regime={_adaptive_snapshot.get('market_regime')} "
+                    f"entry_timing={_adaptive_snapshot.get('entry_timing')} "
+                    f"entry_regime={_adaptive_snapshot.get('entry_market_regime')} "
+                    f"gross_tier_ROE={safe_float(_adaptive_snapshot.get('gross_roe_at_tier_pct')):.1f}% "
+                    f"MFE={safe_float(_adaptive_snapshot.get('favorable_excursion_pct')):.3f}% "
+                    f"tier={safe_float(_adaptive_snapshot.get('capture_tier_pct')):.2f}% "
+                    f"reversal={_adaptive_snapshot.get('reversal_type')} "
+                    f"score={safe_float(_adaptive_snapshot.get('reversal_score')):.2f} "
+                    f"ADX={safe_float(_adaptive_snapshot.get('adx')):.1f} "
+                    f"DI+={safe_float(_adaptive_snapshot.get('di_plus')):.1f} "
+                    f"DI-={safe_float(_adaptive_snapshot.get('di_minus')):.1f} "
+                    f"stop_risk={bool(_adaptive_snapshot.get('stop_risk_warning'))}",
+                    "INFO", debounce_key=f"adaptive_management_{symbol}", debounce_sec=5,
+                )
+        except Exception as _adaptive_error:
+            # Intelligence failure is fail-closed; exchange-native SL/TP and
+            # reconciliation continue untouched.
+            STATE["range_live_favorable_excursion_pct"] = 0.0
+            STATE["range_live_current_favorable_pct"] = 0.0
+            STATE["range_live_capture_tier_pct"] = 0.0
+            STATE["range_live_late_entry"] = False
+            STATE["range_live_retracement_confirmed"] = False
+            STATE["range_live_liquidity_sweep"] = False
+            STATE["range_live_rejection_confirmed"] = False
+            STATE["range_live_momentum_reversal_confirmed"] = False
+            STATE["range_live_stop_risk_warning"] = False
+            log_execution(
+                f"[ADAPTIVE_MANAGEMENT] {symbol}: snapshot unavailable ({type(_adaptive_error).__name__})",
+                "WARN", debounce_key=f"adaptive_management_error_{symbol}", debounce_sec=30,
+            )
+
         # Detailed live metrics are merged into the bounded 🧠 PROFIT BRAIN status log.
 
         # ========== INDICATOR REFRESH (confirmed snapshot) ==========
@@ -4125,6 +4222,25 @@ class LiveTradeManager:
             "range_reversal_score": safe_float(STATE.get("range_reversal_score"), 0.0),
             "range_adverse_closed_candle": bool(STATE.get("range_adverse_closed_candle", False)),
             "range_adverse_liquidity_sweep": bool(STATE.get("range_adverse_liquidity_sweep", False)),
+            "range_live_favorable_excursion_pct": safe_float(STATE.get("range_live_favorable_excursion_pct"), 0.0),
+            "range_live_retracement_confirmed": bool(STATE.get("range_live_retracement_confirmed", False)),
+            "range_live_liquidity_sweep": bool(STATE.get("range_live_liquidity_sweep", False)),
+            "range_live_rejection_confirmed": bool(STATE.get("range_live_rejection_confirmed", False)),
+            "range_live_reversal_score": safe_float(STATE.get("range_live_reversal_score"), 0.0),
+            "range_live_candle_ts": safe_float(STATE.get("range_live_candle_ts"), 0.0),
+            "range_live_current_favorable_pct": safe_float(STATE.get("range_live_current_favorable_pct"), 0.0),
+            "range_live_momentum_reversal_confirmed": bool(STATE.get("range_live_momentum_reversal_confirmed", False)),
+            "range_live_stop_risk_warning": bool(STATE.get("range_live_stop_risk_warning", False)),
+            "range_live_late_entry": bool(STATE.get("range_live_late_entry", False)),
+            "range_live_market_regime": str(STATE.get("range_live_market_regime") or "UNKNOWN"),
+            "range_live_entry_timing": str(STATE.get("range_live_entry_timing") or "UNKNOWN"),
+            "range_live_capture_tier_pct": safe_float(STATE.get("range_live_capture_tier_pct"), 0.0),
+            "range_live_entry_market_regime": str((STATE.get("adaptive_management_snapshot") or {}).get("entry_market_regime") or "UNKNOWN"),
+            "range_live_distance_to_stop_pct": safe_float((STATE.get("adaptive_management_snapshot") or {}).get("distance_to_stop_pct"), 0.0),
+            "range_live_structure_break": bool((STATE.get("adaptive_management_snapshot") or {}).get("structure_break", False)),
+            "adaptive_macd_histogram": safe_float((STATE.get("adaptive_management_snapshot") or {}).get("macd_histogram"), 0.0),
+            "adaptive_tsi_spread": safe_float((STATE.get("adaptive_management_snapshot") or {}).get("tsi_spread"), 0.0),
+            "adaptive_management": dict(STATE.get("adaptive_management_snapshot") or {}),
             "range_adverse_rejection_candle": bool(STATE.get("range_adverse_rejection_candle", False)),
             "range_favorable_move_pct": safe_float(STATE.get("range_favorable_move_pct"), 0.0),
             "range_reversal_candle_ts": safe_float(STATE.get("range_reversal_candle_ts"), 0.0),
