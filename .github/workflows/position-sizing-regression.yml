@@ -44,6 +44,16 @@ jobs:
           PAPER_MODE: 'true'
           ENABLE_LIVE_TRADING: 'false'
         run: python preflight.py
+      - name: Targeted adaptive trade-management regression
+        env:
+          PAPER_MODE: 'true'
+          ENABLE_LIVE_TRADING: 'false'
+        run: >-
+          python -m pytest -q
+          test_adaptive_trade_management.py
+          test_market_intelligence.py
+          test_profit_brain.py
+          tests/test_profit_mode_trend_ride_policy.py
       - name: Full regression (hard 120-second limit)
         env:
           PAPER_MODE: 'true'
