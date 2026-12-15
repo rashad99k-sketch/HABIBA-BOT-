@@ -605,11 +605,11 @@ def test_late_entry_uses_adaptive_confluence_instead_of_legacy_momentum_exit():
     )
 
 
-def test_range_scalp_retains_its_dedicated_momentum_reversal_exit():
+def test_range_scalp_cannot_bypass_its_dedicated_reversal_gate():
     from ggp_profit_brain import momentum_reversal_should_exit
 
     signal = {"status": "READY", "reversal_confirmed": True}
-    assert momentum_reversal_should_exit(
+    assert not momentum_reversal_should_exit(
         RANGE_MODE, True, signal, 1.0, entry_quality="EARLY_ENTRY"
     )
 
