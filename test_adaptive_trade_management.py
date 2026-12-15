@@ -263,8 +263,8 @@ def _regime_frame(side="BUY", trending=True, n=420):
     if trending:
         close = 100.0 + sign * x * 0.03
         open_ = np.r_[close[0], close[:-1]]
-        high = np.maximum(open_, close) + 0.005
-        low = np.minimum(open_, close) - 0.005
+        high = np.maximum(open_, close) + 0.002
+        low = np.minimum(open_, close) - 0.002
     else:
         close = 100.0 + np.sin(x * 1.7) * 0.07
         open_ = np.r_[close[0], close[:-1]]
