@@ -4040,7 +4040,7 @@ class LiveTradeManager:
                         elif _pool.get("status") == "VALID":
                             _single_exit_range = bool(STATE.get("scalp_single_exit_enabled"))
                             _range_costs = (
-                                _range_execution_cost_snapshot(sym)
+                                _range_execution_cost_snapshot(symbol)
                                 if _single_exit_range else {"status": "NOT_REQUIRED"}
                             )
                             if _single_exit_range:
@@ -4111,6 +4111,8 @@ class LiveTradeManager:
                             STATE["scalp_target_price"] = 0.0
                             STATE["scalp_target_tp1_price"] = 0.0
                             STATE["scalp_target_selected_pct"] = 0.0
+                            STATE["scalp_target_expected_net_pct"] = 0.0
+                            STATE["scalp_target_cost_status"] = "INCOMPLETE" if STATE.get("scalp_single_exit_enabled") else "NOT_REQUIRED"
                             STATE["scalp_target_selection_reason"] = "pool_analysis_error"
                         log_execution(
                             f"[OPPOSING_LIQUIDITY] {symbol}: {type(_pool_error).__name__}: {_pool_error}",
@@ -7127,6 +7129,11 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "profit_mode": STANDARD_MODE, "profit_mode_reason": "awaiting_confirmed_market_regime", "profit_mode_evidence": [],
             "profit_mode_candidate": None, "profit_mode_candidate_count": 0, "profit_mode_last_candle_ts": 0.0,
             "scalp_single_exit_enabled": False,
+            "scalp_target_cost_status": "UNKNOWN",
+            "scalp_target_estimated_cost_pct": 0.0,
+            "scalp_target_expected_net_pct": 0.0,
+            "scalp_target_cost_updated_at": 0.0,
+            "scalp_target_cost_breakdown": {},
             "range_target_price": 0.0, "range_target_move_pct": 0.0, "range_target_reason": "",
             "opposing_liquidity_status": "UNKNOWN", "opposing_liquidity_level": 0.0,
             "opposing_liquidity_distance_pct": 0.0, "opposing_liquidity_timestamp": 0.0,
@@ -7271,6 +7278,11 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "profit_mode": STANDARD_MODE, "profit_mode_reason": "awaiting_confirmed_market_regime", "profit_mode_evidence": [],
             "profit_mode_candidate": None, "profit_mode_candidate_count": 0, "profit_mode_last_candle_ts": 0.0,
             "scalp_single_exit_enabled": False,
+            "scalp_target_cost_status": "UNKNOWN",
+            "scalp_target_estimated_cost_pct": 0.0,
+            "scalp_target_expected_net_pct": 0.0,
+            "scalp_target_cost_updated_at": 0.0,
+            "scalp_target_cost_breakdown": {},
             "range_target_price": 0.0, "range_target_move_pct": 0.0, "range_target_reason": "",
             "opposing_liquidity_status": "UNKNOWN", "opposing_liquidity_level": 0.0,
             "opposing_liquidity_distance_pct": 0.0, "opposing_liquidity_timestamp": 0.0,
