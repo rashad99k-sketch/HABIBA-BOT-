@@ -370,6 +370,85 @@ def test_explicit_sideways_regime_can_confirm_with_one_missing_indicator():
     assert mode == RANGE_MODE
     assert "range_or_chop_regime" in evidence
 
+
+def test_intrabar_range_capture_closes_buy_on_live_rejection_after_each_mfe_tier():
+    from ggp_profit_brain import range_intrabar_reversal_should_exit
+    for mfe, expected in ((0.25, "0.25%"), (0.50, "0.50%"), (1.00, "1.00%")):
+        decision, reason, tier = range_intrabar_reversal_should_exit({
+            "profit_mode": RANGE_MODE, "side": "BUY",
+            "favorable_excursion_pct": mfe,
+            "live_retracement_confirmed": True,
+            "live_liquidity_sweep": True,
+            "reversal_score": 6.0,
+        })
+        assert decision is True
+        assert tier == expected
+        assert "intrabar" in reason
+
+
+def test_intrabar_range_capture_handles_sell_rejection_without_waiting_for_close():
+    from ggp_profit_brain import range_intrabar_reversal_should_exit
+    decision, reason, tier = range_intrabar_reversal_should_exit({
+        "profit_mode": RANGE_MODE, "side": "SELL",
+        "favorable_excursion_pct": 0.55,
+        "live_retracement_confirmed": True,
+        "live_liquidity_sweep": False,
+        "live_rejection_confirmed": True,
+        "reversal_score": 7.0,
+        "momentum_reversal_confirmed": True,
+    })
+    assert decision is True
+    assert tier == "0.50%"
+    assert "intrabar" in reason
+
+
+def test_intrabar_range_capture_does_not_close_on_favorable_move_without_reversal():
+    from ggp_profit_brain import range_intrabar_reversal_should_exit
+    decision, reason, tier = range_intrabar_reversal_should_exit({
+        "profit_mode": RANGE_MODE, "side": "BUY",
+        "favorable_excursion_pct": 1.0,
+        "live_retracement_confirmed": False,
+        "live_liquidity_sweep": False,
+        "live_rejection_confirmed": False,
+        "reversal_score": 10.0,
+    })
+    assert decision is False
+    assert reason == "no_live_intrabar_retracement"
+    assert tier == ""
+
+
+def test_intrabar_range_capture_never_overrides_confirmed_trend_ride():
+    from ggp_profit_brain import range_intrabar_reversal_should_exit
+    decision, reason, tier = range_intrabar_reversal_should_exit({
+        "profit_mode": TREND_MODE, "side": "BUY",
+        "favorable_excursion_pct": 1.2,
+        "live_retracement_confirmed": True,
+        "live_liquidity_sweep": True,
+        "reversal_score": 10.0,
+    })
+    assert decision is False
+    assert reason == "not_range_scalp_mode"
+    assert tier == ""
+
+
+def test_intrabar_range_capture_requires_valid_side_and_reversal_confirmation():
+    from ggp_profit_brain import range_intrabar_reversal_should_exit
+    invalid = range_intrabar_reversal_should_exit({
+        "profit_mode": RANGE_MODE, "side": "FLAT",
+        "favorable_excursion_pct": 0.5,
+        "live_retracement_confirmed": True, "live_liquidity_sweep": True,
+        "reversal_score": 10,
+    })
+    weak = range_intrabar_reversal_should_exit({
+        "profit_mode": RANGE_MODE, "side": "SELL",
+        "favorable_excursion_pct": 0.5,
+        "live_retracement_confirmed": True, "live_liquidity_sweep": False,
+        "live_rejection_confirmed": True, "reversal_score": 8,
+        "momentum_reversal_confirmed": False,
+    })
+    assert invalid == (False, "invalid_side", "")
+    assert weak == (False, "live_rejection_momentum_not_confirmed", "")
+
 def test_range_single_exit_accepts_quarter_percent_without_changing_two_stage_policy():
     buy = build_scalp_target("BUY", 100.0, 100.40, candidates=(0.25, 0.5, 1.0), single_exit=True)
     sell = build_scalp_target("SELL", 100.0, 99.60, candidates=(0.25, 0.5, 1.0), single_exit=True)
