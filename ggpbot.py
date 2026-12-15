@@ -3707,7 +3707,8 @@ class LiveTradeManager:
                 try:
                     _live_bar = raw_frame.iloc[-1] if raw_frame is not None and not raw_frame.empty else None
                     _closed_for_live = _closed_candle_frame(raw_frame, INTERVAL)
-                    if _live_bar is not None and _closed_for_live is not None and len(_closed_for_live) >= 10:
+                    if (_live_bar is not None and _closed_for_live is not None
+                            and len(_closed_for_live) >= 10 and len(_closed_for_live) < len(raw_frame)):
                         _live_open = safe_float(_live_bar.get("open"), 0.0)
                         _live_high = safe_float(_live_bar.get("high"), 0.0)
                         _live_low = safe_float(_live_bar.get("low"), 0.0)
