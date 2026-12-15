@@ -4367,8 +4367,18 @@ class LiveTradeManager:
                     "INFO", debounce_key=f"adaptive_management_{symbol}", debounce_sec=5,
                 )
         except Exception as _adaptive_error:
-            # Intelligence failure is fail-closed; exchange-native SL/TP and
-            # reconciliation continue untouched.
+            # Intelligence failure is fail-closed: invalidate the cached snapshot
+            # too, otherwise the Board could act on a previously valid stale MFE
+            # or reversal while this cycle's market data is unavailable.
+            STATE["adaptive_management_snapshot"] = {
+                "valid": False, "market_regime": "UNKNOWN",
+                "entry_quality": "UNKNOWN", "entry_timing": "UNKNOWN",
+                "reason": "snapshot_exception",
+            }
+            STATE["range_live_market_regime"] = "UNKNOWN"
+            STATE["range_live_entry_timing"] = "UNKNOWN"
+            STATE["range_live_entry_quality"] = "UNKNOWN"
+            STATE["range_live_candle_ts"] = 0.0
             STATE["range_live_favorable_excursion_pct"] = 0.0
             STATE["range_live_current_favorable_pct"] = 0.0
             STATE["range_live_capture_tier_pct"] = 0.0
