@@ -233,6 +233,8 @@ def evaluate_golden_cross_setup(
     )
 
     best_waiting = None
+    consumed_retests = []
+    stale_retests = []
     for selected, provisional_quality, low, high in candidates:
         if provisional_quality.get("status") != "VALID" or int(provisional_quality.get("score", 0) or 0) < 70:
             continue
@@ -286,8 +288,6 @@ def evaluate_golden_cross_setup(
                 "breakout": {"timestamp": int(x.timestamp.iloc[breakout_idx]), "confirmed": True},
                 "retest": retest,
             }
-            if "consumed_retests" not in locals():
-                consumed_retests = []
             consumed_retests.append(consumed_retest)
             continue
 
@@ -319,8 +319,6 @@ def evaluate_golden_cross_setup(
                 "breakout": {"timestamp": int(x.timestamp.iloc[breakout_idx]), "confirmed": True},
                 "retest": retest,
             }
-            if "stale_retests" not in locals():
-                stale_retests = []
             stale_retests.append(stale_retest)
             continue
 
@@ -373,7 +371,7 @@ def evaluate_golden_cross_setup(
         })
         return base
 
-    if "consumed_retests" in locals() and consumed_retests:
+    if consumed_retests:
         consumed = consumed_retests[0]
         base.update({
             "state": OpportunityState.INVALIDATED.value,
@@ -383,7 +381,7 @@ def evaluate_golden_cross_setup(
             "consumed_zone_count": len(consumed_retests),
         })
         return base
-    if "stale_retests" in locals() and stale_retests:
+    if stale_retests:
         stale = stale_retests[0]
         base.update({
             "state": OpportunityState.INVALIDATED.value,
