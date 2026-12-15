@@ -469,6 +469,51 @@ def test_native_sl_does_not_accept_price_beyond_exchange_quantization_delta():
     )
 
 
+
+def test_continuous_native_stop_monitor_verifies_exact_order_scope():
+    stop = {"id": "sl-live", "status": "open", "symbol": "BTC/USDT:USDT",
+            "type": "market", "side": "sell", "amount": 2, "stopPrice": 95,
+            "info": {"type": "STOP_MARKET", "positionSide": "BOTH",
+                     "status": "NEW", "origQty": "2", "stopPrice": "95"}}
+    exchange = FakeExchange(open_orders=[stop])
+    result = TradeExecutionService(exchange).verify_native_stop_state(
+        symbol="BTC/USDT:USDT", side="BUY", quantity=2, trigger_price=95,
+        position_side="BOTH", expected_order_id="sl-live")
+    assert result["status"] == "VERIFIED"
+    assert result["order_id"] == "sl-live"
+
+
+def test_continuous_native_stop_monitor_returns_missing_when_successful_read_has_no_stop():
+    exchange = FakeExchange(open_orders=[])
+    result = TradeExecutionService(exchange).verify_native_stop_state(
+        symbol="BTC/USDT:USDT", side="BUY", quantity=2, trigger_price=95,
+        position_side="BOTH", expected_order_id="sl-gone")
+    assert result["status"] == "MISSING"
+
+
+def test_continuous_native_stop_monitor_returns_unknown_when_all_reads_fail():
+    class UnavailableExchange(FakeExchange):
+        def fetch_open_orders(self, *args, **kwargs):
+            raise RuntimeError("private endpoint unavailable")
+    exchange = UnavailableExchange(open_orders=[])
+    result = TradeExecutionService(exchange).verify_native_stop_state(
+        symbol="BTC/USDT:USDT", side="BUY", quantity=2, trigger_price=95,
+        position_side="BOTH", expected_order_id="sl-unknown")
+    assert result["status"] == "UNKNOWN"
+    assert result["reason"] == "all_open_order_queries_failed"
+
+
+def test_continuous_native_stop_monitor_rejects_different_active_order_id():
+    stop = {"id": "sl-replacement", "status": "open", "symbol": "BTC/USDT:USDT",
+            "type": "market", "side": "sell", "amount": 2, "stopPrice": 95,
+            "info": {"type": "STOP_MARKET", "positionSide": "BOTH",
+                     "status": "NEW", "origQty": "2", "stopPrice": "95"}}
+    exchange = FakeExchange(open_orders=[stop])
+    result = TradeExecutionService(exchange).verify_native_stop_state(
+        symbol="BTC/USDT:USDT", side="BUY", quantity=2, trigger_price=95,
+        position_side="BOTH", expected_order_id="sl-original")
+    assert result["status"] == "MISSING"
+
 def test_entry_gateway_rejects_non_policy_leverage_before_exchange_order():
     exchange = FakeExchange()
     result = TradeExecutionService(exchange).submit_market_entry(
