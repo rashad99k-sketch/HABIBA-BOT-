@@ -238,11 +238,8 @@ def evaluate_trade_management_snapshot(
         or (direction == "SELL" and (smart_bias == "BUY" or banker > retailer + 8.0))
     )
     if smart_opposed: score += 1.0; reasons.append("smart_money_flow_opposes_position")
-    confirmed = bool(retraced and (sweep or wick_rejection) and score >= (7.0 if regime == "TREND" and not entry_late else 5.5))
     stop_distance = abs(entry-_num(stop_price))/entry*100.0 if _num(stop_price) > 0 else 0.0
     distance_to_stop = abs(mark-_num(stop_price))/entry*100.0 if _num(stop_price) > 0 else 999.0
-    stop_near = bool(_num(stop_price) > 0 and distance_to_stop <= max((atr/entry)*0.50*100.0, 0.10))
-    stop_warning = bool(current_move > 0 and ((stop_near and (confirmed or entry_late)) or (entry_late and mfe >= 0.25 and pullback >= max(0.10, mfe*0.50))))
     structure_break = bool(
         (direction == "BUY" and mark < _num(frame["low"].iloc[-1]))
         or (direction == "SELL" and mark > _num(frame["high"].iloc[-1]))
@@ -251,11 +248,13 @@ def evaluate_trade_management_snapshot(
         score += 2.0
         reasons.append("active_price_breaks_last_closed_structure")
     confirmed = bool(retraced and (sweep or wick_rejection or structure_break) and score >= (7.0 if regime == "TREND" and not entry_late else 5.5))
+    stop_near = bool(_num(stop_price) > 0 and distance_to_stop <= max((atr/entry)*0.50*100.0, 0.10))
+    stop_warning = bool(current_move > 0 and ((stop_near and (confirmed or entry_late)) or (entry_late and mfe >= 0.25 and pullback >= max(0.10, mfe*0.50))))
     tier = max((x for x in (0.25, 0.50, 1.00, 2.00) if mfe >= x), default=0.0)
     result.update({
         "valid": True, "market_regime": regime, "entry_timing": entry_timing,
         "late_entry": entry_late, "reversal_score": round(score, 2),
-        "reversal_confirmed": confirmed, "reversal_type": "LIQUIDITY_SWEEP" if sweep else "WICK_REJECTION" if wick_rejection else "MOMENTUM_FADE" if momentum_fading else "NONE",
+        "reversal_confirmed": confirmed, "reversal_type": "LIQUIDITY_SWEEP" if sweep else "WICK_REJECTION" if wick_rejection else "STRUCTURE_BREAK" if structure_break else "MOMENTUM_FADE" if momentum_fading else "NONE",
         "favorable_excursion_pct": round(mfe, 5), "current_favorable_pct": round(current_move, 5),
         "pullback_pct": round(pullback, 5), "retracement_confirmed": retraced,
         "liquidity_sweep": bool(sweep), "rejection_confirmed": bool(wick_rejection),
