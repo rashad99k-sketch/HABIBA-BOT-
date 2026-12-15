@@ -352,7 +352,8 @@ def normalize_analysis(row: Mapping[str, Any]) -> dict[str, Any]:
     setup = str(out.get("decision_setup_type") or out.get("setup_type") or "").upper()
     out["strategy"] = strategy_for_setup(setup)
     out["setup_family"] = setup_family(setup)
-    out["strategy_count"] = 2
+    # One executable entry strategy is enabled in this deployment.
+    out["strategy_count"] = 1
     out["opportunity_state"] = classify_opportunity(out)
     out["rejection_reason"] = out.get("decision_reason") if out.get("decision_state") != "ENTRY_READY" else ""
     return out
