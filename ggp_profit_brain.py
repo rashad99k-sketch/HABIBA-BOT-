@@ -408,6 +408,8 @@ def range_intrabar_reversal_should_exit(context: Dict[str, Any]) -> Tuple[bool, 
     current_favorable = _number(ctx.get("current_favorable_pct"), 0.0) or 0.0
     if stop_risk and current_favorable > 0.0:
         return True, "late_entry_or_stop_risk_profit_lock", tier
+    if current_favorable <= 0.0:
+        return False, "no_positive_live_profit_to_capture", ""
     if not bool(ctx.get("live_retracement_confirmed")):
         return False, "no_live_intrabar_retracement", ""
     if bool(ctx.get("live_liquidity_sweep")):
