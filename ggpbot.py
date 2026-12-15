@@ -2593,7 +2593,8 @@ class TradeManagementBoard:
         # this sole management authority. Never act on missing/stale indicator data.
         strategy_momentum = ctx.get("strategy_momentum") if isinstance(ctx.get("strategy_momentum"), dict) else {}
         if momentum_reversal_should_exit(
-                profit_mode, bool(ctx.get("strategy_momentum_enabled")), strategy_momentum, roe):
+                profit_mode, bool(ctx.get("strategy_momentum_enabled")), strategy_momentum, roe,
+                entry_quality=str(ctx.get("range_live_entry_quality") or "UNKNOWN")):
             return decision(
                 TradeDecisionType.FULL_CLOSE,
                 "EMA9_VWAP_MACD_TSI_RSI_CONFIRMED_PROFIT_REVERSAL",
