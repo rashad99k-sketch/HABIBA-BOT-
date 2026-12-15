@@ -47,7 +47,28 @@ def test_range_target_is_conservative_when_thin_or_weak():
         "side": "BUY", "adx": 14, "continuation_probability": 0.30,
         "volume_ratio": 0.50, "thin_liquidity": True,
     })
-    assert target == 0.5
+    assert target == 0.25
+
+
+def test_range_target_scales_only_to_the_three_approved_single_exit_tiers():
+    weak, weak_reason = select_range_target_pct({
+        "side": "BUY", "adx": 14, "continuation_probability": 0.30,
+        "volume_ratio": 0.50, "thin_liquidity": True,
+    })
+    moderate, moderate_reason = select_range_target_pct({
+        "side": "BUY", "adx": 19, "continuation_probability": 0.60,
+        "volume_ratio": 0.90, "di_plus": 25, "di_minus": 12,
+        "aligned_closed_candles": 2,
+    })
+    strong, strong_reason = select_range_target_pct({
+        "side": "SELL", "adx": 25, "continuation_probability": 0.80,
+        "volume_ratio": 1.30, "di_plus": 10, "di_minus": 30,
+        "aligned_closed_candles": 2,
+    })
+    assert (weak, moderate, strong) == (0.25, 0.5, 1.0)
+    assert "0.25pct" in weak_reason
+    assert "0.5pct" in moderate_reason
+    assert "1pct" in strong_reason
 
 
 def test_range_target_price_and_hit_are_directional():
@@ -908,3 +929,11 @@ def test_price_only_fallback_rejects_invalid_price_or_direction():
         "side": "BUY", "entry": 100, "current_price": 0,
         "remaining_qty": 5, "initial_qty": 10,
     })["action"] == "HOLD"
+
+
+
+def test_live_manager_wires_the_opposing_liquidity_selector():
+    import ggpbot
+    from ggp_market_intelligence import select_opposing_liquidity_pool
+
+    assert ggpbot.select_opposing_liquidity_pool is select_opposing_liquidity_pool
