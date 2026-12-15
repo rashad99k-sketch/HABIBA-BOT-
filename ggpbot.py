@@ -2745,6 +2745,7 @@ class TradeManagementBoard:
                     safe_float(ctx.get("distribution_risk", smart.get("distribution_risk", 0.0))),
                     int(safe_float(ctx.get("exit_warning", 0))),
                     bool(ctx.get("structure_broken", False)), _tp2_already_reached,
+                    profit_mode=profit_mode,
                 )
                 if _defer_tp1:
                     return decision(
