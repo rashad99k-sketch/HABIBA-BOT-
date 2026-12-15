@@ -58,6 +58,7 @@ def evaluate_trade_management_snapshot(
     mark_price: float,
     stop_price: float = 0.0,
     entry_timestamp: float = 0.0,
+    peak_price: float = 0.0,
     profit_mode: str = "TWO_STAGE_50_50",
     leverage: float = 20.0,
     smart_money_state: Any = None,
@@ -75,6 +76,8 @@ def evaluate_trade_management_snapshot(
         "retracement_confirmed": False, "liquidity_sweep": False,
         "rejection_confirmed": False, "capture_tier_pct": 0.0,
         "stop_distance_pct": 0.0, "stop_risk_warning": False,
+        "distance_to_stop_pct": 0.0, "structure_break": False,
+        "entry_market_regime": "UNKNOWN", "gross_roe_at_tier_pct": 0.0,
         "adx": 0.0, "di_plus": 0.0, "di_minus": 0.0,
         "macd_histogram": 0.0, "tsi_spread": 0.0, "rsi": 50.0,
         "volume_ratio": 0.0, "atr": 0.0, "reason": "insufficient_valid_data",
@@ -157,6 +160,21 @@ def evaluate_trade_management_snapshot(
                         near_edge = False
                     entry_late = bool(late_extension and (directional_exhaustion or near_edge))
                     entry_timing = "LATE" if entry_late else "ON_TIME"
+                    entry_adx = _num(adx_s.loc[idx])
+                    entry_plus = _num(plus_s.loc[idx])
+                    entry_minus = _num(minus_s.loc[idx])
+                    entry_di_aligned = entry_plus > entry_minus if direction == "BUY" else entry_minus > entry_plus
+                    entry_hist = _num(hist_s.loc[idx])
+                    entry_tsi = _num(tsi_s.loc[idx])
+                    entry_momentum_aligned = (entry_hist > 0 and entry_tsi > 0) if direction == "BUY" else (entry_hist < 0 and entry_tsi < 0)
+                    entry_ema_aligned = (_num(ema9.loc[idx]) > _num(ema50.loc[idx]) > _num(ema200.loc[idx])) if direction == "BUY" else (_num(ema9.loc[idx]) < _num(ema50.loc[idx]) < _num(ema200.loc[idx]))
+                    if entry_adx < 18.0:
+                        entry_regime = "RANGE"
+                    elif entry_adx >= 22.0 and entry_di_aligned and entry_momentum_aligned and entry_ema_aligned:
+                        entry_regime = "TREND"
+                    else:
+                        entry_regime = "TRANSITION"
+                    result["entry_market_regime"] = entry_regime
     except (TypeError, ValueError, KeyError, IndexError):
         pass
 
@@ -171,9 +189,10 @@ def evaluate_trade_management_snapshot(
     upper_wick = max(0.0, h-max(o, mark))
     lower_wick = max(0.0, min(o, mark)-lo)
     if direction == "BUY":
-        mfe = max(0.0, (h-entry)/entry*100.0)
+        favorable_peak = max(h, _num(peak_price, entry))
+        mfe = max(0.0, (favorable_peak-entry)/entry*100.0)
         current_move = (mark-entry)/entry*100.0
-        pullback = max(0.0, (h-mark)/entry*100.0)
+        pullback = max(0.0, (favorable_peak-mark)/entry*100.0)
         reversal_wick = upper_wick
         opposing_bar = mark < o
         sweep = h > _num(frame["high"].tail(10).max()) and mark < _num(frame["high"].tail(10).max())
@@ -182,9 +201,10 @@ def evaluate_trade_management_snapshot(
         momentum_opposed = hist_now < 0 and tsi_now < 0
         rsi_reversal = rsi < 55.0
     else:
-        mfe = max(0.0, (entry-lo)/entry*100.0)
+        favorable_peak = min(lo, _num(peak_price, entry)) if _num(peak_price, entry) > 0 else lo
+        mfe = max(0.0, (entry-favorable_peak)/entry*100.0)
         current_move = (entry-mark)/entry*100.0
-        pullback = max(0.0, (mark-lo)/entry*100.0)
+        pullback = max(0.0, (mark-favorable_peak)/entry*100.0)
         reversal_wick = lower_wick
         opposing_bar = mark > o
         sweep = lo < _num(frame["low"].tail(10).min()) and mark > _num(frame["low"].tail(10).min())
@@ -220,7 +240,17 @@ def evaluate_trade_management_snapshot(
     if smart_opposed: score += 1.0; reasons.append("smart_money_flow_opposes_position")
     confirmed = bool(retraced and (sweep or wick_rejection) and score >= (7.0 if regime == "TREND" and not entry_late else 5.5))
     stop_distance = abs(entry-_num(stop_price))/entry*100.0 if _num(stop_price) > 0 else 0.0
-    stop_warning = bool(current_move > 0 and stop_distance > 0 and pullback >= max(0.0, mfe-stop_distance*0.5) and (confirmed or entry_late))
+    distance_to_stop = abs(mark-_num(stop_price))/entry*100.0 if _num(stop_price) > 0 else 999.0
+    stop_near = bool(_num(stop_price) > 0 and distance_to_stop <= max((atr/entry)*0.50*100.0, 0.10))
+    stop_warning = bool(current_move > 0 and ((stop_near and (confirmed or entry_late)) or (entry_late and mfe >= 0.25 and pullback >= max(0.10, mfe*0.50))))
+    structure_break = bool(
+        (direction == "BUY" and mark < _num(frame["low"].iloc[-1]))
+        or (direction == "SELL" and mark > _num(frame["high"].iloc[-1]))
+    )
+    if structure_break:
+        score += 2.0
+        reasons.append("active_price_breaks_last_closed_structure")
+    confirmed = bool(retraced and (sweep or wick_rejection or structure_break) and score >= (7.0 if regime == "TREND" and not entry_late else 5.5))
     tier = max((x for x in (0.25, 0.50, 1.00, 2.00) if mfe >= x), default=0.0)
     result.update({
         "valid": True, "market_regime": regime, "entry_timing": entry_timing,
@@ -230,7 +260,10 @@ def evaluate_trade_management_snapshot(
         "pullback_pct": round(pullback, 5), "retracement_confirmed": retraced,
         "liquidity_sweep": bool(sweep), "rejection_confirmed": bool(wick_rejection),
         "capture_tier_pct": tier, "stop_distance_pct": round(stop_distance, 5),
-        "stop_risk_warning": stop_warning, "adx": round(adx, 3),
+        "stop_risk_warning": stop_warning, "distance_to_stop_pct": round(distance_to_stop, 5),
+        "structure_break": structure_break, "entry_market_regime": result.get("entry_market_regime", "UNKNOWN"),
+        "gross_roe_at_tier_pct": round(tier * max(1.0, _num(leverage, 20.0)), 3),
+        "adx": round(adx, 3),
         "di_plus": round(plus, 3), "di_minus": round(minus, 3),
         "macd_histogram": hist_now, "tsi_spread": tsi_now, "rsi": round(rsi, 2),
         "volume_ratio": round(volume_ratio, 3), "atr": atr,
