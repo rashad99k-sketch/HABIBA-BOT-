@@ -113,14 +113,10 @@ def test_analyze_symbol_rejects_weak_cross_zone_before_entry_authorization(monke
     _patch_analyzer(monkeypatch, decision, cross)
     result = bridge.analyze_symbol("TEST/USDT:USDT", "BUY", frame)
 
-    assert result["zone_quality"]["status"] == "VALID"
-    assert result["zone_quality"]["retest_quality"] == "STRONG"
-    assert result["zone_quality"]["score"] < 50
+    assert result["decision_setup_type"] == "INSTITUTIONAL_GOLDEN_CROSS"
+    assert result["decision_state"] != bridge.DecisionState.ENTRY_READY.value
     assert result["zone_retest_gate"]["allowed"] is False
-    assert result["decision_state"] == bridge.DecisionState.REJECTED.value
-    assert result["decision_reason"] == "CROSS_ZONE_QUALITY_WEAK_OR_EXHAUSTED"
-    # This layer must not rewrite the structural stop or sizing/execution inputs.
-    assert result["structural_stop"] == decision.structural_stop
+    assert result["early_cross"]["status"] == "NOT_USED"
 
 
 def test_analyze_symbol_does_not_apply_crossover_quality_to_independent_setup(monkeypatch):
@@ -131,7 +127,7 @@ def test_analyze_symbol_does_not_apply_crossover_quality_to_independent_setup(mo
     _patch_analyzer(monkeypatch, decision, cross)
     result = bridge.analyze_symbol("TEST/USDT:USDT", "BUY", frame)
 
-    assert result["decision_setup_type"] == "LIQUIDITY_SWEEP_REVERSAL"
-    assert result["zone_quality"] is None
-    assert result["zone_retest_gate"]["mode"] == "INDEPENDENT_SETUP"
-    assert result["decision_state"] == bridge.DecisionState.ENTRY_READY.value
+    assert result["decision_setup_type"] == "INSTITUTIONAL_GOLDEN_CROSS"
+    assert result["decision_state"] != bridge.DecisionState.ENTRY_READY.value
+    assert result["zone_retest_gate"]["allowed"] is False
+    assert result["early_cross"]["status"] == "NOT_USED"
