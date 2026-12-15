@@ -78,9 +78,9 @@ def test_final_proof_rejects_missing_cross_even_for_continuation_setup():
 
 def test_final_proof_rejects_stale_or_non_closed_cross_retest():
     stale = _context()
-    stale["early_cross"]["retest_timestamp"] = LATEST - 900_000
-    stale["zone_retest_gate"]["retest_timestamp"] = LATEST - 900_000
-    stale["evidence"][-1] = f"retest_confirmed:{LATEST - 900_000}"
+    stale["early_cross"]["retest_timestamp"] = LATEST - 2 * 900_000
+    stale["zone_retest_gate"]["retest_timestamp"] = LATEST - 2 * 900_000
+    stale["evidence"][-1] = f"retest_confirmed:{LATEST - 2 * 900_000}"
     assert _final_entry_proof(stale, "BUY", 100.2, 1.0)[0] is False
 
     missing_cross_candle = _context()
@@ -109,7 +109,7 @@ def test_final_proof_rejects_side_mismatch_and_missing_final_proof_flag():
     context["final_entry_proof_required"] = False
     assert _final_entry_proof(context, "BUY", 100.2, 1.0)[0] is False
 
-def test_final_proof_accepts_cross_band_retest_when_anchor_identity_matches():
+def test_final_proof_rejects_cross_band_anchor_when_not_at_institutional_zone():
     context = _context()
     context["early_cross"]["retest_anchor"] = "CROSS_RETEST"
     context["early_cross"]["retest_anchor_low"] = 100.0
@@ -132,7 +132,8 @@ def test_final_proof_accepts_cross_band_retest_when_anchor_identity_matches():
     # The evidence handoff is part of the final identity proof too.
     context["evidence"][0] = f"cross_event_id:{context['cross_event_id']}"
     ok, reason = _final_entry_proof(context, "BUY", 100.2, 1.0)
-    assert ok, reason
+    assert not ok
+    assert "cross_event_zone_identity_or_freshness_mismatch" in reason
 
 
 def test_final_proof_rejects_retest_anchor_handoff_mismatch():
@@ -226,6 +227,24 @@ def test_independent_reversal_rejects_missing_closed_candle_retest():
     assert not ok
     assert reason == "independent_setup_event_zone_or_freshness_mismatch"
 
+
+
+def test_independent_setup_rejects_price_outside_tight_institutional_zone():
+    context = _independent_context("FAILED_AUCTION_REVERSAL")
+    ok, reason = _final_entry_proof(context, "BUY", 100.86, 1.0)
+    assert not ok
+    assert "outside_institutional_zone" in reason
+
+
+def test_independent_setup_rejects_retest_older_than_one_closed_bar():
+    context = _independent_context("FAILED_AUCTION_REVERSAL")
+    context["independent_setup_gate"]["retest_timestamp"] = LATEST - 2 * 900_000
+    context["closed_candle_frame"] = pd.DataFrame(
+        {"timestamp": [LATEST - 2 * 900_000, LATEST - 900_000, LATEST]}
+    )
+    ok, reason = _final_entry_proof(context, "BUY", 100.2, 1.0)
+    assert not ok
+    assert reason == "independent_setup_event_zone_or_freshness_mismatch"
 
 def test_acceptance_continuation_does_not_require_a_retest_event():
     context = _independent_context("ACCEPTANCE_CONTINUATION")
