@@ -929,3 +929,11 @@ def test_price_only_fallback_rejects_invalid_price_or_direction():
         "side": "BUY", "entry": 100, "current_price": 0,
         "remaining_qty": 5, "initial_qty": 10,
     })["action"] == "HOLD"
+
+
+
+def test_live_manager_wires_the_opposing_liquidity_selector():
+    import ggpbot
+    from ggp_market_intelligence import select_opposing_liquidity_pool
+
+    assert ggpbot.select_opposing_liquidity_pool is select_opposing_liquidity_pool
