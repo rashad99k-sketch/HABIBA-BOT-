@@ -73,15 +73,23 @@ def test_watchlist_normalization_is_transparent_and_non_executable():
     assert row["rejection_reason"] == "post_mss_retest_pending"
 
 
-def test_unified_authorization_requires_entry_ready_event():
+def test_unified_authorization_allows_only_ema50_100_golden_cross():
     ok, reason, auth = authorize_analysis({
-        "symbol": "BTCUSDT", "side": "BUY", "decision_setup_type": "ACCEPTANCE_CONTINUATION",
+        "symbol": "BTCUSDT", "side": "BUY", "decision_setup_type": "INSTITUTIONAL_GOLDEN_CROSS",
         "decision_state": "ENTRY_READY", "event_id": "evt-1",
     })
     assert ok is True
     assert reason == "authorized_existing_execution_path"
-    assert auth.strategy == INSTITUTIONAL_PRICE_ACTION
+    assert auth.strategy == INSTITUTIONAL_ZONE_GOLDEN_CROSS
     assert auth.authority == "UNIFIED_ENTRY_AUTHORITY"
+
+    ok, reason, auth = authorize_analysis({
+        "symbol": "BTCUSDT", "side": "BUY", "decision_setup_type": "ACCEPTANCE_CONTINUATION",
+        "decision_state": "ENTRY_READY", "event_id": "evt-2",
+    })
+    assert ok is False
+    assert reason == "ONLY_EMA50_EMA100_INSTITUTIONAL_ZONE_ENTRY_ENABLED"
+    assert auth is None
 
 
 def test_golden_cross_outside_strong_zone_is_invalidated(monkeypatch):
