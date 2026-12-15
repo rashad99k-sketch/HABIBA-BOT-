@@ -162,7 +162,12 @@ def evaluate_trade_management_snapshot(
         "entry_market_regime": "UNKNOWN", "gross_roe_at_tier_pct": 0.0,
         "adx": 0.0, "di_plus": 0.0, "di_minus": 0.0,
         "macd_histogram": 0.0, "tsi_spread": 0.0, "rsi": 50.0,
-        "volume_ratio": 0.0, "atr": 0.0, "support": 0.0, "resistance": 0.0,\n        "support_strength": 0, "resistance_strength": 0, "nearest_opposing_zone": 0.0,\n        "opposing_zone_distance_atr": 999.0, "opposing_zone_near": False,\n        "opposing_zone_strength": 0, "structure_state": "UNKNOWN",\n        "breakout_state": "NONE", "breakout_level": 0.0, "breakout_retest": False,\n        "zone_rejection": False, "reason": "insufficient_valid_data",
+        "volume_ratio": 0.0, "atr": 0.0, "support": 0.0, "resistance": 0.0,
+        "support_strength": 0, "resistance_strength": 0, "nearest_opposing_zone": 0.0,
+        "opposing_zone_distance_atr": 999.0, "opposing_zone_near": False,
+        "opposing_zone_strength": 0, "structure_state": "UNKNOWN",
+        "breakout_state": "NONE", "breakout_level": 0.0, "breakout_retest": False,
+        "zone_rejection": False, "reason": "insufficient_valid_data",
     }
     if direction not in {"BUY", "SELL"} or not isinstance(closed_frame, pd.DataFrame):
         return result
@@ -367,7 +372,8 @@ def evaluate_trade_management_snapshot(
         "adx": round(adx, 3),
         "di_plus": round(plus, 3), "di_minus": round(minus, 3),
         "macd_histogram": hist_now, "tsi_spread": tsi_now, "rsi": round(rsi, 2),
-        "volume_ratio": round(volume_ratio, 3), "atr": atr,\n        **zone_context,
+        "volume_ratio": round(volume_ratio, 3), "atr": atr,
+        **zone_context,
         "reason": ",".join(reasons) if reasons else "no_confirmed_reversal",
         "leverage": max(1.0, _num(leverage, 20.0)),
     })
