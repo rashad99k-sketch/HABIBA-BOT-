@@ -11514,6 +11514,7 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
         confirmations = golden.get("confirmations") if isinstance(golden.get("confirmations"), dict) else {}
         try:
             cross_ts = int(cross.get("cross_timestamp"))
+            breakout_ts = int(retest.get("breakout_timestamp"))
             retest_ts = int(retest.get("timestamp"))
             zone_low = float(zone.get("low"))
             zone_high = float(zone.get("high"))
@@ -11529,8 +11530,10 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
             or str(gate.get("cross_event_id")) != str(cross.get("cross_event_id"))
             or str(gate.get("zone_event_id")) != str(golden.get("zone_event_id"))
             or cross_ts not in closed_timestamps
+            or breakout_ts not in closed_timestamps
             or retest_ts not in closed_timestamps
-            or not (cross_ts < retest_ts <= latest_ts)
+            or not (cross_ts < breakout_ts < retest_ts <= latest_ts)
+            or latest_ts - retest_ts > timeframe_ms
             or score < 70
             or not confirmations or not all(confirmations.values())
             or not (0 < zone_low < zone_high)
