@@ -60,6 +60,7 @@ def evaluate_trade_management_snapshot(
     entry_timestamp: float = 0.0,
     profit_mode: str = "TWO_STAGE_50_50",
     leverage: float = 20.0,
+    smart_money_state: Any = None,
 ) -> Dict[str, Any]:
     """Return regime, late-entry, live-reversal and profit-lock evidence.
 
@@ -208,6 +209,15 @@ def evaluate_trade_management_snapshot(
     if adx_fading: score += 0.5; reasons.append("adx_fading")
     if volume_impulse: score += 0.75; reasons.append("volume_impulse")
     if rsi_reversal: score += 0.5; reasons.append("rsi_reversal")
+    smart = smart_money_state if isinstance(smart_money_state, dict) else {}
+    banker = _num(smart.get("banker_pressure"), 50.0)
+    retailer = _num(smart.get("retailer_pressure"), 50.0)
+    smart_bias = str(smart.get("institutional_bias") or "NEUTRAL").upper()
+    smart_opposed = (
+        (direction == "BUY" and (smart_bias == "SELL" or retailer > banker + 8.0))
+        or (direction == "SELL" and (smart_bias == "BUY" or banker > retailer + 8.0))
+    )
+    if smart_opposed: score += 1.0; reasons.append("smart_money_flow_opposes_position")
     confirmed = bool(retraced and (sweep or wick_rejection) and score >= (7.0 if regime == "TREND" and not entry_late else 5.5))
     stop_distance = abs(entry-_num(stop_price))/entry*100.0 if _num(stop_price) > 0 else 0.0
     stop_warning = bool(current_move > 0 and stop_distance > 0 and pullback >= max(0.0, mfe-stop_distance*0.5) and (confirmed or entry_late))
