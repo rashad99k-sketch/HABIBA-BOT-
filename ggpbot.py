@@ -4249,6 +4249,12 @@ class LiveTradeManager:
             "range_live_market_regime": str(STATE.get("range_live_market_regime") or "UNKNOWN"),
             "range_live_entry_timing": str(STATE.get("range_live_entry_timing") or "UNKNOWN"),
             "range_live_capture_tier_pct": safe_float(STATE.get("range_live_capture_tier_pct"), 0.0),
+            "range_live_entry_market_regime": str((STATE.get("adaptive_management_snapshot") or {}).get("entry_market_regime") or "UNKNOWN"),
+            "range_live_distance_to_stop_pct": safe_float((STATE.get("adaptive_management_snapshot") or {}).get("distance_to_stop_pct"), 0.0),
+            "range_live_structure_break": bool((STATE.get("adaptive_management_snapshot") or {}).get("structure_break", False)),
+            "adaptive_macd_histogram": safe_float((STATE.get("adaptive_management_snapshot") or {}).get("macd_histogram"), 0.0),
+            "adaptive_tsi_spread": safe_float((STATE.get("adaptive_management_snapshot") or {}).get("tsi_spread"), 0.0),
+            "adaptive_management": dict(STATE.get("adaptive_management_snapshot") or {}),
             "opposing_liquidity": {
                 "status": STATE.get("opposing_liquidity_status", "UNKNOWN"),
                 "level": safe_float(STATE.get("opposing_liquidity_level"), 0.0),
