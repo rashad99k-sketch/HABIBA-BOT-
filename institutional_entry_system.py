@@ -156,12 +156,7 @@ def evaluate_golden_cross_setup(
     frame: pd.DataFrame, side: str, zones: Iterable[Mapping[str, Any]], *,
     now_ms: Optional[int] = None, timeframe_ms: int = 900_000,
 ) -> dict[str, Any]:
-    """Evaluate the complete executable Golden Cross contract.
-
-    The zone score is intentionally delegated to the repository's existing
-    ``zone_quality_evaluator``. This function only assembles the cross event,
-    exact zone location, closed-candle retest, and momentum evidence.
-    """
+    """Evaluate the complete EMA50/EMA100 + institutional-zone entry contract."""
     direction = str(side or "").upper()
     x = _closed_frame(frame, now_ms, timeframe_ms)
     cross = detect_ema50_100_cross(x, direction, max_age_bars=48)
@@ -175,11 +170,14 @@ def evaluate_golden_cross_setup(
     if cross_idx is None:
         base.update({"state": OpportunityState.INVALIDATED.value, "reason": "cross_candle_not_closed"})
         return base
-    cross_candle = x.iloc[cross_idx]
+
     from zone_quality_evaluator import evaluate_zone_quality
-    expected_kind = {"BUY": {"DEMAND", "ORDER_BLOCK", "SUPPORT", "BULLISH"},
-                     "SELL": {"SUPPLY", "ORDER_BLOCK", "RESISTANCE", "BEARISH"}}.get(direction, set())
+
+    expected_kind = {"BUY": {"DEMAND", "ORDER_BLOCK", "BULLISH"},
+                     "SELL": {"SUPPLY", "ORDER_BLOCK", "BEARISH"}}.get(direction, set())
     candidates = []
+    last_quality = None
+    cross_candle = x.iloc[cross_idx]
     for raw in zones or ():
         if not isinstance(raw, Mapping):
             continue
@@ -187,16 +185,15 @@ def evaluate_golden_cross_setup(
             low, high = float(raw.get("low")), float(raw.get("high"))
         except (TypeError, ValueError):
             continue
-        kind = str(raw.get("kind") or raw.get("type") or raw.get("direction") or "").upper()
+        kind = str(raw.get("kind") or raw.get("type") or "").upper()
+        # Generic SUPPORT/RESISTANCE is deliberately not accepted as institutional provenance.
         if not (0 < low < high and kind in expected_kind):
             continue
         if not (float(cross_candle.low) <= high and float(cross_candle.high) >= low):
             continue
         candidate = dict(raw)
         candidate.setdefault("zone_id", f"zone:{direction}:{int(cross_ts)}:{low:.12g}:{high:.12g}")
-        # Do not manufacture zone age or freshness from the crossover event.
-        # Missing provenance/test-count evidence must remain unknown and earn
-        # zero freshness points in evaluate_zone_quality.
+        candidate["kind"] = kind
         if candidate.get("formation_timestamp") is None:
             candidate["formation_timestamp"] = next(
                 (candidate.get(key) for key in (
@@ -207,100 +204,168 @@ def evaluate_golden_cross_setup(
             )
         if candidate.get("fresh") is None:
             candidate.pop("fresh", None)
-        quality = evaluate_zone_quality(
+
+        # Stage 1 is only a provisional qualification at the cross. Do not claim
+        # retest quality before the actual breakout/retest candle is identified.
+        provisional = evaluate_zone_quality(
             direction, candidate, x.to_dict("records"),
             crossover={"status": "ACCEPT", "timestamp": cross_ts,
                        "cross_event_id": cross["cross_event_id"]},
             as_of_timestamp=int(x.timestamp.iloc[-1]),
         )
-        if quality.get("status") == "VALID" and int(quality.get("score", 0) or 0) >= 70:
-            distance = max(low - float(x.close.iloc[-1]), 0.0,
-                           float(x.close.iloc[-1]) - high)
-            candidates.append((int(quality.get("score", 0)), -distance, candidate, quality))
+        last_quality = provisional
+        candidates.append((candidate, provisional, low, high))
+
     if not candidates:
         base.update({"state": OpportunityState.INVALIDATED.value,
                      "reason": "CROSS_OUTSIDE_STRONG_INSTITUTIONAL_ZONE",
-                     "zone_quality": quality if 'quality' in locals() else None})
+                     "zone_quality": last_quality})
         return base
 
-    # Highest quality zone wins; distance is only a tie-breaker, never a quality substitute.
-    _, _, selected, quality = max(candidates, key=lambda row: (row[0], row[1]))
-    breakout_idx = None
-    for i in range(cross_idx + 1, len(x)):
-        candle = x.iloc[i]
-        breakout = (
-            float(candle.close) > float(selected["high"])
-            and float(candle.close) > float(candle.open)
-            if direction == "BUY" else
-            float(candle.close) < float(selected["low"])
-            and float(candle.close) < float(candle.open)
-        )
-        if breakout:
-            breakout_idx = i
-            break
-    if breakout_idx is None:
-        base.update({"state": OpportunityState.WAITING_FOR_RETEST.value,
-                     "reason": "WAITING_FOR_DIRECTIONAL_ZONE_BREAKOUT",
-                     "zone": selected, "zone_quality": quality,
-                     "breakout": None})
-        return base
+    # Prefer provisionally stronger zones; distance is only a tie-breaker.
+    candidates.sort(
+        key=lambda item: (
+            int(item[1].get("score", 0) or 0),
+            -max(item[2] - float(x.close.iloc[-1]), 0.0,
+                 float(x.close.iloc[-1]) - item[3]),
+        ),
+        reverse=True,
+    )
 
-    retest = None
-    for i in range(breakout_idx + 1, len(x)):
-        candle = x.iloc[i]
-        touched = float(candle.low) <= float(selected["high"]) and float(candle.high) >= float(selected["low"])
-        rejected = (
-            direction == "BUY"
-            and float(candle.close) > float(candle.open)
-            and float(candle.close) > float(selected["high"])
-            if direction == "BUY" else
-            float(candle.close) < float(candle.open)
-            and float(candle.close) < float(selected["low"])
-        )
-        if touched:
-            retest = {"timestamp": int(candle.timestamp),
-                      "cross_event_id": cross["cross_event_id"],
-                      "breakout_timestamp": int(x.timestamp.iloc[breakout_idx]),
-                      "confirmed": bool(rejected)}
-            if rejected:
+    best_waiting = None
+    for selected, provisional_quality, low, high in candidates:
+        if provisional_quality.get("status") != "VALID" or int(provisional_quality.get("score", 0) or 0) < 70:
+            continue
+
+        breakout_idx = None
+        for i in range(cross_idx + 1, len(x)):
+            candle = x.iloc[i]
+            breakout = (
+                float(candle.close) > high and float(candle.close) > float(candle.open)
+                if direction == "BUY" else
+                float(candle.close) < low and float(candle.close) < float(candle.open)
+            )
+            if breakout:
+                breakout_idx = i
                 break
-    if not retest or not retest.get("confirmed"):
-        base.update({"state": OpportunityState.WAITING_FOR_RETEST.value,
-                     "reason": "RETEST_FAILED_OR_PENDING", "zone": selected,
-                     "zone_quality": quality, "retest": retest,
-                     "breakout": {"timestamp": int(x.timestamp.iloc[breakout_idx]),
-                                  "confirmed": True}})
-        return base
-    if int(x.timestamp.iloc[-1]) - int(retest["timestamp"]) > int(timeframe_ms):
-        base.update({"state": OpportunityState.WAITING_FOR_RETEST.value,
-                     "reason": "RETEST_CONFIRMATION_STALE", "zone": selected,
-                     "zone_quality": quality, "retest": retest})
-        return base
-    momentum = _momentum(x)
-    adx = _adx(x)
-    volume_base = float(x.volume.iloc[max(0, len(x) - 21):-1].mean()) if len(x) >= 21 else 0.0
-    volume_ratio = float(x.volume.iloc[-1]) / volume_base if volume_base > 0 else 0.0
-    expected = "BULLISH" if direction == "BUY" else "BEARISH"
-    momentum_ok = ((momentum["macd_direction"] == expected and momentum["tsi_direction"] == expected)
-                   and ((direction == "BUY" and momentum["macd_histogram"] > 0) or
-                        (direction == "SELL" and momentum["macd_histogram"] < 0)))
-    confirmations = {"macd": momentum["macd_direction"] == expected,
-                     "tsi": momentum["tsi_direction"] == expected,
-                     "adx": _finite(adx) and adx >= 18,
-                     "volume": volume_ratio >= 1.0,
-                     "momentum": momentum_ok}
-    if not all(confirmations.values()):
-        base.update({"state": OpportunityState.RETEST_CONFIRMED.value,
-                     "reason": "MOMENTUM_CONFIRMATION_PENDING", "zone": selected,
-                     "zone_quality": quality, "retest": retest,
-                     "confirmations": confirmations, "adx": adx, "volume_ratio": volume_ratio})
-        return base
-    event_id = hashlib.sha256(f"{cross['cross_event_id']}|{selected['zone_id']}|{retest['timestamp']}".encode()).hexdigest()[:24]
-    return {**base, "state": OpportunityState.ENTRY_READY.value, "reason": "GOLDEN_CROSS_ENTRY_READY",
-            "zone": selected, "zone_quality": quality, "retest": retest,
-            "confirmations": confirmations, "adx": adx, "volume_ratio": volume_ratio,
-            "event_id": event_id, "zone_event_id": str(selected["zone_id"])}
+        if breakout_idx is None:
+            if best_waiting is None:
+                best_waiting = (selected, provisional_quality, None, None)
+            continue
 
+        # A failed first touch consumes this setup. Do not silently ignore the
+        # failed attempt and authorize a later touch as if the zone were fresh.
+        first_touch = next((
+            i for i in range(breakout_idx + 1, len(x))
+            if float(x.low.iloc[i]) <= high and float(x.high.iloc[i]) >= low
+        ), None)
+        if first_touch is None:
+            if best_waiting is None:
+                best_waiting = (selected, provisional_quality, breakout_idx, None)
+            continue
+
+        candle = x.iloc[first_touch]
+        rejected = (
+            float(candle.close) > float(candle.open) and float(candle.close) > high
+            if direction == "BUY" else
+            float(candle.close) < float(candle.open) and float(candle.close) < low
+        )
+        retest = {
+            "timestamp": int(candle.timestamp),
+            "cross_event_id": cross["cross_event_id"],
+            "breakout_timestamp": int(x.timestamp.iloc[breakout_idx]),
+            "confirmed": bool(rejected),
+            "attempt_number": 1,
+            "failed_attempts_before": 0,
+        }
+        if not rejected:
+            base.update({
+                "state": OpportunityState.INVALIDATED.value,
+                "reason": "FIRST_RETEST_FAILED_ZONE_CONSUMED",
+                "zone": selected, "zone_quality": provisional_quality,
+                "breakout": {"timestamp": int(x.timestamp.iloc[breakout_idx]), "confirmed": True},
+                "retest": retest,
+            })
+            return base
+
+        # Re-evaluate the exact accepted retest on the closed candle, with the
+        # crossover identity carried through the evaluator.
+        final_quality = evaluate_zone_quality(
+            direction, selected, x.to_dict("records"),
+            crossover={"status": "ACCEPT", "timestamp": cross_ts,
+                       "cross_event_id": cross["cross_event_id"]},
+            retest=retest,
+            as_of_timestamp=int(x.timestamp.iloc[-1]),
+        )
+        retest["quality_score_after_retest"] = int(final_quality.get("score", 0) or 0)
+        if final_quality.get("status") != "VALID" or int(final_quality.get("score", 0) or 0) < 70:
+            base.update({
+                "state": OpportunityState.INVALIDATED.value,
+                "reason": "ZONE_QUALITY_BELOW_THRESHOLD_AFTER_RETEST",
+                "zone": selected, "zone_quality": final_quality,
+                "breakout": {"timestamp": int(x.timestamp.iloc[breakout_idx]), "confirmed": True},
+                "retest": retest,
+            })
+            return base
+
+        if int(x.timestamp.iloc[-1]) - int(retest["timestamp"]) > int(timeframe_ms):
+            base.update({"state": OpportunityState.WAITING_FOR_RETEST.value,
+                         "reason": "RETEST_CONFIRMATION_STALE", "zone": selected,
+                         "zone_quality": final_quality, "retest": retest})
+            return base
+
+        momentum = _momentum(x)
+        adx = _adx(x)
+        volume_base = float(x.volume.iloc[max(0, len(x) - 21):-1].mean()) if len(x) >= 21 else 0.0
+        volume_ratio = float(x.volume.iloc[-1]) / volume_base if volume_base > 0 else 0.0
+        expected = "BULLISH" if direction == "BUY" else "BEARISH"
+        momentum_ok = (
+            momentum["macd_direction"] == expected
+            and momentum["tsi_direction"] == expected
+            and ((direction == "BUY" and momentum["macd_histogram"] > 0)
+                 or (direction == "SELL" and momentum["macd_histogram"] < 0))
+        )
+        confirmations = {
+            "macd": momentum["macd_direction"] == expected,
+            "tsi": momentum["tsi_direction"] == expected,
+            "adx": _finite(adx) and adx >= 18,
+            "volume": volume_ratio >= 1.0,
+            "momentum": momentum_ok,
+        }
+        if not all(confirmations.values()):
+            base.update({"state": OpportunityState.RETEST_CONFIRMED.value,
+                         "reason": "MOMENTUM_CONFIRMATION_PENDING", "zone": selected,
+                         "zone_quality": final_quality, "retest": retest,
+                         "confirmations": confirmations, "adx": adx,
+                         "volume_ratio": volume_ratio})
+            return base
+        event_id = hashlib.sha256(
+            f"{cross['cross_event_id']}|{selected['zone_id']}|{retest['timestamp']}".encode()
+        ).hexdigest()[:24]
+        return {
+            **base, "state": OpportunityState.ENTRY_READY.value,
+            "reason": "GOLDEN_CROSS_ENTRY_READY", "zone": selected,
+            "zone_quality": final_quality, "retest": retest,
+            "confirmations": confirmations, "adx": adx, "volume_ratio": volume_ratio,
+            "event_id": event_id, "zone_event_id": str(selected["zone_id"]),
+        }
+
+    if best_waiting is not None:
+        selected, quality, breakout_idx, _ = best_waiting
+        base.update({
+            "state": OpportunityState.WAITING_FOR_RETEST.value,
+            "reason": "WAITING_FOR_DIRECTIONAL_ZONE_BREAKOUT" if breakout_idx is None
+                      else "RETEST_PENDING",
+            "zone": selected, "zone_quality": quality,
+            "breakout": None if breakout_idx is None else {
+                "timestamp": int(x.timestamp.iloc[breakout_idx]), "confirmed": True
+            },
+        })
+        return base
+
+    base.update({"state": OpportunityState.INVALIDATED.value,
+                 "reason": "NO_QUALIFIED_INSTITUTIONAL_ZONE_AFTER_RETEST"})
+    return base
 
 def evaluate_zone_score(zone: Mapping[str, Any], *, side: str = "BUY") -> dict[str, Any]:
     """Return the documented 0-100 institutional zone score and audit fields."""
