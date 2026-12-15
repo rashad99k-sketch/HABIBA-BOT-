@@ -3732,7 +3732,12 @@ class LiveTradeManager:
             "close_reconciliation_required": STATE.get("close_reconciliation_required", False),
             "recovery_hold": STATE.get("recovery_hold", False),
         }
-        decision = self.board.evaluate_price_only_protection(context)
+        evaluator = getattr(self.board, "evaluate_price_only_protection", None)
+        if not callable(evaluator):
+            # Compatibility for injected board spies / older test adapters.
+            # Do not fall through to normal indicator-based evaluation.
+            return False
+        decision = evaluator(context)
         if decision.action == TradeDecisionType.HOLD:
             return False
         log_execution(
