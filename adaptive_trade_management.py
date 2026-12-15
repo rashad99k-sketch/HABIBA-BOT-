@@ -275,7 +275,7 @@ def evaluate_trade_management_snapshot(
             1e-12,
         )
         overlaps.append(min(1.0, overlap / denominator))
-    candle_overlap_ratio = float(np.mean(overlaps)) if overlaps else 1.0
+    candle_overlap_ratio = (sum(overlaps) / len(overlaps)) if overlaps else 1.0
     directional_changes = close.diff().tail(8).dropna()
     if direction == "BUY":
         directional_persistence = float((directional_changes > 0).mean()) if len(directional_changes) else 0.0
