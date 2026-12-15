@@ -781,7 +781,7 @@ def test_price_only_fallback_triggers_only_improved_buy_synthetic_stop():
 def test_price_only_fallback_triggers_only_improved_sell_trailing_stop():
     from ggp_profit_brain import price_only_management_decision
     result = price_only_management_decision({
-        "side": "SELL", "entry": 100, "current_price": 98.90,
+        "side": "SELL", "entry": 100, "current_price": 98.96,
         "native_sl_original_price": 102, "synthetic_sl": 99.0,
         "trail_stop": 98.95, "trail_active": True,
         "remaining_qty": 4, "initial_qty": 8,
