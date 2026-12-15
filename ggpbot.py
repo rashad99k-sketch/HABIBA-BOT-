@@ -5000,6 +5000,71 @@ class LiveTradeManager:
                                                remaining_qty=safe_float(STATE.get("remaining_qty")))
             return
 
+    def verify_native_protection(self, symbol):
+        """Re-read BingX open conditional orders; never infer safety from local flags."""
+        if PAPER_MODE:
+            return "VERIFIED"
+        if not STATE.get("open") or str(STATE.get("current_symbol") or "") != str(symbol or ""):
+            return "UNKNOWN"
+        if STATE.get("execution_unresolved") or STATE.get("close_reconciliation_required"):
+            return "UNKNOWN"
+        try:
+            qty = safe_float(STATE.get("remaining_qty"), safe_float(STATE.get("qty")))
+            trigger = safe_float(STATE.get("native_sl_original_price"), safe_float(STATE.get("sl")))
+            expected_id = STATE.get("native_sl_order_id")
+            position_side = str(STATE.get("native_sl_position_side") or "")
+            if not position_side:
+                mode = BingXPositionModeAdapter(ex).read(symbol)
+                if mode.mode is PositionMode.UNKNOWN:
+                    return "UNKNOWN"
+                position_side = ("BOTH" if mode.mode is PositionMode.ONE_WAY else
+                                 ("LONG" if str(STATE.get("side")).upper() == "BUY" else "SHORT"))
+            verifier = TradeExecutionService(ex, logger=lambda msg: log_execution(msg, "WARN"))
+            result = verifier.verify_native_stop_state(
+                symbol=symbol, side=STATE.get("side"), quantity=qty,
+                trigger_price=trigger, position_side=position_side,
+                expected_order_id=expected_id,
+            )
+            status = str(result.get("status") or "UNKNOWN").upper()
+            STATE["native_sl_last_check_ts"] = safe_float(result.get("checked_at"), time.time())
+            STATE["native_sl_last_check_status"] = status
+            STATE["native_sl_last_check_reason"] = str(result.get("reason") or "")
+            if status != "VERIFIED":
+                STATE["native_sl_verified"] = False
+                STATE["native_sl_status"] = status
+                STATE["recovery_hold"] = True
+                STATE["recovery_reason"] = f"NATIVE_SL_CONTINUOUS_VERIFICATION_{status}"
+                globals()["RECOVERY_BLOCK_ENTRIES"] = True
+                DASHBOARD_STATE["live_trade_mode"] = False
+                record_trade_management_event(
+                    "NATIVE_SL_CONTINUOUS_CHECK", status, log_level="CRITICAL",
+                    symbol=symbol, side=STATE.get("side"),
+                    reason=STATE["native_sl_last_check_reason"],
+                    native_sl_order_id=expected_id, native_sl_price=trigger,
+                    remaining_qty=qty,
+                )
+                return status
+            STATE["native_sl_verified"] = True
+            STATE["native_sl_status"] = "VERIFIED"
+            STATE["native_sl_verified_at"] = STATE["native_sl_last_check_ts"]
+            record_trade_management_event(
+                "NATIVE_SL_CONTINUOUS_CHECK", "VERIFIED", log_level="INFO",
+                symbol=symbol, side=STATE.get("side"), native_sl_order_id=expected_id,
+                native_sl_price=trigger, remaining_qty=qty,
+            )
+            return "VERIFIED"
+        except Exception as exc:
+            STATE["native_sl_verified"] = False
+            STATE["native_sl_status"] = "UNKNOWN"
+            STATE["native_sl_last_check_status"] = "UNKNOWN"
+            STATE["native_sl_last_check_reason"] = f"{type(exc).__name__}:{exc}"
+            STATE["recovery_hold"] = True
+            STATE["recovery_reason"] = "NATIVE_SL_CONTINUOUS_VERIFICATION_UNKNOWN"
+            globals()["RECOVERY_BLOCK_ENTRIES"] = True
+            DASHBOARD_STATE["live_trade_mode"] = False
+            log_execution(f"[NATIVE_SL_MONITOR] {symbol}: verification UNKNOWN; recovery hold enabled: {exc}", "CRITICAL")
+            return "UNKNOWN"
+
 class ExchangeReconciliationSupervisor:
     """Independent periodic exchange-state monitor; UNKNOWN never means FLAT."""
     def __init__(self, exchange_sync, interval_sec=15.0):
@@ -5032,7 +5097,11 @@ class ExchangeReconciliationSupervisor:
                                   debounce_key="recon_missing_symbol", debounce_sec=60)
                     continue
                 result = self.exchange_sync.reconcile(symbol, STATE, force=True)
-                if result == "UNKNOWN":
+                protection = _live_manager.verify_native_protection(symbol)
+                if protection != "VERIFIED":
+                    log_execution(f"[RECON_SUPERVISOR] {symbol}: native protection={protection}; management held",
+                                  "CRITICAL", debounce_key=f"recon_native_protection_{symbol}", debounce_sec=15)
+                if result in {"BUSY", "UNKNOWN"}:
                     log_execution(f"[RECON_SUPERVISOR] {symbol} state UNKNOWN; exposure retained and entries blocked", "ERROR",
                                   debounce_key=f"recon_supervisor_unknown_{symbol}", debounce_sec=60)
             except Exception as exc:
