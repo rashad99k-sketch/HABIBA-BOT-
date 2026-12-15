@@ -11432,12 +11432,8 @@ def _entry_authorized_for(symbol, side, entry_type):
     """Validate the Unified Watchlist capability using the identity native to the setup."""
     context = _get_institutional_entry_context()
     authorization = context.get("authorization")
-    allowed = {
-        "LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL",
-        "EXHAUSTION_REVERSAL", "TREND_CONTINUATION_RETEST",
-        "ACCEPTANCE_CONTINUATION", "EARLY_CROSS_CONTINUATION",
-        "INSTITUTIONAL_GOLDEN_CROSS",
-    }
+    # This deployment mode authorizes one entry family only.
+    allowed = {"INSTITUTIONAL_GOLDEN_CROSS"}
     try:
         canonical = roro_canonical_symbol(symbol)
     except Exception:
@@ -11506,6 +11502,8 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
         return False, "closed_candle_or_execution_reference_invalid"
 
     setup_name = str(context.get("setup_type") or "").strip().upper()
+    if setup_name != "INSTITUTIONAL_GOLDEN_CROSS":
+        return False, "ONLY_EMA50_EMA100_INSTITUTIONAL_ZONE_ENTRY_ENABLED"
     if setup_name == "INSTITUTIONAL_GOLDEN_CROSS":
         gate = context.get("zone_retest_gate") if isinstance(context.get("zone_retest_gate"), dict) else {}
         golden = context.get("golden_cross") if isinstance(context.get("golden_cross"), dict) else {}
