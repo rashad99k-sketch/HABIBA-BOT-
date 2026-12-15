@@ -392,8 +392,9 @@ def range_intrabar_reversal_should_exit(context: Dict[str, Any]) -> Tuple[bool, 
     closes a position. TREND_RIDE is deliberately excluded.
     """
     ctx = context if isinstance(context, dict) else {}
-    if str(ctx.get("profit_mode") or "").upper() != RANGE_MODE:
-        return False, "not_range_scalp_mode", ""
+    mode = str(ctx.get("profit_mode") or STANDARD_MODE).upper()
+    if mode == TREND_MODE or mode not in {RANGE_MODE, STANDARD_MODE}:
+        return False, "trend_or_unsupported_mode", ""
     side = str(ctx.get("side") or "").upper()
     if side not in {"BUY", "SELL"}:
         return False, "invalid_side", ""
