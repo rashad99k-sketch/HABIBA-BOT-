@@ -2622,8 +2622,8 @@ class TradeManagementBoard:
             "live_liquidity_sweep": bool(ctx.get("range_live_liquidity_sweep", False)),
             "live_rejection_confirmed": bool(ctx.get("range_live_rejection_confirmed", False)),
             "reversal_score": ctx.get("range_live_reversal_score", 0.0),
-            "momentum_reversal_confirmed": bool(ctx.get("range_live_momentum_reversal_confirmed", False)
-                                               or strategy_momentum.get("reversal_confirmed", False)),
+            "momentum_reversal_confirmed": bool(ctx.get("range_live_momentum_reversal_confirmed", False)),
+            "entry_quality": str(ctx.get("range_live_entry_quality") or ""),
             "late_entry": bool(ctx.get("range_live_late_entry", False)),
             "stop_risk_warning": bool(ctx.get("range_live_stop_risk_warning", False)),
             "current_favorable_pct": safe_float(ctx.get("range_live_current_favorable_pct"), 0.0),
@@ -4037,6 +4037,25 @@ class LiveTradeManager:
                 leverage=safe_float(STATE.get("leverage"), 20.0),
                 smart_money_state=dict(STATE.get("smart_money") or {}),
             )
+            _entry_quality_fields = (
+                "entry_quality", "entry_timing", "late_entry", "entry_market_regime",
+                "entry_ema9", "entry_vwap", "entry_ema9_distance_atr",
+                "entry_vwap_distance_atr", "pre_entry_move_atr",
+                "entry_retest_confirmed", "entry_rejection_against",
+                "entry_momentum_opposed",
+            )
+            _saved_entry_quality = STATE.get("entry_quality_snapshot")
+            if isinstance(_saved_entry_quality, dict) and _saved_entry_quality.get("entry_quality") in {
+                "EARLY_ENTRY", "HEALTHY_PULLBACK", "LATE_ENTRY"
+            }:
+                _adaptive_snapshot.update(_saved_entry_quality)
+                _adaptive_snapshot["late_entry"] = _adaptive_snapshot.get("entry_quality") == "LATE_ENTRY"
+            elif _adaptive_snapshot.get("valid") and _adaptive_snapshot.get("entry_quality") in {
+                "EARLY_ENTRY", "HEALTHY_PULLBACK", "LATE_ENTRY"
+            }:
+                STATE["entry_quality_snapshot"] = {
+                    key: _adaptive_snapshot.get(key) for key in _entry_quality_fields
+                }
             STATE["adaptive_management_snapshot"] = dict(_adaptive_snapshot)
             STATE["range_live_favorable_excursion_pct"] = safe_float(_adaptive_snapshot.get("favorable_excursion_pct"), 0.0)
             STATE["range_live_current_favorable_pct"] = safe_float(_adaptive_snapshot.get("current_favorable_pct"), 0.0)
@@ -4044,17 +4063,20 @@ class LiveTradeManager:
             STATE["range_live_liquidity_sweep"] = bool(_adaptive_snapshot.get("liquidity_sweep", False))
             STATE["range_live_rejection_confirmed"] = bool(_adaptive_snapshot.get("rejection_confirmed", False))
             STATE["range_live_reversal_score"] = safe_float(_adaptive_snapshot.get("reversal_score"), 0.0)
-            STATE["range_live_momentum_reversal_confirmed"] = bool(_adaptive_snapshot.get("reversal_confirmed", False))
+            STATE["range_live_momentum_reversal_confirmed"] = bool(_adaptive_snapshot.get("momentum_reversal_confirmed", False))
             STATE["range_live_stop_risk_warning"] = bool(_adaptive_snapshot.get("stop_risk_warning", False))
             STATE["range_live_late_entry"] = bool(_adaptive_snapshot.get("late_entry", False))
             STATE["range_live_market_regime"] = str(_adaptive_snapshot.get("market_regime") or "UNKNOWN")
             STATE["range_live_entry_timing"] = str(_adaptive_snapshot.get("entry_timing") or "UNKNOWN")
+            STATE["range_live_entry_quality"] = str(_adaptive_snapshot.get("entry_quality") or "UNKNOWN")
             STATE["range_live_capture_tier_pct"] = safe_float(_adaptive_snapshot.get("capture_tier_pct"), 0.0)
             STATE["range_live_candle_ts"] = safe_float(current_candle_ts, 0.0) if _active_bar_payload else 0.0
             if _adaptive_snapshot.get("valid") and _active_bar_payload:
                 log_execution(
                     f"[ADAPTIVE_MANAGEMENT] {symbol} {side} regime={_adaptive_snapshot.get('market_regime')} "
                     f"entry_timing={_adaptive_snapshot.get('entry_timing')} "
+                    f"entry_quality={_adaptive_snapshot.get('entry_quality')} "
+                    f"management_profile={_adaptive_snapshot.get('management_profile')} "
                     f"entry_regime={_adaptive_snapshot.get('entry_market_regime')} "
                     f"gross_tier_ROE={safe_float(_adaptive_snapshot.get('gross_roe_at_tier_pct')):.1f}% "
                     f"MFE={safe_float(_adaptive_snapshot.get('favorable_excursion_pct')):.3f}% "
@@ -4234,6 +4256,7 @@ class LiveTradeManager:
             "range_live_late_entry": bool(STATE.get("range_live_late_entry", False)),
             "range_live_market_regime": str(STATE.get("range_live_market_regime") or "UNKNOWN"),
             "range_live_entry_timing": str(STATE.get("range_live_entry_timing") or "UNKNOWN"),
+            "range_live_entry_quality": str(STATE.get("range_live_entry_quality") or "UNKNOWN"),
             "range_live_capture_tier_pct": safe_float(STATE.get("range_live_capture_tier_pct"), 0.0),
             "range_live_entry_market_regime": str((STATE.get("adaptive_management_snapshot") or {}).get("entry_market_regime") or "UNKNOWN"),
             "range_live_distance_to_stop_pct": safe_float((STATE.get("adaptive_management_snapshot") or {}).get("distance_to_stop_pct"), 0.0),
@@ -5733,7 +5756,8 @@ STATE = {
     "peak_roe": 0.0,
     "peak_drawdown_roe": 0.0,
     "ema_profit_state": "INSUFFICIENT_DATA",
-    "profit_mode": STANDARD_MODE, "profit_mode_reason": "awaiting_confirmed_market_regime", "profit_mode_evidence": [],
+    "entry_quality_snapshot": {},
+            "profit_mode": STANDARD_MODE, "profit_mode_reason": "awaiting_confirmed_market_regime", "profit_mode_evidence": [],
     "profit_mode_candidate": None, "profit_mode_candidate_count": 0, "profit_mode_last_candle_ts": 0.0,
     "scalp_single_exit_enabled": False,
     "range_target_price": 0.0, "range_target_move_pct": 0.0, "range_target_reason": "",
