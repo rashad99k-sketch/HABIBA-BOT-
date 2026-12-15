@@ -255,3 +255,50 @@ def test_board_does_not_lock_healthy_pullback_in_confirmed_trend():
         "adaptive_management": snapshot,
     })
     assert decision.action != TradeDecisionType.LOCK_PROFITS
+
+
+def test_range_cost_snapshot_uses_both_taker_sides_and_current_funding(monkeypatch):
+    import time
+    import ggpbot
+
+    class FakeExchange:
+        def fetch_trading_fee(self, symbol):
+            return {"taker": 0.0004}
+        def fetch_funding_rate(self, symbol):
+            return {"fundingRate": -0.0002, "timestamp": time.time() * 1000}
+
+    monkeypatch.setattr(ggpbot, "ex", FakeExchange())
+    monkeypatch.setitem(ggpbot.STATE, "entry_spread_pct", 0.04)
+    result = ggpbot._range_execution_cost_snapshot("TEST/USDT:USDT")
+    assert result["status"] == "VALID"
+    assert result["fee_source"] == "ACCOUNT_TAKER_FEE"
+    assert result["spread_source"] == "ENTRY_SPREAD_SNAPSHOT"
+    assert result["taker_fee_pct"] == 0.04
+    assert result["funding_pct"] == 0.02
+    assert result["round_trip_cost_pct"] == 0.15
+
+
+def test_range_cost_snapshot_blocks_missing_or_stale_funding(monkeypatch):
+    import time
+    import ggpbot
+
+    class MissingFundingExchange:
+        def market(self, symbol):
+            return {"taker": 0.0005}
+
+    monkeypatch.setattr(ggpbot, "ex", MissingFundingExchange())
+    monkeypatch.setitem(ggpbot.STATE, "entry_spread_pct", 0.04)
+    missing = ggpbot._range_execution_cost_snapshot("TEST/USDT:USDT")
+    assert missing["status"] == "INCOMPLETE"
+    assert missing["reason"] == "funding_rate_api_unavailable"
+
+    class StaleFundingExchange:
+        def market(self, symbol):
+            return {"taker": 0.0005}
+        def fetch_funding_rate(self, symbol):
+            return {"fundingRate": 0.0001, "timestamp": (time.time() - 48 * 3600) * 1000}
+
+    monkeypatch.setattr(ggpbot, "ex", StaleFundingExchange())
+    stale = ggpbot._range_execution_cost_snapshot("TEST/USDT:USDT")
+    assert stale["status"] == "INCOMPLETE"
+    assert stale["reason"] == "funding_rate_missing_or_stale"
