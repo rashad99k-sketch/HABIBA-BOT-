@@ -734,7 +734,7 @@ def _watchlist_zone_assessments(context: Dict[str, Any], side: str,
     output.sort(key=lambda z: (
         z.get("invalidation_status") == "INVALIDATED",
         -int(z.get("quality_score", 0) or 0),
-        float(z.get("distance_atr") or 999.0),
+        float(z.get("distance_atr") if z.get("distance_atr") is not None else 999.0),
     ))
     return output[:6]
 
@@ -1315,7 +1315,7 @@ def _best_watchlist_zone(row: Dict[str, Any], side: str) -> Dict[str, Any]:
         selected = max(candidates, key=lambda item: (
             str(item.get("invalidation_status") or "").upper() != "INVALIDATED",
             int(item.get("quality_score", 0) or 0),
-            -float(item.get("distance_atr") or 999.0),
+            -float(item.get("distance_atr") if item.get("distance_atr") is not None else 999.0),
         ))
         return dict(selected)
     legacy = row.get("institutional_zone") if isinstance(row.get("institutional_zone"), dict) else {}
