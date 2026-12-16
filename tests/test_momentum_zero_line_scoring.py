@@ -79,16 +79,18 @@ def test_missing_indicator_data_is_neutral_not_opposing():
     assert assessment["entry_blocking"] is False
 
 
-def test_zero_line_cross_is_distinguished_from_signal_line_cross():
-    values = [100 + (i * 0.05) for i in range(120)]
-    frame = pd.DataFrame({
-        "timestamp": np.arange(len(values), dtype=np.int64) * 900_000,
-        "open": values, "high": np.asarray(values) + 1,
-        "low": np.asarray(values) - 1, "close": values,
-        "volume": np.full(len(values), 100.0),
-    })
-    raw = ies._momentum(frame)
-    assert "macd_cross_direction" in raw
-    assert "macd_zero_position" in raw
-    assert "tsi_cross_direction" in raw
-    assert "tsi_zero_position" in raw
+def test_signal_cross_records_its_position_relative_to_zero_line():
+    below = ies._last_signal_cross(
+        pd.Series([-2.0, -1.0, -0.5]),
+        pd.Series([-1.5, -1.2, -1.1]),
+    )
+    above = ies._last_signal_cross(
+        pd.Series([-0.2, 0.1, 0.5]),
+        pd.Series([-0.1, 0.0, 0.1]),
+    )
+    assert below["cross_direction"] == "BULLISH"
+    assert below["zero_position"] == "BELOW_ZERO"
+    assert below["cross_age_bars"] == 1
+    assert above["cross_direction"] == "BULLISH"
+    assert above["zero_position"] == "ABOVE_ZERO"
+
