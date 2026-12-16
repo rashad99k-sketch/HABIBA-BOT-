@@ -563,6 +563,14 @@ def _golden_cross_zone_candidates(context: Dict[str, Any], side: str) -> List[Di
 
 
 
+def _safe_float(value: Any) -> Optional[float]:
+    try:
+        number = float(value)
+        return number if np.isfinite(number) else None
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def _watchlist_zone_assessments(context: Dict[str, Any], side: str,
                                 closed: pd.DataFrame) -> List[Dict[str, Any]]:
     """Score visible directional OB/structure zones for Watchlist only."""
@@ -579,25 +587,20 @@ def _watchlist_zone_assessments(context: Dict[str, Any], side: str,
     if not np.isfinite(atr) or atr <= 0 or price <= 0:
         return []
 
-    structure = context.get("structure") if isinstance(context.get("structure"), dict) else {}
-    structure_text = " ".join(str(structure.get(k) or "").upper() for k in ("bos", "choch", "mss"))
-    structure_ok = expected in structure_text
+    # Evidence is credited only when its source is tied to this zone's
+    # formation/impulse event. Market-wide labels are context, not zone proof.
+    expected_structure = "BULLISH" if direction == "BUY" else "BEARISH"
     liquidity = context.get("liquidity")
     liq_event = str(getattr(liquidity, "event", "UNKNOWN") or "UNKNOWN").upper()
     liq_direction = str(getattr(liquidity, "direction", "UNKNOWN") or "UNKNOWN").upper()
-    sweep_ok = liq_event in {"SWEEP", "GRAB"} and liq_direction == expected
+    liq_level = _safe_float(getattr(liquidity, "level", None))
+    liq_timestamp = _safe_float(getattr(liquidity, "candle_timestamp", None))
     fvg = context.get("fvg") if isinstance(context.get("fvg"), dict) else {}
-    fvg_ok = (str(fvg.get("direction") or "").upper() == expected
-              and str(fvg.get("status") or "").upper() in {"UNFILLED", "PARTIALLY_FILLED"})
     try:
-        volume_ratio = float(context.get("volume_ratio") or 0.0)
+        volume_ratio_context = float(context.get("volume_ratio")) if context.get("volume_ratio") is not None else None
     except (TypeError, ValueError):
-        volume_ratio = 0.0
-    last = rows[-1]
-    candle_direction = "BULLISH" if float(last["close"]) > float(last["open"]) else (
-        "BEARISH" if float(last["close"]) < float(last["open"]) else "NEUTRAL"
-    )
-    volume_ok = volume_ratio >= 1.1 and candle_direction == expected
+        volume_ratio_context = None
+
 
     candidates: List[tuple] = []
     ob = context.get("order_block")
@@ -656,14 +659,76 @@ def _watchlist_zone_assessments(context: Dict[str, Any], side: str,
         raw["formation_timestamp"] = formation
         raw["test_count"] = test_count
         raw["fresh"] = bool(test_count is not None and test_count <= 1)
-        raw["structure_direction"] = expected if structure_ok else ""
+        # Event anchor: the impulse confirms an OB; structural zones use their
+        # own confirmation timestamp. Never borrow the latest market-wide event.
+        anchor_ts = _safe_float(
+            raw.get("impulse_timestamp") if source_type == "ORDER_BLOCK"
+            else formation
+        )
+        event_window_ms = 3 * TIMEFRAME_SECONDS * 1000
+
+        structure_ts = _safe_float(
+            raw.get("bos_timestamp") or raw.get("choch_timestamp")
+            or raw.get("structure_event_timestamp")
+        )
+        structure_direction = str(
+            raw.get("bos_direction") or raw.get("choch_direction")
+            or raw.get("structure_direction") or ""
+        ).upper()
+        structure_ok = bool(
+            raw.get("bos_confirmed") is True or raw.get("choch_confirmed") is True
+        ) and structure_direction == expected and anchor_ts is not None \
+          and structure_ts is not None and abs(structure_ts - anchor_ts) <= event_window_ms
+
+        sweep_ok = bool(
+            liq_event in {"SWEEP", "GRAB"} and liq_direction == expected
+            and anchor_ts is not None and liq_timestamp is not None
+            and abs(liq_timestamp - anchor_ts) <= event_window_ms
+            and liq_level is not None
+            and max(low - liq_level, 0.0, liq_level - high) <= 1.5 * atr
+        )
+
+        fvg_direction = str(fvg.get("direction") or "").upper()
+        fvg_status = str(fvg.get("status") or "").upper()
+        fvg_ts = _safe_float(fvg.get("timestamp"))
+        try:
+            fvg_low, fvg_high = float(fvg.get("lower")), float(fvg.get("upper"))
+        except (TypeError, ValueError):
+            fvg_low = fvg_high = float("nan")
+        fvg_gap = (
+            max(low - fvg_high, 0.0, fvg_low - high)
+            if np.isfinite(fvg_low) and np.isfinite(fvg_high) and fvg_low < fvg_high
+            else float("inf")
+        )
+        fvg_ok = bool(
+            fvg_direction == expected and fvg_status in {"UNFILLED", "PARTIALLY_FILLED"}
+            and anchor_ts is not None and fvg_ts is not None
+            and 0 <= fvg_ts - anchor_ts <= event_window_ms
+            and fvg_gap <= 0.5 * atr
+        )
+
+        # Volume must describe the zone's impulse/reaction, not the latest
+        # unrelated candle in the market snapshot.
+        try:
+            zone_volume_ratio = float(raw.get("volume_ratio")) if raw.get("volume_ratio") is not None else None
+        except (TypeError, ValueError):
+            zone_volume_ratio = None
+        zone_volume_direction = str(raw.get("volume_direction") or "").upper()
+        volume_timestamp = _safe_float(raw.get("volume_timestamp") or raw.get("impulse_timestamp"))
+        volume_ok = bool(
+            zone_volume_ratio is not None and np.isfinite(zone_volume_ratio)
+            and zone_volume_ratio >= 1.1
+            and zone_volume_direction == expected
+            and anchor_ts is not None and volume_timestamp is not None
+            and abs(volume_timestamp - anchor_ts) <= event_window_ms
+        )
+
+        raw["structure_direction"] = structure_direction
         raw["bos_confirmed"] = structure_ok
         raw["liquidity_sweep_confirmed"] = sweep_ok
         raw["fvg_confirmed"] = fvg_ok
         raw["volume_confirmed"] = volume_ok
-        raw["volume_direction"] = expected if volume_ok else candle_direction
-        if raw.get("distance_atr") is None:
-            raw["distance_atr"] = max(low - price, 0.0, price - high) / atr
+        raw["volume_direction"] = zone_volume_direction
 
         validation = raw.get("validation") if isinstance(raw.get("validation"), dict) else {}
         displacement = (
