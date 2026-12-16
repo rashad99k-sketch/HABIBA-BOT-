@@ -27,7 +27,8 @@ from ggp_market_intelligence import (build_intelligence_decision, classify_price
                                      build_support_resistance_zones, validate_order_block_zone)
 from zone_quality_evaluator import (apply_crossover_quality_gate, evaluate_zone_quality,
                                      evaluate_watchlist_zone_quality)
-from institutional_entry_system import normalize_analysis, evaluate_golden_cross_setup
+from institutional_entry_system import (normalize_analysis, evaluate_golden_cross_setup,
+                                        evaluate_momentum_quality)
 from entry_readiness_diagnostics import evaluate_entry_readiness
 
 
@@ -1494,6 +1495,11 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         "adx": float(_adx_value) if np.isfinite(_adx_value) else None,
         "early_cross": early_cross, "cross_event_id": early_cross.get("cross_event_id"),
         "golden_cross": golden_cross,
+        "momentum_assessment": golden_cross.get("momentum_assessment") or evaluate_momentum_quality(
+            closed, side, timeframe_ms=TIMEFRAME_SECONDS * 1000,
+        ),
+        "momentum_score": (golden_cross.get("momentum_assessment") or {}).get("score"),
+        "momentum_grade": (golden_cross.get("momentum_assessment") or {}).get("grade"),
         "golden_cross_event_id": (golden_cross.get("cross") or {}).get("cross_event_id"),
         "golden_cross_zone_quality": golden_cross.get("zone_quality"),
         "watchlist_zones": watchlist_zones,
@@ -1522,6 +1528,13 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
                 "⛔" if str(golden_cross.get("state") or "").upper() in {"INVALIDATED", "EXPIRED"} else
                 "🎯" if golden_cross.get("state") == "ENTRY_READY" else
                 "⚡" if (golden_cross.get("cross") or {}).get("status") == "CONFIRMED" else "⚪"
+            ),
+            "momentum": (
+                "🚀" if (golden_cross.get("momentum_assessment") or {}).get("recommendation") == "EARLY_OPPORTUNITY" else
+                "🟢" if (golden_cross.get("momentum_assessment") or {}).get("grade") == "STRONG" else
+                "🔵" if (golden_cross.get("momentum_assessment") or {}).get("grade") == "MODERATE" else
+                "🟡" if (golden_cross.get("momentum_assessment") or {}).get("grade") == "NEUTRAL" else
+                "🔴" if (golden_cross.get("momentum_assessment") or {}).get("grade") == "WEAK" else "⚪"
             ),
             "early_cross": "⚡" if early_cross.get("status") == "ACCEPT" else "⚪",
             "setup": "🎯" if decision_state == DecisionState.ENTRY_READY.value else "👁",
