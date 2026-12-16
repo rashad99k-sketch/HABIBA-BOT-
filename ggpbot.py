@@ -9815,7 +9815,7 @@ function updateUI(d) {{
                     const eventColor = z.event_confirmed === true ? "#fbbf24" : "#94a3b8";
                     const distance = Number.isFinite(Number(z.distance_atr)) ? Number(z.distance_atr).toFixed(3) + " ATR" : "n/a";
                     const touches = Number.isFinite(Number(z.touches)) ? Number(z.touches) : "n/a";
-                    const strengthText = Number.isFinite(strength) ? strength.toFixed(2) + "/10" : "n/a";
+                    const strengthText = Number.isFinite(strength) ? strength.toFixed(2) + "/100" : "n/a";
                     return `<div style="padding:5px 7px;border-left:3px solid ${{color}};background:rgba(148,163,184,.07);border-radius:4px;margin-top:4px;">
                         <b style="color:${{color}};">${{icon}} ${{kind}} · ${{grade}}</b>
                         <span style="color:#cbd5e1;"> · ${{zoneStatus}}</span><br>
@@ -9869,6 +9869,9 @@ function updateUI(d) {{
                 zoneIsStrong ? (zoneSide === "BUY" ? "#14532d" : "#7f1d1d") :
                 Number.isFinite(zoneScore) && zoneScore >= 50 ? "#854d0e" : "#475569";
             const zoneLabel = goldenCrossZone.label || (zoneSide === "BUY" ? "BUY DEMAND / ORDER BLOCK" : "SELL SUPPLY / ORDER BLOCK");
+            const goldenCrossRetestValue = goldenCrossQuality.retest_quality || goldenCrossZone.retest_status || "WAITING";
+            const goldenCrossRetest = zoneInvalid && !["WAITING", "NOT_CONFIRMED", "UNKNOWN"].includes(String(goldenCrossRetestValue).toUpperCase())
+                ? "HISTORICAL RETEST" : goldenCrossRetestValue;
             const zoneBounds = Number.isFinite(Number(goldenCrossZone.low)) && Number.isFinite(Number(goldenCrossZone.high)) &&
                 Number(goldenCrossZone.low) > 0 && Number(goldenCrossZone.high) > Number(goldenCrossZone.low)
                 ? Number(goldenCrossZone.low).toPrecision(8) + "–" + Number(goldenCrossZone.high).toPrecision(8)
@@ -9880,7 +9883,7 @@ function updateUI(d) {{
                 </div>
                 <div style="flex:1;min-width:220px;padding:7px 9px;border-left:4px solid ${{zoneColor}};background:${{zoneColor}}33;border-radius:5px;">
                     <b style="color:${{zoneIsStrong && !zoneInvalid ? zoneColor : "#cbd5e1"}}">${{zoneInvalid ? "⛔" : zoneIsStrong ? (zoneSide === "BUY" ? "🟢" : "🔴") : Number.isFinite(zoneScore) && zoneScore >= 50 ? "🟡" : "⚪"}} ${{zoneLabel}} · ${{zoneClass || "QUALITY NOT CONFIRMED"}}</b><br>
-                    <small>${{zoneBounds}} · Entry-gate quality: ${{Number.isFinite(zoneScore) ? zoneScore + "/100" : "NOT SCORED"}} · Retest: ${{goldenCrossQuality.retest_quality || goldenCrossZone.retest_status || "WAITING"}}</small>
+                    <small>${{zoneBounds}} · Zone Quality: ${{Number.isFinite(zoneScore) ? zoneScore + "/100" : "NOT SCORED"}} · Retest: ${{goldenCrossRetest}}</small>
                     <br><small>${{(goldenCrossQuality.warnings || []).join(" · ") || goldenCross.reason || "Waiting for closed-candle zone and candle confirmation"}}</small>
                 </div>
             </div>`;
@@ -9911,21 +9914,31 @@ function updateUI(d) {{
                     .join(" · ");
                 const warnings = (zone.warnings || []).join(" · ") || "No outstanding evidence warnings";
                 const strength = zone.strength !== undefined && zone.strength !== null
-                    ? `${{zone.strength}}/${{zone.strength_scale || "?"}}` : "UNKNOWN";
+                    ? Number(zone.strength).toFixed(1) + "/100" : "UNKNOWN";
+                const opportunity = String(zone.opportunity_status || "NO TRADE");
+                const rawPenetration = Number(zone.penetration_pct_raw);
+                const mitigationText = zone.fill_pct === null || zone.fill_pct === undefined
+                    ? "UNKNOWN" : String(zone.fill_pct) + "%" + (Number.isFinite(rawPenetration) && rawPenetration > 100
+                        ? " (raw penetration " + rawPenetration.toFixed(1) + "%)" : "");
                 return `<div style="flex:1;min-width:260px;padding:7px 9px;border-left:4px solid ${{color}};background:${{color}}22;border-radius:5px;margin:3px 0;">
                     <b style="color:${{color}}">${{zone.side === "BUY" ? "🟢" : "🔴"}} ${{zone.label || zone.kind || "MARKET ZONE"}} · ${{zone.classification || "UNRATED"}}</b><br>
-                    <small>${{bounds}} · Quality: ${{scored ? score + "/100" : "UNRATED"}} · Source strength: ${{strength}} · Tests: ${{zone.touch_count ?? "UNKNOWN"}} · Distance: ${{zone.distance_atr ?? "UNKNOWN"}} ATR</small>
+                    <small>Opportunity: ${{opportunity}} · Zone Quality: ${{scored ? score + "/100" : "UNRATED"}}</small><br>
+                    <small>${{bounds}} · Source strength: ${{strength}} · Tests: ${{zone.touch_count ?? "UNKNOWN"}} · Distance: ${{zone.distance_atr ?? "UNKNOWN"}} ATR</small>
                     <div style="height:5px;background:#334155;border-radius:4px;margin:5px 0;overflow:hidden;">
                       <div style="height:5px;width:${{scored ? Math.max(0, Math.min(100, score)) : 0}}%;background:${{color}};"></div>
                     </div>
-                    <small>Retest: ${{zone.retest_status || "UNKNOWN"}} · Mitigation: ${{zone.fill_pct ?? "UNKNOWN"}}% · Lifecycle: ${{zone.invalidation_status || "UNKNOWN"}}</small><br>
+                    <small>Retest: ${{zone.retest_status || "UNKNOWN"}} · Mitigation: ${{mitigationText}} · Lifecycle: ${{zone.invalidation_status || "UNKNOWN"}}</small><br>
                     <small style="color:#cbd5e1;">Evidence: ${{evidence || "No confirmed evidence yet"}}</small><br>
                     <small style="color:#fbbf24;">${{warnings}}</small>
                 </div>`;
             }};
             const assessedZones = Array.isArray(w.watchlist_zones) ? w.watchlist_zones : [];
-            const buyZones = assessedZones.filter(zone => zone && zone.side === "BUY").slice(0, 3);
-            const sellZones = assessedZones.filter(zone => zone && zone.side === "SELL").slice(0, 3);
+            const opportunityOrder = {{"ENTRY READY": 0, "STRONG WATCH": 1, "WAIT FOR RETEST": 2, "NO TRADE": 3, "INVALIDATED": 4}};
+            const rankZone = (a, b) => (opportunityOrder[String(a.opportunity_status || "NO TRADE")] ?? 3)
+                - (opportunityOrder[String(b.opportunity_status || "NO TRADE")] ?? 3)
+                || (Number(b.quality_score) || 0) - (Number(a.quality_score) || 0);
+            const buyZones = assessedZones.filter(zone => zone && zone.side === "BUY").sort(rankZone).slice(0, 3);
+            const sellZones = assessedZones.filter(zone => zone && zone.side === "SELL").sort(rankZone).slice(0, 3);
             const institutionalZonesHtml = `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:7px;margin:7px 0;">
                 <div style="grid-column:1/-1;"><b>WATCHLIST ZONE RANKING · OBSERVATIONAL SCORE (NOT ENTRY AUTHORIZATION)</b></div>
                 <div><b style="color:#22c55e;">BUY · SUPPORT / ORDER BLOCK</b>${{buyZones.length ? buyZones.map(renderZoneAssessment).join("") : renderZoneAssessment(w.strongest_buy_zone)}}</div>
@@ -9939,7 +9952,7 @@ function updateUI(d) {{
             let lastUpdate = lastTs ? new Date(lastTs * 1000).toLocaleTimeString() : "UNKNOWN";
             let quality = w.data_quality || "UNKNOWN";
             wHtml += `<div style="margin-bottom:10px;border:1px solid #26364a;border-radius:8px;padding:8px;background:#101a29;">
-              <div><b>${{sideIcon}} ${{w.symbol || sym}}</b> | ${{w.decision_setup_type || w.setup_type || w.trade_type || "UNCLASSIFIED"}} | Score: ${{w.score ?? w.discovery_score ?? "-"}} | <span style="color:${{stateColor}}">${{state}}</span></div>
+              <div><b>${{sideIcon}} ${{w.symbol || sym}}</b> | ${{w.decision_setup_type || w.setup_type || w.trade_type || "UNCLASSIFIED"}} | Entry Readiness Score: ${{w.entry_readiness_score ?? w.score ?? "-"}} | <span style="color:${{stateColor}}">Entry Readiness: ${{w.entry_readiness || state}}</span></div>
               ${{goldenCrossHtml}}
               ${{institutionalZonesHtml}}
               ${{locationHtml}}

@@ -39,6 +39,11 @@ def test_watchlist_distinguishes_cross_lifecycle_entry_gate_and_observational_zo
     source = (ROOT / "ggpbot.py").read_text(encoding="utf-8")
     assert "Cross candle:" in source
     assert "crossAgeBars" in source
-    assert "Entry-gate quality:" in source
+    assert "Zone Quality:" in source
+    assert "Entry Readiness Score:" in source
+    assert "Opportunity: " in source
+    assert "HISTORICAL RETEST" in source
+    assert 'toFixed(2) + "/100"' in source
+    assert 'toFixed(2) + "/10"' not in source
     assert "WATCHLIST ZONE RANKING" in source
     assert "NOT ENTRY AUTHORIZATION" in source

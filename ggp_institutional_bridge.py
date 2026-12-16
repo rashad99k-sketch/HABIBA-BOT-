@@ -571,6 +571,34 @@ def _safe_float(value: Any) -> Optional[float]:
         return None
 
 
+def classify_watchlist_opportunity(
+    zone: Dict[str, Any],
+    entry_state: Any = None,
+    entry_side: Any = None,
+) -> str:
+    """Label an assessed zone for monitoring; never authorizes an entry."""
+    if not isinstance(zone, dict):
+        return "NO TRADE"
+    lifecycle = str(zone.get("invalidation_status") or zone.get("status") or "").upper()
+    if lifecycle in {"INVALIDATED", "EXPIRED", "CONSUMED", "CONSUMED_OR_DAMAGED"} or zone.get("invalidated") is True:
+        return "INVALIDATED"
+    side = str(zone.get("side") or "").upper()
+    if (
+        str(entry_state or "").upper() == DecisionState.ENTRY_READY.value
+        and zone.get("entry_authorized") is True
+        and side in {"BUY", "SELL"}
+        and str(entry_side or "").upper() == side
+    ):
+        return "ENTRY READY"
+    score = _safe_float(zone.get("quality_score"))
+    retest = str(zone.get("retest_status") or "").upper()
+    if score is not None and score >= 70 and retest == "STRONG":
+        return "STRONG WATCH"
+    if score is not None and score >= 55:
+        return "WAIT FOR RETEST"
+    return "NO TRADE"
+
+
 def _watchlist_zone_assessments(context: Dict[str, Any], side: str,
                                 closed: pd.DataFrame) -> List[Dict[str, Any]]:
     """Score visible directional OB/structure zones for Watchlist only."""
@@ -804,18 +832,24 @@ def _watchlist_zone_assessments(context: Dict[str, Any], side: str,
                     break
         raw["displacement_confirmed"] = bool(displacement) if displacement_known else None
 
-        fill = raw.get("fill_pct")
-        if fill is None:
-            penetration = raw.get("deepest_penetration_atr")
-            try:
-                fill = float(penetration) / max((high - low) / atr, 1e-9) * 100.0 if penetration is not None else None
-            except (TypeError, ValueError):
-                fill = None
+        # Preserve measured penetration, but bound the normalized zone fill.
+        # Penetration above 100% is not itself a close-confirmed invalidation.
+        fill_raw = _safe_float(raw.get("fill_pct"))
+        if fill_raw is None:
+            fill_raw = _safe_float(raw.get("mitigation_pct"))
+        if fill_raw is None:
+            penetration = _safe_float(raw.get("deepest_penetration_atr"))
+            zone_depth_atr = (high - low) / atr
+            fill_raw = penetration / max(zone_depth_atr, 1e-9) * 100.0 if penetration is not None else None
+        fill = max(0.0, min(100.0, fill_raw)) if fill_raw is not None else None
+        raw["penetration_pct_raw"] = fill_raw
         raw["fill_pct"] = fill
+        raw["mitigation_overflow"] = bool(fill_raw is not None and fill_raw > 100.0)
         lifecycle = str(raw.get("status") or "").upper()
+        # Unconfirmed breaks and full fills are penetration states, not proof
+        # of invalidation. The evaluator separately checks closed-candle closes.
         raw["invalidated"] = bool(raw.get("invalidated") is True or lifecycle in {
-            "INVALIDATED", "EXPIRED", "BROKEN", "BROKEN_UNCONFIRMED",
-            "FULLY_MITIGATED", "CONSUMED", "CONSUMED_OR_DAMAGED",
+            "INVALIDATED", "EXPIRED", "CONSUMED", "CONSUMED_OR_DAMAGED",
         })
 
         retest = {}
@@ -856,11 +890,17 @@ def _watchlist_zone_assessments(context: Dict[str, Any], side: str,
             "classification": classification, "status": assessment.get("status"),
             "trade_quality": assessment.get("trade_quality"),
             "retest_status": assessment.get("retest_quality", "NOT_CONFIRMED"),
+            "retest_was_historical": assessment.get("retest_was_historical", False),
             "invalidation_status": "INVALIDATED" if invalid else "VALID",
-            "invalidation_reason": "zone lifecycle invalidated/consumed" if invalid else "",
-            "strength": raw.get("strength"), "strength_scale": strength_scale,
+            "invalidation_reason": "confirmed close-through or terminal lifecycle state" if invalid else "",
+            "strength": assessment.get("source_strength_100"),
+            "strength_scale": 100.0,
+            "source_strength_raw": assessment.get("source_strength_raw"),
+            "source_strength_raw_scale": assessment.get("source_strength_raw_scale"),
             "distance_atr": raw.get("distance_atr"), "touch_count": test_count,
-            "fill_pct": fill, "tradeability": raw.get("tradeability", "UNRATED"),
+            "fill_pct": fill, "penetration_pct_raw": assessment.get("penetration_pct_raw"),
+            "mitigation_overflow": assessment.get("mitigation_overflow", False),
+            "tradeability": raw.get("tradeability", "UNRATED"),
             "color": color, "evidence": assessment.get("evidence", {}),
             "points": assessment.get("points", {}),
             "warnings": assessment.get("warnings", []),
@@ -1341,6 +1381,26 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         closed.to_dict("records"), atr=_atr(closed)
     )
     watchlist_zones = _watchlist_zone_assessments(context, side, closed)
+    # A zone may display ENTRY READY only when its identity matches the exact
+    # zone already selected by the existing entry authority. Otherwise readiness
+    # remains a symbol-level state and the zone stays observational.
+    _authorized_zone_quality = golden_cross.get("zone_quality") if isinstance(golden_cross.get("zone_quality"), dict) else {}
+    _authorized_zone = golden_cross.get("zone") if isinstance(golden_cross.get("zone"), dict) else {}
+    _authorized_zone_id = str(
+        _authorized_zone_quality.get("zone_id")
+        or _authorized_zone.get("zone_id")
+        or zone_retest_gate.get("zone_id")
+        or ""
+    )
+    for assessed_zone in watchlist_zones:
+        assessed_zone["entry_authorized"] = bool(
+            decision_state == DecisionState.ENTRY_READY.value
+            and _authorized_zone_id
+            and str(assessed_zone.get("zone_id") or "") == _authorized_zone_id
+        )
+        assessed_zone["opportunity_status"] = classify_watchlist_opportunity(
+            assessed_zone, entry_state=decision_state, entry_side=side
+        )
     result = {
         "symbol": canonical_symbol(symbol), "exchange_symbol": exchange_symbol(symbol),
         "side": side, "price": context["price"], "market_regime": reg.state,
@@ -1349,6 +1409,7 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         "decision_setup_type": decision.setup_type, "decision_state": decision_state,
         "decision_reason": decision_reason, "evidence": d.get("evidence", []),
         "rejection_reasons": d.get("rejection_reasons", []), "event_id": decision.event_id,
+        "entry_readiness": decision_state, "entry_readiness_score": float(decision.score),
         "retest_timestamp": decision.retest_timestamp,
         "origin_timestamp": decision.origin_timestamp, "structural_stop": decision.structural_stop,
         "invalidation_level": decision.invalidation_level, "score": float(decision.score),

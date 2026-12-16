@@ -318,12 +318,13 @@ def evaluate_watchlist_zone_quality(
         side, raw, candles, crossover=crossover, retest=retest,
         as_of_timestamp=as_of_timestamp,
     )
-    try:
-        scale = float(strength_scale)
-        strength = float(raw.get("strength"))
-        origin_points = int(round(15.0 * max(0.0, min(1.0, strength / scale)))) if scale > 0 and isfinite(strength) else 0
-    except (TypeError, ValueError, OverflowError):
-        origin_points = 0
+    scale = _num(strength_scale)
+    strength_raw = _num(raw.get("strength"))
+    strength_100 = (
+        max(0.0, min(100.0, strength_raw / scale * 100.0))
+        if strength_raw is not None and scale is not None and scale > 0 else None
+    )
+    origin_points = int(round(15.0 * strength_100 / 100.0)) if strength_100 is not None else 0
 
     base_evidence = base.get("evidence") if isinstance(base.get("evidence"), Mapping) else {}
     def confirmed(key: str) -> bool:
@@ -338,9 +339,18 @@ def evaluate_watchlist_zone_quality(
     retest_points = 10 if confirmed("retest_rejection") else 0
     volume = 10 if confirmed("volume_confirmation") else 0
 
-    fill = _num(raw.get("fill_pct"))
-    if fill is None:
-        fill = _num(raw.get("mitigation_pct"))
+    penetration_raw = _num(raw.get("penetration_pct_raw"))
+    fill_raw = _num(raw.get("fill_pct"))
+    if fill_raw is None:
+        fill_raw = _num(raw.get("mitigation_pct"))
+    if fill_raw is None:
+        fill_raw = penetration_raw
+    fill = max(0.0, min(100.0, fill_raw)) if fill_raw is not None else None
+    mitigation_overflow = bool(
+        raw.get("mitigation_overflow") is True
+        or (fill_raw is not None and fill_raw > 100.0)
+        or (penetration_raw is not None and penetration_raw > 100.0)
+    )
     mitigation = (5 if fill is not None and fill <= 15 else
                   4 if fill is not None and fill <= 35 else
                   2 if fill is not None and fill <= 60 else
@@ -369,7 +379,7 @@ def evaluate_watchlist_zone_quality(
         "strength", "formation_timestamp", "zone_created_timestamp",
         "created_timestamp", "origin_timestamp", "available_timestamp",
         "test_count", "interaction_tests", "fresh", "fill_pct",
-        "mitigation_pct", "displacement_confirmed", "bos_confirmed",
+        "mitigation_pct", "penetration_pct_raw", "displacement_confirmed", "bos_confirmed",
         "choch_confirmed", "liquidity_sweep_confirmed", "fvg_confirmed",
         "imbalance_confirmed", "volume_confirmed", "reaction_atr",
     )
@@ -377,8 +387,7 @@ def evaluate_watchlist_zone_quality(
     score = int(max(0, min(100, sum(points.values())))) if has_assessable_data else None
     lifecycle = str(raw.get("status") or "").upper()
     invalid_lifecycle = lifecycle in {
-        "INVALIDATED", "EXPIRED", "BROKEN", "BROKEN_UNCONFIRMED",
-        "FULLY_MITIGATED", "CONSUMED", "CONSUMED_OR_DAMAGED",
+        "INVALIDATED", "EXPIRED", "CONSUMED", "CONSUMED_OR_DAMAGED",
     }
     invalidated = bool(base.get("invalidated") or invalid_lifecycle or raw.get("invalidated") is True)
     if invalidated:
@@ -395,7 +404,10 @@ def evaluate_watchlist_zone_quality(
         classification, status = "WEAK", "VALID"
 
     explanations = {
-        "origin_strength": f"source strength {raw.get('strength', 'unknown')} / {strength_scale:g}",
+        "origin_strength": (
+            f"source strength {strength_100:.1f}/100"
+            if strength_100 is not None else "source strength unavailable"
+        ),
         "directional_displacement": "directional displacement confirmed" if displacement else "no verified directional displacement",
         "bos_choch": "directional BOS/CHOCH confirmed" if structure else "directional BOS/CHOCH not confirmed",
         "liquidity_sweep": "matching liquidity sweep confirmed" if liquidity else "matching liquidity sweep not confirmed",
@@ -403,7 +415,11 @@ def evaluate_watchlist_zone_quality(
         "zone_freshness": "fresh zone with no more than one verified retest" if freshness else "freshness not proven",
         "retest_rejection": "closed-candle rejection confirmed" if retest_points else "closed-candle rejection not confirmed",
         "volume_confirmation": "directional volume confirmed" if volume else "directional volume not confirmed",
-        "mitigation_health": f"mitigation/fill {fill:g}%" if fill is not None else "mitigation data unavailable",
+        "mitigation_health": (
+            f"zone fill {fill:g}% (raw penetration {penetration_raw:g}%)"
+            if fill is not None and penetration_raw is not None and mitigation_overflow else
+            f"zone fill {fill:g}%" if fill is not None else "mitigation data unavailable"
+        ),
         "distance_atr": f"distance {distance:g} ATR" if distance is not None else "distance unavailable",
     }
     evidence = {
@@ -428,16 +444,29 @@ def evaluate_watchlist_zone_quality(
         warnings.append("distance unavailable; proximity points not credited")
     if fill is None:
         warnings.append("mitigation data unavailable; mitigation points not credited")
+    if mitigation_overflow:
+        warnings.append("raw penetration exceeded zone depth; displayed fill capped at 100%; not an invalidation by itself")
     if invalidated:
         warnings.append("zone lifecycle is invalidated/consumed")
 
+    base_retest = base.get("retest_quality", "NOT_CONFIRMED")
+    historical_retest = bool(invalidated and base_retest in {"STRONG", "MODERATE"})
+    displayed_retest = "HISTORICAL_RETEST" if historical_retest else base_retest
     return {
         "status": status, "score": score, "classification": classification,
         "side": str(side or "").upper(), "zone_id": str(raw.get("zone_id") or ""),
         "trade_quality": "NORMAL_TRADE_QUALITY" if score is not None and score >= 70 and not invalidated else
                          "SCALP_QUALITY" if score is not None and score >= 55 and not invalidated else "LOW_QUALITY",
         "points": points, "evidence": evidence, "warnings": list(dict.fromkeys(warnings)),
-        "retest_quality": base.get("retest_quality", "NOT_CONFIRMED"),
+        "retest_quality": displayed_retest, "retest_was_historical": historical_retest,
         "zone_tests": base.get("zone_tests"), "invalidated": invalidated,
+        "source_strength_100": round(strength_100, 2) if strength_100 is not None else None,
+        "source_strength_raw": strength_raw,
+        "source_strength_raw_scale": scale,
+        "fill_pct": round(fill, 2) if fill is not None else None,
+        "penetration_pct_raw": round(penetration_raw, 2) if penetration_raw is not None else (
+            round(fill_raw, 2) if fill_raw is not None else None
+        ),
+        "mitigation_overflow": mitigation_overflow,
         "entry_gate_score": base.get("score"),
     }

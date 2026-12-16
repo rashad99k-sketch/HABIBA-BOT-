@@ -4,6 +4,7 @@ import pandas as pd
 
 from zone_quality_evaluator import evaluate_watchlist_zone_quality
 import ggp_institutional_bridge as bridge
+from ggp_institutional_bridge import classify_watchlist_opportunity
 
 
 def _candles():
@@ -267,3 +268,67 @@ def test_zone_specific_bos_is_derived_from_closed_candles_near_its_impulse():
     assert zones[0]["evidence"]["liquidity_sweep"]["points"] == 10
     assert zones[0]["evidence"]["fvg_imbalance"]["points"] == 10
     assert zones[0]["evidence"]["volume_confirmation"]["points"] == 10
+
+
+def test_penetration_over_zone_depth_is_capped_without_auto_invalidation():
+    frame = _candles()
+    ts = int(frame.timestamp.iloc[10])
+    context = {
+        "price": 100.0, "atr": 1.0,
+        "order_block": {
+            "zone_id": "deep-penetration", "low": 99.0, "high": 100.0,
+            "strength": 9.0, "distance_atr": 0.1,
+            "timestamp": ts, "impulse_timestamp": ts + 900_000,
+            "deepest_penetration_atr": 1.5,
+            "validation": {"valid": True, "status": "BROKEN_UNCONFIRMED"},
+            "status": "BROKEN_UNCONFIRMED",
+        },
+        "support_resistance": {"supports": [], "resistances": []},
+        "structure": {"bos": None, "choch": None, "mss": None},
+        "liquidity": SimpleNamespace(event="NONE", direction="UNKNOWN"),
+        "fvg": None, "volume_ratio": 1.0,
+    }
+    zones = bridge._watchlist_zone_assessments(context, "BUY", frame)
+    assert zones
+    zone = zones[0]
+    assert zone["fill_pct"] == 100.0
+    assert zone["penetration_pct_raw"] == 150.0
+    assert zone["mitigation_overflow"] is True
+    assert zone["invalidation_status"] == "VALID"
+
+
+def test_close_through_invalidates_and_relabels_retest_as_historical():
+    frame = _candles()
+    ts = int(frame.timestamp.iloc[10])
+    frame.loc[40, ["open", "high", "low", "close"]] = [99.2, 99.4, 98.5, 98.8]
+    frame.loc[59, ["open", "high", "low", "close"]] = [99.7, 100.3, 99.5, 100.2]
+    context = {
+        "price": 100.2, "atr": 1.0,
+        "order_block": {
+            "zone_id": "historical-retest", "low": 99.0, "high": 100.0,
+            "strength": 9.0, "distance_atr": 0.1,
+            "timestamp": ts, "impulse_timestamp": ts + 900_000,
+            "fill_pct": 20.0, "validation": {"valid": True},
+        },
+        "support_resistance": {"supports": [], "resistances": []},
+        "structure": {"bos": None, "choch": None, "mss": None},
+        "liquidity": SimpleNamespace(event="NONE", direction="UNKNOWN"),
+        "fvg": None, "volume_ratio": 1.0,
+    }
+    zones = bridge._watchlist_zone_assessments(context, "BUY", frame)
+    assert zones
+    assert zones[0]["invalidation_status"] == "INVALIDATED"
+    assert zones[0]["retest_status"] == "HISTORICAL_RETEST"
+
+
+def test_opportunity_labels_only_use_existing_entry_state_and_zone_evidence():
+    strong = {"side": "BUY", "quality_score": 82, "retest_status": "STRONG", "invalidation_status": "VALID"}
+    moderate = {"side": "SELL", "quality_score": 62, "retest_status": "NOT_CONFIRMED", "invalidation_status": "VALID"}
+    invalid = {"side": "BUY", "quality_score": 95, "retest_status": "STRONG", "invalidation_status": "INVALIDATED"}
+    assert classify_watchlist_opportunity(strong, "WAITING_FOR_CONFIRMATION", "BUY") == "STRONG WATCH"
+    assert classify_watchlist_opportunity(moderate, "WAITING_FOR_RETEST", "SELL") == "WAIT FOR RETEST"
+    assert classify_watchlist_opportunity(strong, "ENTRY_READY", "SELL") == "STRONG WATCH"
+    assert classify_watchlist_opportunity(strong, "ENTRY_READY", "BUY") == "STRONG WATCH"
+    authorized = {**strong, "entry_authorized": True}
+    assert classify_watchlist_opportunity(authorized, "ENTRY_READY", "BUY") == "ENTRY READY"
+    assert classify_watchlist_opportunity(invalid, "ENTRY_READY", "BUY") == "INVALIDATED"
