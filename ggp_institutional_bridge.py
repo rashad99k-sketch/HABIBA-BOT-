@@ -1013,9 +1013,21 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
                 score=float(golden_cross.get("zone_quality", {}).get("score", 0) or 0),
                 retest_timestamp=int(golden_cross["retest"]["timestamp"]),
             )
-            _gc_decision = _gc_decision
+            # Preserve the validated EMA50/EMA100 candidate for unified arbitration.
+            # Do not let the pending/watchlist state shadow the independent engine decision.
+            pass
 
-    decision = AUTHORITY.decide(_gc_decision, independent_decision, risk_ok=True)
+    decision = AUTHORITY.decide(
+        _gc_decision if golden_cross.get("state") == "ENTRY_READY" and _gc_stop is not None
+        else InstitutionalDecision(
+            state=DecisionState.WAITING_FOR_CONFIRMATION.value,
+            setup_type="INSTITUTIONAL_GOLDEN_CROSS", side=side,
+            reason=_gc_reason or "WAITING_FOR_EMA50_EMA100_CROSS",
+            rejection_reasons=(), score=_gc_score,
+        ),
+        independent_decision,
+        risk_ok=True,
+    )
 
     # Legacy EMA9/Session-VWAP authorization is deliberately disabled.
     early_cross = {"status": "NOT_USED", "reason": "EMA50_EMA100_ZONE_ONLY"}
