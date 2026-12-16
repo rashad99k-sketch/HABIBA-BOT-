@@ -11712,7 +11712,11 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
             or not math.isfinite(volatility) or current_price <= 0 or volatility <= 0):
         return False, "closed_candle_or_execution_reference_invalid"
     setup_name = str(context.get("setup_type") or "").strip().upper()
-    if setup_name != "EARLY_CROSS_CONTINUATION":
+    if setup_name in {
+        "LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL",
+        "EXHAUSTION_REVERSAL", "TREND_CONTINUATION_RETEST",
+        "ACCEPTANCE_CONTINUATION",
+    }:
         # Independent Reversal/Continuation engines authorize their own
         # pattern. The execution boundary independently verifies event freshness
         # and that price has not escaped the exact institutional entry zone.
