@@ -288,7 +288,7 @@ def test_moderate_zone_can_trigger_early_scalp_without_adx_or_volume_veto(monkey
     assert result["confirmations"]["volume_supportive"] is False
 
 
-def test_both_macd_and_tsi_opposing_block_early_scalp(monkeypatch):
+def test_both_macd_and_tsi_opposing_are_advisory_not_entry_blockers(monkeypatch):
     frame = _zone_eval_frame()
     cross_ts = int(frame.timestamp.iloc[105])
     monkeypatch.setattr(ies, "detect_ema50_100_cross", lambda *args, **kwargs: {
@@ -308,8 +308,11 @@ def test_both_macd_and_tsi_opposing_block_early_scalp(monkeypatch):
         "kind": "DEMAND", "low": 80.5, "high": 82.5, "zone_id": "opposed-scalp",
         "formation_timestamp": int(frame.timestamp.iloc[110]),
     }])
-    assert result["state"] == OpportunityState.RETEST_CONFIRMED.value
-    assert result["reason"] == "CONFIRMED_OPPOSING_MACD_TSI"
+    assert result["state"] == OpportunityState.ENTRY_READY.value
+    assert result["confirmations"]["opposing_momentum"] is True
+    assert result["confirmations"]["entry_allowed"] is True
+    assert result["momentum_assessment"]["grade"] == "WEAK"
+    assert result["momentum_assessment"]["entry_blocking"] is False
 
 
 def test_evaluator_requests_full_closed_history_for_active_ema_regime(monkeypatch):
