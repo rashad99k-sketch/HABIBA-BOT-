@@ -932,22 +932,12 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
     if side not in {"BUY", "SELL"}:
         return {"symbol": canonical_symbol(symbol), "decision_state": "REJECTED", "rejection_reason": "invalid_side"}
     context = _build_context(closed, side)
-    # Single executable entry strategy: EMA50/EMA100 Golden Cross at a validated
-    # institutional zone, followed by a closed-candle breakout and healthy retest.
-    # Price Action and EMA9/Session-VWAP are intentionally non-executable.
-    rev = InstitutionalDecision(
-        state=DecisionState.WAITING_FOR_CONFIRMATION.value,
-        setup_type="INSTITUTIONAL_GOLDEN_CROSS", side=side,
-        reason="NON_CANONICAL_ENTRY_PATH_DISABLED",
-        rejection_reasons=("EMA50_EMA100_ZONE_ONLY",),
-    )
-    cont = rev
-    decision = InstitutionalDecision(
-        state=DecisionState.WAITING_FOR_CONFIRMATION.value,
-        setup_type="INSTITUTIONAL_GOLDEN_CROSS", side=side,
-        reason="WAITING_FOR_EMA50_EMA100_ZONE_CROSS",
-        rejection_reasons=(),
-    )
+    # Keep Price Action reversal and trend continuation as independent strategies.
+    # EMA50/EMA100 is evaluated separately and competes through the same authority;
+    # neither path may impose its crossover requirement on the other.
+    rev = REVERSAL.analyze(symbol, side, closed, context=context)
+    cont = CONTINUATION.analyze(symbol, side, closed, context=context)
+    decision = AUTHORITY.decide(rev, cont, risk_ok=True)
 
     # Compare all existing directional OB/zone candidates for this symbol;
     # never let the first returned zone win merely because it appears first.
@@ -966,24 +956,25 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
     _gc_reason = str(golden_cross.get("reason") or "")
     _gc_quality = golden_cross.get("zone_quality") if isinstance(golden_cross.get("zone_quality"), dict) else {}
     _gc_score = float(_gc_quality.get("score", 0) or 0)
+    independent_decision = decision
     # Keep cross lifecycle visible in Watchlist; ENTRY_READY remains the only
     # state that can reach the existing execution path.
     if _gc_state == "WAITING_FOR_RETEST":
-        decision = InstitutionalDecision(
+        _gc_decision = InstitutionalDecision(
             state=DecisionState.WAITING_FOR_RETEST.value,
             setup_type="INSTITUTIONAL_GOLDEN_CROSS", side=side,
             reason=_gc_reason or "WAITING_FOR_INSTITUTIONAL_ZONE_RETEST",
             rejection_reasons=(), score=_gc_score,
         )
     elif _gc_state == "RETEST_CONFIRMED":
-        decision = InstitutionalDecision(
+        _gc_decision = InstitutionalDecision(
             state=DecisionState.WAITING_FOR_CONFIRMATION.value,
             setup_type="INSTITUTIONAL_GOLDEN_CROSS", side=side,
             reason=_gc_reason or "WAITING_FOR_MOMENTUM_CONFIRMATION",
             rejection_reasons=(), score=_gc_score,
         )
     elif _gc_state in {"INVALIDATED", "EXPIRED"}:
-        decision = InstitutionalDecision(
+        _gc_decision = InstitutionalDecision(
             state=DecisionState.WAITING_FOR_CONFIRMATION.value,
             setup_type="INSTITUTIONAL_GOLDEN_CROSS", side=side,
             reason=_gc_reason or "GOLDEN_CROSS_SETUP_INVALIDATED",
@@ -991,7 +982,7 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             score=_gc_score,
         )
     else:
-        decision = InstitutionalDecision(
+        _gc_decision = InstitutionalDecision(
             state=DecisionState.WAITING_FOR_CONFIRMATION.value,
             setup_type="INSTITUTIONAL_GOLDEN_CROSS", side=side,
             reason=_gc_reason or "WAITING_FOR_EMA50_EMA100_CROSS",
@@ -1022,7 +1013,9 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
                 score=float(golden_cross.get("zone_quality", {}).get("score", 0) or 0),
                 retest_timestamp=int(golden_cross["retest"]["timestamp"]),
             )
-            decision = _gc_decision
+            _gc_decision = _gc_decision
+
+    decision = AUTHORITY.decide(_gc_decision, independent_decision, risk_ok=True)
 
     # Legacy EMA9/Session-VWAP authorization is deliberately disabled.
     early_cross = {"status": "NOT_USED", "reason": "EMA50_EMA100_ZONE_ONLY"}

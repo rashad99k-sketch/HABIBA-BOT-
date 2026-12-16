@@ -79,15 +79,61 @@ def test_final_proof_rejects_price_chased_away_from_institutional_zone():
     assert "outside_institutional_zone" in reason
 
 
-def test_final_proof_rejects_all_non_golden_cross_entry_paths():
-    for setup in ("EARLY_CROSS_CONTINUATION", "LIQUIDITY_SWEEP_REVERSAL",
-                  "FAILED_AUCTION_REVERSAL", "EXHAUSTION_REVERSAL",
-                  "TREND_CONTINUATION_RETEST", "ACCEPTANCE_CONTINUATION"):
-        context = _context()
-        context["setup_type"] = setup
-        ok, reason = _final_entry_proof(context, "BUY", 100.2, 1.0)
-        assert not ok
-        assert reason == "ONLY_EMA50_EMA100_INSTITUTIONAL_ZONE_ENTRY_ENABLED"
+def _independent_context(setup):
+    context = _context()
+    context.update({
+        "setup_type": setup,
+        "event_id": "independent-event-1",
+        "evidence": ["closed_candle_institutional_setup", "directional_retest_confirmed"],
+        "independent_setup_gate": {
+            "allowed": True,
+            "mode": "INDEPENDENT_SETUP",
+            "setup_type": setup,
+            "event_id": "independent-event-1",
+            "origin_timestamp": CROSS_TS,
+            "retest_timestamp": LATEST,
+            "max_event_age_bars": 48,
+            "entry_zone_low": 99.5,
+            "entry_zone_high": 100.5,
+            "max_entry_zone_distance_atr": 1.5,
+        },
+    })
+    return context
+
+
+def test_final_proof_accepts_independent_price_action_reversal():
+    context = _independent_context("FAILED_AUCTION_REVERSAL")
+    ok, reason = _final_entry_proof(context, "BUY", 100.2, 1.0)
+    assert ok, reason
+    assert "independent_setup_verified" in reason
+
+
+def test_final_proof_accepts_independent_trend_continuation_with_bos_retest():
+    context = _independent_context("TREND_CONTINUATION_RETEST")
+    context["independent_setup_gate"].update({
+        "structure_timestamp": CROSS_TS,
+        "structure_retest_timestamp": LATEST,
+        "structure_event": "BULLISH_BOS",
+    })
+    ok, reason = _final_entry_proof(context, "BUY", 100.2, 1.0)
+    assert ok, reason
+    assert "TREND_CONTINUATION_RETEST" in reason
+
+
+def test_final_proof_rejects_independent_event_identity_mismatch():
+    context = _independent_context("FAILED_AUCTION_REVERSAL")
+    context["independent_setup_gate"]["event_id"] = "different-event"
+    ok, reason = _final_entry_proof(context, "BUY", 100.2, 1.0)
+    assert not ok
+    assert reason == "independent_setup_event_zone_or_freshness_mismatch"
+
+
+def test_final_proof_keeps_legacy_ema9_cross_path_disabled():
+    context = _context()
+    context["setup_type"] = "EARLY_CROSS_CONTINUATION"
+    ok, reason = _final_entry_proof(context, "BUY", 100.2, 1.0)
+    assert not ok
+    assert reason == "unsupported_institutional_setup_type"
 
 
 def test_final_proof_rejects_side_mismatch_and_missing_proof_flag():
