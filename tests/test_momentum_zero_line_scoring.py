@@ -116,3 +116,11 @@ def test_zero_line_cross_is_detected_as_its_own_event():
     bearish = ies._last_zero_cross(pd.Series([1.0, 0.2, -0.1, -0.4]))
     assert bullish == {"direction": "BULLISH", "age_bars": 1}
     assert bearish == {"direction": "BEARISH", "age_bars": 1}
+
+
+def test_signal_cross_at_zero_line_gets_near_maximum_score():
+    assessment = ies.build_momentum_assessment({
+        **_component("BULLISH", "BULLISH", 0, "AT_ZERO"),
+    }, "BUY")
+    assert assessment["components"]["macd"]["points"] == 9
+    assert assessment["components"]["macd"]["early_cross"] is False
