@@ -253,7 +253,7 @@ def evaluate_golden_cross_setup(
         if provisional.get("status") != "VALID" or int(provisional.get("score", 0) or 0) < 50:
             continue
         formation_idx = next((i for i, ts in enumerate(x.timestamp)
-                              if formation is not None and int(ts) == int(formation)), None)
+                              if formation is not None and int(ts) >= int(formation)), None)
         zone_start_idx = max(cross_idx + 1, (formation_idx + 1) if formation_idx is not None else cross_idx + 1)
         candidates.append((candidate, provisional, low, high, zone_start_idx))
 
