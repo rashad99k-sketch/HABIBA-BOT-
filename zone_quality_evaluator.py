@@ -372,9 +372,11 @@ def evaluate_watchlist_zone_quality(
     invalidated = bool(base.get("invalidated") or invalid_lifecycle or raw.get("invalidated") is True)
     if invalidated:
         classification, status = "INVALIDATED", "INVALIDATED"
-    elif score >= 80:
+    elif score >= 85:
+        classification, status = "VERY STRONG", "VALID"
+    elif score >= 70:
         classification, status = "STRONG", "VALID"
-    elif score >= 65:
+    elif score >= 55:
         classification, status = "MODERATE", "VALID"
     else:
         classification, status = "WEAK", "VALID"
