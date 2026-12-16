@@ -51,6 +51,10 @@ class InstitutionalDecision:
     structural_stop: Optional[float] = None
     score: float = 0.0
     retest_timestamp: Optional[int] = None
+    entry_zone_low: Optional[float] = None
+    entry_zone_high: Optional[float] = None
+    entry_zone_kind: str = ""
+    zone_available_timestamp: Optional[int] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -539,7 +543,11 @@ class ReversalEngine:
         return InstitutionalDecision(DecisionState.ENTRY_READY.value, setup_name, side,
                                      "reversal_sequence_confirmed", evidence, (),
                                      location_event_id, ts, level, stop, min(100.0, score),
-                                     retest_timestamp=int(retest.timestamp))
+                                     retest_timestamp=int(retest.timestamp),
+                                     entry_zone_low=(retest_zone_bounds[0] if retest_zone_bounds else None),
+                                     entry_zone_high=(retest_zone_bounds[1] if retest_zone_bounds else None),
+                                     entry_zone_kind=str(retest_zone or ""),
+                                     zone_available_timestamp=(int(retest_zone_ts) if retest_zone_ts is not None else None))
 
 
 class ContinuationEngine:
@@ -699,7 +707,11 @@ class ContinuationEngine:
         return InstitutionalDecision(DecisionState.ENTRY_READY.value, "TREND_CONTINUATION_RETEST", side,
                                      "continuation_sequence_confirmed", evidence, (),
                                      location_event_id, ts, broken_level, stop, min(100.0, score),
-                                     retest_timestamp=int(retest.timestamp))
+                                     retest_timestamp=int(retest.timestamp),
+                                     entry_zone_low=(retest_zone_bounds[0] if retest_zone_bounds else None),
+                                     entry_zone_high=(retest_zone_bounds[1] if retest_zone_bounds else None),
+                                     entry_zone_kind=str(retest_zone or ""),
+                                     zone_available_timestamp=(int(retest_zone_ts) if retest_zone_ts is not None else None))
 
 
 class UnifiedEntryAuthority:
