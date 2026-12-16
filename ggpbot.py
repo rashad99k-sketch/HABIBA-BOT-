@@ -9865,14 +9865,14 @@ function updateUI(d) {{
                 ? Number(goldenCrossZone.low).toPrecision(8) + "–" + Number(goldenCrossZone.high).toPrecision(8)
                 : "ZONE NOT IDENTIFIED";
             const goldenCrossHtml = `<div style="display:flex;gap:7px;flex-wrap:wrap;margin:7px 0;">
-                <div style="flex:1;min-width:220px;padding:7px 9px;border-left:4px solid ${goldenCrossDetected ? "#facc15" : "#64748b"};background:${goldenCrossDetected ? "rgba(250,204,21,.12)" : "rgba(100,116,139,.10)"};border-radius:5px;">
-                    <b>${goldenCrossIcon} EMA50 / EMA100 · ${goldenCrossLabel}</b><br>
-                    <small>EMA50: ${emaContext.ema50 ?? w.ema50 ?? "-"} · EMA100: ${emaContext.ema100 ?? w.ema100 ?? "-"} · Cross ID: ${goldenCrossId || "NOT CONFIRMED"}</small>
+                <div style="flex:1;min-width:220px;padding:7px 9px;border-left:4px solid ${{goldenCrossDetected ? "#facc15" : "#64748b"}};background:${{goldenCrossDetected ? "rgba(250,204,21,.12)" : "rgba(100,116,139,.10)"}};border-radius:5px;">
+                    <b>${{goldenCrossIcon}} EMA50 / EMA100 · ${{goldenCrossLabel}}</b><br>
+                    <small>EMA50: ${{emaContext.ema50 ?? w.ema50 ?? "-"}} · EMA100: ${{emaContext.ema100 ?? w.ema100 ?? "-"}} · Cross ID: ${{goldenCrossId || "NOT CONFIRMED"}}</small>
                 </div>
-                <div style="flex:1;min-width:220px;padding:7px 9px;border-left:4px solid ${zoneColor};background:${zoneColor}33;border-radius:5px;">
-                    <b style="color:${zoneIsStrong && !zoneInvalid ? zoneColor : "#cbd5e1"}">${zoneInvalid ? "⛔" : zoneIsStrong ? (zoneSide === "BUY" ? "🟢" : "🔴") : Number.isFinite(zoneScore) && zoneScore >= 50 ? "🟡" : "⚪"} ${zoneLabel} · ${zoneClass || "QUALITY NOT CONFIRMED"}</b><br>
-                    <small>${zoneBounds} · Quality: ${Number.isFinite(zoneScore) ? zoneScore + "/100" : "NOT SCORED"} · Retest: ${goldenCrossQuality.retest_quality || goldenCrossZone.retest_status || "WAITING"}</small>
-                    <br><small>${(goldenCrossQuality.warnings || []).join(" · ") || goldenCross.reason || "Waiting for closed-candle zone and candle confirmation"}</small>
+                <div style="flex:1;min-width:220px;padding:7px 9px;border-left:4px solid ${{zoneColor}};background:${{zoneColor}}33;border-radius:5px;">
+                    <b style="color:${{zoneIsStrong && !zoneInvalid ? zoneColor : "#cbd5e1"}}">${{zoneInvalid ? "⛔" : zoneIsStrong ? (zoneSide === "BUY" ? "🟢" : "🔴") : Number.isFinite(zoneScore) && zoneScore >= 50 ? "🟡" : "⚪"}} ${{zoneLabel}} · ${{zoneClass || "QUALITY NOT CONFIRMED"}}</b><br>
+                    <small>${{zoneBounds}} · Quality: ${{Number.isFinite(zoneScore) ? zoneScore + "/100" : "NOT SCORED"}} · Retest: ${{goldenCrossQuality.retest_quality || goldenCrossZone.retest_status || "WAITING"}}</small>
+                    <br><small>${{(goldenCrossQuality.warnings || []).join(" · ") || goldenCross.reason || "Waiting for closed-candle zone and candle confirmation"}}</small>
                 </div>
             </div>`;
             let iconRow = [goldenCrossIcon, ic.regime || "⚪", ic.structure || "⚪", ic.liquidity || "⚪", ic.sweep || "⚪", ic.failed_auction || "⚪", ic.ob || "⚪", ic.fvg || "⚪", ic.volume || "⚪", ic.smart_money || "⚪", ic.momentum || "⚪", ic.trend || "⚪", ic.setup || "⚪", ic.pullback || "⚪", ic.stop || "⚪"].join(" ");
