@@ -1331,16 +1331,89 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             _, _zone_low, _zone_high = min(_sr_valid, key=lambda row: row[0])
             _zone_low, _zone_high = float(_zone_low), float(_zone_high)
     if zone_retest_gate.get("mode") == "INDEPENDENT_SETUP":
+        _zone_kind = _retest_zone_kind or ("ORDER_BLOCK" if ob_ok else "FVG" if fvg_ok else "SUPPORT" if side == "BUY" else "RESISTANCE")
+        _zone_source = ob if _zone_kind == "ORDER_BLOCK" and isinstance(ob, dict) else fvg if _zone_kind == "FVG" and isinstance(fvg, dict) else {}
+        try:
+            _zone_low_num, _zone_high_num = float(_zone_low), float(_zone_high)
+        except (TypeError, ValueError, OverflowError):
+            _zone_low_num = _zone_high_num = float("nan")
+        _zone_bounds_valid = bool(np.isfinite(_zone_low_num) and np.isfinite(_zone_high_num)
+                                  and 0 < _zone_low_num < _zone_high_num)
+        _zone_formation_ts = None
+        for _key in ("formation_timestamp", "zone_created_timestamp", "created_timestamp",
+                     "origin_timestamp", "available_timestamp"):
+            try:
+                _candidate_ts = int(_zone_source.get(_key)) if isinstance(_zone_source, dict) and _zone_source.get(_key) is not None else 0
+            except (TypeError, ValueError, OverflowError):
+                _candidate_ts = 0
+            if _candidate_ts > 0:
+                _zone_formation_ts = _candidate_ts
+                break
+        # The selected zone is bound to the engine's exact retest event and
+        # exact bounds. Never substitute a nearby watchlist/Golden-Cross zone.
+        _zone_identity_seed = (
+            f"{symbol}|{side}|{_zone_kind}|{_zone_low_num:.12g}|"
+            f"{_zone_high_num:.12g}|{_zone_formation_ts or _origin_ts}|{_retest_ts}"
+        )
+        _zone_id = hashlib.sha256(_zone_identity_seed.encode()).hexdigest()[:24] if _zone_bounds_valid else ""
+        _quality_zone = {
+            "zone_id": _zone_id, "low": _zone_low_num, "high": _zone_high_num,
+            "formation_timestamp": _zone_formation_ts or _origin_ts,
+            "kind": _zone_kind,
+            "strength": (_zone_source.get("strength") if isinstance(_zone_source, dict) else None),
+            "touch_count": (_zone_source.get("touch_count", _zone_source.get("test_count")) if isinstance(_zone_source, dict) else None),
+            "invalidated": bool(_zone_source.get("invalidated", False)) if isinstance(_zone_source, dict) else False,
+            "exhausted": bool(_zone_source.get("exhausted", False)) if isinstance(_zone_source, dict) else False,
+        }
+        _quality_retest = {
+            "timestamp": _retest_ts, "event_id": str(decision.event_id or ""),
+            "confirmed": bool(_retest_ts > _origin_ts and _retest_ts in _closed_ts),
+        }
+        _independent_quality = (
+            evaluate_zone_quality(side, _quality_zone, closed, retest=_quality_retest,
+                                  as_of_timestamp=_latest_ts)
+            if _zone_bounds_valid and _retest_ts > 0 else
+            {"status": "INSUFFICIENT_DATA", "classification": "UNKNOWN", "score": 0,
+             "trade_quality": "LOW_QUALITY", "zone_id": _zone_id}
+        )
+        _quality_class = str(_independent_quality.get("classification") or "UNKNOWN").upper()
+        _quality_score = float(_independent_quality.get("score") or 0)
+        _quality_status = str(_independent_quality.get("status") or "UNKNOWN").upper()
+        _strong_zone = _quality_status == "VALID" and _quality_score >= 70 and _quality_class.startswith("STRONG")
+        _moderate_zone = _quality_status == "VALID" and 50 <= _quality_score < 70 and _quality_class.startswith("MODERATE")
+        _trigger_confirmed = any(
+            ("directional_trigger" in value.lower() or "post_retest_trigger" in value.lower())
+            for value in _engine_evidence
+        )
+        _zone_policy_ok = bool(_strong_zone or (_moderate_zone and _trigger_confirmed))
+        _zone_trade_mode = "TREND" if _strong_zone and setup_name == "TREND_CONTINUATION_RETEST" else "SCALP" if _moderate_zone and _trigger_confirmed else "TREND"
         zone_retest_gate.update({
-            "entry_zone_low": _zone_low,
-            "entry_zone_high": _zone_high,
-            "entry_zone_kind": _retest_zone_kind or ("ORDER_BLOCK" if ob_ok else "FVG" if fvg_ok else "SUPPORT" if side == "BUY" else "RESISTANCE"),
+            "entry_zone_low": _zone_low_num if _zone_bounds_valid else None,
+            "entry_zone_high": _zone_high_num if _zone_bounds_valid else None,
+            "entry_zone_kind": _zone_kind,
+            "zone_id": _zone_id,
+            "zone_quality": _independent_quality,
+            "zone_quality_class": _quality_class,
+            "zone_quality_score": _quality_score,
+            "zone_trade_mode": _zone_trade_mode,
+            "zone_quality_policy": "STRONG_TREND_OR_MODERATE_SCALP",
+            "zone_retest_event_id": str(decision.event_id or ""),
+            "zone_formation_timestamp": _zone_formation_ts or _origin_ts,
+            "zone_quality_as_of_timestamp": _latest_ts,
         })
+        if not _zone_policy_ok:
+            zone_retest_gate.update({
+                "allowed": False, "status": "REJECT" if _quality_status in {"INVALIDATED", "VALID"} else "WAIT",
+                "reason": "INDEPENDENT_ZONE_QUALITY_REJECTED" if _quality_status in {"INVALIDATED", "VALID"} else "INDEPENDENT_ZONE_QUALITY_UNAVAILABLE",
+            })
+            if decision_state == DecisionState.ENTRY_READY.value:
+                decision_state = DecisionState.REJECTED.value if _quality_status in {"INVALIDATED", "VALID"} else DecisionState.WAITING_FOR_RETEST.value
+                decision_reason = zone_retest_gate["reason"]
         try:
             _zone_distance = (
-                max(float(_zone_low) - float(context["price"]), 0.0,
-                    float(context["price"]) - float(_zone_high)) / float(context["atr"])
-                if _zone_low is not None and _zone_high is not None else float("inf")
+                max(_zone_low_num - float(context["price"]), 0.0,
+                    float(context["price"]) - _zone_high_num) / float(context["atr"])
+                if _zone_bounds_valid else float("inf")
             )
         except (TypeError, ValueError, OverflowError, ZeroDivisionError):
             _zone_distance = float("inf")
