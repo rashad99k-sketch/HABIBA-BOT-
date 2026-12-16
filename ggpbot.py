@@ -11764,6 +11764,36 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
             max_zone_distance = float(independent.get("max_entry_zone_distance_atr", 1.5))
         except (TypeError, ValueError, OverflowError):
             return False, "independent_setup_location_or_event_proof_missing"
+        quality = independent.get("zone_quality") if isinstance(independent.get("zone_quality"), dict) else {}
+        quality_class = str(quality.get("classification") or "").upper()
+        try:
+            quality_score = float(quality.get("score"))
+            quality_as_of = int(independent.get("zone_quality_as_of_timestamp"))
+            formation_ts = int(independent.get("zone_formation_timestamp"))
+            quality_zone_id = str(quality.get("zone_id") or "")
+            gate_zone_id = str(independent.get("zone_id") or "")
+            quality_side = str(quality.get("side") or direction).upper()
+        except (TypeError, ValueError, OverflowError):
+            return False, "independent_zone_quality_proof_missing"
+        strong_quality = (
+            quality.get("status") == "VALID" and quality_score >= 70
+            and quality_class.startswith("STRONG")
+        )
+        moderate_quality = (
+            quality.get("status") == "VALID" and 50 <= quality_score < 70
+            and quality_class.startswith("MODERATE")
+            and independent.get("zone_trade_mode") == "SCALP"
+        )
+        if (
+            not gate_zone_id or quality_zone_id != gate_zone_id
+            or quality_side != direction
+            or not math.isfinite(quality_score)
+            or not (strong_quality or moderate_quality)
+            or quality_as_of != latest_ts
+            or formation_ts <= 0 or formation_ts > retest_ts
+            or str(independent.get("zone_retest_event_id") or "") != gate_event_id
+        ):
+            return False, "independent_zone_quality_identity_or_policy_mismatch"
         if (
             independent.get("allowed") is not True
             or independent.get("mode") != "INDEPENDENT_SETUP"
