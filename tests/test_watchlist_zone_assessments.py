@@ -223,3 +223,35 @@ def test_bridge_keeps_zone_with_only_price_bounds_unrated():
     assert zones[0]["quality_score"] is None
     assert zones[0]["classification"] == "UNRATED"
     assert zones[0]["color"] == "#475569"
+
+
+def test_zone_specific_bos_is_derived_from_closed_candles_near_its_impulse():
+    frame = _candles()
+    formation_ts = int(frame.timestamp.iloc[30])
+    impulse_ts = int(frame.timestamp.iloc[31])
+    frame.loc[31, ["open", "high", "low", "close", "volume"]] = [
+        100.2, 101.1, 100.1, 100.9, 1800.0,
+    ]
+    context = {
+        "price": 100.5,
+        "atr": 1.0,
+        "order_block": {
+            "zone_id": "causal-bos-ob",
+            "low": 99.0, "high": 100.0,
+            "strength": 9.0,
+            "zone_definition": "BULLISH_LOW_TO_OPEN",
+            "timestamp": formation_ts,
+            "impulse_timestamp": impulse_ts,
+            "volume_ratio": 1.8,
+            "validation": {"valid": True, "status": "FRESH"},
+        },
+        "support_resistance": {"supports": [], "resistances": []},
+        # The global structure label is intentionally absent: the evaluator
+        # must tie the break to this OB's own impulse candle.
+        "structure": {"bos": None, "choch": None, "mss": None},
+    }
+
+    zones = bridge._watchlist_zone_assessments(context, "BUY", frame)
+    assert len(zones) == 1
+    assert zones[0]["evidence"]["bos_choch"]["points"] == 15
+    assert zones[0]["evidence"]["volume_confirmation"]["points"] == 10
