@@ -29,12 +29,14 @@ def test_bridge_preserves_cross_monitoring_states_without_authorizing_entry():
     assert '_gc_state in {"INVALIDATED", "EXPIRED"}' in source
     assert '"golden_cross": (' in source
     assert '"🎯" if golden_cross.get("state") == "ENTRY_READY"' in source
-    assert '"⚡" if (golden_cross.get("cross") or {}).get("status") == "CONFIRMED"' in source
+    assert '"⛔" if str(golden_cross.get("state") or "").upper() in {"INVALIDATED", "EXPIRED"} else' in source
+    assert '"⚡" if (golden_cross.get("cross") or {}).get("status") == "CONFIRMED" else "⚪"' in source
 
 
 def test_invalidated_or_expired_cross_takes_icon_priority_over_confirmed_cross():
     source = (ROOT / "ggpbot.py").read_text(encoding="utf-8")
-    assert 'const goldenCrossInvalid = goldenCrossState.includes("INVALID") || goldenCrossState === "EXPIRED";' in source
+    assert 'const goldenCrossInvalid = goldenCrossState.includes("INVALID") || goldenCrossState === "EXPIRED" ||' in source
+    assert 'goldenCrossQuality.invalidated === true' in source
     assert 'const goldenCrossIcon = goldenCrossInvalid ? "⛔" :' in source
     assert '["INVALIDATED", "EXPIRED"].includes(String(goldenCrossZone.invalidation_status || "").toUpperCase())' in source
 
