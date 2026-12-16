@@ -602,6 +602,41 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         timeframe_ms=TIMEFRAME_SECONDS * 1000,
         symbol=canonical_symbol(symbol),
     )
+    _gc_state = str(golden_cross.get("state") or "NEAR_SETUP").upper()
+    _gc_reason = str(golden_cross.get("reason") or "")
+    _gc_quality = golden_cross.get("zone_quality") if isinstance(golden_cross.get("zone_quality"), dict) else {}
+    _gc_score = float(_gc_quality.get("score", 0) or 0)
+    # Keep cross lifecycle visible in Watchlist; ENTRY_READY remains the only
+    # state that can reach the existing execution path.
+    if _gc_state == "WAITING_FOR_RETEST":
+        decision = InstitutionalDecision(
+            state=DecisionState.WAITING_FOR_RETEST.value,
+            setup_type="INSTITUTIONAL_GOLDEN_CROSS", side=side,
+            reason=_gc_reason or "WAITING_FOR_INSTITUTIONAL_ZONE_RETEST",
+            rejection_reasons=(), score=_gc_score,
+        )
+    elif _gc_state == "RETEST_CONFIRMED":
+        decision = InstitutionalDecision(
+            state=DecisionState.WAITING_FOR_CONFIRMATION.value,
+            setup_type="INSTITUTIONAL_GOLDEN_CROSS", side=side,
+            reason=_gc_reason or "WAITING_FOR_MOMENTUM_CONFIRMATION",
+            rejection_reasons=(), score=_gc_score,
+        )
+    elif _gc_state in {"INVALIDATED", "EXPIRED"}:
+        decision = InstitutionalDecision(
+            state=DecisionState.WAITING_FOR_CONFIRMATION.value,
+            setup_type="INSTITUTIONAL_GOLDEN_CROSS", side=side,
+            reason=_gc_reason or "GOLDEN_CROSS_SETUP_INVALIDATED",
+            rejection_reasons=(_gc_reason or "GOLDEN_CROSS_SETUP_INVALIDATED",),
+            score=_gc_score,
+        )
+    else:
+        decision = InstitutionalDecision(
+            state=DecisionState.WAITING_FOR_CONFIRMATION.value,
+            setup_type="INSTITUTIONAL_GOLDEN_CROSS", side=side,
+            reason=_gc_reason or "WAITING_FOR_EMA50_EMA100_CROSS",
+            rejection_reasons=(), score=_gc_score,
+        )
     if golden_cross.get("state") == "ENTRY_READY":
         _gc_zone = golden_cross.get("zone") or {}
         _gc_low, _gc_high = float(_gc_zone["low"]), float(_gc_zone["high"])
