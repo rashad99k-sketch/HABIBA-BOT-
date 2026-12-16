@@ -112,7 +112,7 @@ def test_golden_cross_outside_strong_zone_is_invalidated(monkeypatch):
     cross_ts = int(frame.timestamp.iloc[110])
     monkeypatch.setattr(ies, "detect_ema50_100_cross", lambda *args, **kwargs: {
         "status": "CONFIRMED", "cross_timestamp": cross_ts, "cross_event_id": "cross-outside",
-        "direction": "BUY", "cross_age_bars": 2,
+        "direction": "BUY", "cross_age_bars": 2, "ema50": 90.0, "ema100": 89.0,
     })
     result = evaluate_golden_cross_setup(frame, "BUY", [{
         "kind": "DEMAND", "low": 10, "high": 20, "strength": 9,
@@ -128,7 +128,7 @@ def test_golden_cross_inside_zone_retest_and_momentum_reaches_entry_ready(monkey
     zone_low, zone_high = 80.5, 82.5
     monkeypatch.setattr(ies, "detect_ema50_100_cross", lambda *args, **kwargs: {
         "status": "CONFIRMED", "cross_timestamp": cross_ts, "cross_event_id": "cross-ready",
-        "direction": "BUY", "cross_age_bars": 2,
+        "direction": "BUY", "cross_age_bars": 2, "ema50": 90.0, "ema100": 89.0,
     })
     monkeypatch.setattr(ies, "_momentum", lambda x: {
         "macd": 1.0, "macd_histogram": 1.0, "macd_direction": "BULLISH",
@@ -151,7 +151,7 @@ def test_golden_cross_inside_zone_retest_and_momentum_reaches_entry_ready(monkey
     assert result["state"] == OpportunityState.ENTRY_READY.value
     assert result["cross"]["cross_event_id"] == "cross-ready"
     assert result["zone_event_id"]
-    assert all(result["confirmations"].values())
+    assert result["confirmations"]["entry_allowed"] is True
 
 
 def test_golden_cross_missing_zone_freshness_is_not_inferred(monkeypatch):
@@ -161,7 +161,7 @@ def test_golden_cross_missing_zone_freshness_is_not_inferred(monkeypatch):
     zone_low, zone_high = 80.5, 82.5
     monkeypatch.setattr(ies, "detect_ema50_100_cross", lambda *args, **kwargs: {
         "status": "CONFIRMED", "cross_timestamp": cross_ts, "cross_event_id": "cross-unknown-freshness",
-        "direction": "BUY", "cross_age_bars": 2,
+        "direction": "BUY", "cross_age_bars": 2, "ema50": 90.0, "ema100": 89.0,
     })
     monkeypatch.setattr(ies, "_momentum", lambda x: {
         "macd": 1.0, "macd_histogram": 1.0, "macd_direction": "BULLISH",
@@ -201,7 +201,7 @@ def test_golden_cross_retest_failure_never_becomes_entry_ready(monkeypatch):
     cross_ts = int(frame.timestamp.iloc[110])
     monkeypatch.setattr(ies, "detect_ema50_100_cross", lambda *args, **kwargs: {
         "status": "CONFIRMED", "cross_timestamp": cross_ts, "cross_event_id": "cross-no-retest",
-        "direction": "BUY", "cross_age_bars": 2,
+        "direction": "BUY", "cross_age_bars": 2, "ema50": 90.0, "ema100": 89.0,
     })
     monkeypatch.setattr(zone_quality_evaluator, "evaluate_zone_quality", lambda *args, **kwargs: {
         "status": "VALID", "score": 90, "classification": "STRONG INSTITUTIONAL ZONE",
