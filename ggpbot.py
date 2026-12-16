@@ -11639,15 +11639,13 @@ def _get_institutional_entry_context():
 
 
 def _entry_authorized_for(symbol, side, entry_type):
-    """Validate the Unified Watchlist capability using the identity native to the setup."""
+    """Fail-closed Unified Watchlist capability bound to the exact selected setup."""
     context = _get_institutional_entry_context()
     authorization = context.get("authorization")
-    # This deployment mode authorizes one entry family only.
     allowed = {
         "LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL",
         "EXHAUSTION_REVERSAL", "TREND_CONTINUATION_RETEST",
-        "ACCEPTANCE_CONTINUATION", "EARLY_CROSS_CONTINUATION",
-        "INSTITUTIONAL_GOLDEN_CROSS",
+        "ACCEPTANCE_CONTINUATION", "INSTITUTIONAL_GOLDEN_CROSS",
     }
     try:
         canonical = roro_canonical_symbol(symbol)
@@ -11656,10 +11654,14 @@ def _entry_authorized_for(symbol, side, entry_type):
     direction = str(side or "").strip().upper()
     setup_name = str(context.get("setup_type") or "").strip().upper()
 
-    # Every setup must carry a fresh, matching Unified Watchlist event capability.
+    # Legacy EMA9/VWAP authorization is intentionally not an independent entry family.
+    if setup_name == "EARLY_CROSS_CONTINUATION":
+        return False
+
     if not (
         context.get("entry_authority") == "UNIFIED_WATCHLIST"
         and setup_name in allowed
+        and context.get("decision_state") == "ENTRY_READY"
         and bool(context.get("event_id"))
         and context.get("symbol") == canonical
         and str(context.get("side") or "").strip().upper() == direction
@@ -11669,25 +11671,44 @@ def _entry_authorized_for(symbol, side, entry_type):
         and authorization.get("event_id") == context.get("event_id")
         and authorization.get("symbol") == canonical
         and str(authorization.get("side") or "").strip().upper() == direction
+        and authorization.get("decision_state") == "ENTRY_READY"
+        and authorization.get("setup_type") == setup_name
     ):
         return False
-
-    # Cross-based setups must carry the exact cross event identity selected by
-    # the unified authority. The legacy EMA9 label remains compatibility-only;
-    # the canonical path is EMA50/EMA100.
-    # Independent institutional setups are bound to their own event_id and are
-    # subsequently checked by _final_entry_proof for setup/retest/zone evidence.
-    if setup_name == "EARLY_CROSS_CONTINUATION":
-        cross_event_id = str(context.get("cross_event_id") or "").strip()
-        authorized_cross_event_id = str(authorization.get("cross_event_id") or "").strip()
-        return bool(cross_event_id and authorized_cross_event_id == cross_event_id)
 
     if setup_name == "INSTITUTIONAL_GOLDEN_CROSS":
         cross_event_id = str(context.get("golden_cross_event_id") or "").strip()
         authorized_cross_event_id = str(authorization.get("cross_event_id") or "").strip()
-        return bool(cross_event_id and authorized_cross_event_id == cross_event_id)
+        return bool(
+            authorization.get("strategy_family") == "INSTITUTIONAL_ZONE_GOLDEN_CROSS"
+            and cross_event_id and authorized_cross_event_id == cross_event_id
+        )
 
-    return True
+    # Independent Price Action entries must carry their own exact retest/zone capability.
+    independent = context.get("independent_setup_gate")
+    if not isinstance(independent, dict):
+        return False
+    try:
+        zone_low = float(independent.get("entry_zone_low"))
+        zone_high = float(independent.get("entry_zone_high"))
+        zone_ts = int(independent.get("zone_available_timestamp"))
+        retest_ts = int(independent.get("retest_timestamp"))
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return bool(
+        authorization.get("strategy_family") == "INSTITUTIONAL_PRICE_ACTION"
+        and independent.get("allowed") is True
+        and independent.get("mode") == "INDEPENDENT_SETUP"
+        and independent.get("status") == "ACCEPT"
+        and independent.get("setup_type") == setup_name
+        and independent.get("event_id") == context.get("event_id")
+        and str(independent.get("entry_zone_kind") or "").upper()
+            in {"ORDER_BLOCK", "FVG", "SUPPORT", "RESISTANCE"}
+        and math.isfinite(zone_low) and math.isfinite(zone_high)
+        and 0 < zone_low < zone_high
+        and zone_ts > 0 and retest_ts > zone_ts
+        and authorization.get("cross_event_id") in (None, "")
+    )
 
 
 def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value=None, now_ms: int | None = None):
@@ -12009,6 +12030,9 @@ def smart_opportunity_selection():
 
             _INSTITUTIONAL_ENTRY_CONTEXT = {
                 "setup_type": setup,
+                "decision_state": str(item.get("decision_state") or ""),
+                "entry_management_profile": classify_entry_management_profile(setup, str(item.get("entry_mode") or "")),
+                "entry_strategy_family": ("INSTITUTIONAL_ZONE_GOLDEN_CROSS" if setup == "INSTITUTIONAL_GOLDEN_CROSS" else "INSTITUTIONAL_PRICE_ACTION" if setup in {"LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL", "EXHAUSTION_REVERSAL", "TREND_CONTINUATION_RETEST", "ACCEPTANCE_CONTINUATION"} else "NONE"),
                 "event_id": item.get("event_id"),
                 "origin_timestamp": item.get("origin_timestamp"),
                 "evidence": evidence,
@@ -12049,6 +12073,9 @@ def smart_opportunity_selection():
                 "symbol": canonical, "side": side,
                 "authorization": {"authority": "UNIFIED_WATCHLIST", "event_id": event_id,
                                   "symbol": canonical, "side": side,
+                                  "decision_state": str(item.get("decision_state") or ""),
+                                  "setup_type": setup,
+                                  "strategy_family": ("INSTITUTIONAL_ZONE_GOLDEN_CROSS" if setup == "INSTITUTIONAL_GOLDEN_CROSS" else "INSTITUTIONAL_PRICE_ACTION" if setup in {"LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL", "EXHAUSTION_REVERSAL", "TREND_CONTINUATION_RETEST", "ACCEPTANCE_CONTINUATION"} else "NONE"),
                                   "cross_event_id": item.get("golden_cross_event_id") or item.get("cross_event_id") or (item.get("early_cross") or {}).get("cross_event_id")},
             })
             _ENTRY_AUTHORITY_LOCAL.context = dict(_INSTITUTIONAL_ENTRY_CONTEXT)
