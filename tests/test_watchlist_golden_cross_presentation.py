@@ -1,0 +1,32 @@
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parent
+
+
+def test_watchlist_renders_canonical_golden_cross_lifecycle():
+    source = (ROOT / "ggpbot.py").read_text(encoding="utf-8")
+    assert 'const goldenCross = w.golden_cross || {{}};' in source
+    assert 'goldenCrossData.cross_event_id' in source
+    assert 'GOLDEN CROSS DETECTED · MONITORING ZONE' in source
+    assert 'CROSS + ZONE + RETEST CONFIRMED' in source
+    assert 'ENTRY STRATEGY: EMA50/EMA100 GOLDEN CROSS' in source
+    assert 'EMA50/EMA100: ranking context only · not an entry gate' not in source
+
+
+def test_watchlist_zone_color_requires_strong_quality_and_respects_direction():
+    source = (ROOT / "ggpbot.py").read_text(encoding="utf-8")
+    assert 'zoneScore >= 70' in source
+    assert 'zoneSide === "BUY" ? "#14532d" : "#7f1d1d"' in source
+    assert 'zoneInvalid' in source
+    assert 'QUALITY NOT CONFIRMED' in source
+
+
+def test_bridge_preserves_cross_monitoring_states_without_authorizing_entry():
+    source = (ROOT / "ggp_institutional_bridge.py").read_text(encoding="utf-8")
+    assert '_gc_state == "WAITING_FOR_RETEST"' in source
+    assert '_gc_state == "RETEST_CONFIRMED"' in source
+    assert '_gc_state in {"INVALIDATED", "EXPIRED"}' in source
+    assert '"golden_cross": (' in source
+    assert '"🎯" if golden_cross.get("state") == "ENTRY_READY"' in source
+    assert '"⚡" if (golden_cross.get("cross") or {}).get("status") == "CONFIRMED"' in source
