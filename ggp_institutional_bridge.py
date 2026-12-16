@@ -714,7 +714,7 @@ def _watchlist_zone_assessments(context: Dict[str, Any], side: str,
         color = (
             "#475569" if invalid else
             "#14532d" if direction == "BUY" and classification in {"STRONG", "VERY STRONG"} else
-            "#7f1d1d" if direction == "SELL" and classification == "STRONG" else
+            "#7f1d1d" if direction == "SELL" and classification in {"STRONG", "VERY STRONG"} else
             "#854d0e" if classification == "MODERATE" else "#475569"
         )
         output.append({
