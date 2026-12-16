@@ -9405,7 +9405,7 @@ def dashboard():
         mom_str = ""
         if mom.get("expansion"): mom_str += "🚀"
         if mom.get("decay"): mom_str += "📉"
-        sell_html += f"<div>{icon} {s['symbol']} | Score: {s['score']}<br>📍 {s['location']} | RF: {s['rf_prox']}% | Vol: {'Spike' if s['volume_spike'] else 'Norm'} | Rej: {'✔' if s['rejection'] else '✖'}<br>🏦 {sm_str} | 📈 {mom_str}</div><hr>"
+        sell_html += f"<div>{icon} {s['symbol']} | Score: {s['score']}<br>EMA50: {s.get('ema50', 0):.8f} | EMA100: {s.get('ema100', 0):.8f} | {s.get('ema_trend_state', 'UNKNOWN')}<br>📍 {s['location']} | RF proximity: {s['rf_prox']}% | Vol: {'Spike' if s['volume_spike'] else 'Norm'} | Rej: {'✔' if s['rejection'] else '✖'}<br>🏦 {sm_str} | 📈 {mom_str}</div><hr>"
     scanner_v2_section = f"""
     <div class="section smart-layer"><div class="title">📡 SMART SCANNER v2 (Ranked)</div>
     <div style="display:flex; gap:20px;">
