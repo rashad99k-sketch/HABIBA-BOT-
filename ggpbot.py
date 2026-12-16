@@ -7745,7 +7745,9 @@ def scan_market_rf(top_n=40, symbols=None):
             score = rf_proximity_score(rf, adx_val, vol_ok, rsi_val, atr_pct)
             if score < 0.3:
                 continue
-            if rf["triggered"]:
+            if rf["triggered"] and rf.get("signal") not in (None, trend_side):
+                status = "EMA_CONFLICT"
+            elif rf["triggered"]:
                 status = "TRIGGERED"
             elif score >= 0.6:
                 status = "READY"
@@ -10351,7 +10353,8 @@ def build_rf_dashboard(candidates=None):
             "adx": c["adx"],
             "rsi": c["rsi"],
             "atrp": c["atrp"],
-            "signal": c["rf_signal"] or "N/A"
+            "signal": c.get("signal") or "N/A", "rf_signal": c.get("rf_signal"),
+            "rf_aligned": c.get("rf_aligned", False), "ema50": c.get("ema50"), "ema100": c.get("ema100")
         })
     MEMORY["rf_dashboard"] = dashboard
     return dashboard
