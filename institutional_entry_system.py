@@ -673,8 +673,8 @@ def authorize_analysis(row: Mapping[str, Any]) -> tuple[bool, str, Optional[Unif
     """Validate strategy identity only; existing execution guards remain authoritative."""
     normalized = normalize_analysis(row)
     strategy = normalized.get("strategy")
-    if strategy != INSTITUTIONAL_ZONE_GOLDEN_CROSS:
-        return False, "ONLY_EMA50_EMA100_INSTITUTIONAL_ZONE_ENTRY_ENABLED", None
+    if strategy not in {INSTITUTIONAL_ZONE_GOLDEN_CROSS, INSTITUTIONAL_PRICE_ACTION}:
+        return False, "unsupported_entry_strategy", None
     if normalized.get("decision_state") != "ENTRY_READY":
         return False, str(normalized.get("decision_reason") or "setup_not_entry_ready"), None
     event_id = str(normalized.get("event_id") or normalized.get("cross_event_id") or "")
