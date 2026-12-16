@@ -1,7 +1,7 @@
 """Strategy-proximity discovery helpers.
 
 Discovery only: ranks active USDT perpetual markets using one bulk ticker snapshot,
-then scores closed OHLCV candles for proximity to the M15 EMA/VWAP + momentum setup.
+then scores closed OHLCV candles for proximity to the M15 EMA50/EMA100 + momentum setup.
 This module never authorizes or submits an order.
 """
 from __future__ import annotations
@@ -129,7 +129,7 @@ def _closed_frame(frame: Any, timeframe_seconds: int, now_ms: Optional[int] = No
 def score_strategy_proximity(frame: Any, timeframe_seconds: int = 900,
                              min_adx: float = 18.0,
                              now_ms: Optional[int] = None) -> Dict[str, Any]:
-    """Score M15 setup proximity (not entry readiness) on closed candles only."""
+    """Score EMA50/EMA100 trend proximity (not entry readiness) on closed candles only."""
     x = _closed_frame(frame, timeframe_seconds, now_ms)
     out: Dict[str, Any] = {
         "score": 0.0, "side_hint": "NEUTRAL", "state": "REJECTED",
@@ -161,18 +161,11 @@ def score_strategy_proximity(frame: Any, timeframe_seconds: int = 900,
     dx = 100.0 * (plus_di-minus_di).abs() / (plus_di+minus_di).replace(0, np.nan)
     adx = float(dx.ewm(alpha=1/14, adjust=False, min_periods=14).mean().iloc[-1])
 
-    ema9 = close.ewm(span=9, adjust=False).mean()
     ema50 = close.ewm(span=50, adjust=False).mean()
     ema100 = close.ewm(span=100, adjust=False).mean()
-    ema9_v, ema50_v, ema100_v = float(ema9.iloc[-1]), float(ema50.iloc[-1]), float(ema100.iloc[-1])
+    ema50_v, ema100_v = float(ema50.iloc[-1]), float(ema100.iloc[-1])
     ema50_slope = float(ema50.iloc[-1] - ema50.iloc[-5])
     trend = "BUY" if ema50_v > ema100_v and ema50_slope > 0 else "SELL" if ema50_v < ema100_v and ema50_slope < 0 else "NEUTRAL"
-
-    # UTC daily session VWAP using OHLC4; no look-ahead and no incomplete candle.
-    day = (x.timestamp.astype("int64") // 86_400_000)
-    session = x.loc[day == day.iloc[-1]]
-    typical = (session.open + session.high + session.low + session.close) / 4.0
-    vwap = float((typical * session.volume).sum() / session.volume.sum()) if float(session.volume.sum()) > 0 else float("nan")
 
     macd_line = close.ewm(span=12, adjust=False).mean() - close.ewm(span=26, adjust=False).mean()
     macd_signal = macd_line.ewm(span=9, adjust=False).mean()
@@ -188,8 +181,8 @@ def score_strategy_proximity(frame: Any, timeframe_seconds: int = 900,
 
     vol_base = float(volume.iloc[-21:-1].mean())
     vol_ratio = float(volume.iloc[-1] / vol_base) if vol_base > 0 else 0.0
-    ema_gap_atr = abs(price - ema9_v) / atr
-    vwap_gap_atr = abs(price - vwap) / atr if np.isfinite(vwap) else float("inf")
+    ema_gap_atr = abs(ema50_v - ema100_v) / atr
+    price_extension_atr = abs(price - ema50_v) / atr
 
     score = 0.0
     reasons: List[str] = []
@@ -202,18 +195,16 @@ def score_strategy_proximity(frame: Any, timeframe_seconds: int = 900,
         score += 20; reasons.append(f"m15_ema50_100_{trend.lower()}_alignment")
     else:
         failed.append("m15_trend_not_aligned")
-    if ema_gap_atr <= 0.8:
-        score += 15; reasons.append("price_near_ema9")
-    elif ema_gap_atr <= 1.5:
-        score += 8; reasons.append("price_approaching_ema9")
+    if ema_gap_atr <= 0.25:
+        score += 20; reasons.append("ema50_ema100_near_cross")
+    elif ema_gap_atr <= 0.75:
+        score += 12; reasons.append("ema50_ema100_converging_zone")
     else:
-        failed.append("price_extended_from_ema9")
-    if vwap_gap_atr <= 0.8:
-        score += 15; reasons.append("price_near_session_vwap")
-    elif vwap_gap_atr <= 1.5:
-        score += 8; reasons.append("price_approaching_session_vwap")
+        failed.append("ema50_ema100_gap_wide")
+    if price_extension_atr <= 1.0:
+        score += 10; reasons.append("price_not_extended_from_ema50")
     else:
-        failed.append("price_extended_from_session_vwap")
+        failed.append("price_extended_from_ema50")
 
     momentum_side = "BUY" if macd_h > 0 and tsi > 0 else "SELL" if macd_h < 0 and tsi < 0 else "NEUTRAL"
     if trend in ("BUY", "SELL") and momentum_side == trend:
@@ -235,10 +226,9 @@ def score_strategy_proximity(frame: Any, timeframe_seconds: int = 900,
         "reasons": reasons, "failed_features": failed,
         "data_quality": "VALID_CLOSED_CANDLES",
         "price": price, "atr": atr, "adx": round(adx, 2),
-        "ema9": ema9_v, "ema50": ema50_v, "ema100": ema100_v,
-        "session_vwap": vwap if np.isfinite(vwap) else None,
-        "ema9_distance_atr": round(ema_gap_atr, 3),
-        "vwap_distance_atr": round(vwap_gap_atr, 3),
+        "ema50": ema50_v, "ema100": ema100_v,
+        "ema50_ema100_gap_atr": round(ema_gap_atr, 3),
+        "price_ema50_distance_atr": round(price_extension_atr, 3),
         "macd": macd_value, "macd_signal": macd_sig, "macd_histogram": macd_h,
         "tsi": tsi, "volume_ratio": round(vol_ratio, 3),
         "latest_closed_timestamp": int(x.timestamp.iloc[-1]),
@@ -274,8 +264,9 @@ def strategy_proximity_scan(symbols: Iterable[str], fetch_frame,
                 stats["rejected"] += 1
         except Exception:
             stats["data_error"] += 1
-    rows.sort(key=lambda row: (float(row.get("score", 0)), -float(row.get("ema9_distance_atr", 99)),
-                               -float(row.get("vwap_distance_atr", 99))), reverse=True)
+    rows.sort(key=lambda row: (float(row.get("score", 0)),
+                                -float(row.get("ema50_ema100_gap_atr", 99)),
+                                -float(row.get("price_ema50_distance_atr", 99))), reverse=True)
     selected = rows[:max(0, int(top_n))]
     stats["qualified"] = len(rows)
     stats["selected"] = len(selected)
