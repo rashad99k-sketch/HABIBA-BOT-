@@ -9951,9 +9951,21 @@ function updateUI(d) {{
             let lastTs = w.last_updated || w.last_update || 0;
             let lastUpdate = lastTs ? new Date(lastTs * 1000).toLocaleTimeString() : "UNKNOWN";
             let quality = w.data_quality || "UNKNOWN";
+            const readinessScore = w.entry_readiness_score;
+            const readinessScoreText = readinessScore === null || readinessScore === undefined
+                ? "INSUFFICIENT DATA" : Number.isFinite(Number(readinessScore))
+                    ? Number(readinessScore).toFixed(0) + "/100" : "INSUFFICIENT DATA";
+            const readinessStatus = w.entry_readiness_status || "INSUFFICIENT DATA";
+            const readinessBlockers = Array.isArray(w.entry_readiness_blockers) ? w.entry_readiness_blockers : [];
+            const authorization = w.entry_authorization || {{}};
             wHtml += `<div style="margin-bottom:10px;border:1px solid #26364a;border-radius:8px;padding:8px;background:#101a29;">
-              <div><b>${{sideIcon}} ${{w.symbol || sym}}</b> | ${{w.decision_setup_type || w.setup_type || w.trade_type || "UNCLASSIFIED"}} | Entry Readiness Score: ${{w.entry_readiness_score ?? w.score ?? "-"}} | <span style="color:${{stateColor}}">Entry Readiness: ${{w.entry_readiness || state}}</span></div>
+              <div><b>${{sideIcon}} ${{w.symbol || sym}}</b> | ${{w.decision_setup_type || w.setup_type || w.trade_type || "UNCLASSIFIED"}} | Entry Readiness Score: ${{readinessScoreText}} | <span style="color:${{stateColor}}">Entry Readiness: ${{readinessStatus}}</span></div>
               ${{goldenCrossHtml}}
+              <div style="margin:5px 0;padding:6px 8px;border-left:3px solid #64748b;background:rgba(100,116,139,.10);border-radius:4px;">
+                <small><b>READINESS EVIDENCE</b> · ${{Object.entries(w.entry_readiness_evidence || {{}}).map(([k,v]) => k.replaceAll("_"," ") + ": " + v).join(" · ") || "NO EVIDENCE"}}</small><br>
+                <small style="color:#fbbf24;">Blockers: ${{readinessBlockers.join(" · ") || "None reported"}}</small><br>
+                <small>Entry Authorization: ${{authorization.authorized === true ? "AUTHORIZED BY EXISTING GATE" : "NOT AUTHORIZED"}} · ${{authorization.state || state}} · Zone: ${{authorization.zone_id || "NOT BOUND"}}</small>
+              </div>
               ${{institutionalZonesHtml}}
               ${{locationHtml}}
               ${{srMapHtml}}

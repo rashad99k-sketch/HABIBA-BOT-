@@ -47,3 +47,19 @@ def test_watchlist_distinguishes_cross_lifecycle_entry_gate_and_observational_zo
     assert 'toFixed(2) + "/10"' not in source
     assert "WATCHLIST ZONE RANKING" in source
     assert "NOT ENTRY AUTHORIZATION" in source
+
+
+
+def test_entry_readiness_display_does_not_fallback_to_generic_decision_score():
+    source = (ROOT / "ggpbot.py").read_text(encoding="utf-8")
+    assert "w.entry_readiness_score ?? w.score" not in source
+    assert "readinessScore === null || readinessScore === undefined" in source
+    assert "entry_readiness_blockers" in source
+    assert "entry_authorization" in source
+
+def test_bridge_publishes_diagnostics_separately_from_authority():
+    source = (ROOT / "ggp_institutional_bridge.py").read_text(encoding="utf-8")
+    assert "evaluate_entry_readiness(" in source
+    assert '"entry_readiness_score": _readiness.get("score")' in source
+    assert '"source": "EXISTING_ENTRY_AUTHORITY"' in source
+    assert "_existing_authority" in source
