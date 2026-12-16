@@ -328,5 +328,7 @@ def test_opportunity_labels_only_use_existing_entry_state_and_zone_evidence():
     assert classify_watchlist_opportunity(strong, "WAITING_FOR_CONFIRMATION", "BUY") == "STRONG WATCH"
     assert classify_watchlist_opportunity(moderate, "WAITING_FOR_RETEST", "SELL") == "WAIT FOR RETEST"
     assert classify_watchlist_opportunity(strong, "ENTRY_READY", "SELL") == "STRONG WATCH"
-    assert classify_watchlist_opportunity(strong, "ENTRY_READY", "BUY") == "ENTRY READY"
+    assert classify_watchlist_opportunity(strong, "ENTRY_READY", "BUY") == "STRONG WATCH"
+    authorized = {**strong, "entry_authorized": True}
+    assert classify_watchlist_opportunity(authorized, "ENTRY_READY", "BUY") == "ENTRY READY"
     assert classify_watchlist_opportunity(invalid, "ENTRY_READY", "BUY") == "INVALIDATED"

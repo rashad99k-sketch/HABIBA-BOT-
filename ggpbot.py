@@ -9952,7 +9952,7 @@ function updateUI(d) {{
             let lastUpdate = lastTs ? new Date(lastTs * 1000).toLocaleTimeString() : "UNKNOWN";
             let quality = w.data_quality || "UNKNOWN";
             wHtml += `<div style="margin-bottom:10px;border:1px solid #26364a;border-radius:8px;padding:8px;background:#101a29;">
-              <div><b>${{sideIcon}} ${{w.symbol || sym}}</b> | ${{w.decision_setup_type || w.setup_type || w.trade_type || "UNCLASSIFIED"}} | Entry Readiness Score: ${{w.entry_readiness_score ?? w.score ?? w.discovery_score ?? "-"}} | <span style="color:${{stateColor}}">Entry Readiness: ${{w.entry_readiness || state}}</span></div>
+              <div><b>${{sideIcon}} ${{w.symbol || sym}}</b> | ${{w.decision_setup_type || w.setup_type || w.trade_type || "UNCLASSIFIED"}} | Entry Readiness Score: ${{w.entry_readiness_score ?? w.score ?? "-"}} | <span style="color:${{stateColor}}">Entry Readiness: ${{w.entry_readiness || state}}</span></div>
               ${{goldenCrossHtml}}
               ${{institutionalZonesHtml}}
               ${{locationHtml}}

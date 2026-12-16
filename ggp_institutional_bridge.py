@@ -585,6 +585,7 @@ def classify_watchlist_opportunity(
     side = str(zone.get("side") or "").upper()
     if (
         str(entry_state or "").upper() == DecisionState.ENTRY_READY.value
+        and zone.get("entry_authorized") is True
         and side in {"BUY", "SELL"}
         and str(entry_side or "").upper() == side
     ):
@@ -1380,7 +1381,23 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         closed.to_dict("records"), atr=_atr(closed)
     )
     watchlist_zones = _watchlist_zone_assessments(context, side, closed)
+    # A zone may display ENTRY READY only when its identity matches the exact
+    # zone already selected by the existing entry authority. Otherwise readiness
+    # remains a symbol-level state and the zone stays observational.
+    _authorized_zone_quality = golden_cross.get("zone_quality") if isinstance(golden_cross.get("zone_quality"), dict) else {}
+    _authorized_zone = golden_cross.get("zone") if isinstance(golden_cross.get("zone"), dict) else {}
+    _authorized_zone_id = str(
+        _authorized_zone_quality.get("zone_id")
+        or _authorized_zone.get("zone_id")
+        or zone_retest_gate.get("zone_id")
+        or ""
+    )
     for assessed_zone in watchlist_zones:
+        assessed_zone["entry_authorized"] = bool(
+            decision_state == DecisionState.ENTRY_READY.value
+            and _authorized_zone_id
+            and str(assessed_zone.get("zone_id") or "") == _authorized_zone_id
+        )
         assessed_zone["opportunity_status"] = classify_watchlist_opportunity(
             assessed_zone, entry_state=decision_state, entry_side=side
         )
