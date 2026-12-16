@@ -42,7 +42,8 @@ def test_watchlist_distinguishes_cross_lifecycle_entry_gate_and_observational_zo
     assert "crossAgeRaw >= 0" in source
     assert 'Age: ${{crossAgeLabel}}' in source
     assert "Zone Quality:" in source
-    assert "Entry Readiness Score:" in source
+    assert "READINESS " in source
+    assert "readinessScoreText" in source
     assert "Opportunity: " in source
     assert "HISTORICAL RETEST" in source
     assert 'toFixed(2) + "/100"' in source
