@@ -60,6 +60,32 @@ def _finite(value: Any) -> bool:
         return False
 
 
+def canonical_cross_symbol(symbol: Any) -> str:
+    """Normalize exchange/base symbols for stable cross-event identity."""
+    value = str(symbol or "").strip().upper().replace(" ", "")
+    if not value:
+        return ""
+    value = value.split(":", 1)[0].replace("-PERP", "").replace("_PERP", "")
+    if "/" in value:
+        value = value.split("/", 1)[0]
+    elif value.endswith("USDT"):
+        value = value[:-4]
+    return value
+
+
+def build_cross_event_key(symbol: Any, direction: Any, timeframe_ms: int, timestamp: Any) -> str:
+    """Build the one canonical identity key shared by discovery and entry analysis."""
+    return (
+        f"{canonical_cross_symbol(symbol)}|{str(direction or '').upper()}|"
+        f"{int(timeframe_ms)}|{int(timestamp)}|EMA50_100"
+    )
+
+
+def build_cross_event_id(symbol: Any, direction: Any, timeframe_ms: int, timestamp: Any) -> str:
+    """Return the stable hash for a closed EMA50/EMA100 cross event."""
+    return hashlib.sha256(build_cross_event_key(symbol, direction, timeframe_ms, timestamp).encode()).hexdigest()[:24]
+
+
 def _closed_frame(frame: Any, now_ms: Optional[int] = None,
                   timeframe_ms: int = 900_000) -> pd.DataFrame:
     required = ["timestamp", "open", "high", "low", "close", "volume"]
@@ -115,7 +141,8 @@ def _momentum(x: pd.DataFrame) -> dict[str, Any]:
 
 
 def detect_ema50_100_cross(frame: pd.DataFrame, side: str, *, now_ms: Optional[int] = None,
-                           timeframe_ms: int = 900_000, max_age_bars: int = 48) -> dict[str, Any]:
+                           timeframe_ms: int = 900_000, max_age_bars: int = 48,
+                           symbol: str = "") -> dict[str, Any]:
     """Detect a fresh EMA50/EMA100 event using closed candles only."""
     direction = str(side or "").upper()
     x = _closed_frame(frame, now_ms, timeframe_ms)
@@ -145,21 +172,24 @@ def detect_ema50_100_cross(frame: pd.DataFrame, side: str, *, now_ms: Optional[i
             "cross_timestamp": int(x.timestamp.iloc[cross_idx]),
             "ema50": float(ema50.iloc[-1]), "ema100": float(ema100.iloc[-1])}
     ts = int(x.timestamp.iloc[cross_idx])
-    event_id = hashlib.sha256(f"{ts}|{direction}|EMA50_100".encode()).hexdigest()[:24]
+    event_key = build_cross_event_key(symbol, direction, timeframe_ms, ts)
+    event_id = build_cross_event_id(symbol, direction, timeframe_ms, ts)
     return {"status": "CONFIRMED", "reason": "CLOSED_EMA50_EMA100_CROSS", "strategy": INSTITUTIONAL_ZONE_GOLDEN_CROSS,
             "direction": direction, "cross_timestamp": ts, "cross_event_id": event_id,
             "ema50": float(ema50.iloc[-1]), "ema100": float(ema100.iloc[-1]),
-            "cross_location_timestamp": ts, "cross_age_bars": len(x) - 1 - cross_idx}
+            "cross_location_timestamp": ts, "cross_age_bars": len(x) - 1 - cross_idx,
+            "cross_event_key": event_key}
 
 
 def evaluate_golden_cross_setup(
     frame: pd.DataFrame, side: str, zones: Iterable[Mapping[str, Any]], *,
-    now_ms: Optional[int] = None, timeframe_ms: int = 900_000,
+    now_ms: Optional[int] = None, timeframe_ms: int = 900_000, symbol: str = "",
 ) -> dict[str, Any]:
     """Evaluate the complete EMA50/EMA100 + institutional-zone entry contract."""
     direction = str(side or "").upper()
     x = _closed_frame(frame, now_ms, timeframe_ms)
-    cross = detect_ema50_100_cross(x, direction, max_age_bars=48)
+    cross = detect_ema50_100_cross(x, direction, max_age_bars=48,
+                                   timeframe_ms=timeframe_ms, symbol=symbol)
     base = {"strategy": INSTITUTIONAL_ZONE_GOLDEN_CROSS, "setup_type": GOLDEN_CROSS_SETUP,
             "side": direction, "cross": cross, "state": OpportunityState.SETUP_FORMING.value}
     if cross.get("status") != "CONFIRMED":

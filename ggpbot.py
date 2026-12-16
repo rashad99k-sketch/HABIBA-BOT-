@@ -12133,30 +12133,27 @@ def run_global_discovery_scanner():
         fetch_frame=lambda symbol: _get_scanner_frame(symbol, 150),
         timeframe_seconds=timeframe_seconds,
         top_n=min(40, SCANNER_UNIVERSE_MAX),
-        min_score=4.5,
+        min_score=50.0,
         max_symbols=SCANNER_UNIVERSE_MAX,
         should_stop=lambda: bool(STATE.get("open") or TRADE_STATE.get("in_position")),
     )
     MEMORY["professional_scan_candidates"] = [
         {
             **row,
-            "score": round(float(row.get("score", 0) or 0) * 10.0, 2),
+            "score": round(float(row.get("score", 0) or 0), 2),
             "side": row.get("side_hint", "NEUTRAL"),
-            "source": "professional_lightweight_scan",
+            "source": "professional_ema50_ema100_scan",
             "side_hint_is_soft": True,
-            "cross_event_id": (
-                f"{roro_canonical_symbol(row.get('symbol'))}|{row.get('early_cross_side')}|"
-                f"EMA9_SESSION_VWAP|{int(row.get('early_cross_timestamp') or 0)}"
-                if row.get("early_cross_candidate") and row.get("early_cross_timestamp")
-                else None
-            ),
+            "cross_event_id": row.get("cross_event_id"),
             "discovery_metadata": {
-                "early_cross_candidate": bool(row.get("early_cross_candidate")),
-                "side": row.get("early_cross_side"),
-                "cross_timestamp": row.get("early_cross_timestamp"),
-                "adx": row.get("early_cross_adx"),
-                "di_spread": row.get("early_cross_di_spread"),
-                "volume_ratio": row.get("early_cross_volume_ratio"),
+                "ema50_ema100_cross": bool(row.get("cross_event_id")),
+                "side": row.get("side_hint"),
+                "cross_timestamp": row.get("cross_timestamp"),
+                "cross_event_id": row.get("cross_event_id"),
+                "adx": row.get("adx"),
+                "di_spread": row.get("di_spread"),
+                "volume_ratio": row.get("volume_ratio"),
+                "institutional_zone_validation": row.get("institutional_zone_validation"),
                 "role": "DISCOVERY_ONLY_NOT_AUTHORIZATION",
             },
         }

@@ -4,7 +4,7 @@ import pandas as pd
 from ggp_discovery_scanner import professional_lightweight_scan, score_professional_frame
 
 
-def make_frame(n=100, start=1_700_000_000_000):
+def make_frame(n=120, start=1_700_000_000_000):
     t = np.arange(n)
     close = 100 + t * 0.18 + np.sin(t / 2.8) * 0.4
     open_ = close - 0.08
