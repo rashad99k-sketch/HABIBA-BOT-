@@ -9764,7 +9764,7 @@ function updateUI(d) {{
                 const actionText = isWait ? `${{direction}} PAUSED` : `${{direction}} CAUTION`;
                 return `<div style="flex:1;min-width:220px;padding:7px 9px;border-left:4px solid ${{color}};background:${{bg}};border-radius:5px;color:#e5e7eb;font-size:12px;">
                     <b style="color:${{color}}">${{kind === "SUPPORT" ? "🟢" : "🔴"}} ${{title}} · ${{actionText}}</b><br>
-                    <span>${{fmtZone(zone)}} | Strength ${{zone.strength}}/10 | Touches ${{zone.touches}}</span>
+                    <span>${{fmtZone(zone)}} | Strength ${{Number.isFinite(Number(zone.strength)) ? (Number(zone.strength) <= 10 ? Number(zone.strength).toFixed(1) + "/10" : Number(zone.strength).toFixed(1) + "/100") : "UNKNOWN"}} | Touches ${{zone.touches ?? "UNKNOWN"}}</span>
                 </div>`;
             }};
             let locationHtml = supportZone
@@ -9843,7 +9843,25 @@ function updateUI(d) {{
             const crossTimestamp = Number(goldenCrossData.cross_timestamp);
             const crossTimeLabel = Number.isFinite(crossTimestamp)
                 ? new Date(crossTimestamp).toLocaleString() : "UNKNOWN";
-            const crossAgeBars = goldenCrossData.cross_age_bars;
+            const crossAgeRaw = Number(goldenCrossData.cross_age_bars);
+            const crossAgeLabel = Number.isFinite(crossAgeRaw) && crossAgeRaw >= 0 ? crossAgeRaw + " bars" : "N/A";
+            const setupTypeRaw = String(w.decision_setup_type || w.setup_type || w.trade_type || "").trim().toUpperCase();
+            const strategyMap = {
+                "INSTITUTIONAL_GOLDEN_CROSS": {label:"EMA50 / EMA100 GOLDEN CROSS", icon:"⚡", color:"#facc15", desc:"Closed-candle cross → institutional zone → breakout / retest proof"},
+                "LIQUIDITY_SWEEP_REVERSAL": {label:"LIQUIDITY SWEEP REVERSAL", icon:"🧲", color:"#22c55e", desc:"Liquidity sweep → rejection → reversal confirmation"},
+                "FAILED_AUCTION_REVERSAL": {label:"FAILED AUCTION REVERSAL", icon:"↩️", color:"#22c55e", desc:"Failed auction → reclaim / rejection → reversal proof"},
+                "EXHAUSTION_REVERSAL": {label:"EXHAUSTION REVERSAL", icon:"🛑", color:"#f59e0b", desc:"Exhaustion evidence → reversal confirmation"},
+                "TREND_CONTINUATION_RETEST": {label:"TREND CONTINUATION", icon:"📈", color:"#38bdf8", desc:"Directional structure → BOS → retest confirmation"},
+                "ACCEPTANCE_CONTINUATION": {label:"ACCEPTANCE CONTINUATION", icon:"📊", color:"#38bdf8", desc:"Price acceptance → continuation confirmation"}
+            };
+            const activeStrategy = strategyMap[setupTypeRaw] || {label: setupTypeRaw ? setupTypeRaw.replaceAll("_"," ") : "STRATEGY NOT YET SELECTED", icon:"🔎", color:"#94a3b8", desc:"Independent setup engines are being evaluated; no entry strategy is authorized yet"};
+            const strategyHtml = `<div style="margin:7px 0;padding:9px 11px;border:1px solid ${{activeStrategy.color}}66;border-left:4px solid ${{activeStrategy.color}};border-radius:7px;background:${{activeStrategy.color}}12;">
+                <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                    <b style="color:${{activeStrategy.color}};">${{activeStrategy.icon}} ACTIVE SETUP · ${{activeStrategy.label}}</b>
+                    <small style="color:#cbd5e1;">SOURCE: ${{setupTypeRaw || "UNCLASSIFIED"}}</small>
+                </div>
+                <small style="color:#cbd5e1;">${{activeStrategy.desc}}</small>
+            </div>`;
             const goldenCrossState = String(goldenCross.state || "NOT_DETECTED").toUpperCase();
             const goldenCrossDetected = Boolean(goldenCrossId) && ["CONFIRMED", "ACCEPT", "VALID"].includes(String(goldenCrossData.status || "").toUpperCase());
             const goldenCrossInvalid = goldenCrossState.includes("INVALID") || goldenCrossState === "EXPIRED" ||
@@ -9879,7 +9897,7 @@ function updateUI(d) {{
             const goldenCrossHtml = `<div style="display:flex;gap:7px;flex-wrap:wrap;margin:7px 0;">
                 <div style="flex:1;min-width:220px;padding:7px 9px;border-left:4px solid ${{goldenCrossDetected ? "#facc15" : "#64748b"}};background:${{goldenCrossDetected ? "rgba(250,204,21,.12)" : "rgba(100,116,139,.10)"}};border-radius:5px;">
                     <b>${{goldenCrossIcon}} EMA50 / EMA100 · ${{goldenCrossLabel}}</b><br>
-                    <small>EMA50: ${{emaContext.ema50 ?? w.ema50 ?? "-"}} · EMA100: ${{emaContext.ema100 ?? w.ema100 ?? "-"}} · Cross candle: ${{crossTimeLabel}} · Age: ${{crossAgeBars ?? "-"}} bars · Event: ${{goldenCrossId || "NOT CONFIRMED"}}</small>
+                    <small>EMA50: ${{emaContext.ema50 ?? w.ema50 ?? "-"}} · EMA100: ${{emaContext.ema100 ?? w.ema100 ?? "-"}} · Cross candle: ${{crossTimeLabel}} · Age: ${{crossAgeLabel}} · Event: ${{goldenCrossId || "NOT CONFIRMED"}}</small>
                 </div>
                 <div style="flex:1;min-width:220px;padding:7px 9px;border-left:4px solid ${{zoneColor}};background:${{zoneColor}}33;border-radius:5px;">
                     <b style="color:${{zoneIsStrong && !zoneInvalid ? zoneColor : "#cbd5e1"}}">${{zoneInvalid ? "⛔" : zoneIsStrong ? (zoneSide === "BUY" ? "🟢" : "🔴") : Number.isFinite(zoneScore) && zoneScore >= 50 ? "🟡" : "⚪"}} ${{zoneLabel}} · ${{zoneClass || "QUALITY NOT CONFIRMED"}}</b><br>
@@ -9959,25 +9977,44 @@ function updateUI(d) {{
             const readinessBlockers = Array.isArray(w.entry_readiness_blockers) ? w.entry_readiness_blockers : [];
             const authorization = w.entry_authorization || {{}};
             wHtml += `<div style="margin-bottom:10px;border:1px solid #26364a;border-radius:8px;padding:8px;background:#101a29;">
-              <div><b>${{sideIcon}} ${{w.symbol || sym}}</b> | ${{w.decision_setup_type || w.setup_type || w.trade_type || "UNCLASSIFIED"}} | Entry Readiness Score: ${{readinessScoreText}} | <span style="color:${{stateColor}}">Entry Readiness: ${{readinessStatus}}</span></div>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding-bottom:7px;border-bottom:1px solid #334155;">
+                <b style="font-size:15px;">${{sideIcon}} ${{w.symbol || sym}} <span style="color:#94a3b8;font-size:11px;">· ${{w.side || "BOTH SIDES"}}</span></b>
+                <span style="color:${{stateColor}};font-weight:700;">${{String(state).replaceAll("_"," ")}}</span>
+              </div>
+              <div style="display:flex;gap:7px;flex-wrap:wrap;margin:7px 0;">
+                <span style="padding:4px 7px;background:#172554;border-radius:4px;">READINESS <b>${{readinessScoreText}}</b></span>
+                <span style="padding:4px 7px;background:#172554;border-radius:4px;">STATUS <b style="color:${{stateColor}};">${{readinessStatus}}</b></span>
+                <span style="padding:4px 7px;background:#172554;border-radius:4px;">PRICE <b>${{priceText}}</b></span>
+                <span style="padding:4px 7px;background:#172554;border-radius:4px;">REGIME <b>${{w.market_regime || "UNKNOWN"}}</b></span>
+              </div>
+              ${{strategyHtml}}
+              <div style="font-size:11px;font-weight:700;color:#94a3b8;letter-spacing:.7px;margin:9px 0 3px;">01 · CROSS / MOMENTUM EVENT</div>
               ${{goldenCrossHtml}}
               <div style="margin:5px 0;padding:6px 8px;border-left:3px solid #64748b;background:rgba(100,116,139,.10);border-radius:4px;">
                 <small><b>READINESS EVIDENCE</b> · ${{Object.entries(w.entry_readiness_evidence || {{}}).map(([k,v]) => k.replaceAll("_"," ") + ": " + v).join(" · ") || "NO EVIDENCE"}}</small><br>
                 <small style="color:#fbbf24;">Blockers: ${{readinessBlockers.join(" · ") || "None reported"}}</small><br>
                 <small>Entry Authorization: ${{authorization.authorized === true ? "AUTHORIZED BY EXISTING GATE" : "NOT AUTHORIZED"}} · ${{authorization.state || state}} · Zone: ${{authorization.zone_id || "NOT BOUND"}}</small>
               </div>
+              <div style="font-size:11px;font-weight:700;color:#94a3b8;letter-spacing:.7px;margin:10px 0 3px;">02 · INSTITUTIONAL ZONE QUALITY</div>
               ${{institutionalZonesHtml}}
               ${{locationHtml}}
+              <div style="font-size:11px;font-weight:700;color:#94a3b8;letter-spacing:.7px;margin:10px 0 3px;">03 · MARKET STRUCTURE & LOCATION</div>
               ${{srMapHtml}}
               <div style="font-size:17px;letter-spacing:2px;margin:4px 0;">${{iconRow}}</div>
-              <small>Price: ${{priceText}} | Regime: ${{w.market_regime || "UNKNOWN"}} | Structure: ${{structure.pattern || structure.direction || "UNKNOWN"}} | Liquidity: ${{liq.event || "UNKNOWN"}} / ${{liq.direction || "UNKNOWN"}}</small>
-              <br><small>OB: ${{ob.low ?? "?"}}–${{ob.high ?? "?"}} (${{w.order_block_state || "UNKNOWN"}}) | FVG: ${{fvg.lower ?? "?"}}–${{fvg.upper ?? "?"}} (${{fvg.status || "UNKNOWN"}})</small>
-              <br><small>Volume ratio: ${{w.volume_ratio ?? "UNKNOWN"}} | Smart Money: ${{sm.institutional_bias_detailed || "UNKNOWN"}} | Momentum: ${{mom.flow_bias || "UNKNOWN"}} / ${{mom.continuation_strength ?? "?"}} | ADX: ${{adxdi.adx ?? "?"}} (${{adxdi.adx_state || "UNKNOWN"}}) | DI: ${{adxdi.di_dominant || "UNKNOWN"}}</small>
-              <br><small>Golden Zone: ${{golden.state || "UNKNOWN"}} | Confluence: ${{golden.score ?? "?"}}/100 | OB/FVG overlap: ${{golden.ob_fvg_overlap ? "YES" : "NO"}} | FVG fill: ${{fvg.fill_pct ?? "?"}}%</small>
-              <br><small>BUY hypothesis: ${{buyHyp.state || "NOT_ANALYZED"}} / ${{buyHyp.setup || "-"}} | SELL hypothesis: ${{sellHyp.state || "NOT_ANALYZED"}} / ${{sellHyp.setup || "-"}}</small>
-              <br><small>Trend Engine: ${{instTrend.state || "UNKNOWN"}} / Health ${{instTrend.health ?? "?"}} | Trade State: ${{w.trade_state || "UNKNOWN"}}</small>
-              <br><small>SL: ${{stopText}} | Data: ${{quality}} | Updated: ${{lastUpdate}}</small>
-              <br><small>ENTRY STRATEGY: EMA50/EMA100 GOLDEN CROSS · CLOSED-CANDLE CROSS + INSTITUTIONAL ZONE + BREAKOUT/RETEST CONFIRMATION | Evidence: ${{reasonsStr || (goldenCrossId ? "Cross detected; zone/retest analysis in progress" : "No confirmed cross yet")}} | Rejection / Wait: ${{rejectStr || goldenCross.reason || "Awaiting setup evidence"}}</small>
+              <div style="font-size:11px;font-weight:700;color:#94a3b8;letter-spacing:.7px;margin:10px 0 3px;">04 · CONFIRMATION & FLOW</div>
+              <div style="padding:7px 8px;background:rgba(15,23,42,.65);border-radius:5px;">
+                <small>STRUCTURE <b>${{structure.pattern || structure.direction || "UNKNOWN"}}</b> · LIQUIDITY <b>${{liq.event || "UNKNOWN"}} / ${{liq.direction || "UNKNOWN"}}</b> · OB <b>${{ob.low ?? "?"}}–${{ob.high ?? "?"}} (${{w.order_block_state || "UNKNOWN"}})</b> · FVG <b>${{fvg.lower ?? "?"}}–${{fvg.upper ?? "?"}} (${{fvg.status || "UNKNOWN"}})</b></small><br>
+                <small>VOLUME <b>${{w.volume_ratio ?? "UNKNOWN"}}</b> · SMART MONEY <b>${{sm.institutional_bias_detailed || "UNKNOWN"}}</b> · MOMENTUM <b>${{mom.flow_bias || "UNKNOWN"}} / ${{mom.continuation_strength ?? "?"}}</b> · ADX <b>${{adxdi.adx ?? "?"}} (${{adxdi.adx_state || "UNKNOWN"}})</b> · DI <b>${{adxdi.di_dominant || "UNKNOWN"}}</b></small><br>
+                <small>GOLDEN ZONE <b>${{golden.state || "UNKNOWN"}}</b> · CONFLUENCE <b>${{golden.score ?? "?"}}/100</b> · OB/FVG OVERLAP <b>${{golden.ob_fvg_overlap ? "YES" : "NO"}}</b> · FVG FILL <b>${{fvg.fill_pct ?? "?"}}%</b></small><br>
+                <small>BUY HYPOTHESIS <b>${{buyHyp.state || "NOT_ANALYZED"}} / ${{buyHyp.setup || "-"}}</b> · SELL HYPOTHESIS <b>${{sellHyp.state || "NOT_ANALYZED"}} / ${{sellHyp.setup || "-"}}</b></small><br>
+                <small>TREND ENGINE <b>${{instTrend.state || "UNKNOWN"}} / HEALTH ${{instTrend.health ?? "?"}}</b> · TRADE STATE <b>${{w.trade_state || "UNKNOWN"}}</b></small>
+              </div>
+              <div style="font-size:11px;font-weight:700;color:#94a3b8;letter-spacing:.7px;margin:10px 0 3px;">05 · ENTRY DECISION & BLOCKERS</div>
+              <div style="padding:7px 8px;background:rgba(15,23,42,.65);border-radius:5px;">
+                <small>STRUCTURAL STOP REFERENCE: <b>${{stopText}}</b> · DATA QUALITY: <b>${{quality}}</b> · UPDATED: <b>${{lastUpdate}}</b></small><br>
+                <small>ENGINE EVIDENCE: ${{reasonsStr || "No confirmed setup evidence yet"}}</small><br>
+                <small style="color:#fbbf24;">WAIT / REJECTION REASONS: ${{rejectStr || goldenCross.reason || "Awaiting setup evidence"}}</small>
+              </div>
             </div>`;
         }}
         document.getElementById("watchlist-panel").innerHTML = wHtml || "No active candidates";
