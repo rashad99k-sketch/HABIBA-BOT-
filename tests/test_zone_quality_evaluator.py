@@ -1,4 +1,4 @@
-from zone_quality_evaluator import apply_crossover_quality_gate, evaluate_zone_quality
+from zone_quality_evaluator import apply_crossover_quality_gate, evaluate_zone_quality, evaluate_watchlist_zone_quality
 
 
 def candle(ts, o, h, l, c, **extra):
@@ -256,3 +256,44 @@ def test_quality_gate_requires_valid_strong_and_confirmed_retest():
     )
     assert not_valid["allowed"] is False
     assert wrong_class["allowed"] is False
+
+
+def test_watchlist_strength_is_normalized_to_a_common_zero_to_100_scale():
+    candles = [candle(100, 99.5, 100.2, 99.2, 100.1)]
+    ten_scale = evaluate_watchlist_zone_quality(
+        "BUY", {**zone(), "strength": 9.0}, candles, strength_scale=10.0,
+        as_of_timestamp=100,
+    )
+    hundred_scale = evaluate_watchlist_zone_quality(
+        "BUY", {**zone(), "strength": 90.0}, candles, strength_scale=100.0,
+        as_of_timestamp=100,
+    )
+    assert ten_scale["source_strength_100"] == 90.0
+    assert hundred_scale["source_strength_100"] == 90.0
+    assert ten_scale["points"]["origin_strength"] == hundred_scale["points"]["origin_strength"]
+
+
+def test_unconfirmed_break_and_overfill_do_not_invalidate_without_close_through():
+    result = evaluate_watchlist_zone_quality(
+        "BUY", zone(status="BROKEN_UNCONFIRMED", fill_pct=175.0,
+                    penetration_pct_raw=175.0, formation_timestamp=90),
+        [candle(100, 99.2, 100.1, 98.5, 99.2)],
+        as_of_timestamp=100,
+    )
+    assert result["invalidated"] is False
+    assert result["fill_pct"] == 100.0
+    assert result["mitigation_overflow"] is True
+    assert any("not an invalidation by itself" in warning for warning in result["warnings"])
+
+
+def test_confirmed_close_through_keeps_retest_as_historical_not_active():
+    result = evaluate_watchlist_zone_quality(
+        "BUY", zone(status="FULLY_MITIGATED", formation_timestamp=90,
+                    fill_pct=100.0),
+        [candle(100, 99.2, 99.4, 98.5, 98.8),
+         candle(110, 99.7, 100.3, 99.5, 100.2)],
+        retest={"timestamp": 110}, as_of_timestamp=110,
+    )
+    assert result["status"] == "INVALIDATED"
+    assert result["retest_quality"] == "HISTORICAL_RETEST"
+    assert result["retest_was_historical"] is True
