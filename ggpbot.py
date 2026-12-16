@@ -9834,7 +9834,47 @@ function updateUI(d) {{
                 <small style="color:#94a3b8;">Nearest active zones from closed-candle structure · display only, not an entry signal</small>
             </div>`;
             let ic = w.icons || {{}};
-            let iconRow = [ic.regime || "⚪", ic.structure || "⚪", ic.liquidity || "⚪", ic.sweep || "⚪", ic.failed_auction || "⚪", ic.ob || "⚪", ic.fvg || "⚪", ic.volume || "⚪", ic.smart_money || "⚪", ic.momentum || "⚪", ic.trend || "⚪", ic.setup || "⚪", ic.pullback || "⚪", ic.stop || "⚪"].join(" ");
+            const goldenCross = w.golden_cross || {{}};
+            const goldenCrossData = goldenCross.cross || {{}};
+            const goldenCrossZone = goldenCross.zone || w.institutional_zone || {{}};
+            const goldenCrossQuality = goldenCross.zone_quality || w.golden_cross_zone_quality || {{}};
+            const goldenCrossId = goldenCrossData.cross_event_id || w.golden_cross_event_id || "";
+            const goldenCrossState = String(goldenCross.state || "NOT_DETECTED").toUpperCase();
+            const goldenCrossDetected = Boolean(goldenCrossId) && ["CONFIRMED", "ACCEPT", "VALID"].includes(String(goldenCrossData.status || "").toUpperCase());
+            const goldenCrossIcon = goldenCrossState === "ENTRY_READY" ? "🎯" :
+                goldenCrossDetected ? "⚡" : goldenCrossState.includes("INVALID") ? "⛔" : "⚪";
+            const goldenCrossLabel = goldenCrossState === "ENTRY_READY" ? "CROSS + ZONE + RETEST CONFIRMED" :
+                goldenCrossDetected ? "GOLDEN CROSS DETECTED · MONITORING ZONE" :
+                goldenCrossState.includes("INVALID") ? "CROSS / ZONE INVALIDATED" :
+                goldenCrossState.replaceAll("_", " ");
+            const zoneClass = String(goldenCrossQuality.classification || goldenCrossZone.classification || "").toUpperCase();
+            const zoneScore = Number(goldenCrossQuality.score ?? goldenCrossZone.quality_score);
+            const zoneIsStrong = Number.isFinite(zoneScore) && zoneScore >= 70 &&
+                (zoneClass.includes("STRONG") || goldenCrossQuality.trade_quality === "NORMAL_TRADE_QUALITY");
+            const zoneInvalid = goldenCrossQuality.invalidated === true ||
+                String(goldenCrossQuality.status || "").toUpperCase() === "INVALIDATED" ||
+                String(goldenCrossZone.invalidation_status || "").toUpperCase() === "INVALIDATED";
+            const zoneSide = String(goldenCrossQuality.side || goldenCrossZone.side || w.side || "").toUpperCase();
+            const zoneColor = zoneInvalid ? "#7f1d1d" :
+                zoneIsStrong ? (zoneSide === "BUY" ? "#14532d" : "#7f1d1d") :
+                Number.isFinite(zoneScore) && zoneScore >= 50 ? "#854d0e" : "#475569";
+            const zoneLabel = goldenCrossZone.label || (zoneSide === "BUY" ? "BUY DEMAND / ORDER BLOCK" : "SELL SUPPLY / ORDER BLOCK");
+            const zoneBounds = Number.isFinite(Number(goldenCrossZone.low)) && Number.isFinite(Number(goldenCrossZone.high)) &&
+                Number(goldenCrossZone.low) > 0 && Number(goldenCrossZone.high) > Number(goldenCrossZone.low)
+                ? Number(goldenCrossZone.low).toPrecision(8) + "–" + Number(goldenCrossZone.high).toPrecision(8)
+                : "ZONE NOT IDENTIFIED";
+            const goldenCrossHtml = `<div style="display:flex;gap:7px;flex-wrap:wrap;margin:7px 0;">
+                <div style="flex:1;min-width:220px;padding:7px 9px;border-left:4px solid ${goldenCrossDetected ? "#facc15" : "#64748b"};background:${goldenCrossDetected ? "rgba(250,204,21,.12)" : "rgba(100,116,139,.10)"};border-radius:5px;">
+                    <b>${goldenCrossIcon} EMA50 / EMA100 · ${goldenCrossLabel}</b><br>
+                    <small>EMA50: ${w.ema50 ?? "-"} · EMA100: ${w.ema100 ?? "-"} · Cross ID: ${goldenCrossId || "NOT CONFIRMED"}</small>
+                </div>
+                <div style="flex:1;min-width:220px;padding:7px 9px;border-left:4px solid ${zoneColor};background:${zoneColor}33;border-radius:5px;">
+                    <b style="color:${zoneIsStrong && !zoneInvalid ? zoneColor : "#cbd5e1"}">${zoneInvalid ? "⛔" : zoneIsStrong ? (zoneSide === "BUY" ? "🟢" : "🔴") : Number.isFinite(zoneScore) && zoneScore >= 50 ? "🟡" : "⚪"} ${zoneLabel} · ${zoneClass || "QUALITY NOT CONFIRMED"}</b><br>
+                    <small>${zoneBounds} · Quality: ${Number.isFinite(zoneScore) ? zoneScore + "/100" : "NOT SCORED"} · Retest: ${goldenCrossQuality.retest_quality || goldenCrossZone.retest_status || "WAITING"}</small>
+                    <br><small>${(goldenCrossQuality.warnings || []).join(" · ") || goldenCross.reason || "Waiting for closed-candle zone and candle confirmation"}</small>
+                </div>
+            </div>`;
+            let iconRow = [goldenCrossIcon, ic.regime || "⚪", ic.structure || "⚪", ic.liquidity || "⚪", ic.sweep || "⚪", ic.failed_auction || "⚪", ic.ob || "⚪", ic.fvg || "⚪", ic.volume || "⚪", ic.smart_money || "⚪", ic.momentum || "⚪", ic.trend || "⚪", ic.setup || "⚪", ic.pullback || "⚪", ic.stop || "⚪"].join(" ");
             let structure = w.market_structure || {{}};
             let ob = w.order_block || {{}};
             let fvg = w.fvg || {{}};
@@ -9870,6 +9910,7 @@ function updateUI(d) {{
             let quality = w.data_quality || "UNKNOWN";
             wHtml += `<div style="margin-bottom:10px;border:1px solid #26364a;border-radius:8px;padding:8px;background:#101a29;">
               <div><b>${{sideIcon}} ${{w.symbol || sym}}</b> | ${{w.decision_setup_type || w.setup_type || w.trade_type || "UNCLASSIFIED"}} | Score: ${{w.score ?? w.discovery_score ?? "-"}} | <span style="color:${{stateColor}}">${{state}}</span></div>
+              ${{goldenCrossHtml}}
               ${{institutionalZonesHtml}}
               ${{locationHtml}}
               ${{srMapHtml}}
@@ -9881,7 +9922,7 @@ function updateUI(d) {{
               <br><small>BUY hypothesis: ${{buyHyp.state || "NOT_ANALYZED"}} / ${{buyHyp.setup || "-"}} | SELL hypothesis: ${{sellHyp.state || "NOT_ANALYZED"}} / ${{sellHyp.setup || "-"}}</small>
               <br><small>Trend Engine: ${{instTrend.state || "UNKNOWN"}} / Health ${{instTrend.health ?? "?"}} | Trade State: ${{w.trade_state || "UNKNOWN"}}</small>
               <br><small>SL: ${{stopText}} | Data: ${{quality}} | Updated: ${{lastUpdate}}</small>
-              <br><small>EMA50/EMA100: ranking context only · not an entry gate | Evidence: ${{reasonsStr || "None"}} | Rejection: ${{rejectStr || "None"}}</small>
+              <br><small>ENTRY STRATEGY: EMA50/EMA100 GOLDEN CROSS · CLOSED-CANDLE CROSS + INSTITUTIONAL ZONE + BREAKOUT/RETEST CONFIRMATION | Evidence: ${{reasonsStr || (goldenCrossId ? "Cross detected; zone/retest analysis in progress" : "No confirmed cross yet")}} | Rejection / Wait: ${{rejectStr || goldenCross.reason || "Awaiting setup evidence"}}</small>
             </div>`;
         }}
         document.getElementById("watchlist-panel").innerHTML = wHtml || "No active candidates";
