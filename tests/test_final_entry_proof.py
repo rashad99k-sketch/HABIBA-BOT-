@@ -96,6 +96,18 @@ def _independent_context(setup):
             "entry_zone_low": 99.5,
             "entry_zone_high": 100.5,
             "max_entry_zone_distance_atr": 1.5,
+            "zone_id": "zone-independent-1",
+            "zone_trade_mode": "TREND",
+            "zone_retest_event_id": "independent-event-1",
+            "zone_formation_timestamp": CROSS_TS,
+            "zone_quality_as_of_timestamp": LATEST,
+            "zone_quality": {
+                "zone_id": "zone-independent-1",
+                "side": "BUY",
+                "status": "VALID",
+                "classification": "STRONG BULLISH",
+                "score": 80,
+            },
         },
     })
     return context
@@ -141,3 +153,31 @@ def test_final_proof_rejects_side_mismatch_and_missing_proof_flag():
     assert not _final_entry_proof(context, "SELL", 100.2, 1.0)[0]
     context["final_entry_proof_required"] = False
     assert not _final_entry_proof(context, "BUY", 100.2, 1.0)[0]
+
+
+def test_final_proof_accepts_moderate_zone_only_as_confirmed_scalp():
+    context = _independent_context("FAILED_AUCTION_REVERSAL")
+    gate = context["independent_setup_gate"]
+    gate["zone_trade_mode"] = "SCALP"
+    gate["zone_quality"]["score"] = 60
+    gate["zone_quality"]["classification"] = "MODERATE BULLISH"
+    ok, reason = _final_entry_proof(context, "BUY", 100.2, 1.0)
+    assert ok, reason
+
+
+def test_final_proof_rejects_weak_zone_even_if_entry_gate_claims_allowed():
+    context = _independent_context("FAILED_AUCTION_REVERSAL")
+    gate = context["independent_setup_gate"]
+    gate["zone_quality"]["score"] = 49
+    gate["zone_quality"]["classification"] = "WEAK / EXHAUSTED"
+    ok, reason = _final_entry_proof(context, "BUY", 100.2, 1.0)
+    assert not ok
+    assert reason == "independent_zone_quality_identity_or_policy_mismatch"
+
+
+def test_final_proof_rejects_zone_identity_mismatch():
+    context = _independent_context("FAILED_AUCTION_REVERSAL")
+    context["independent_setup_gate"]["zone_id"] = "different-zone"
+    ok, reason = _final_entry_proof(context, "BUY", 100.2, 1.0)
+    assert not ok
+    assert reason == "independent_zone_quality_identity_or_policy_mismatch"
