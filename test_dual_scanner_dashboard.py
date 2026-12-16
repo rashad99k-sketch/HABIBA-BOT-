@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from roro_confluence import ema9_vwap_proximity
+from ggp_discovery_scanner import ema50_ema100_proximity
 
 
 def _project_root():
@@ -36,26 +36,25 @@ def _sample_session_frame(count=60):
     frame = pd.DataFrame({"timestamp": ts, "open": open_, "high": high, "low": low, "close": close, "volume": volume})
     return frame, int(start_ms + count * interval_ms)
 
-def test_roro_proximity_scanner_uses_only_closed_candles_and_is_ranking_only():
-    frame, now_ms = _sample_session_frame(60)
-    result = ema9_vwap_proximity(
-        frame, lambda series, period: series.ewm(span=period, adjust=False).mean(),
-        ema_len=9, timeframe_seconds=900, now_ms=now_ms
-    )
+def test_ema50_ema100_proximity_scanner_uses_only_closed_candles_and_is_ranking_only():
+    frame, now_ms = _sample_session_frame(150)
+    result = ema50_ema100_proximity(frame, "BTC/USDT", timeframe_seconds=900, now_ms=now_ms)
     assert result is not None
-    assert result["state"] in {"CROSS_CONFIRMED", "AT_VWAP", "NEAR_CROSS", "CONVERGING", "ALIGNED_NOT_CROSSING"}
-    assert result["candle_timestamp"] == int(frame.timestamp.iloc[-1])
+    assert result["direction"] in {"BUY", "SELL", "NEUTRAL"}
+    assert result["state"] in {
+        "CROSS_CONFIRMED", "POST_CROSS_ALIGNED", "NEAR_CROSS",
+        "CONVERGING", "ALIGNED_NOT_CROSSING", "RANGE"
+    }
+    assert result["latest_closed_timestamp"] == int(frame.timestamp.iloc[-1])
+    assert result["role"] == "RANKING_ONLY_NOT_ENTRY_GATE"
     assert "entry_ready" not in result and "allow_entry" not in result
 
-def test_roro_proximity_scanner_ignores_the_forming_last_candle():
-    frame, _ = _sample_session_frame(61)
+def test_ema50_ema100_proximity_scanner_ignores_the_forming_last_candle():
+    frame, _ = _sample_session_frame(151)
     now_ms = int(frame.timestamp.iloc[-1])  # last candle has not closed yet
-    result = ema9_vwap_proximity(
-        frame, lambda series, period: series.ewm(span=period, adjust=False).mean(),
-        ema_len=9, timeframe_seconds=900, now_ms=now_ms
-    )
+    result = ema50_ema100_proximity(frame, "BTC/USDT", timeframe_seconds=900, now_ms=now_ms)
     assert result is not None
-    assert result["candle_timestamp"] == int(frame.timestamp.iloc[-2])
+    assert result["latest_closed_timestamp"] == int(frame.timestamp.iloc[-2])
 
 def test_global_discovery_runs_both_existing_scanners_on_a_shared_universe():
     fn = _function("run_global_discovery_scanner")
@@ -68,8 +67,15 @@ def test_global_discovery_runs_both_existing_scanners_on_a_shared_universe():
 def test_second_scanner_is_integrated_into_unified_watchlist_enrichment():
     fn = _function("_enrich_with_existing_gpp_engines")
     names = {node.id for node in ast.walk(fn) if isinstance(node, ast.Name)}
-    assert "_roro_ema9_vwap_proximity" in names
-    assert any(isinstance(node, ast.Constant) and node.value == "ema9_vwap_proximity_scanner" for node in ast.walk(fn))
+    assert "_ema50_ema100_proximity" in names
+    assert any(
+        isinstance(node, ast.Constant) and node.value == "ema50_ema100_scanner"
+        for node in ast.walk(fn)
+    )
+    assert not any(
+        isinstance(node, ast.Constant) and node.value == "ema9_vwap_proximity_scanner"
+        for node in ast.walk(fn)
+    )
 
 def test_dashboard_server_supports_two_local_ports_and_host_port():
     fn = _function("start_dashboard_servers")

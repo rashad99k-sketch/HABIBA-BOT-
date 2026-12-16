@@ -7716,6 +7716,10 @@ def scan_market_rf(top_n=40, symbols=None):
             df = _get_scanner_frame(sym, 150)
             if df is None or not validate_dataframe(df, 100):
                 continue
+            ema_context = _ema50_ema100_proximity(df, sym, _roro_timeframe_seconds(INTERVAL))
+            trend_side = str(ema_context.get("direction") or "NEUTRAL")
+            if trend_side not in ("BUY", "SELL"):
+                continue
             try:
                 atr_series = compute_atr(df, 14)
                 adx_series = compute_adx(df, 14)
@@ -7741,7 +7745,9 @@ def scan_market_rf(top_n=40, symbols=None):
             score = rf_proximity_score(rf, adx_val, vol_ok, rsi_val, atr_pct)
             if score < 0.3:
                 continue
-            if rf["triggered"]:
+            if rf["triggered"] and rf.get("signal") not in (None, trend_side):
+                status = "EMA_CONFLICT"
+            elif rf["triggered"]:
                 status = "TRIGGERED"
             elif score >= 0.6:
                 status = "READY"
@@ -7751,7 +7757,12 @@ def scan_market_rf(top_n=40, symbols=None):
                 "symbol": sym,
                 "score": round(score, 3),
                 "rf_signal": rf["signal"],
-                "rf_triggered": rf["triggered"],
+                "signal": trend_side,
+                "ema50": ema_context.get("ema50"), "ema100": ema_context.get("ema100"),
+                "cross_event_id": ema_context.get("cross_event_id"),
+                "ema_trend_state": ema_context.get("state"),
+                "rf_aligned": rf.get("signal") in (None, trend_side),
+                "rf_triggered": bool(rf["triggered"] and rf.get("signal") in (None, trend_side)),
                 "rf_distance": round(rf.get("distance", 0), 4),
                 "adx": round(adx_val, 1),
                 "rsi": round(rsi_val, 1),
@@ -7775,6 +7786,10 @@ def smart_scanner_v2(symbols=None):
         try:
             df = _get_scanner_frame(sym, 150)
             if df is None or len(df) < 100:
+                continue
+            ema_context = _ema50_ema100_proximity(df, sym, _roro_timeframe_seconds(INTERVAL))
+            trend_side = str(ema_context.get("direction") or "NEUTRAL")
+            if trend_side not in ("BUY", "SELL"):
                 continue
             price = df['close'].iloc[-1]
             rf_engine = RFEngine(period=20, multiplier=3.5)
@@ -7872,9 +7887,11 @@ def smart_scanner_v2(symbols=None):
             final_score_buy = base_score_buy + score_mod_buy
             final_score_sell = base_score_sell + score_mod_sell
 
-            if final_score_buy >= 5:
+            if trend_side == "BUY" and final_score_buy >= 5:
                 buy_candidates.append({
-                    "symbol": sym,
+                    "symbol": sym, "direction": "BUY",
+                    "ema50": ema_context.get("ema50"), "ema100": ema_context.get("ema100"),
+                    "cross_event_id": ema_context.get("cross_event_id"), "ema_trend_state": ema_context.get("state"),
                     "score": round(final_score_buy, 2),
                     "rf_prox": round(rf_prox*100, 3),
                     "liquidity": liquidity_ctx,
@@ -7897,9 +7914,11 @@ def smart_scanner_v2(symbols=None):
                         "greed": momentum["greed_state"]
                     }
                 })
-            if final_score_sell >= 5:
+            if trend_side == "SELL" and final_score_sell >= 5:
                 sell_candidates.append({
-                    "symbol": sym,
+                    "symbol": sym, "direction": "SELL",
+                    "ema50": ema_context.get("ema50"), "ema100": ema_context.get("ema100"),
+                    "cross_event_id": ema_context.get("cross_event_id"), "ema_trend_state": ema_context.get("state"),
                     "score": round(final_score_sell, 2),
                     "rf_prox": round(rf_prox*100, 3),
                     "liquidity": liquidity_ctx,
@@ -9375,7 +9394,7 @@ def dashboard():
         mom_str = ""
         if mom.get("expansion"): mom_str += "🚀"
         if mom.get("decay"): mom_str += "📉"
-        buy_html += f"<div>{icon} {b['symbol']} | Score: {b['score']}<br>📍 {b['location']} | RF: {b['rf_prox']}% | Vol: {'Spike' if b['volume_spike'] else 'Norm'} | Rej: {'✔' if b['rejection'] else '✖'}<br>🏦 {sm_str} | 📈 {mom_str}</div><hr>"
+        buy_html += f"<div>{icon} {b['symbol']} | Score: {b['score']}<br>EMA50: {b.get('ema50', 0):.8f} | EMA100: {b.get('ema100', 0):.8f} | {b.get('ema_trend_state', 'UNKNOWN')}<br>📍 {b['location']} | RF proximity: {b['rf_prox']}% | Vol: {'Spike' if b['volume_spike'] else 'Norm'} | Rej: {'✔' if b['rejection'] else '✖'}<br>🏦 {sm_str} | 📈 {mom_str}</div><hr>"
     sell_html = ""
     for s in scanner_sell:
         icon = "🔥" if s["score"] >= 7 else "⚡"
@@ -9386,7 +9405,7 @@ def dashboard():
         mom_str = ""
         if mom.get("expansion"): mom_str += "🚀"
         if mom.get("decay"): mom_str += "📉"
-        sell_html += f"<div>{icon} {s['symbol']} | Score: {s['score']}<br>📍 {s['location']} | RF: {s['rf_prox']}% | Vol: {'Spike' if s['volume_spike'] else 'Norm'} | Rej: {'✔' if s['rejection'] else '✖'}<br>🏦 {sm_str} | 📈 {mom_str}</div><hr>"
+        sell_html += f"<div>{icon} {s['symbol']} | Score: {s['score']}<br>EMA50: {s.get('ema50', 0):.8f} | EMA100: {s.get('ema100', 0):.8f} | {s.get('ema_trend_state', 'UNKNOWN')}<br>📍 {s['location']} | RF proximity: {s['rf_prox']}% | Vol: {'Spike' if s['volume_spike'] else 'Norm'} | Rej: {'✔' if s['rejection'] else '✖'}<br>🏦 {sm_str} | 📈 {mom_str}</div><hr>"
     scanner_v2_section = f"""
     <div class="section smart-layer"><div class="title">📡 SMART SCANNER v2 (Ranked)</div>
     <div style="display:flex; gap:20px;">
@@ -9523,7 +9542,7 @@ body{{background:#0b0f14;color:#e6edf3;font-family:Consolas;margin:0}}
 <div class="section smart-layer"><div class="title">🌐 SCANNER 1 — PROFESSIONAL GLOBAL DISCOVERY (RF + SMART SCANNER V2)</div>
 <div id="discovery-scanner-panel" class="card" style="font-size:12px;">Waiting for initial market scan...</div>
 </div>
-<div class="section smart-layer"><div class="title">🧭 SCANNER 2 — EMA9 / SESSION VWAP PROXIMITY (CLOSED CANDLES · RANKING ONLY)</div>
+<div class="section smart-layer"><div class="title">🧭 SCANNER 2 — EMA50 / EMA100 CROSS & PROXIMITY (CLOSED CANDLES · RANKING ONLY)</div>
 <div id="proximity-scanner-panel" class="card" style="font-size:12px;max-height:320px;overflow-y:auto;">Waiting for first rotating batch...</div>
 </div>
 {supervisor_panel_html}
@@ -9706,13 +9725,13 @@ function updateUI(d) {{
         let ps = d.professional_scanner || {{}};
         document.getElementById("discovery-scanner-panel").innerHTML = `State: <b>${{ds.state || "UNKNOWN"}}</b> | Symbols: ${{ds.symbols_scanned ?? 0}}/${{ds.universe_limit ?? "-"}} | PRO: ${{ds.professional_candidates ?? 0}} | RF: ${{ds.rf_candidates ?? 0}} | Radar: ${{ds.radar_candidates ?? 0}} | Duration: ${{ds.duration_seconds ?? "-"}}s<br><small>PRO scan: ${{ps.state || "IDLE"}} · selected ${{ps.selected ?? 0}} · valid ${{ps.valid_data ?? 0}} · discovery only</small><br>${{rHtml || "No ranked BUY/SELL candidates yet"}}`;
     }}
-    if(d.ema9_vwap_proximity_scanner) {{
+    if(d.ema50_ema100_scanner) {{
         let pHtml = "";
-        d.ema9_vwap_proximity_scanner.forEach(item => {{
-            let icon = item.cross ? "⚡" : (item.state === "NEAR_CROSS" || item.state === "CONVERGING" ? "🟡" : item.direction === "BUY" ? "📈" : item.direction === "SELL" ? "📉" : "⚪");
-            pHtml += `<div style="padding:6px;border-bottom:1px solid #26364a;">${{icon}} <b>${{item.symbol}}</b> | ${{item.direction || "UNKNOWN"}} | ${{item.state || "UNKNOWN"}} | Score: ${{item.score ?? "-"}} | Gap ATR: ${{item.gap_atr ?? "-"}} | EMA9: ${{item.ema9 ?? "-"}} | VWAP: ${{item.vwap ?? "-"}} <small>· Closed candle · Ranking only</small></div>`;
+        d.ema50_ema100_scanner.forEach(item => {{
+            let icon = item.state === "CROSS_CONFIRMED" ? "⚡" : (item.state === "NEAR_CROSS" || item.state === "CONVERGING" ? "🟡" : item.direction === "BUY" ? "📈" : item.direction === "SELL" ? "📉" : "⚪");
+            pHtml += `<div style="padding:6px;border-bottom:1px solid #26364a;">${{icon}} <b>${{item.symbol}}</b> | ${{item.direction || "UNKNOWN"}} | ${{item.state || "UNKNOWN"}} | Score: ${{item.score ?? "-"}} | Gap ATR: ${{item.gap_atr ?? "-"}} | EMA50: ${{item.ema50 ?? "-"}} | EMA100: ${{item.ema100 ?? "-"}} <small>· Closed candle · Ranking only</small></div>`;
         }});
-        let pm = d.ema9_vwap_proximity_scanner_meta || {{}};
+        let pm = d.ema50_ema100_scanner_meta || {{}};
         document.getElementById("proximity-scanner-panel").innerHTML = (pHtml || "No proximity candidates") + `<small>Batch: ${{pm.observed_this_batch ?? 0}} | Pool: ${{pm.symbols ?? 0}} | Updated: ${{pm.updated_at ? new Date(pm.updated_at*1000).toLocaleTimeString() : "-"}} | Role: ${{pm.role || "RANKING_ONLY"}}</small>`;
     }} else {{
         document.getElementById("proximity-scanner-panel").innerHTML = "Waiting for scanner data";
@@ -9862,7 +9881,7 @@ function updateUI(d) {{
               <br><small>BUY hypothesis: ${{buyHyp.state || "NOT_ANALYZED"}} / ${{buyHyp.setup || "-"}} | SELL hypothesis: ${{sellHyp.state || "NOT_ANALYZED"}} / ${{sellHyp.setup || "-"}}</small>
               <br><small>Trend Engine: ${{instTrend.state || "UNKNOWN"}} / Health ${{instTrend.health ?? "?"}} | Trade State: ${{w.trade_state || "UNKNOWN"}}</small>
               <br><small>SL: ${{stopText}} | Data: ${{quality}} | Updated: ${{lastUpdate}}</small>
-              <br><small>EMA9/VWAP: ranking context only · not an entry gate | Evidence: ${{reasonsStr || "None"}} | Rejection: ${{rejectStr || "None"}}</small>
+              <br><small>EMA50/EMA100: ranking context only · not an entry gate | Evidence: ${{reasonsStr || "None"}} | Rejection: ${{rejectStr || "None"}}</small>
             </div>`;
         }}
         document.getElementById("watchlist-panel").innerHTML = wHtml || "No active candidates";
@@ -10122,8 +10141,8 @@ def data():
             "professional_scanner": MEMORY.get("professional_scanner", {}),
             "discovery_scanner": MEMORY.get("discovery_scanner", {}),
             "scanner_tasks": MEMORY.get("scanner_tasks", {}),
-            "ema9_vwap_proximity_scanner": MEMORY.get("ema9_vwap_proximity_scanner", [])[:30],
-            "ema9_vwap_proximity_scanner_meta": MEMORY.get("ema9_vwap_proximity_scanner_meta", {}),
+            "ema50_ema100_scanner": MEMORY.get("ema50_ema100_scanner", [])[:30],
+            "ema50_ema100_scanner_meta": MEMORY.get("ema50_ema100_scanner_meta", {}),
             "watchlist": watchlist_data,
             "no_entry_feed": no_entry_feed,
             "entry_rejection_metrics": MEMORY.get("entry_rejection_metrics", {}),
@@ -10187,7 +10206,7 @@ def health():
         "mode": "LIVE" if MODE_LIVE else "PAPER",
         "dashboard_ports": globals().get("DASHBOARD_ACTIVE_PORTS", []),
         "discovery_scanner": MEMORY.get("discovery_scanner", {}).get("state", "UNKNOWN"),
-        "proximity_scanner": MEMORY.get("ema9_vwap_proximity_scanner_meta", {}).get("state", "UNKNOWN"),
+        "proximity_scanner": MEMORY.get("ema50_ema100_scanner_meta", {}).get("state", "UNKNOWN"),
         "trade_management_authority": "TradeManagementBoard / LiveTradeManager",
         "trade_management_events": len(TRADE_MANAGEMENT_LOG),
         "telegram": {"configured": TELEGRAM_NOTIFIER.configured},
@@ -10334,7 +10353,8 @@ def build_rf_dashboard(candidates=None):
             "adx": c["adx"],
             "rsi": c["rsi"],
             "atrp": c["atrp"],
-            "signal": c["rf_signal"] or "N/A"
+            "signal": c.get("signal") or "N/A", "rf_signal": c.get("rf_signal"),
+            "rf_aligned": c.get("rf_aligned", False), "ema50": c.get("ema50"), "ema100": c.get("ema100")
         })
     MEMORY["rf_dashboard"] = dashboard
     return dashboard
@@ -10981,8 +11001,8 @@ MEMORY = {
     "professional_scan_candidates": [],
     "professional_scanner": {"state": "IDLE", "last_started": 0, "last_completed": 0},
     "discovery_scanner": {"state": "IDLE", "last_started": 0, "last_completed": 0, "symbols_scanned": 0},
-    "ema9_vwap_proximity_scanner": [],
-    "ema9_vwap_proximity_scanner_meta": {"state": "IDLE", "role": "RANKING_ONLY"},
+    "ema50_ema100_scanner": [],
+    "ema50_ema100_scanner_meta": {"state": "IDLE", "role": "RANKING_ONLY"},
     "radar_watchlist": [],
     "radar_top5": [],
     "log_debounce": {},
@@ -11192,9 +11212,9 @@ from ggp_institutional_bridge import (
     canonical_symbol as roro_canonical_symbol, exchange_symbol as roro_exchange_symbol,
     merge_candidates as roro_merge_candidates, AUTHORITY as RORO_ENTRY_AUTHORITY,
 )
-from ggp_discovery_scanner import professional_lightweight_scan as _professional_lightweight_scan
+from ggp_discovery_scanner import professional_lightweight_scan as _professional_lightweight_scan, ema50_ema100_proximity as _ema50_ema100_proximity
 from ggp_strategy_proximity import rank_active_usdt_perpetuals as _rank_active_usdt_perpetuals, strategy_proximity_scan as _strategy_proximity_scan
-from roro_confluence import ema9_vwap_proximity as _roro_ema9_vwap_proximity, timeframe_seconds as _roro_timeframe_seconds
+from roro_confluence import timeframe_seconds as _roro_timeframe_seconds
 try:
     from roro_resource_manager import ResourceManager
     from roro_trade_journal import TradeJournal
@@ -11361,39 +11381,45 @@ def _enrich_with_existing_gpp_engines(frame, side, analysis):
                        "di_dominant": str(di_state.get("dominant", "UNKNOWN")),
                        "di_spread": float(di_state.get("spread", 0) or 0)},
         })
-        # Scanner 2 is informational/ranking-only; it never authorizes an entry.
+        # Scanner 2 ranks the same canonical EMA50/EMA100 trend used by discovery.
+        # It is informational only and never authorizes an entry.
         try:
-            proximity = _roro_ema9_vwap_proximity(
-                closed, ema, ema_len=9, timeframe_seconds=timeframe_seconds, now_ms=now_ms
+            ema_context = _ema50_ema100_proximity(
+                closed, str(analysis.get("symbol") or analysis.get("exchange_symbol") or ""),
+                timeframe_seconds=timeframe_seconds, now_ms=now_ms
             )
-            if proximity:
-                symbol_for_proximity = str(analysis.get("symbol") or analysis.get("exchange_symbol") or "")
-                symbol_key = roro_canonical_symbol(symbol_for_proximity)
-                candle_ts = int(closed.timestamp.iloc[-1])
-                last_seen = MEMORY.setdefault("_proximity_last_seen_by_symbol", {})
-                if last_seen.get(symbol_key) != candle_ts:
-                    MEMORY["_proximity_batch_updates"] = int(MEMORY.get("_proximity_batch_updates", 0)) + 1
-                    last_seen[symbol_key] = candle_ts
-                    proximity_item = {
-                        "symbol": symbol_key, "exchange_symbol": roro_exchange_symbol(symbol_for_proximity),
-                        **proximity, "updated_at": time.time(), "data_quality": "CLOSED_CANDLES",
-                        "role": "RANKING_ONLY_NOT_ENTRY_GATE",
+            if ema_context and ema_context.get("state") != "INSUFFICIENT_DATA":
+                symbol_for_ema = str(analysis.get("symbol") or analysis.get("exchange_symbol") or "")
+                symbol_key_ema = roro_canonical_symbol(symbol_for_ema)
+                candle_ts_ema = int(ema_context.get("latest_closed_timestamp") or 0)
+                last_seen_ema = MEMORY.setdefault("_ema50_100_last_seen_by_symbol", {})
+                if candle_ts_ema > 0 and last_seen_ema.get(symbol_key_ema) != candle_ts_ema:
+                    MEMORY["_ema50_100_batch_updates"] = int(MEMORY.get("_ema50_100_batch_updates", 0)) + 1
+                    last_seen_ema[symbol_key_ema] = candle_ts_ema
+                    item = {
+                        "symbol": symbol_key_ema, "exchange_symbol": roro_exchange_symbol(symbol_for_ema),
+                        **ema_context, "updated_at": time.time(), "data_quality": "CLOSED_CANDLES",
                     }
-                    rows = MEMORY.setdefault("ema9_vwap_proximity_scanner", [])
-                    rows = [x for x in rows if x.get("symbol") != symbol_key]
-                    rows.append(proximity_item)
-                    rows.sort(key=lambda x: (float(x.get("score", 0) or 0), float(x.get("updated_at", 0) or 0)), reverse=True)
-                    MEMORY["ema9_vwap_proximity_scanner"] = rows[:30]
-                result["ema9_vwap_proximity"] = {**proximity, "role": "RANKING_ONLY_NOT_ENTRY_GATE"}
+                    rows = MEMORY.setdefault("ema50_ema100_scanner", [])
+                    rows = [x for x in rows if x.get("symbol") != symbol_key_ema]
+                    rows.append(item)
+                    rows.sort(key=lambda x: (float(x.get("score", 0) or 0),
+                                             float(x.get("updated_at", 0) or 0)), reverse=True)
+                    MEMORY["ema50_ema100_scanner"] = rows[:30]
+                result["ema50_ema100_proximity"] = dict(ema_context)
                 icons = dict(analysis.get("icons") or {})
-                icons["ema_vwap_proximity"] = ("⚡" if proximity.get("cross") else
-                                                "🟡" if proximity.get("state") in ("NEAR_CROSS", "CONVERGING") else
-                                                "📈" if proximity.get("direction") == "BUY" else
-                                                "📉" if proximity.get("direction") == "SELL" else "⚪")
+                icons["ema50_ema100"] = (
+                    "⚡" if ema_context.get("state") == "CROSS_CONFIRMED" else
+                    "🟡" if ema_context.get("state") in ("NEAR_CROSS", "CONVERGING") else
+                    "📈" if ema_context.get("direction") == "BUY" else
+                    "📉" if ema_context.get("direction") == "SELL" else "⚪"
+                )
                 analysis["icons"] = icons
-        except Exception as proximity_exc:
-            result["ema9_vwap_proximity"] = {"state": "UNKNOWN", "reason": f"{type(proximity_exc).__name__}",
-                                                "role": "RANKING_ONLY_NOT_ENTRY_GATE"}
+        except Exception as ema_context_exc:
+            result["ema50_ema100_proximity"] = {
+                "state": "UNKNOWN", "reason": type(ema_context_exc).__name__,
+                "role": "RANKING_ONLY_NOT_ENTRY_GATE"
+            }
 
         symbol_key = str(analysis.get("symbol") or roro_canonical_symbol(analysis.get("exchange_symbol")))
         candle_ts = int(closed.timestamp.iloc[-1])
@@ -11447,17 +11473,17 @@ def refresh_unified_institutional_watchlist(force=False):
     if not force and now - _last_unified_watchlist_refresh < INSTITUTIONAL_WATCHLIST_REFRESH_SECONDS:
         return MEMORY.setdefault("watchlist", {})
     try:
-        MEMORY["_proximity_batch_updates"] = 0
+        MEMORY["_ema50_100_batch_updates"] = 0
         result = update_unified_watchlist(
             MEMORY, _integration_fetch_frame,
             max_items=INSTITUTIONAL_WATCHLIST_MAX_SYMBOLS,
             batch_size=INSTITUTIONAL_WATCHLIST_BATCH_SIZE,
             enrich=_enrich_with_existing_gpp_engines
         )
-        proximity_meta = MEMORY.setdefault("ema9_vwap_proximity_scanner_meta", {})
+        proximity_meta = MEMORY.setdefault("ema50_ema100_scanner_meta", {})
         proximity_meta.update({
-            "observed_this_batch": int(MEMORY.get("_proximity_batch_updates", 0)),
-            "symbols": len(MEMORY.get("ema9_vwap_proximity_scanner", [])),
+            "observed_this_batch": int(MEMORY.get("_ema50_100_batch_updates", 0)),
+            "symbols": len(MEMORY.get("ema50_ema100_scanner", [])),
             "updated_at": time.time(), "role": "RANKING_ONLY",
             "batch_size": INSTITUTIONAL_WATCHLIST_BATCH_SIZE,
             "refresh_seconds": INSTITUTIONAL_WATCHLIST_REFRESH_SECONDS,
@@ -12203,7 +12229,9 @@ def run_global_discovery_scanner():
         "symbol": item["symbol"], "status": item.get("status", "PROXIMITY"),
         "icon": "🔔" if item.get("rf_triggered") else "📡", "score": item.get("score", 0),
         "adx": item.get("adx", 0), "rsi": item.get("rsi", 0), "atrp": item.get("atrp", 0),
-        "signal": item.get("rf_signal") or "N/A",
+        "signal": item.get("signal") or "N/A",
+        "rf_signal": item.get("rf_signal"), "rf_aligned": item.get("rf_aligned", False),
+        "ema50": item.get("ema50"), "ema100": item.get("ema100"),
         "role": "DISCOVERY_HINT_ONLY",
     } for item in rf_candidates[:30]]
 
@@ -12222,9 +12250,18 @@ def run_global_discovery_scanner():
         if frame is None or not validate_dataframe(frame, 80):
             continue
         try:
+            ema_context = _ema50_ema100_proximity(frame, symbol, timeframe_seconds)
+            trend_side = str(ema_context.get("direction") or "NEUTRAL")
+            if trend_side not in ("BUY", "SELL"):
+                continue
             score = radar_score(frame)
             if score > 0:
-                radar_candidates.append({"symbol": symbol, "score": float(score), "source": "discovery_radar"})
+                radar_candidates.append({
+                    "symbol": symbol, "direction": trend_side, "score": float(score),
+                    "ema50": ema_context.get("ema50"), "ema100": ema_context.get("ema100"),
+                    "cross_event_id": ema_context.get("cross_event_id"),
+                    "ema_trend_state": ema_context.get("state"), "source": "discovery_radar"
+                })
         except Exception:
             continue
     radar_candidates.sort(key=lambda item: item["score"], reverse=True)
