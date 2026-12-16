@@ -1417,10 +1417,14 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         _rejection_confirmed = True
     if _rejection_confirmed is None:
         _rejection_confirmed = any("rejection" in item and ("confirmed" in item or "accepted" in item) for item in _decision_evidence)
+    _authorized_zone_side = str(
+        _authorized_zone.get("side") or golden_cross.get("side") or side
+    ).upper()
     _existing_authority = bool(
         decision_state == DecisionState.ENTRY_READY.value
         and _authorized_zone_id
         and _authorized_zone_id == _readiness_zone_id
+        and _authorized_zone_side == str(side).upper()
     )
     _readiness = evaluate_entry_readiness(
         setup_type=decision.setup_type,
