@@ -591,7 +591,7 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         state=DecisionState.WAITING_FOR_CONFIRMATION.value,
         setup_type="INSTITUTIONAL_GOLDEN_CROSS", side=side,
         reason="WAITING_FOR_EMA50_EMA100_ZONE_CROSS",
-        rejection_reasons=("EMA50_EMA100_ZONE_ONLY",),
+        rejection_reasons=(),
     )
 
     # Compare all existing directional OB/zone candidates for this symbol;
