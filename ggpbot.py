@@ -9921,8 +9921,8 @@ function updateUI(d) {{
             const buyZones = assessedZones.filter(zone => zone && zone.side === "BUY").slice(0, 3);
             const sellZones = assessedZones.filter(zone => zone && zone.side === "SELL").slice(0, 3);
             const institutionalZonesHtml = `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:7px;margin:7px 0;">
-                <div><b style="color:#22c55e;">BUY · DEMAND / ORDER BLOCK</b>${{buyZones.length ? buyZones.map(renderZoneAssessment).join("") : renderZoneAssessment(w.strongest_buy_zone)}}</div>
-                <div><b style="color:#ef4444;">SELL · SUPPLY / ORDER BLOCK</b>${{sellZones.length ? sellZones.map(renderZoneAssessment).join("") : renderZoneAssessment(w.strongest_sell_zone)}}</div>
+                <div><b style="color:#22c55e;">BUY · SUPPORT / ORDER BLOCK</b>${{buyZones.length ? buyZones.map(renderZoneAssessment).join("") : renderZoneAssessment(w.strongest_buy_zone)}}</div>
+                <div><b style="color:#ef4444;">SELL · RESISTANCE / ORDER BLOCK</b>${{sellZones.length ? sellZones.map(renderZoneAssessment).join("") : renderZoneAssessment(w.strongest_sell_zone)}}</div>
             </div>`;
             let reasonsStr = (w.evidence || w.reasons || []).join(", ");
             let rejectStr = (w.rejection_reasons || (w.rejection_reason ? [w.rejection_reason] : [])).join(", ");
