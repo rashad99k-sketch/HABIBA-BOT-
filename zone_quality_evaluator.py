@@ -295,3 +295,149 @@ def apply_crossover_quality_gate(existing_gate: Any, quality: Any) -> Dict[str, 
     elif quality.get("retest_quality") != "STRONG":
         result.update({"allowed": False, "status": "WAIT", "reason": "CROSS_ZONE_RETEST_QUALITY_NOT_CONFIRMED"})
     return result
+
+
+def evaluate_watchlist_zone_quality(
+    side: str,
+    zone: Any,
+    candles: Any,
+    *,
+    strength_scale: float = 10.0,
+    crossover: Any = None,
+    retest: Any = None,
+    as_of_timestamp: Any = None,
+) -> Dict[str, Any]:
+    """Score one visible market zone without changing any entry authorization.
+
+    This is a presentation/diagnostic profile. The canonical crossover evaluator
+    and its thresholds remain untouched. Unknown inputs earn zero and remain
+    explicitly visible in the evidence map.
+    """
+    raw = dict(zone) if isinstance(zone, Mapping) else {}
+    base = evaluate_zone_quality(
+        side, raw, candles, crossover=crossover, retest=retest,
+        as_of_timestamp=as_of_timestamp,
+    )
+    try:
+        scale = float(strength_scale)
+        strength = float(raw.get("strength"))
+        origin_points = int(round(15.0 * max(0.0, min(1.0, strength / scale)))) if scale > 0 and isfinite(strength) else 0
+    except (TypeError, ValueError, OverflowError):
+        origin_points = 0
+
+    base_evidence = base.get("evidence") if isinstance(base.get("evidence"), Mapping) else {}
+    def confirmed(key: str) -> bool:
+        item = base_evidence.get(key)
+        return bool(isinstance(item, Mapping) and item.get("confirmed") is True)
+
+    displacement = 10 if confirmed("directional_displacement") else 0
+    structure = 15 if confirmed("bos_choch") else 0
+    liquidity = 10 if confirmed("liquidity_sweep") else 0
+    imbalance = 10 if confirmed("fvg_imbalance") else 0
+    freshness = 10 if confirmed("zone_freshness") else 0
+    retest_points = 10 if confirmed("retest_rejection") else 0
+    volume = 10 if confirmed("volume_confirmation") else 0
+
+    fill = _num(raw.get("fill_pct"))
+    if fill is None:
+        fill = _num(raw.get("mitigation_pct"))
+    mitigation = (5 if fill is not None and fill <= 15 else
+                  4 if fill is not None and fill <= 35 else
+                  2 if fill is not None and fill <= 60 else
+                  1 if fill is not None and fill < 100 else 0)
+
+    distance = _num(raw.get("distance_atr"))
+    distance_points = (5 if distance is not None and distance <= 0.5 else
+                       3 if distance is not None and distance <= 1.0 else
+                       1 if distance is not None and distance <= 1.5 else 0)
+
+    points = {
+        "origin_strength": origin_points,
+        "directional_displacement": displacement,
+        "bos_choch": structure,
+        "liquidity_sweep": liquidity,
+        "fvg_imbalance": imbalance,
+        "zone_freshness": freshness,
+        "retest_rejection": retest_points,
+        "volume_confirmation": volume,
+        "mitigation_health": mitigation,
+        "distance_atr": distance_points,
+    }
+    # A proximity-only number is not a quality assessment. Distinguish a
+    # genuinely weak zone from one whose source/lifecycle evidence is absent.
+    assessable_fields = (
+        "strength", "formation_timestamp", "zone_created_timestamp",
+        "created_timestamp", "origin_timestamp", "available_timestamp",
+        "test_count", "interaction_tests", "fresh", "fill_pct",
+        "mitigation_pct", "displacement_confirmed", "bos_confirmed",
+        "choch_confirmed", "liquidity_sweep_confirmed", "fvg_confirmed",
+        "imbalance_confirmed", "volume_confirmed", "reaction_atr",
+    )
+    has_assessable_data = any(raw.get(key) is not None for key in assessable_fields)
+    score = int(max(0, min(100, sum(points.values())))) if has_assessable_data else None
+    lifecycle = str(raw.get("status") or "").upper()
+    invalid_lifecycle = lifecycle in {
+        "INVALIDATED", "EXPIRED", "BROKEN", "BROKEN_UNCONFIRMED",
+        "FULLY_MITIGATED", "CONSUMED", "CONSUMED_OR_DAMAGED",
+    }
+    invalidated = bool(base.get("invalidated") or invalid_lifecycle or raw.get("invalidated") is True)
+    if invalidated:
+        classification, status = "INVALIDATED", "INVALIDATED"
+    elif score is None:
+        classification, status = "UNRATED", "INSUFFICIENT_DATA"
+    elif score >= 85:
+        classification, status = "VERY STRONG", "VALID"
+    elif score >= 70:
+        classification, status = "STRONG", "VALID"
+    elif score >= 55:
+        classification, status = "MODERATE", "VALID"
+    else:
+        classification, status = "WEAK", "VALID"
+
+    explanations = {
+        "origin_strength": f"source strength {raw.get('strength', 'unknown')} / {strength_scale:g}",
+        "directional_displacement": "directional displacement confirmed" if displacement else "no verified directional displacement",
+        "bos_choch": "directional BOS/CHOCH confirmed" if structure else "directional BOS/CHOCH not confirmed",
+        "liquidity_sweep": "matching liquidity sweep confirmed" if liquidity else "matching liquidity sweep not confirmed",
+        "fvg_imbalance": "matching unfilled imbalance confirmed" if imbalance else "matching FVG/imbalance not confirmed",
+        "zone_freshness": "fresh zone with no more than one verified retest" if freshness else "freshness not proven",
+        "retest_rejection": "closed-candle rejection confirmed" if retest_points else "closed-candle rejection not confirmed",
+        "volume_confirmation": "directional volume confirmed" if volume else "directional volume not confirmed",
+        "mitigation_health": f"mitigation/fill {fill:g}%" if fill is not None else "mitigation data unavailable",
+        "distance_atr": f"distance {distance:g} ATR" if distance is not None else "distance unavailable",
+    }
+    evidence = {
+        key: {"points": value, "max_points": maximum, "explanation": explanations[key]}
+        for key, value, maximum in (
+            ("origin_strength", origin_points, 15),
+            ("directional_displacement", displacement, 10),
+            ("bos_choch", structure, 15),
+            ("liquidity_sweep", liquidity, 10),
+            ("fvg_imbalance", imbalance, 10),
+            ("zone_freshness", freshness, 10),
+            ("retest_rejection", retest_points, 10),
+            ("volume_confirmation", volume, 10),
+            ("mitigation_health", mitigation, 5),
+            ("distance_atr", distance_points, 5),
+        )
+    }
+    warnings = list(base.get("warnings") or [])
+    if raw.get("strength") is None:
+        warnings.append("source strength unavailable; origin points not credited")
+    if distance is None:
+        warnings.append("distance unavailable; proximity points not credited")
+    if fill is None:
+        warnings.append("mitigation data unavailable; mitigation points not credited")
+    if invalidated:
+        warnings.append("zone lifecycle is invalidated/consumed")
+
+    return {
+        "status": status, "score": score, "classification": classification,
+        "side": str(side or "").upper(), "zone_id": str(raw.get("zone_id") or ""),
+        "trade_quality": "NORMAL_TRADE_QUALITY" if score is not None and score >= 70 and not invalidated else
+                         "SCALP_QUALITY" if score is not None and score >= 55 and not invalidated else "LOW_QUALITY",
+        "points": points, "evidence": evidence, "warnings": list(dict.fromkeys(warnings)),
+        "retest_quality": base.get("retest_quality", "NOT_CONFIRMED"),
+        "zone_tests": base.get("zone_tests"), "invalidated": invalidated,
+        "entry_gate_score": base.get("score"),
+    }

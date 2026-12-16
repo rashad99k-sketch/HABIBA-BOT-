@@ -25,7 +25,8 @@ from roro_opportunity_pipeline import validate_closed_frame, classify_regime, co
 from roro_confluence import classify_liquidity, find_causal_order_block, LiquidityEvent
 from ggp_market_intelligence import (build_intelligence_decision, classify_price_pattern,
                                      build_support_resistance_zones, validate_order_block_zone)
-from zone_quality_evaluator import apply_crossover_quality_gate, evaluate_zone_quality
+from zone_quality_evaluator import (apply_crossover_quality_gate, evaluate_zone_quality,
+                                     evaluate_watchlist_zone_quality)
 from institutional_entry_system import normalize_analysis, evaluate_golden_cross_setup
 
 
@@ -561,6 +562,318 @@ def _golden_cross_zone_candidates(context: Dict[str, Any], side: str) -> List[Di
     return list(unique.values())
 
 
+
+def _safe_float(value: Any) -> Optional[float]:
+    try:
+        number = float(value)
+        return number if np.isfinite(number) else None
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _watchlist_zone_assessments(context: Dict[str, Any], side: str,
+                                closed: pd.DataFrame) -> List[Dict[str, Any]]:
+    """Score visible directional OB/structure zones for Watchlist only."""
+    direction = str(side or "").upper()
+    if direction not in {"BUY", "SELL"} or not isinstance(closed, pd.DataFrame) or closed.empty:
+        return []
+    expected = "BULLISH" if direction == "BUY" else "BEARISH"
+    rows = closed.to_dict("records")
+    price = float(context.get("price") or 0.0)
+    try:
+        atr = float(context.get("atr"))
+    except (TypeError, ValueError):
+        atr = float("nan")
+    if not np.isfinite(atr) or atr <= 0 or price <= 0:
+        return []
+
+    # Evidence is credited only when its source is tied to this zone's
+    # formation/impulse event. Market-wide labels are context, not zone proof.
+    expected_structure = "BULLISH" if direction == "BUY" else "BEARISH"
+    liquidity = context.get("liquidity")
+    liq_event = str(getattr(liquidity, "event", "UNKNOWN") or "UNKNOWN").upper()
+    liq_direction = str(getattr(liquidity, "direction", "UNKNOWN") or "UNKNOWN").upper()
+    liq_level = _safe_float(getattr(liquidity, "level", None))
+    liq_timestamp = _safe_float(getattr(liquidity, "candle_timestamp", None))
+    fvg = context.get("fvg") if isinstance(context.get("fvg"), dict) else {}
+    candidates: List[tuple] = []
+    ob = context.get("order_block")
+    if isinstance(ob, dict):
+        ob_direction = str(
+            ob.get("side") or ob.get("direction") or ob.get("zone_definition") or ""
+        ).upper()
+        direction_conflict = (
+            ("BULLISH" in ob_direction and direction != "BUY")
+            or ("BEARISH" in ob_direction and direction != "SELL")
+        )
+        if not direction_conflict:
+            candidates.append(("ORDER_BLOCK", dict(ob), 10.0))
+    sr = context.get("support_resistance") if isinstance(context.get("support_resistance"), dict) else {}
+    sr_key = "supports" if direction == "BUY" else "resistances"
+    sr_kind = "SUPPORT" if direction == "BUY" else "RESISTANCE"
+    for zone in sr.get(sr_key, []) or []:
+        if isinstance(zone, dict):
+            candidates.append((sr_kind, dict(zone), 100.0))
+
+    output: List[Dict[str, Any]] = []
+    seen = set()
+    for source_type, raw, strength_scale in candidates:
+        try:
+            low, high = float(raw.get("low")), float(raw.get("high"))
+        except (TypeError, ValueError):
+            continue
+        if not (0 < low < high):
+            continue
+        zone_id = str(raw.get("zone_id") or raw.get("id") or
+                      f"{source_type}:{direction}:{low:.12g}:{high:.12g}")
+        identity = (zone_id, round(low, 12), round(high, 12), direction)
+        if identity in seen:
+            continue
+        seen.add(identity)
+
+        formation = next((raw.get(k) for k in (
+            "formation_timestamp", "timestamp", "confirmed_at_timestamp",
+            "last_pivot_timestamp", "available_timestamp"
+        ) if raw.get(k) is not None), None)
+        try:
+            formation = float(formation) if formation is not None else None
+        except (TypeError, ValueError):
+            formation = None
+        # Count distinct touch episodes, not every adjacent candle that remains
+        # inside the zone. For OBs, the impulse candle establishes the block;
+        # only subsequent interactions consume its freshness.
+        touch_start = raw.get("impulse_timestamp") if source_type == "ORDER_BLOCK" else formation
+        try:
+            touch_start = float(touch_start) if touch_start is not None else formation
+        except (TypeError, ValueError):
+            touch_start = formation
+        post_rows = [r for r in rows if touch_start is not None and float(r["timestamp"]) > touch_start]
+        test_count = None
+        if touch_start is not None:
+            test_count = 0
+            was_intersecting = False
+            for candle in post_rows:
+                intersects = float(candle["low"]) <= high and float(candle["high"]) >= low
+                if intersects and not was_intersecting:
+                    test_count += 1
+                was_intersecting = intersects
+        raw["zone_id"] = zone_id
+        raw["formation_timestamp"] = formation
+        raw["test_count"] = test_count
+        raw["fresh"] = bool(test_count <= 1) if test_count is not None else None
+        # Event anchor: the impulse confirms an OB; structural zones use their
+        # own confirmation timestamp. Never borrow the latest market-wide event.
+        anchor_ts = _safe_float(
+            raw.get("impulse_timestamp") if source_type == "ORDER_BLOCK"
+            else formation
+        )
+        event_window_ms = 3 * TIMEFRAME_SECONDS * 1000
+
+        structure_ts = _safe_float(
+            raw.get("bos_timestamp") or raw.get("choch_timestamp")
+            or raw.get("structure_event_timestamp")
+        )
+        structure_direction = str(
+            raw.get("bos_direction") or raw.get("choch_direction")
+            or raw.get("structure_direction") or ""
+        ).upper()
+        explicit_structure_known = any(raw.get(key) is not None for key in (
+            "bos_confirmed", "choch_confirmed", "bos_timestamp",
+            "choch_timestamp", "structure_event_timestamp",
+        ))
+        structure_ok = bool(
+            raw.get("bos_confirmed") is True or raw.get("choch_confirmed") is True
+        ) and structure_direction == expected and anchor_ts is not None \
+          and structure_ts is not None and abs(structure_ts - anchor_ts) <= event_window_ms
+
+        # If the source does not carry an event ID, independently confirm a
+        # directional structure break from closed candles immediately around
+        # this zone's own formation/impulse. Never borrow the market-wide label.
+        computed_structure_known = False
+        computed_structure_ok = False
+        computed_structure_ts = None
+        if anchor_ts is not None:
+            anchor_index = next(
+                (index for index, candle in enumerate(rows)
+                 if float(candle["timestamp"]) >= anchor_ts),
+                None,
+            )
+            if anchor_index is not None:
+                for index in range(anchor_index, min(len(rows), anchor_index + 4)):
+                    prior = rows[max(0, index - 20):index]
+                    if len(prior) < 5:
+                        continue
+                    computed_structure_known = True
+                    candle = rows[index]
+                    body = float(candle["close"]) - float(candle["open"])
+                    prior_high = max(float(item["high"]) for item in prior)
+                    prior_low = min(float(item["low"]) for item in prior)
+                    if (
+                        direction == "BUY" and body >= 0.25 * atr
+                        and float(candle["close"]) > prior_high
+                    ) or (
+                        direction == "SELL" and body <= -0.25 * atr
+                        and float(candle["close"]) < prior_low
+                    ):
+                        computed_structure_ok = True
+                        computed_structure_ts = float(candle["timestamp"])
+                        break
+        if not structure_ok and computed_structure_ok:
+            structure_ok = True
+            structure_ts = computed_structure_ts
+            structure_direction = expected
+        structure_known = explicit_structure_known or computed_structure_known
+
+        sweep_ok = bool(
+            liq_event in {"SWEEP", "GRAB"} and liq_direction == expected
+            and anchor_ts is not None and liq_timestamp is not None
+            and abs(liq_timestamp - anchor_ts) <= event_window_ms
+            and liq_level is not None
+            and max(low - liq_level, 0.0, liq_level - high) <= 1.5 * atr
+        )
+
+        fvg_direction = str(fvg.get("direction") or "").upper()
+        fvg_status = str(fvg.get("status") or "").upper()
+        fvg_ts = _safe_float(fvg.get("timestamp"))
+        try:
+            fvg_low, fvg_high = float(fvg.get("lower")), float(fvg.get("upper"))
+        except (TypeError, ValueError):
+            fvg_low = fvg_high = float("nan")
+        fvg_gap = (
+            max(low - fvg_high, 0.0, fvg_low - high)
+            if np.isfinite(fvg_low) and np.isfinite(fvg_high) and fvg_low < fvg_high
+            else float("inf")
+        )
+        fvg_ok = bool(
+            fvg_direction == expected and fvg_status in {"UNFILLED", "PARTIALLY_FILLED"}
+            and anchor_ts is not None and fvg_ts is not None
+            and 0 <= fvg_ts - anchor_ts <= event_window_ms
+            and fvg_gap <= 0.5 * atr
+        )
+
+        # Volume must describe the zone's impulse/reaction, not the latest
+        # unrelated candle in the market snapshot.
+        try:
+            zone_volume_ratio = float(raw.get("volume_ratio")) if raw.get("volume_ratio") is not None else None
+        except (TypeError, ValueError):
+            zone_volume_ratio = None
+        zone_volume_direction = str(raw.get("volume_direction") or "").upper()
+        volume_timestamp = _safe_float(raw.get("volume_timestamp") or raw.get("impulse_timestamp"))
+        # The causal OB detector measures volume on its validated directional
+        # impulse candle; its source type and impulse timestamp provide direction.
+        if source_type == "ORDER_BLOCK" and volume_timestamp is not None:
+            zone_volume_direction = expected
+        volume_ok = bool(
+            zone_volume_ratio is not None and np.isfinite(zone_volume_ratio)
+            and zone_volume_ratio >= 1.1
+            and zone_volume_direction == expected
+            and anchor_ts is not None and volume_timestamp is not None
+            and abs(volume_timestamp - anchor_ts) <= event_window_ms
+        )
+
+        # Preserve UNKNOWN separately from a verified negative observation.
+        liquidity_known = liq_event in {"SWEEP", "GRAB", "RUN"}
+        fvg_known = any(fvg.get(key) is not None for key in (
+            "direction", "status", "timestamp", "lower", "upper",
+        ))
+        volume_known = zone_volume_ratio is not None or raw.get("volume_confirmed") is not None
+        raw["structure_direction"] = structure_direction or None
+        raw["bos_confirmed"] = structure_ok if structure_known else None
+        raw["liquidity_sweep_confirmed"] = sweep_ok if liquidity_known else None
+        raw["fvg_confirmed"] = fvg_ok if fvg_known else None
+        raw["volume_confirmed"] = volume_ok if volume_known else None
+        raw["volume_direction"] = zone_volume_direction or None
+
+        validation = raw.get("validation") if isinstance(raw.get("validation"), dict) else {}
+        displacement_known = (
+            source_type == "ORDER_BLOCK" and validation.get("valid") is not None
+        ) or (
+            source_type != "ORDER_BLOCK" and raw.get("reaction_atr") is not None
+        ) or formation is not None
+        displacement = (
+            source_type == "ORDER_BLOCK" and bool(validation.get("valid"))
+        ) or (source_type != "ORDER_BLOCK" and float(raw.get("reaction_atr", 0) or 0) >= 0.6)
+        if not displacement and formation is not None:
+            for candle in post_rows:
+                body = float(candle["close"]) - float(candle["open"])
+                if abs(body) >= 0.6 * atr and (
+                    (direction == "BUY" and body > 0 and float(candle["close"]) > high)
+                    or (direction == "SELL" and body < 0 and float(candle["close"]) < low)
+                ):
+                    displacement = True
+                    break
+        raw["displacement_confirmed"] = bool(displacement) if displacement_known else None
+
+        fill = raw.get("fill_pct")
+        if fill is None:
+            penetration = raw.get("deepest_penetration_atr")
+            try:
+                fill = float(penetration) / max((high - low) / atr, 1e-9) * 100.0 if penetration is not None else None
+            except (TypeError, ValueError):
+                fill = None
+        raw["fill_pct"] = fill
+        lifecycle = str(raw.get("status") or "").upper()
+        raw["invalidated"] = bool(raw.get("invalidated") is True or lifecycle in {
+            "INVALIDATED", "EXPIRED", "BROKEN", "BROKEN_UNCONFIRMED",
+            "FULLY_MITIGATED", "CONSUMED", "CONSUMED_OR_DAMAGED",
+        })
+
+        retest = {}
+        recent_retest_cutoff = int(rows[-1]["timestamp"]) - 3 * TIMEFRAME_SECONDS * 1000
+        for candle in post_rows:
+            if float(candle["timestamp"]) < recent_retest_cutoff:
+                continue
+            intersects = float(candle["low"]) <= high and float(candle["high"]) >= low
+            rejected = (
+                float(candle["close"]) > float(candle["open"]) and float(candle["close"]) > high
+                if direction == "BUY" else
+                float(candle["close"]) < float(candle["open"]) and float(candle["close"]) < low
+            )
+            if intersects and rejected:
+                retest = {"timestamp": int(candle["timestamp"])}
+        assessment = evaluate_watchlist_zone_quality(
+            direction, raw, rows, strength_scale=strength_scale,
+            retest=retest, as_of_timestamp=int(rows[-1]["timestamp"]),
+        )
+        raw_score = assessment.get("score")
+        score = int(raw_score) if raw_score is not None else None
+        invalid = assessment.get("status") == "INVALIDATED"
+        classification = str(assessment.get("classification") or "UNRATED")
+        color = (
+            "#475569" if invalid else
+            "#14532d" if direction == "BUY" and classification in {"STRONG", "VERY STRONG"} else
+            "#7f1d1d" if direction == "SELL" and classification in {"STRONG", "VERY STRONG"} else
+            "#854d0e" if classification == "MODERATE" else "#475569"
+        )
+        output.append({
+            "zone_id": zone_id, "side": direction, "kind": source_type,
+            "label": (
+                f"{'BUY' if direction == 'BUY' else 'SELL'} ORDER BLOCK"
+                if source_type == "ORDER_BLOCK" else
+                f"{'BUY SUPPORT' if direction == 'BUY' else 'SELL RESISTANCE'} ZONE"
+            ),
+            "low": low, "high": high, "quality_score": score,
+            "classification": classification, "status": assessment.get("status"),
+            "trade_quality": assessment.get("trade_quality"),
+            "retest_status": assessment.get("retest_quality", "NOT_CONFIRMED"),
+            "invalidation_status": "INVALIDATED" if invalid else "VALID",
+            "invalidation_reason": "zone lifecycle invalidated/consumed" if invalid else "",
+            "strength": raw.get("strength"), "strength_scale": strength_scale,
+            "distance_atr": raw.get("distance_atr"), "touch_count": test_count,
+            "fill_pct": fill, "tradeability": raw.get("tradeability", "UNRATED"),
+            "color": color, "evidence": assessment.get("evidence", {}),
+            "points": assessment.get("points", {}),
+            "warnings": assessment.get("warnings", []),
+            "formation_timestamp": formation,
+        })
+    output.sort(key=lambda z: (
+        z.get("invalidation_status") == "INVALIDATED",
+        -int(z.get("quality_score", 0) or 0),
+        float(z.get("distance_atr") if z.get("distance_atr") is not None else 999.0),
+    ))
+    return output[:6]
+
+
 def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
                    now_ms: Optional[int] = None) -> Dict[str, Any]:
     x = _frame(df)
@@ -1027,6 +1340,7 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
     _intelligence["price_pattern"] = classify_price_pattern(
         closed.to_dict("records"), atr=_atr(closed)
     )
+    watchlist_zones = _watchlist_zone_assessments(context, side, closed)
     result = {
         "symbol": canonical_symbol(symbol), "exchange_symbol": exchange_symbol(symbol),
         "side": side, "price": context["price"], "market_regime": reg.state,
@@ -1057,6 +1371,8 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         "golden_cross": golden_cross,
         "golden_cross_event_id": (golden_cross.get("cross") or {}).get("cross_event_id"),
         "golden_cross_zone_quality": golden_cross.get("zone_quality"),
+        "watchlist_zones": watchlist_zones,
+        "watchlist_zone_assessment": {"status": "SCORED" if watchlist_zones else "NO_QUALIFIED_ZONE", "count": len(watchlist_zones)},
         "zone_retest_gate": zone_retest_gate,
         "zone_quality": _cross_zone_quality if setup_name == "EARLY_CROSS_CONTINUATION" else None,
         "trend_classification": (
@@ -1123,6 +1439,47 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
     return result
 
 
+
+def _best_watchlist_zone(row: Dict[str, Any], side: str) -> Dict[str, Any]:
+    """Return the highest-ranked assessed zone; never fabricate a numeric score."""
+    candidates = [
+        item for item in (row.get("watchlist_zones") or [])
+        if isinstance(item, dict) and str(item.get("side") or "").upper() == side
+    ]
+    if candidates:
+        selected = max(candidates, key=lambda item: (
+            str(item.get("invalidation_status") or "").upper() != "INVALIDATED",
+            int(item.get("quality_score", 0) or 0),
+            -float(item.get("distance_atr") if item.get("distance_atr") is not None else 999.0),
+        ))
+        selected = dict(selected)
+        try:
+            score = float(selected.get("quality_score"))
+        except (TypeError, ValueError, OverflowError):
+            score = float("nan")
+        classification = str(selected.get("classification") or "").upper()
+        invalid = str(selected.get("invalidation_status") or "").upper() in {"INVALIDATED", "EXPIRED"}
+        strong = not invalid and np.isfinite(score) and score >= 70 and "STRONG" in classification
+        moderate = not invalid and np.isfinite(score) and score >= 50
+        selected["color"] = (
+            "#475569" if invalid else
+            "#14532d" if strong and side == "BUY" else
+            "#7f1d1d" if strong and side == "SELL" else
+            "#854d0e" if moderate else "#475569"
+        )
+        return selected
+    legacy = row.get("institutional_zone") if isinstance(row.get("institutional_zone"), dict) else {}
+    if legacy and legacy.get("quality_score") is not None:
+        return dict(legacy)
+    return {
+        "label": "BUY DEMAND / ORDER BLOCK" if side == "BUY" else "SELL SUPPLY / ORDER BLOCK",
+        "side": side, "low": None, "high": None, "quality_score": None,
+        "classification": "UNRATED", "retest_status": "UNKNOWN",
+        "invalidation_status": "UNKNOWN", "invalidation_reason": "no_assessable_zone",
+        "color": "#475569", "warnings": ["No valid directional zone data available"],
+    }
+
+
 def analyze_symbol_both(symbol: str, frame: pd.DataFrame, now_ms: Optional[int] = None,
                         side_hints: Optional[List[str]] = None) -> Dict[str, Any]:
     # Always test both hypotheses. RF/Scanner direction is a ranking hint only.
@@ -1140,32 +1497,14 @@ def analyze_symbol_both(symbol: str, frame: pd.DataFrame, now_ms: Optional[int] 
                          "icons": {**(selected.get("icons") or {}), "status": "⛔", "setup": "⚠️", "stop": "⚪"}})
     else:
         selected = dict(max(results, key=lambda row: (_decision_priority(row), row.get("side") in hints)))
+    buy_row = next((r for r in results if r.get("side") == "BUY"), {})
+    sell_row = next((r for r in results if r.get("side") == "SELL"), {})
+    selected["watchlist_zones"] = (
+        list(buy_row.get("watchlist_zones") or [])
+        + list(sell_row.get("watchlist_zones") or [])
+    )
     def _zone(row, side):
-        value = row.get("institutional_zone") if isinstance(row, dict) else None
-        if isinstance(value, dict) and value.get("side") == side:
-            zone = dict(value)
-            try:
-                score = float(zone.get("quality_score"))
-            except (TypeError, ValueError):
-                score = float("nan")
-            classification = str(zone.get("classification") or "").upper()
-            invalid = str(zone.get("invalidation_status") or "").upper() in {"INVALIDATED", "EXPIRED"}
-            strong = not invalid and np.isfinite(score) and score >= 70 and "STRONG" in classification
-            moderate = not invalid and np.isfinite(score) and score >= 50
-            zone["color"] = (
-                "#475569" if invalid else
-                "#14532d" if strong and side == "BUY" else
-                "#7f1d1d" if strong and side == "SELL" else
-                "#854d0e" if moderate else "#475569"
-            )
-            return zone
-        return {
-            "label": "BUY DEMAND ZONE" if side == "BUY" else "SELL SUPPLY ZONE",
-            "side": side, "low": None, "high": None, "quality_score": None,
-            "classification": "NO_VALID_ZONE", "retest_status": "PENDING",
-            "invalidation_status": "UNKNOWN", "invalidation_reason": "no_valid_golden_cross_zone",
-            "color": "#475569",
-        }
+        return _best_watchlist_zone(row if isinstance(row, dict) else {}, side)
     selected["strongest_buy_zone"] = _zone(next((r for r in results if r.get("side") == "BUY"), {}), "BUY")
     selected["strongest_sell_zone"] = _zone(next((r for r in results if r.get("side") == "SELL"), {}), "SELL")
     selected["watchlist_zone_labels"] = {
@@ -1299,15 +1638,14 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
                 best = dict(max(results, key=lambda row: (_decision_priority(row), row.get("side") in hints)))
                 best["side_hint_used_as_gate"] = False
                 best["side_selection_reason"] = "both_directions_analyzed; discovery_side_is_soft_hint"
+            buy_row = next((r for r in results if r.get("side") == "BUY"), {})
+            sell_row = next((r for r in results if r.get("side") == "SELL"), {})
+            best["watchlist_zones"] = (
+                list(buy_row.get("watchlist_zones") or [])
+                + list(sell_row.get("watchlist_zones") or [])
+            )
             def _zone(row, side):
-                value = row.get("institutional_zone") if isinstance(row, dict) else None
-                return dict(value) if isinstance(value, dict) and value.get("side") == side else {
-                    "label": "BUY DEMAND ZONE" if side == "BUY" else "SELL SUPPLY ZONE",
-                    "side": side, "low": None, "high": None, "quality_score": None,
-                    "classification": "NO_VALID_ZONE", "retest_status": "PENDING",
-                    "invalidation_status": "UNKNOWN", "invalidation_reason": "no_valid_golden_cross_zone",
-                    "color": "#14532d" if side == "BUY" else "#7f1d1d",
-                }
+                return _best_watchlist_zone(row if isinstance(row, dict) else {}, side)
             best["strongest_buy_zone"] = _zone(next((r for r in results if r.get("side") == "BUY"), {}), "BUY")
             best["strongest_sell_zone"] = _zone(next((r for r in results if r.get("side") == "SELL"), {}), "SELL")
             best["watchlist_zone_labels"] = {
