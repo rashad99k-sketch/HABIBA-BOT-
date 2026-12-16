@@ -104,6 +104,8 @@ def test_watchlist_bridge_scores_order_block_and_directional_structure_zones():
     assert {zone["kind"] for zone in buy} == {"ORDER_BLOCK", "DEMAND"}
     assert all(zone["side"] == "BUY" for zone in buy)
     assert all(zone["quality_score"] is not None for zone in buy)
+    ob = next(zone for zone in buy if zone["kind"] == "ORDER_BLOCK")
+    assert ob["touch_count"] == 1  # adjacent candles in one visit are one retest episode
     assert all(zone["classification"] in {"STRONG", "MODERATE", "WEAK", "INVALIDATED"} for zone in buy)
     assert {zone["kind"] for zone in sell} == {"SUPPLY"}
     assert all(zone["side"] == "SELL" for zone in sell)
