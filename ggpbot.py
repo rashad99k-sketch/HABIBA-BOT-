@@ -11646,8 +11646,7 @@ def _entry_authorized_for(symbol, side, entry_type):
     allowed = {
         "LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL",
         "EXHAUSTION_REVERSAL", "TREND_CONTINUATION_RETEST",
-        "ACCEPTANCE_CONTINUATION", "EARLY_CROSS_CONTINUATION",
-        "INSTITUTIONAL_GOLDEN_CROSS",
+        "ACCEPTANCE_CONTINUATION", "INSTITUTIONAL_GOLDEN_CROSS",
     }
     try:
         canonical = roro_canonical_symbol(symbol)
@@ -11672,15 +11671,39 @@ def _entry_authorized_for(symbol, side, entry_type):
     ):
         return False
 
-    # Cross-based setups must carry the exact cross event identity selected by
-    # the unified authority. The legacy EMA9 label remains compatibility-only;
-    # the canonical path is EMA50/EMA100.
-    # Independent institutional setups are bound to their own event_id and are
-    # subsequently checked by _final_entry_proof for setup/retest/zone evidence.
+    # The legacy EMA9 standalone entry path is intentionally disabled.
     if setup_name == "EARLY_CROSS_CONTINUATION":
-        cross_event_id = str(context.get("cross_event_id") or "").strip()
-        authorized_cross_event_id = str(authorization.get("cross_event_id") or "").strip()
-        return bool(cross_event_id and authorized_cross_event_id == cross_event_id)
+        return False
+
+    # An independent Price Action/Continuation capability is not executable
+    # until its own pattern-specific gate is present and bound to this exact
+    # watchlist event. The final execution proof repeats the full candle/zone
+    # checks; this boundary only prevents a bare identity token from authorizing.
+    if setup_name in {
+        "LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL",
+        "EXHAUSTION_REVERSAL", "TREND_CONTINUATION_RETEST",
+        "ACCEPTANCE_CONTINUATION",
+    }:
+        gate = context.get("independent_setup_gate")
+        if not isinstance(gate, dict):
+            gate = context.get("zone_retest_gate")
+        if not isinstance(gate, dict):
+            return False
+        if not (
+            context.get("final_entry_proof_required") is True
+            and gate.get("allowed") is True
+            and gate.get("mode") == "INDEPENDENT_SETUP"
+            and str(gate.get("setup_type") or "").strip().upper() == setup_name
+            and str(gate.get("event_id") or "") == str(context.get("event_id") or "")
+            and int(gate.get("origin_timestamp") or 0) > 0
+        ):
+            return False
+        if setup_name in {
+            "LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL",
+            "EXHAUSTION_REVERSAL", "TREND_CONTINUATION_RETEST",
+        } and int(gate.get("retest_timestamp") or 0) <= int(gate.get("origin_timestamp") or 0):
+            return False
+        return True
 
     if setup_name == "INSTITUTIONAL_GOLDEN_CROSS":
         cross_event_id = str(context.get("golden_cross_event_id") or "").strip()
