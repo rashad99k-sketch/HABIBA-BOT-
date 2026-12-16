@@ -634,17 +634,24 @@ def _watchlist_zone_assessments(context: Dict[str, Any], side: str,
             formation = float(formation) if formation is not None else None
         except (TypeError, ValueError):
             formation = None
-        post_rows = [r for r in rows if formation is not None and float(r["timestamp"]) > formation]
-        touches = sum(1 for r in post_rows if float(r["low"]) <= high and float(r["high"]) >= low)
-        test_count = raw.get("interaction_tests")
-        if test_count is None:
-            test_count = raw.get("touch_count", raw.get("touches"))
-        if test_count is None and formation is not None:
-            test_count = touches
+        # Count distinct touch episodes, not every adjacent candle that remains
+        # inside the zone. For OBs, the impulse candle establishes the block;
+        # only subsequent interactions consume its freshness.
+        touch_start = raw.get("impulse_timestamp") if source_type == "ORDER_BLOCK" else formation
         try:
-            test_count = int(test_count) if test_count is not None else None
+            touch_start = float(touch_start) if touch_start is not None else formation
         except (TypeError, ValueError):
-            test_count = None
+            touch_start = formation
+        post_rows = [r for r in rows if touch_start is not None and float(r["timestamp"]) > touch_start]
+        test_count = None
+        if touch_start is not None:
+            test_count = 0
+            was_intersecting = False
+            for candle in post_rows:
+                intersects = float(candle["low"]) <= high and float(candle["high"]) >= low
+                if intersects and not was_intersecting:
+                    test_count += 1
+                was_intersecting = intersects
         raw["zone_id"] = zone_id
         raw["formation_timestamp"] = formation
         raw["test_count"] = test_count
