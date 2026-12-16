@@ -58,3 +58,7 @@ def test_diagnostics_do_not_mutate_input_zone():
     before=dict(zone)
     base(zone=zone)
     assert zone == before
+
+def test_unknown_zone_lifecycle_is_not_counted_as_valid():
+    result=base(zone={"zone_id":"z","status":"UNKNOWN"})
+    assert result["points"]["valid_zone_identity"] == 0
