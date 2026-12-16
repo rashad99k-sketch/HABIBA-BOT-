@@ -9893,19 +9893,36 @@ function updateUI(d) {{
             let sideAnalyses = w.side_analyses || {{}};
             let buyHyp = sideAnalyses.BUY || {{}};
             let sellHyp = sideAnalyses.SELL || {{}};
-            const renderInstitutionalZone = (zone, fallbackLabel, color) => {{
+            const renderZoneAssessment = zone => {{
                 zone = zone || {{}};
                 const bounds = Number.isFinite(Number(zone.low)) && Number.isFinite(Number(zone.high))
                     ? `${{Number(zone.low).toPrecision(8)}}–${{Number(zone.high).toPrecision(8)}}` : "NOT IDENTIFIED";
-                return `<div style="flex:1;min-width:250px;padding:6px 8px;border-left:4px solid ${{zone.color || color}};background:${{zone.color || color}}22;border-radius:5px;">
-                    <b style="color:${{zone.color || color}}">${{zone.label || fallbackLabel}}</b> · ${{bounds}}<br>
-                    <small>Quality: ${{zone.quality_score ?? "?"}}/100 · ${{zone.classification || "UNKNOWN"}} · Retest: ${{zone.retest_status || "UNKNOWN"}}</small><br>
-                    <small>Invalidation: ${{zone.invalidation_status || "UNKNOWN"}}${{zone.invalidation_reason ? " · " + zone.invalidation_reason : ""}}</small>
+                const score = Number(zone.quality_score);
+                const scored = Number.isFinite(score);
+                const color = zone.color || "#475569";
+                const evidence = Object.entries(zone.evidence || {{}})
+                    .map(([key, item]) => `${{key.replaceAll("_", " ")}} ${{item.points ?? 0}}/${{item.max_points ?? "?"}}`)
+                    .join(" · ");
+                const warnings = (zone.warnings || []).join(" · ") || "No outstanding evidence warnings";
+                const strength = zone.strength !== undefined && zone.strength !== null
+                    ? `${{zone.strength}}/${{zone.strength_scale || "?"}}` : "UNKNOWN";
+                return `<div style="flex:1;min-width:260px;padding:7px 9px;border-left:4px solid ${{color}};background:${{color}}22;border-radius:5px;margin:3px 0;">
+                    <b style="color:${{color}}">${{zone.side === "BUY" ? "🟢" : "🔴"}} ${{zone.label || zone.kind || "MARKET ZONE"}} · ${{zone.classification || "UNRATED"}}</b><br>
+                    <small>${{bounds}} · Quality: ${{scored ? score + "/100" : "UNRATED"}} · Source strength: ${{strength}} · Tests: ${{zone.touch_count ?? "UNKNOWN"}} · Distance: ${{zone.distance_atr ?? "UNKNOWN"}} ATR</small>
+                    <div style="height:5px;background:#334155;border-radius:4px;margin:5px 0;overflow:hidden;">
+                      <div style="height:5px;width:${{scored ? Math.max(0, Math.min(100, score)) : 0}}%;background:${{color}};"></div>
+                    </div>
+                    <small>Retest: ${{zone.retest_status || "UNKNOWN"}} · Mitigation: ${{zone.fill_pct ?? "UNKNOWN"}}% · Lifecycle: ${{zone.invalidation_status || "UNKNOWN"}}</small><br>
+                    <small style="color:#cbd5e1;">Evidence: ${{evidence || "No confirmed evidence yet"}}</small><br>
+                    <small style="color:#fbbf24;">${{warnings}}</small>
                 </div>`;
             }};
-            const institutionalZonesHtml = `<div style="display:flex;gap:7px;flex-wrap:wrap;margin:7px 0;">
-                ${{renderInstitutionalZone(w.strongest_buy_zone, "BUY DEMAND ZONE", "#14532d")}}
-                ${{renderInstitutionalZone(w.strongest_sell_zone, "SELL SUPPLY ZONE", "#7f1d1d")}}
+            const assessedZones = Array.isArray(w.watchlist_zones) ? w.watchlist_zones : [];
+            const buyZones = assessedZones.filter(zone => zone && zone.side === "BUY").slice(0, 3);
+            const sellZones = assessedZones.filter(zone => zone && zone.side === "SELL").slice(0, 3);
+            const institutionalZonesHtml = `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:7px;margin:7px 0;">
+                <div><b style="color:#22c55e;">BUY · DEMAND / ORDER BLOCK</b>${{buyZones.length ? buyZones.map(renderZoneAssessment).join("") : renderZoneAssessment(w.strongest_buy_zone)}}</div>
+                <div><b style="color:#ef4444;">SELL · SUPPLY / ORDER BLOCK</b>${{sellZones.length ? sellZones.map(renderZoneAssessment).join("") : renderZoneAssessment(w.strongest_sell_zone)}}</div>
             </div>`;
             let reasonsStr = (w.evidence || w.reasons || []).join(", ");
             let rejectStr = (w.rejection_reasons || (w.rejection_reason ? [w.rejection_reason] : [])).join(", ");
