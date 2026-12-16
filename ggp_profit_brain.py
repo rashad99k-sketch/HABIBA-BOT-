@@ -17,6 +17,32 @@ TREND_MODE = "TREND_RIDE"
 STANDARD_MODE = "TWO_STAGE_50_50"
 
 
+REVERSAL_ENTRY_SETUPS = frozenset({
+    "LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL",
+    "EXHAUSTION_REVERSAL",
+})
+TREND_ENTRY_SETUPS = frozenset({
+    "TREND_CONTINUATION_RETEST", "ACCEPTANCE_CONTINUATION",
+})
+
+
+def classify_entry_management_profile(setup_type: Any, entry_mode: str = "") -> str:
+    """Freeze the position's intended management style at entry.
+
+    This identity is independent from the evolving market/profit regime:
+    a scalp setup can occur during a broader trend and remains a scalp entry.
+    """
+    setup = str(setup_type or "").strip().upper()
+    mode = str(entry_mode or "").strip().upper()
+    if setup in REVERSAL_ENTRY_SETUPS:
+        return "SCALP"
+    if setup in TREND_ENTRY_SETUPS:
+        return "TREND"
+    if setup == "INSTITUTIONAL_GOLDEN_CROSS":
+        return "SCALP" if mode == "EARLY_SCALP" else "TREND"
+    return "STANDARD"
+
+
 def _number(value: Any, default: Optional[float] = None) -> Optional[float]:
     try:
         result = float(value)
