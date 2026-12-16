@@ -9727,7 +9727,7 @@ function updateUI(d) {{
         let pHtml = "";
         d.ema50_ema100_scanner.forEach(item => {{
             let icon = item.state === "CROSS_CONFIRMED" ? "⚡" : (item.state === "NEAR_CROSS" || item.state === "CONVERGING" ? "🟡" : item.direction === "BUY" ? "📈" : item.direction === "SELL" ? "📉" : "⚪");
-            pHtml += `<div style="padding:6px;border-bottom:1px solid #26364a;">${{icon}} <b>${{item.symbol}}</b> | ${{item.direction || "UNKNOWN"}} | ${{item.state || "UNKNOWN"}} | Score: ${{item.score ?? "-"}} | Gap ATR: ${{item.gap_atr ?? "-"}} | EMA9: ${{item.ema50 ?? "-"}} | VWAP: ${{item.ema100 ?? "-"}} <small>· Closed candle · Ranking only</small></div>`;
+            pHtml += `<div style="padding:6px;border-bottom:1px solid #26364a;">${{icon}} <b>${{item.symbol}}</b> | ${{item.direction || "UNKNOWN"}} | ${{item.state || "UNKNOWN"}} | Score: ${{item.score ?? "-"}} | Gap ATR: ${{item.gap_atr ?? "-"}} | EMA50: ${{item.ema50 ?? "-"}} | EMA100: ${{item.ema100 ?? "-"}} <small>· Closed candle · Ranking only</small></div>`;
         }});
         let pm = d.ema50_ema100_scanner_meta || {{}};
         document.getElementById("proximity-scanner-panel").innerHTML = (pHtml || "No proximity candidates") + `<small>Batch: ${{pm.observed_this_batch ?? 0}} | Pool: ${{pm.symbols ?? 0}} | Updated: ${{pm.updated_at ? new Date(pm.updated_at*1000).toLocaleTimeString() : "-"}} | Role: ${{pm.role || "RANKING_ONLY"}}</small>`;
@@ -11211,7 +11211,7 @@ from ggp_institutional_bridge import (
 )
 from ggp_discovery_scanner import professional_lightweight_scan as _professional_lightweight_scan, ema50_ema100_proximity as _ema50_ema100_proximity
 from ggp_strategy_proximity import rank_active_usdt_perpetuals as _rank_active_usdt_perpetuals, strategy_proximity_scan as _strategy_proximity_scan
-from roro_confluence import ema50_ema100_proximity as _roro_ema50_ema100_proximity, timeframe_seconds as _roro_timeframe_seconds
+from roro_confluence import timeframe_seconds as _roro_timeframe_seconds
 try:
     from roro_resource_manager import ResourceManager
     from roro_trade_journal import TradeJournal
@@ -12226,7 +12226,9 @@ def run_global_discovery_scanner():
         "symbol": item["symbol"], "status": item.get("status", "PROXIMITY"),
         "icon": "🔔" if item.get("rf_triggered") else "📡", "score": item.get("score", 0),
         "adx": item.get("adx", 0), "rsi": item.get("rsi", 0), "atrp": item.get("atrp", 0),
-        "signal": item.get("rf_signal") or "N/A",
+        "signal": item.get("signal") or "N/A",
+        "rf_signal": item.get("rf_signal"), "rf_aligned": item.get("rf_aligned", False),
+        "ema50": item.get("ema50"), "ema100": item.get("ema100"),
         "role": "DISCOVERY_HINT_ONLY",
     } for item in rf_candidates[:30]]
 
@@ -12245,9 +12247,18 @@ def run_global_discovery_scanner():
         if frame is None or not validate_dataframe(frame, 80):
             continue
         try:
+            ema_context = _ema50_ema100_proximity(frame, symbol, timeframe_seconds)
+            trend_side = str(ema_context.get("direction") or "NEUTRAL")
+            if trend_side not in ("BUY", "SELL"):
+                continue
             score = radar_score(frame)
             if score > 0:
-                radar_candidates.append({"symbol": symbol, "score": float(score), "source": "discovery_radar"})
+                radar_candidates.append({
+                    "symbol": symbol, "direction": trend_side, "score": float(score),
+                    "ema50": ema_context.get("ema50"), "ema100": ema_context.get("ema100"),
+                    "cross_event_id": ema_context.get("cross_event_id"),
+                    "ema_trend_state": ema_context.get("state"), "source": "discovery_radar"
+                })
         except Exception:
             continue
     radar_candidates.sort(key=lambda item: item["score"], reverse=True)
