@@ -180,7 +180,7 @@ def test_golden_cross_does_not_accept_generic_support_resistance_as_institutiona
         "higher_timeframe_aligned": True, "opposing_room_confirmed": True,
     }])
     assert result["state"] == OpportunityState.INVALIDATED.value
-    assert result["reason"] == "CROSS_OUTSIDE_STRONG_INSTITUTIONAL_ZONE"
+    assert result["reason"] == "NO_CAUSAL_QUALIFIED_INSTITUTIONAL_ZONE"
 
 
 def test_golden_cross_recalculates_zone_quality_with_exact_retest(monkeypatch):
@@ -205,7 +205,7 @@ def test_golden_cross_recalculates_zone_quality_with_exact_retest(monkeypatch):
     monkeypatch.setattr(ies, "detect_ema50_100_cross", lambda *args, **kwargs: {
         "status": "CONFIRMED", "cross_timestamp": cross_ts,
         "cross_event_id": "retest-quality-cross", "direction": "BUY",
-        "cross_age_bars": 2,
+        "cross_age_bars": 2, "ema50": 90.0, "ema100": 89.0,
     })
     monkeypatch.setattr(ies, "_momentum", lambda x: {
         "macd": 1.0, "macd_histogram": 1.0, "macd_direction": "BULLISH",
@@ -245,7 +245,7 @@ def test_golden_cross_first_failed_retest_consumes_zone_without_later_reentry(mo
     monkeypatch.setattr(ies, "detect_ema50_100_cross", lambda *args, **kwargs: {
         "status": "CONFIRMED", "cross_timestamp": cross_ts,
         "cross_event_id": "failed-first-retest", "direction": "BUY",
-        "cross_age_bars": 2,
+        "cross_age_bars": 2, "ema50": 90.0, "ema100": 89.0,
     })
     monkeypatch.setattr(zone_quality_evaluator, "evaluate_zone_quality", lambda *args, **kwargs: {
         "status": "VALID", "score": 90, "classification": "STRONG BULLISH",
@@ -280,7 +280,7 @@ def test_golden_cross_stale_first_retest_consumes_zone(monkeypatch):
     monkeypatch.setattr(ies, "detect_ema50_100_cross", lambda *args, **kwargs: {
         "status": "CONFIRMED", "cross_timestamp": cross_ts,
         "cross_event_id": "stale-first-retest", "direction": "BUY",
-        "cross_age_bars": 2,
+        "cross_age_bars": 2, "ema50": 90.0, "ema100": 89.0,
     })
     monkeypatch.setattr(zone_quality_evaluator, "evaluate_zone_quality", lambda *args, **kwargs: {
         "status": "VALID", "score": 90, "classification": "STRONG BULLISH",
@@ -316,7 +316,7 @@ def test_golden_cross_failed_best_zone_does_not_hide_another_valid_zone(monkeypa
     monkeypatch.setattr(ies, "detect_ema50_100_cross", lambda *args, **kwargs: {
         "status": "CONFIRMED", "cross_timestamp": cross_ts,
         "cross_event_id": "multiple-independent-zones", "direction": "BUY",
-        "cross_age_bars": 2,
+        "cross_age_bars": 2, "ema50": 90.0, "ema100": 89.0,
     })
     monkeypatch.setattr(ies, "_momentum", lambda x: {
         "macd": 1.0, "macd_histogram": 1.0, "macd_direction": "BULLISH",
