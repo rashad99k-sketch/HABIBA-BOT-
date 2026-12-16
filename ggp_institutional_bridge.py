@@ -599,7 +599,15 @@ def _watchlist_zone_assessments(context: Dict[str, Any], side: str,
     candidates: List[tuple] = []
     ob = context.get("order_block")
     if isinstance(ob, dict):
-        candidates.append(("ORDER_BLOCK", dict(ob), 10.0))
+        ob_direction = str(
+            ob.get("side") or ob.get("direction") or ob.get("zone_definition") or ""
+        ).upper()
+        direction_conflict = (
+            ("BULLISH" in ob_direction and direction != "BUY")
+            or ("BEARISH" in ob_direction and direction != "SELL")
+        )
+        if not direction_conflict:
+            candidates.append(("ORDER_BLOCK", dict(ob), 10.0))
     sr = context.get("support_resistance") if isinstance(context.get("support_resistance"), dict) else {}
     sr_key = "supports" if direction == "BUY" else "resistances"
     sr_kind = "SUPPORT" if direction == "BUY" else "RESISTANCE"
@@ -1391,7 +1399,22 @@ def _best_watchlist_zone(row: Dict[str, Any], side: str) -> Dict[str, Any]:
             int(item.get("quality_score", 0) or 0),
             -float(item.get("distance_atr") if item.get("distance_atr") is not None else 999.0),
         ))
-        return dict(selected)
+        selected = dict(selected)
+        try:
+            score = float(selected.get("quality_score"))
+        except (TypeError, ValueError, OverflowError):
+            score = float("nan")
+        classification = str(selected.get("classification") or "").upper()
+        invalid = str(selected.get("invalidation_status") or "").upper() in {"INVALIDATED", "EXPIRED"}
+        strong = not invalid and np.isfinite(score) and score >= 70 and "STRONG" in classification
+        moderate = not invalid and np.isfinite(score) and score >= 50
+        selected["color"] = (
+            "#475569" if invalid else
+            "#14532d" if strong and side == "BUY" else
+            "#7f1d1d" if strong and side == "SELL" else
+            "#854d0e" if moderate else "#475569"
+        )
+        return selected
     legacy = row.get("institutional_zone") if isinstance(row.get("institutional_zone"), dict) else {}
     if legacy and legacy.get("quality_score") is not None:
         return dict(legacy)
