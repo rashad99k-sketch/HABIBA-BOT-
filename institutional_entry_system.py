@@ -124,20 +124,156 @@ def _adx(x: pd.DataFrame, period: int = 14) -> float:
     return float(value) if _finite(value) else float("nan")
 
 
+def _last_signal_cross(line: pd.Series, signal: pd.Series) -> dict[str, Any]:
+    """Describe the latest closed-candle line/signal cross and its zero-line location."""
+    spread = line - signal
+    cross_idx, cross_direction = None, "NONE"
+    for idx in range(len(spread) - 1, 0, -1):
+        previous, current = spread.iloc[idx - 1], spread.iloc[idx]
+        if not (_finite(previous) and _finite(current)):
+            continue
+        if float(previous) <= 0 < float(current):
+            cross_idx, cross_direction = idx, "BULLISH"
+            break
+        if float(previous) >= 0 > float(current):
+            cross_idx, cross_direction = idx, "BEARISH"
+            break
+    current_spread = spread.iloc[-1] if len(spread) else float("nan")
+    current_direction = (
+        "BULLISH" if _finite(current_spread) and float(current_spread) > 0 else
+        "BEARISH" if _finite(current_spread) and float(current_spread) < 0 else
+        "NEUTRAL"
+    )
+    reference = line.iloc[cross_idx] if cross_idx is not None else (line.iloc[-1] if len(line) else float("nan"))
+    zero_position = (
+        "ABOVE_ZERO" if _finite(reference) and float(reference) > 1e-12 else
+        "BELOW_ZERO" if _finite(reference) and float(reference) < -1e-12 else
+        "AT_ZERO" if _finite(reference) else "UNKNOWN"
+    )
+    age = len(spread) - 1 - cross_idx if cross_idx is not None else None
+    location = f"{cross_direction}_{zero_position}" if cross_direction != "NONE" else "NO_RECENT_CROSS"
+    return {
+        "direction": current_direction,
+        "cross_direction": cross_direction,
+        "cross_age_bars": age,
+        "zero_position": zero_position,
+        "cross_location": location,
+        "available": bool(_finite(line.iloc[-1]) and _finite(signal.iloc[-1])) if len(line) and len(signal) else False,
+    }
+
+
 def _momentum(x: pd.DataFrame) -> dict[str, Any]:
+    """Calculate MACD/TSI signal-line crosses on closed candles, not indicator slope."""
     close = x.close
-    fast, slow = close.ewm(span=12, adjust=False).mean(), close.ewm(span=26, adjust=False).mean()
+    fast = close.ewm(span=12, adjust=False).mean()
+    slow = close.ewm(span=26, adjust=False).mean()
     macd = fast - slow
-    signal = macd.ewm(span=9, adjust=False).mean()
-    hist = macd - signal
+    macd_signal = macd.ewm(span=9, adjust=False).mean()
+    macd_hist = macd - macd_signal
+
     change = close.diff()
     tsi_num = change.ewm(span=25, adjust=False).mean().ewm(span=13, adjust=False).mean()
     tsi_den = change.abs().ewm(span=25, adjust=False).mean().ewm(span=13, adjust=False).mean()
     tsi = 100 * tsi_num / tsi_den.replace(0, float("nan"))
-    return {"macd": float(macd.iloc[-1]), "macd_histogram": float(hist.iloc[-1]),
-            "macd_direction": "BULLISH" if hist.iloc[-1] > hist.iloc[-2] else "BEARISH",
-            "tsi": float(tsi.iloc[-1]) if _finite(tsi.iloc[-1]) else None,
-            "tsi_direction": "BULLISH" if tsi.iloc[-1] > tsi.iloc[-2] else "BEARISH"}
+    tsi_signal = tsi.ewm(span=13, adjust=False).mean()
+
+    macd_state = _last_signal_cross(macd, macd_signal)
+    tsi_state = _last_signal_cross(tsi, tsi_signal)
+    return {
+        "macd": float(macd.iloc[-1]) if _finite(macd.iloc[-1]) else None,
+        "macd_signal": float(macd_signal.iloc[-1]) if _finite(macd_signal.iloc[-1]) else None,
+        "macd_histogram": float(macd_hist.iloc[-1]) if _finite(macd_hist.iloc[-1]) else None,
+        "macd_direction": macd_state["direction"],
+        "macd_cross_direction": macd_state["cross_direction"],
+        "macd_cross_age_bars": macd_state["cross_age_bars"],
+        "macd_zero_position": macd_state["zero_position"],
+        "macd_cross_location": macd_state["cross_location"],
+        "macd_available": macd_state["available"],
+        "tsi": float(tsi.iloc[-1]) if _finite(tsi.iloc[-1]) else None,
+        "tsi_signal": float(tsi_signal.iloc[-1]) if _finite(tsi_signal.iloc[-1]) else None,
+        "tsi_direction": tsi_state["direction"],
+        "tsi_cross_direction": tsi_state["cross_direction"],
+        "tsi_cross_age_bars": tsi_state["cross_age_bars"],
+        "tsi_zero_position": tsi_state["zero_position"],
+        "tsi_cross_location": tsi_state["cross_location"],
+        "tsi_available": tsi_state["available"],
+    }
+
+
+def build_momentum_assessment(momentum: Mapping[str, Any], side: str) -> dict[str, Any]:
+    """Create an advisory 0-20 momentum score; it never authorizes or blocks an entry."""
+    direction = str(side or "").upper()
+    expected = "BULLISH" if direction == "BUY" else "BEARISH" if direction == "SELL" else ""
+    opposite = "BEARISH" if expected == "BULLISH" else "BULLISH"
+
+    def component(name: str, early_zero: str) -> dict[str, Any]:
+        current = str(momentum.get(f"{name}_direction") or "NEUTRAL").upper()
+        cross = str(momentum.get(f"{name}_cross_direction") or "NONE").upper()
+        age_raw = momentum.get(f"{name}_cross_age_bars")
+        try:
+            age = int(age_raw) if age_raw is not None else None
+        except (TypeError, ValueError, OverflowError):
+            age = None
+        zero = str(momentum.get(f"{name}_zero_position") or "UNKNOWN").upper()
+        available = momentum.get(f"{name}_available")
+        if available is None:
+            available = current in {"BULLISH", "BEARISH"} or cross in {"BULLISH", "BEARISH"}
+        fresh_cross = age is not None and 0 <= age <= 3
+        early_cross = bool(
+            available and fresh_cross and cross == expected and zero == early_zero
+        )
+        if not available:
+            points, state = 5, "UNAVAILABLE"
+        elif fresh_cross and cross == expected:
+            points, state = (10 if zero == early_zero else 7), "SUPPORTIVE"
+        elif current == expected:
+            points, state = 6, "SUPPORTIVE"
+        elif fresh_cross and cross == opposite:
+            points, state = 2, "OPPOSING"
+        elif current == opposite:
+            points, state = 3, "OPPOSING"
+        else:
+            points, state = 5, "NEUTRAL"
+        return {
+            "state": state, "points": points, "max_points": 10,
+            "direction": current, "cross_direction": cross,
+            "cross_age_bars": age, "zero_position": zero,
+            "cross_location": momentum.get(f"{name}_cross_location") or "UNKNOWN",
+            "early_cross": early_cross, "available": bool(available),
+        }
+
+    macd = component("macd", "BELOW_ZERO" if expected == "BULLISH" else "ABOVE_ZERO")
+    tsi = component("tsi", "BELOW_ZERO" if expected == "BULLISH" else "ABOVE_ZERO")
+    score = int(macd["points"] + tsi["points"])
+    available = [item for item in (macd, tsi) if item["available"]]
+    if not available:
+        signal = "UNAVAILABLE"
+    elif all(item["state"] == "SUPPORTIVE" for item in available):
+        signal = "SUPPORTIVE"
+    elif all(item["state"] == "OPPOSING" for item in available):
+        signal = "OPPOSING"
+    else:
+        signal = "MIXED" if any(item["state"] in {"SUPPORTIVE", "OPPOSING"} for item in available) else "NEUTRAL"
+    grade = "STRONG" if score >= 16 else "MODERATE" if score >= 11 else "NEUTRAL" if score >= 8 else "WEAK"
+    early = bool(macd["early_cross"] or tsi["early_cross"])
+    return {
+        "score": score, "max_score": 20, "grade": grade, "signal": signal,
+        "recommendation": "EARLY_OPPORTUNITY" if early else signal,
+        "early_opportunity": early, "entry_blocking": False,
+        "components": {"macd": macd, "tsi": tsi},
+    }
+
+
+def evaluate_momentum_quality(
+    frame: pd.DataFrame, side: str, *, now_ms: Optional[int] = None,
+    timeframe_ms: int = 900_000,
+) -> dict[str, Any]:
+    """Return a closed-candle MACD/TSI assessment for Watchlist display only."""
+    direction = str(side or "").upper()
+    x = _closed_frame(frame, now_ms, timeframe_ms)
+    if direction not in {"BUY", "SELL"} or len(x) < 35:
+        return build_momentum_assessment({}, direction)
+    return build_momentum_assessment(_momentum(x), direction)
 
 
 def detect_ema50_100_cross(frame: pd.DataFrame, side: str, *, now_ms: Optional[int] = None,
@@ -192,8 +328,12 @@ def evaluate_golden_cross_setup(
         x, direction, max_age_bars=max(len(x), 1),
         timeframe_ms=timeframe_ms, symbol=symbol,
     )
+    momentum_assessment = evaluate_momentum_quality(
+        x, direction, timeframe_ms=timeframe_ms,
+    )
     base = {"strategy": INSTITUTIONAL_ZONE_GOLDEN_CROSS, "setup_type": GOLDEN_CROSS_SETUP,
-            "side": direction, "cross": cross, "state": OpportunityState.SETUP_FORMING.value}
+            "side": direction, "cross": cross, "state": OpportunityState.SETUP_FORMING.value,
+            "momentum_assessment": momentum_assessment}
     if cross.get("status") != "CONFIRMED":
         base.update({"state": OpportunityState.NEAR_SETUP.value, "reason": cross.get("reason")})
         return base
@@ -340,28 +480,23 @@ def evaluate_golden_cross_setup(
             continue
 
         momentum, adx = _momentum(x), _adx(x)
+        momentum_assessment = build_momentum_assessment(momentum, direction)
         volume_base = float(x.volume.iloc[max(0, len(x) - 21):-1].mean()) if len(x) >= 21 else 0.0
         volume_ratio = float(x.volume.iloc[-1]) / volume_base if volume_base > 0 else 0.0
-        expected = "BULLISH" if direction == "BUY" else "BEARISH"
-        opposite = "BEARISH" if direction == "BUY" else "BULLISH"
-        macd_opposes = momentum.get("macd_direction") == opposite
-        tsi_opposes = momentum.get("tsi_direction") == opposite
-        opposing_momentum = bool(macd_opposes and tsi_opposes)
+        momentum_components = momentum_assessment.get("components", {})
+        macd_state = momentum_components.get("macd", {})
+        tsi_state = momentum_components.get("tsi", {})
         confirmations = {
-            "macd_aligned": momentum.get("macd_direction") == expected,
-            "tsi_aligned": momentum.get("tsi_direction") == expected,
-            "macd_opposes": bool(macd_opposes), "tsi_opposes": bool(tsi_opposes),
-            "opposing_momentum": opposing_momentum,
+            "macd_aligned": macd_state.get("state") == "SUPPORTIVE",
+            "tsi_aligned": tsi_state.get("state") == "SUPPORTIVE",
+            "macd_opposes": macd_state.get("state") == "OPPOSING",
+            "tsi_opposes": tsi_state.get("state") == "OPPOSING",
+            "opposing_momentum": momentum_assessment.get("signal") == "OPPOSING",
             "adx_supportive": _finite(adx) and adx >= 18,
             "volume_supportive": volume_ratio >= 1.0,
-            "entry_allowed": not opposing_momentum,
+            # MACD/TSI are advisory scoring only; structural entry proof remains authoritative.
+            "entry_allowed": True,
         }
-        if opposing_momentum:
-            base.update({"state": OpportunityState.RETEST_CONFIRMED.value,
-                "reason": "CONFIRMED_OPPOSING_MACD_TSI", "zone": selected,
-                "zone_quality": final_quality, "retest": retest,
-                "confirmations": confirmations, "adx": adx, "volume_ratio": volume_ratio})
-            return base
         event_id = hashlib.sha256(
             f"{cross['cross_event_id']}|{selected['zone_id']}|{retest['timestamp']}|{mode}".encode()
         ).hexdigest()[:24]
@@ -370,7 +505,8 @@ def evaluate_golden_cross_setup(
             "reason": "GOLDEN_CROSS_EARLY_SCALP_READY" if mode == "EARLY_SCALP" else "GOLDEN_CROSS_ENTRY_READY",
             "entry_mode": mode, "zone": selected, "zone_quality": final_quality,
             "retest": retest, "confirmations": confirmations, "adx": adx,
-            "volume_ratio": volume_ratio, "event_id": event_id,
+            "volume_ratio": volume_ratio, "momentum": momentum,
+            "momentum_assessment": momentum_assessment, "event_id": event_id,
             "zone_event_id": str(selected["zone_id"]),
         }
 
