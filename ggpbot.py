@@ -9846,15 +9846,15 @@ function updateUI(d) {{
             const crossAgeRaw = Number(goldenCrossData.cross_age_bars);
             const crossAgeLabel = Number.isFinite(crossAgeRaw) && crossAgeRaw >= 0 ? crossAgeRaw + " bars" : "N/A";
             const setupTypeRaw = String(w.decision_setup_type || w.setup_type || w.trade_type || "").trim().toUpperCase();
-            const strategyMap = {
-                "INSTITUTIONAL_GOLDEN_CROSS": {label:"EMA50 / EMA100 GOLDEN CROSS", icon:"⚡", color:"#facc15", desc:"Closed-candle cross → institutional zone → breakout / retest proof"},
-                "LIQUIDITY_SWEEP_REVERSAL": {label:"LIQUIDITY SWEEP REVERSAL", icon:"🧲", color:"#22c55e", desc:"Liquidity sweep → rejection → reversal confirmation"},
-                "FAILED_AUCTION_REVERSAL": {label:"FAILED AUCTION REVERSAL", icon:"↩️", color:"#22c55e", desc:"Failed auction → reclaim / rejection → reversal proof"},
-                "EXHAUSTION_REVERSAL": {label:"EXHAUSTION REVERSAL", icon:"🛑", color:"#f59e0b", desc:"Exhaustion evidence → reversal confirmation"},
-                "TREND_CONTINUATION_RETEST": {label:"TREND CONTINUATION", icon:"📈", color:"#38bdf8", desc:"Directional structure → BOS → retest confirmation"},
-                "ACCEPTANCE_CONTINUATION": {label:"ACCEPTANCE CONTINUATION", icon:"📊", color:"#38bdf8", desc:"Price acceptance → continuation confirmation"}
-            };
-            const activeStrategy = strategyMap[setupTypeRaw] || {label: setupTypeRaw ? setupTypeRaw.replaceAll("_"," ") : "STRATEGY NOT YET SELECTED", icon:"🔎", color:"#94a3b8", desc:"Independent setup engines are being evaluated; no entry strategy is authorized yet"};
+            const strategyMap = {{
+                "INSTITUTIONAL_GOLDEN_CROSS": {{label:"EMA50 / EMA100 GOLDEN CROSS", icon:"⚡", color:"#facc15", desc:"Closed-candle cross → institutional zone → breakout / retest proof"}},
+                "LIQUIDITY_SWEEP_REVERSAL": {{label:"LIQUIDITY SWEEP REVERSAL", icon:"🧲", color:"#22c55e", desc:"Liquidity sweep → rejection → reversal confirmation"}},
+                "FAILED_AUCTION_REVERSAL": {{label:"FAILED AUCTION REVERSAL", icon:"↩️", color:"#22c55e", desc:"Failed auction → reclaim / rejection → reversal proof"}},
+                "EXHAUSTION_REVERSAL": {{label:"EXHAUSTION REVERSAL", icon:"🛑", color:"#f59e0b", desc:"Exhaustion evidence → reversal confirmation"}},
+                "TREND_CONTINUATION_RETEST": {{label:"TREND CONTINUATION", icon:"📈", color:"#38bdf8", desc:"Directional structure → BOS → retest confirmation"}},
+                "ACCEPTANCE_CONTINUATION": {{label:"ACCEPTANCE CONTINUATION", icon:"📊", color:"#38bdf8", desc:"Price acceptance → continuation confirmation"}}
+            }};
+            const activeStrategy = strategyMap[setupTypeRaw] || {{label: setupTypeRaw ? setupTypeRaw.replaceAll("_"," ") : "STRATEGY NOT YET SELECTED", icon:"🔎", color:"#94a3b8", desc:"Independent setup engines are being evaluated; no entry strategy is authorized yet"}};
             const strategyHtml = `<div style="margin:7px 0;padding:9px 11px;border:1px solid ${{activeStrategy.color}}66;border-left:4px solid ${{activeStrategy.color}};border-radius:7px;background:${{activeStrategy.color}}12;">
                 <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
                     <b style="color:${{activeStrategy.color}};">${{activeStrategy.icon}} ACTIVE SETUP · ${{activeStrategy.label}}</b>
