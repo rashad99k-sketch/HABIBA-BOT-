@@ -596,12 +596,6 @@ def _watchlist_zone_assessments(context: Dict[str, Any], side: str,
     liq_level = _safe_float(getattr(liquidity, "level", None))
     liq_timestamp = _safe_float(getattr(liquidity, "candle_timestamp", None))
     fvg = context.get("fvg") if isinstance(context.get("fvg"), dict) else {}
-    try:
-        volume_ratio_context = float(context.get("volume_ratio")) if context.get("volume_ratio") is not None else None
-    except (TypeError, ValueError):
-        volume_ratio_context = None
-
-
     candidates: List[tuple] = []
     ob = context.get("order_block")
     if isinstance(ob, dict):
