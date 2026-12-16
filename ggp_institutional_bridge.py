@@ -715,6 +715,10 @@ def _watchlist_zone_assessments(context: Dict[str, Any], side: str,
             zone_volume_ratio = None
         zone_volume_direction = str(raw.get("volume_direction") or "").upper()
         volume_timestamp = _safe_float(raw.get("volume_timestamp") or raw.get("impulse_timestamp"))
+        # The causal OB detector measures volume on its validated directional
+        # impulse candle; its source type and impulse timestamp provide direction.
+        if source_type == "ORDER_BLOCK" and volume_timestamp is not None:
+            zone_volume_direction = expected
         volume_ok = bool(
             zone_volume_ratio is not None and np.isfinite(zone_volume_ratio)
             and zone_volume_ratio >= 1.1
