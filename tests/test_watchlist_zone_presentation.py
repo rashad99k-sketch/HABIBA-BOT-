@@ -1,0 +1,29 @@
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def test_watchlist_renders_each_assessed_zone_with_score_and_evidence():
+    source = (ROOT / "ggpbot.py").read_text(encoding="utf-8")
+    assert "const assessedZones = Array.isArray(w.watchlist_zones)" in source
+    assert "zone.quality_score" in source
+    assert "Object.entries(zone.evidence || {{}})" in source
+    assert "UNRATED" in source
+    assert "zone.warnings" in source
+
+
+def test_bridge_publishes_zone_assessments_for_both_sides_without_entry_gate_coupling():
+    source = (ROOT / "ggp_institutional_bridge.py").read_text(encoding="utf-8")
+    assert "_watchlist_zone_assessments(context, side, closed)" in source
+    assert '"watchlist_zones": watchlist_zones' in source
+    assert 'selected["watchlist_zones"] = (' in source
+    assert 'best["watchlist_zones"] = (' in source
+    assert "def _best_watchlist_zone" in source
+    assert "evaluate_watchlist_zone_quality(" in source
+
+
+def test_missing_assessment_is_not_rendered_as_zero_or_strong_color():
+    source = (ROOT / "ggpbot.py").read_text(encoding="utf-8")
+    assert 'scored ? score + "/100" : "UNRATED"' in source
+    assert 'zone.color || "#475569"' in source
