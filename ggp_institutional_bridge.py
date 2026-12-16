@@ -1394,6 +1394,12 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         or ""
     )
     _readiness_zone = dict(_authorized_zone or {})
+    if _readiness_zone:
+        _readiness_zone.setdefault(
+            "status",
+            _authorized_zone_quality.get("status")
+            or ("INVALIDATED" if str(golden_cross.get("state") or "").upper() in {"INVALIDATED", "EXPIRED"} else "UNKNOWN"),
+        )
     if not _readiness_zone and isinstance(ob, dict) and ob_ok:
         _readiness_zone = dict(ob)
         _readiness_zone.setdefault("status", "VALID")
