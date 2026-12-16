@@ -1271,18 +1271,11 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
     elif fvg_ok and isinstance(fvg, dict):
         _zone_low = float(fvg.get("lower", 0) or 0)
         _zone_high = float(fvg.get("upper", 0) or 0)
-    # Prefer the exact zone named by the engine's accepted retest evidence.
-    # This prevents a different nearby OB/FVG from replacing the zone that
-    # actually authorized the setup.
-    _retest_zone_kind = ""
-    for _ev in (decision.evidence or ()):
-        _ev_text = str(_ev).strip()
-        for _prefix in ("post_mss_retest:", "pullback:", "retest:"):
-            if _ev_text.lower().startswith(_prefix):
-                _retest_zone_kind = _ev_text.split(":", 1)[1].strip().upper()
-                break
-        if _retest_zone_kind:
-            break
+    # Use the exact zone returned by the strategy engine that confirmed the retest.
+    _retest_zone_kind = str(getattr(decision, "entry_zone_kind", "") or "").upper()
+    if zone_retest_gate.get("mode") == "INDEPENDENT_SETUP":
+        _zone_low = getattr(decision, "entry_zone_low", None)
+        _zone_high = getattr(decision, "entry_zone_high", None)
     if _retest_zone_kind in {"ORDER_BLOCK", "FVG", "SUPPORT", "RESISTANCE"}:
         _zone_low = _zone_high = None
     if _retest_zone_kind == "ORDER_BLOCK" and ob_ok and isinstance(ob, dict):
