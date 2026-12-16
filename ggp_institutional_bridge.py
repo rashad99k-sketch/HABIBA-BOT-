@@ -957,6 +957,11 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         timeframe_ms=TIMEFRAME_SECONDS * 1000,
         symbol=canonical_symbol(symbol),
     )
+    momentum_assessment = golden_cross.get("momentum_assessment")
+    if not isinstance(momentum_assessment, dict):
+        momentum_assessment = evaluate_momentum_quality(
+            closed, side, timeframe_ms=TIMEFRAME_SECONDS * 1000,
+        )
     _gc_state = str(golden_cross.get("state") or "NEAR_SETUP").upper()
     _gc_reason = str(golden_cross.get("reason") or "")
     _gc_quality = golden_cross.get("zone_quality") if isinstance(golden_cross.get("zone_quality"), dict) else {}
@@ -1495,11 +1500,9 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         "adx": float(_adx_value) if np.isfinite(_adx_value) else None,
         "early_cross": early_cross, "cross_event_id": early_cross.get("cross_event_id"),
         "golden_cross": golden_cross,
-        "momentum_assessment": golden_cross.get("momentum_assessment") or evaluate_momentum_quality(
-            closed, side, timeframe_ms=TIMEFRAME_SECONDS * 1000,
-        ),
-        "momentum_score": (golden_cross.get("momentum_assessment") or {}).get("score"),
-        "momentum_grade": (golden_cross.get("momentum_assessment") or {}).get("grade"),
+        "momentum_assessment": momentum_assessment,
+        "momentum_score": momentum_assessment.get("score"),
+        "momentum_grade": momentum_assessment.get("grade"),
         "golden_cross_event_id": (golden_cross.get("cross") or {}).get("cross_event_id"),
         "golden_cross_zone_quality": golden_cross.get("zone_quality"),
         "watchlist_zones": watchlist_zones,
@@ -1530,11 +1533,11 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
                 "⚡" if (golden_cross.get("cross") or {}).get("status") == "CONFIRMED" else "⚪"
             ),
             "momentum": (
-                "🚀" if (golden_cross.get("momentum_assessment") or {}).get("recommendation") == "EARLY_OPPORTUNITY" else
-                "🟢" if (golden_cross.get("momentum_assessment") or {}).get("grade") == "STRONG" else
-                "🔵" if (golden_cross.get("momentum_assessment") or {}).get("grade") == "MODERATE" else
-                "🟡" if (golden_cross.get("momentum_assessment") or {}).get("grade") == "NEUTRAL" else
-                "🔴" if (golden_cross.get("momentum_assessment") or {}).get("grade") == "WEAK" else "⚪"
+                "🚀" if momentum_assessment.get("recommendation") == "EARLY_OPPORTUNITY" else
+                "🟢" if momentum_assessment.get("grade") == "STRONG" else
+                "🔵" if momentum_assessment.get("grade") == "MODERATE" else
+                "🟡" if momentum_assessment.get("grade") == "NEUTRAL" else
+                "🔴" if momentum_assessment.get("grade") == "WEAK" else "⚪"
             ),
             "early_cross": "⚡" if early_cross.get("status") == "ACCEPT" else "⚪",
             "setup": "🎯" if decision_state == DecisionState.ENTRY_READY.value else "👁",
