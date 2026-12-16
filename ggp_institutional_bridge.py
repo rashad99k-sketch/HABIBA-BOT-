@@ -1042,6 +1042,11 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             "ob": "🧱" if ob_ok else "⚪", "fvg": "🟪" if fvg_ok else "⚪",
             "golden_zone": "🌟" if golden.get("state") == "GOLDEN_CONFLUENCE" else "🟨" if golden.get("score", 0) >= 35 else "⚪",
             "volume": "📊" if context["volume_confirmed"] else "⚪",
+            "golden_cross": (
+                "🎯" if golden_cross.get("state") == "ENTRY_READY" else
+                "⚡" if (golden_cross.get("cross") or {}).get("status") == "CONFIRMED" else
+                "⛔" if golden_cross.get("state") == "INVALIDATED" else "⚪"
+            ),
             "early_cross": "⚡" if early_cross.get("status") == "ACCEPT" else "⚪",
             "setup": "🎯" if decision_state == DecisionState.ENTRY_READY.value else "👁",
             "pullback": "🔄" if any(any(token in str(ev).lower() for token in ("retest", "pullback", "micro_pullback")) for ev in decision.evidence) else "⚪",
