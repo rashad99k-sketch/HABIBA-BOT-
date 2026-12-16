@@ -101,7 +101,7 @@ def test_watchlist_bridge_scores_order_block_and_directional_structure_zones():
     buy = bridge._watchlist_zone_assessments(context, "BUY", frame)
     sell = bridge._watchlist_zone_assessments(context, "SELL", frame)
 
-    assert {zone["kind"] for zone in buy} == {"ORDER_BLOCK", "DEMAND"}
+    assert {zone["kind"] for zone in buy} == {"ORDER_BLOCK", "SUPPORT"}
     assert all(zone["side"] == "BUY" for zone in buy)
     assert all(zone["quality_score"] is not None for zone in buy)
     ob = next(zone for zone in buy if zone["kind"] == "ORDER_BLOCK")
