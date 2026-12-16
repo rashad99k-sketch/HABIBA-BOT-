@@ -9957,7 +9957,7 @@ function updateUI(d) {{
                     ? Number(readinessScore).toFixed(0) + "/100" : "INSUFFICIENT DATA";
             const readinessStatus = w.entry_readiness_status || "INSUFFICIENT DATA";
             const readinessBlockers = Array.isArray(w.entry_readiness_blockers) ? w.entry_readiness_blockers : [];
-            const authorization = w.entry_authorization || {};
+            const authorization = w.entry_authorization || {{}};
             wHtml += `<div style="margin-bottom:10px;border:1px solid #26364a;border-radius:8px;padding:8px;background:#101a29;">
               <div><b>${{sideIcon}} ${{w.symbol || sym}}</b> | ${{w.decision_setup_type || w.setup_type || w.trade_type || "UNCLASSIFIED"}} | Entry Readiness Score: ${{readinessScoreText}} | <span style="color:${{stateColor}}">Entry Readiness: ${{readinessStatus}}</span></div>
               ${{goldenCrossHtml}}
