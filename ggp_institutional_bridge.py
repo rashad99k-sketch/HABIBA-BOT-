@@ -605,7 +605,7 @@ def _watchlist_zone_assessments(context: Dict[str, Any], side: str,
         candidates.append(("ORDER_BLOCK", dict(ob), 10.0))
     sr = context.get("support_resistance") if isinstance(context.get("support_resistance"), dict) else {}
     sr_key = "supports" if direction == "BUY" else "resistances"
-    sr_kind = "DEMAND" if direction == "BUY" else "SUPPLY"
+    sr_kind = "SUPPORT" if direction == "BUY" else "RESISTANCE"
     for zone in sr.get(sr_key, []) or []:
         if isinstance(zone, dict):
             candidates.append((sr_kind, dict(zone), 100.0))
@@ -722,7 +722,7 @@ def _watchlist_zone_assessments(context: Dict[str, Any], side: str,
             "label": (
                 f"{'BUY' if direction == 'BUY' else 'SELL'} ORDER BLOCK"
                 if source_type == "ORDER_BLOCK" else
-                f"{'BUY DEMAND' if direction == 'BUY' else 'SELL SUPPLY'} ZONE"
+                f"{'BUY SUPPORT' if direction == 'BUY' else 'SELL RESISTANCE'} ZONE"
             ),
             "low": low, "high": high, "quality_score": score,
             "classification": classification, "status": assessment.get("status"),
