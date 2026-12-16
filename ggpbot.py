@@ -11736,8 +11736,11 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
         return False, "golden_cross_entry_mode_invalid"
 
     if (
-        gate.get("allowed") is not True or golden.get("state") != "ENTRY_READY"
-        or cross.get("status") != "CONFIRMED"
+        gate.get("allowed") is not True or gate.get("mode") != "GOLDEN_CROSS"
+        or golden.get("state") != "ENTRY_READY"
+        or cross.get("status") != "CONFIRMED" or quality.get("status") != "VALID"
+        or str(retest.get("cross_event_id") or "") != str(cross.get("cross_event_id") or "")
+        or str(zone.get("zone_id") or "") != str(golden.get("zone_event_id") or "")
         or not context.get("golden_cross_event_id")
         or str(context.get("golden_cross_event_id")) != str(cross.get("cross_event_id"))
         or str(gate.get("cross_event_id")) != str(cross.get("cross_event_id"))
