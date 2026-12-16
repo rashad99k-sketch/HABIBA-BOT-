@@ -191,9 +191,9 @@ def test_golden_cross_missing_zone_freshness_is_not_inferred(monkeypatch):
     }])
     assert "fresh" not in captured["candidate"]
     assert captured["candidate"]["formation_timestamp"] is None
-    assert result["state"] != OpportunityState.ENTRY_READY.value
-    if result.get("zone_quality"):
-        assert result["zone_quality"]["evidence"]["zone_freshness"]["points"] == 0
+    assert result["state"] == OpportunityState.ENTRY_READY.value
+    assert result["entry_mode"] == "EARLY_SCALP"
+    assert result["zone_quality"]["evidence"]["zone_freshness"]["points"] == 0
 
 
 def test_golden_cross_retest_failure_never_becomes_entry_ready(monkeypatch):
@@ -253,6 +253,7 @@ def test_zone_can_form_after_cross_without_cross_candle_overlap(monkeypatch):
 
 def test_moderate_zone_can_trigger_early_scalp_without_adx_or_volume_veto(monkeypatch):
     frame = _zone_eval_frame()
+    frame.loc[112, "volume"] = 50.0
     cross_ts = int(frame.timestamp.iloc[105])
     monkeypatch.setattr(ies, "detect_ema50_100_cross", lambda *args, **kwargs: {
         "status": "CONFIRMED", "cross_timestamp": cross_ts, "cross_event_id": "cross-scalp",
