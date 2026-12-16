@@ -39,7 +39,7 @@ def evaluate_entry_readiness(*, setup_type=None, event_id=None, cross=None,
     add("setup_event", has_setup_source, "No confirmed cross or identified setup event")
     zone_id = str(zone.get("zone_id") or zone.get("id") or "")
     zone_status = str(zone.get("status") or zone.get("invalidation_status") or "UNKNOWN").upper()
-    add("valid_zone_identity", bool(zone_id) and zone_status not in {"INVALIDATED","EXPIRED","CONSUMED"},
+    add("valid_zone_identity", bool(zone_id) and zone_status in {"VALID","CONFIRMED","FRESH","ACTIVE"},
         "Valid directional zone identity is missing or invalid")
     add("retest", retest_confirmed if isinstance(retest_confirmed, bool) else None, "Retest is not confirmed")
     add("rejection_candle", rejection_confirmed if isinstance(rejection_confirmed, bool) else None,
