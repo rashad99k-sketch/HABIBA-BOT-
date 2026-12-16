@@ -695,7 +695,10 @@ def _watchlist_zone_assessments(context: Dict[str, Any], side: str,
         })
 
         retest = {}
+        recent_retest_cutoff = int(rows[-1]["timestamp"]) - 3 * TIMEFRAME_SECONDS * 1000
         for candle in post_rows:
+            if float(candle["timestamp"]) < recent_retest_cutoff:
+                continue
             intersects = float(candle["low"]) <= high and float(candle["high"]) >= low
             rejected = (
                 float(candle["close"]) > float(candle["open"]) and float(candle["close"]) > high
