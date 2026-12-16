@@ -9842,7 +9842,10 @@ function updateUI(d) {{
             const goldenCrossId = goldenCrossData.cross_event_id || w.golden_cross_event_id || "";
             const goldenCrossState = String(goldenCross.state || "NOT_DETECTED").toUpperCase();
             const goldenCrossDetected = Boolean(goldenCrossId) && ["CONFIRMED", "ACCEPT", "VALID"].includes(String(goldenCrossData.status || "").toUpperCase());
-            const goldenCrossInvalid = goldenCrossState.includes("INVALID") || goldenCrossState === "EXPIRED";
+            const goldenCrossInvalid = goldenCrossState.includes("INVALID") || goldenCrossState === "EXPIRED" ||
+                goldenCrossQuality.invalidated === true ||
+                ["INVALIDATED", "EXPIRED"].includes(String(goldenCrossQuality.status || "").toUpperCase()) ||
+                ["INVALIDATED", "EXPIRED"].includes(String(goldenCrossZone.invalidation_status || "").toUpperCase());
             const goldenCrossIcon = goldenCrossInvalid ? "⛔" :
                 goldenCrossState === "ENTRY_READY" ? "🎯" :
                 goldenCrossDetected ? "⚡" : "⚪";
