@@ -246,6 +246,16 @@ def test_zone_specific_bos_is_derived_from_closed_candles_near_its_impulse():
             "validation": {"valid": True, "status": "FRESH"},
         },
         "support_resistance": {"supports": [], "resistances": []},
+        # These events are explicitly aligned to the OB impulse and zone.
+        "liquidity": SimpleNamespace(
+            event="SWEEP", direction="BULLISH", level=99.5,
+            candle_timestamp=impulse_ts,
+        ),
+        "fvg": {
+            "direction": "BULLISH", "status": "UNFILLED",
+            "lower": 99.5, "upper": 100.2,
+            "timestamp": impulse_ts + 900_000,
+        },
         # The global structure label is intentionally absent: the evaluator
         # must tie the break to this OB's own impulse candle.
         "structure": {"bos": None, "choch": None, "mss": None},
@@ -254,4 +264,6 @@ def test_zone_specific_bos_is_derived_from_closed_candles_near_its_impulse():
     zones = bridge._watchlist_zone_assessments(context, "BUY", frame)
     assert len(zones) == 1
     assert zones[0]["evidence"]["bos_choch"]["points"] == 15
+    assert zones[0]["evidence"]["liquidity_sweep"]["points"] == 10
+    assert zones[0]["evidence"]["fvg_imbalance"]["points"] == 10
     assert zones[0]["evidence"]["volume_confirmation"]["points"] == 10
