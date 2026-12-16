@@ -30,3 +30,18 @@ def test_bridge_preserves_cross_monitoring_states_without_authorizing_entry():
     assert '"golden_cross": (' in source
     assert '"🎯" if golden_cross.get("state") == "ENTRY_READY"' in source
     assert '"⚡" if (golden_cross.get("cross") or {}).get("status") == "CONFIRMED"' in source
+
+
+def test_invalidated_or_expired_cross_takes_icon_priority_over_confirmed_cross():
+    source = (ROOT / "ggpbot.py").read_text(encoding="utf-8")
+    assert 'const goldenCrossInvalid = goldenCrossState.includes("INVALID") || goldenCrossState === "EXPIRED";' in source
+    assert 'const goldenCrossIcon = goldenCrossInvalid ? "⛔" :' in source
+    assert '["INVALIDATED", "EXPIRED"].includes(String(goldenCrossZone.invalidation_status || "").toUpperCase())' in source
+
+
+def test_missing_or_unqualified_zones_are_not_colored_as_strong():
+    source = (ROOT / "ggp_institutional_bridge.py").read_text(encoding="utf-8")
+    assert '"color": "#475569",' in source
+    assert 'strong = not invalid and np.isfinite(score) and score >= 70 and "STRONG" in classification' in source
+    assert '"#14532d" if strong and side == "BUY"' in source
+    assert '"#7f1d1d" if strong and side == "SELL"' in source
