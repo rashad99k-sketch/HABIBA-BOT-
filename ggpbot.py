@@ -11686,13 +11686,12 @@ def _entry_authorized_for(symbol, side, entry_type):
 
 
 def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value=None, now_ms: int | None = None):
-    """Fail-closed cross/zone identity and no-chase proof at the order boundary."""
+    """Fail-closed EMA50/EMA100 regime, zone, retest and no-chase proof."""
     if context.get("final_entry_proof_required") is not True:
         return False, "final_entry_proof_required_missing"
     direction = str(side or "").strip().upper()
     if direction not in {"BUY", "SELL"} or str(context.get("side") or "").upper() != direction:
         return False, "final_proof_side_mismatch"
-    evidence = {str(item).strip().lower() for item in context.get("evidence", [])}
     frame = context.get("closed_candle_frame")
     if frame is None or getattr(frame, "empty", True) or "timestamp" not in frame.columns:
         return False, "closed_candle_frame_missing"
@@ -11704,228 +11703,57 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
         current_price, volatility = float(execution_price), float(atr_value)
     except (TypeError, ValueError, OverflowError, IndexError):
         return False, "closed_candle_or_execution_reference_invalid"
-    if (
-        latest_ts <= 0 or timeframe_ms <= 0
-        or not math.isfinite(current_price) or not math.isfinite(volatility)
-        or current_price <= 0 or volatility <= 0
-    ):
+    if (latest_ts <= 0 or timeframe_ms <= 0 or not math.isfinite(current_price)
+            or not math.isfinite(volatility) or current_price <= 0 or volatility <= 0):
         return False, "closed_candle_or_execution_reference_invalid"
-
-    setup_name = str(context.get("setup_type") or "").strip().upper()
-    if setup_name != "INSTITUTIONAL_GOLDEN_CROSS":
+    if str(context.get("setup_type") or "").strip().upper() != "INSTITUTIONAL_GOLDEN_CROSS":
         return False, "ONLY_EMA50_EMA100_INSTITUTIONAL_ZONE_ENTRY_ENABLED"
-    if setup_name == "INSTITUTIONAL_GOLDEN_CROSS":
-        gate = context.get("zone_retest_gate") if isinstance(context.get("zone_retest_gate"), dict) else {}
-        golden = context.get("golden_cross") if isinstance(context.get("golden_cross"), dict) else {}
-        cross = golden.get("cross") if isinstance(golden.get("cross"), dict) else {}
-        zone = golden.get("zone") if isinstance(golden.get("zone"), dict) else {}
-        quality = golden.get("zone_quality") if isinstance(golden.get("zone_quality"), dict) else {}
-        retest = golden.get("retest") if isinstance(golden.get("retest"), dict) else {}
-        confirmations = golden.get("confirmations") if isinstance(golden.get("confirmations"), dict) else {}
-        try:
-            cross_ts = int(cross.get("cross_timestamp"))
-            breakout_ts = int(retest.get("breakout_timestamp"))
-            retest_ts = int(retest.get("timestamp"))
-            zone_low = float(zone.get("low"))
-            zone_high = float(zone.get("high"))
-            score = float(quality.get("score"))
-        except (TypeError, ValueError, OverflowError):
-            return False, "golden_cross_event_zone_proof_missing"
-        if (
-            gate.get("allowed") is not True
-            or golden.get("state") != "ENTRY_READY"
-            or cross.get("status") != "CONFIRMED"
-            or not context.get("golden_cross_event_id")
-            or str(context.get("golden_cross_event_id")) != str(cross.get("cross_event_id"))
-            or str(gate.get("cross_event_id")) != str(cross.get("cross_event_id"))
-            or str(gate.get("zone_event_id")) != str(golden.get("zone_event_id"))
-            or cross_ts not in closed_timestamps
-            or breakout_ts not in closed_timestamps
-            or retest_ts not in closed_timestamps
-            or not (cross_ts < breakout_ts < retest_ts <= latest_ts)
-            or latest_ts - retest_ts > timeframe_ms
-            or score < 70
-            or not confirmations or not all(confirmations.values())
-            or not (0 < zone_low < zone_high)
-        ):
-            return False, "golden_cross_event_zone_retest_or_confirmation_mismatch"
-        # A crossover is a setup signal, not an execution location. Entry must
-        # remain at the actual institutional zone/OB; being near the EMA cross
-        # cannot substitute for being at the zone.
-        distance_to_zone = max(zone_low - current_price, 0.0, current_price - zone_high) / volatility
-        if distance_to_zone > 0.35:
-            return False, f"golden_cross_entry_outside_institutional_zone={distance_to_zone:.4f}ATR"
-        return True, f"golden_cross_verified institutional_zone_distance={distance_to_zone:.4f}ATR"
-    if setup_name != "EARLY_CROSS_CONTINUATION":
-        # Independent Reversal/Continuation engines authorize their own
-        # pattern. The execution boundary independently verifies event freshness
-        # and that price has not escaped the exact institutional entry zone.
-        allowed_setups = {
-            "LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL",
-            "EXHAUSTION_REVERSAL", "TREND_CONTINUATION_RETEST",
-            "ACCEPTANCE_CONTINUATION",
-        }
-        independent = context.get("independent_setup_gate")
-        if not isinstance(independent, dict):
-            independent = context.get("zone_retest_gate")
-        if setup_name not in allowed_setups or not isinstance(independent, dict):
-            return False, "independent_setup_type_or_gate_missing"
-        try:
-            event_id = str(context.get("event_id") or "")
-            gate_event_id = str(independent.get("event_id") or "")
-            origin_ts = int(independent.get("origin_timestamp"))
-            retest_ts = int(independent.get("retest_timestamp") or 0)
-            max_age_bars = int(independent.get("max_event_age_bars", 48))
-            zone_low = float(independent.get("entry_zone_low", context.get("entry_zone_low")))
-            zone_high = float(independent.get("entry_zone_high", context.get("entry_zone_high")))
-            max_zone_distance = float(independent.get("max_entry_zone_distance_atr", 1.5))
-        except (TypeError, ValueError, OverflowError):
-            return False, "independent_setup_location_or_event_proof_missing"
-        if (
-            independent.get("allowed") is not True
-            or independent.get("mode") != "INDEPENDENT_SETUP"
-            or str(independent.get("setup_type") or "").upper() != setup_name
-            or not event_id or gate_event_id != event_id
-            or origin_ts <= 0 or origin_ts not in closed_timestamps
-            or latest_ts < origin_ts or latest_ts - origin_ts > max_age_bars * timeframe_ms
-            or (
-                setup_name in {"LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL",
-                               "EXHAUSTION_REVERSAL", "TREND_CONTINUATION_RETEST"}
-                and not (retest_ts > origin_ts and retest_ts in closed_timestamps
-                         and retest_ts <= latest_ts and latest_ts - retest_ts <= timeframe_ms)
-            )
-            or (retest_ts > 0 and (retest_ts not in closed_timestamps or retest_ts <= origin_ts
-                                   or latest_ts < retest_ts or latest_ts - retest_ts > timeframe_ms))
-            or not context.get("evidence")
-            or not all(math.isfinite(v) for v in (zone_low, zone_high, max_zone_distance))
-            or zone_low <= 0 or zone_high <= zone_low or max_zone_distance <= 0
-        ):
-            return False, "independent_setup_event_zone_or_freshness_mismatch"
-        if setup_name == "TREND_CONTINUATION_RETEST":
-            try:
-                structure_ts = int(independent.get("structure_timestamp"))
-                structure_retest_ts = int(independent.get("structure_retest_timestamp"))
-                structure_event = str(independent.get("structure_event") or "").upper()
-            except (TypeError, ValueError, OverflowError):
-                return False, "independent_continuation_structure_proof_missing"
-            expected_direction = "BULLISH" if direction == "BUY" else "BEARISH"
-            if (
-                structure_ts != origin_ts or structure_ts not in closed_timestamps
-                or retest_ts <= 0 or structure_retest_ts != retest_ts or structure_retest_ts not in closed_timestamps
-                or not (structure_ts < structure_retest_ts)
-                or not ("BOS" in structure_event or "CHOCH" in structure_event)
-                or expected_direction not in structure_event
-            ):
-                return False, "independent_continuation_bos_choch_retest_mismatch"
-        # Hard ceiling prevents permissive legacy gate settings (e.g. 1.5 ATR)
-        # from turning an old zone into a chase entry. The current price must be
-        # at/very near the exact zone that produced this setup.
-        distance_to_zone = max(zone_low - current_price, 0.0, current_price - zone_high) / volatility
-        effective_zone_distance = min(max_zone_distance, 0.35)
-        if distance_to_zone > effective_zone_distance:
-            return False, f"independent_setup_entry_outside_institutional_zone={distance_to_zone:.4f}ATR"
-        return True, (
-            f"independent_setup_verified setup={setup_name} "
-            f"zone_distance={distance_to_zone:.4f}ATR retest_age_bars="
-            f"{(latest_ts - retest_ts) // timeframe_ms if retest_ts > 0 else 0} event_age_bars="
-            f"{(latest_ts - origin_ts) // timeframe_ms}"
-        )
 
-    early = context.get("early_cross") if isinstance(context.get("early_cross"), dict) else {}
     gate = context.get("zone_retest_gate") if isinstance(context.get("zone_retest_gate"), dict) else {}
-    zone = early.get("zone") if isinstance(early.get("zone"), dict) else {}
-    cross_id = str(context.get("cross_event_id") or "")
-    early_id = str(early.get("cross_event_id") or "")
-    gate_id = str(gate.get("cross_event_id") or "")
-    zone_id = str(zone.get("zone_id") or "")
+    golden = context.get("golden_cross") if isinstance(context.get("golden_cross"), dict) else {}
+    cross = golden.get("cross") if isinstance(golden.get("cross"), dict) else {}
+    zone = golden.get("zone") if isinstance(golden.get("zone"), dict) else {}
+    quality = golden.get("zone_quality") if isinstance(golden.get("zone_quality"), dict) else {}
+    retest = golden.get("retest") if isinstance(golden.get("retest"), dict) else {}
+    confirmations = golden.get("confirmations") if isinstance(golden.get("confirmations"), dict) else {}
     try:
-        cross_ts = int(early.get("cross_timestamp"))
-        retest_ts = int(early.get("retest_timestamp"))
-        trigger_ts = int(early.get("trigger_timestamp"))
-        age = int(early.get("cross_age_bars"))
-        zone_ts = int(zone.get("available_timestamp", zone.get("created_timestamp")))
-        zone_low, zone_high = float(zone.get("low")), float(zone.get("high"))
-        ema9, vwap = float(early.get("ema9")), float(early.get("session_vwap"))
-        retest_anchor = str(early.get("retest_anchor") or "INSTITUTIONAL_ZONE").upper()
-        retest_anchor_low = float(early.get("retest_anchor_low", zone_low))
-        retest_anchor_high = float(early.get("retest_anchor_high", zone_high))
-        gate_anchor_low = float(gate.get("retest_anchor_low", zone_low))
-        gate_anchor_high = float(gate.get("retest_anchor_high", zone_high))
-        max_zone_distance = float(gate.get("max_zone_distance_atr"))
-        max_cross_distance = float(gate.get("max_cross_distance_atr"))
+        cross_ts, retest_ts = int(cross.get("cross_timestamp")), int(retest.get("timestamp"))
+        zone_low, zone_high, score = float(zone.get("low")), float(zone.get("high")), float(quality.get("score"))
     except (TypeError, ValueError, OverflowError):
-        return False, "cross_retest_zone_or_distance_proof_missing"
-    expected_zone_direction = "BULLISH" if direction == "BUY" else "BEARISH"
+        return False, "golden_cross_event_zone_proof_missing"
+    mode = str(retest.get("mode") or golden.get("entry_mode") or "TREND_RETEST").upper()
+    threshold = 50 if mode == "EARLY_SCALP" else 70
+    breakout_raw = retest.get("breakout_timestamp")
+    if mode == "TREND_RETEST":
+        try:
+            breakout_ts = int(breakout_raw)
+        except (TypeError, ValueError, OverflowError):
+            return False, "golden_cross_breakout_proof_missing"
+        breakout_valid = breakout_ts in closed_timestamps and cross_ts < breakout_ts < retest_ts
+    elif mode == "EARLY_SCALP":
+        breakout_valid = breakout_raw in (None, 0, "")
+    else:
+        return False, "golden_cross_entry_mode_invalid"
+
     if (
-        early.get("status") != "ACCEPT"
-        or early.get("reason") != "EARLY_INSTITUTIONAL_CROSS_CONFIRMED"
-        or str(early.get("side") or "").upper() != direction
-        or early.get("retest_confirmed") is not True
-        or early.get("momentum_path_confirmed") is not True
-        or not cross_id or cross_id != early_id or cross_id != gate_id
-        or not zone_id or not cross_id.endswith(f":ZONE:{zone_id}")
-        or (
-            f":RETEST:{retest_ts}:TRIGGER:{trigger_ts}:ANCHOR:{retest_anchor}:ZONE:" not in cross_id
-            if early.get("retest_anchor") else
-            f":RETEST:{retest_ts}:TRIGGER:{trigger_ts}:ZONE:" not in cross_id
-        )
-        or str(zone.get("direction") or "").upper() != expected_zone_direction
-        or zone.get("approval") != "APPROVED"
-        or gate.get("allowed") is not True
-        or str(gate.get("zone_id") or "") != zone_id
-        or int(gate.get("retest_timestamp") or 0) != retest_ts
-        or int(gate.get("trigger_timestamp") or 0) != trigger_ts
-        or int(gate.get("cross_timestamp") or 0) != cross_ts
-        or int(gate.get("zone_timestamp") or 0) != zone_ts
-        or str(gate.get("selected_anchor") or "") != "INSTITUTIONAL_ZONE"
-        or str(gate.get("retest_anchor") or "INSTITUTIONAL_ZONE") != retest_anchor
-        or retest_anchor != "INSTITUTIONAL_ZONE"
-        or not all(math.isfinite(v) for v in (retest_anchor_low, retest_anchor_high, gate_anchor_low, gate_anchor_high))
-        or retest_anchor_low <= 0 or retest_anchor_high <= retest_anchor_low
-        or not math.isclose(retest_anchor_low, gate_anchor_low, rel_tol=0.0, abs_tol=1e-10)
-        or not math.isclose(retest_anchor_high, gate_anchor_high, rel_tol=0.0, abs_tol=1e-10)
-        or (
-            ("CONTINUATION" in str(context.get("setup_type") or "").upper()
-             and str(context.get("setup_type") or "").upper() != "EARLY_CROSS_CONTINUATION")
-            and not (
-                0 < cross_ts < int(gate.get("structure_timestamp") or 0) < retest_ts
-                and int(gate.get("structure_retest_timestamp") or 0) == retest_ts
-                and str(gate.get("structure_zone_kind") or "").upper() == str(zone.get("kind") or "").upper()
-                and ("BOS" in str(gate.get("structure_event") or "").upper()
-                     or "CHOCH" in str(gate.get("structure_event") or "").upper())
-                and (("BULLISH" if direction == "BUY" else "BEARISH")
-                     in str(gate.get("structure_event") or "").upper())
-                and int(gate.get("structure_timestamp") or 0) in closed_timestamps
-            )
-        )
-        or not (0 < cross_ts < retest_ts <= trigger_ts == latest_ts and 0 < zone_ts < retest_ts)
-        or cross_ts not in closed_timestamps or zone_ts not in closed_timestamps
-        or retest_ts not in closed_timestamps or trigger_ts not in closed_timestamps
-        or age < 0 or age > 2
-        or latest_ts - cross_ts > 2 * timeframe_ms
-        or trigger_ts - retest_ts > timeframe_ms
-        or not all(math.isfinite(v) for v in (zone_low, zone_high, ema9, vwap, max_zone_distance, max_cross_distance))
-        or zone_low <= 0 or zone_high <= zone_low or max_zone_distance < 0 or max_cross_distance < 0
-        or f"cross_event_id:{cross_id}".lower() not in evidence
-        or f"retest_confirmed:{retest_ts}".lower() not in evidence
+        gate.get("allowed") is not True or golden.get("state") != "ENTRY_READY"
+        or cross.get("status") != "CONFIRMED"
+        or not context.get("golden_cross_event_id")
+        or str(context.get("golden_cross_event_id")) != str(cross.get("cross_event_id"))
+        or str(gate.get("cross_event_id")) != str(cross.get("cross_event_id"))
+        or str(gate.get("zone_event_id")) != str(golden.get("zone_event_id"))
+        or cross_ts not in closed_timestamps or retest_ts not in closed_timestamps
+        or not (cross_ts < retest_ts <= latest_ts) or not breakout_valid
+        or latest_ts - retest_ts > timeframe_ms or score < threshold
+        or retest.get("confirmed") is not True
+        or confirmations.get("entry_allowed") is not True
+        or not (0 < zone_low < zone_high)
     ):
-        return False, "cross_event_zone_identity_or_freshness_mismatch"
-
+        return False, "golden_cross_event_zone_retest_or_confirmation_mismatch"
     distance_to_zone = max(zone_low - current_price, 0.0, current_price - zone_high) / volatility
-    cross_low, cross_high = min(ema9, vwap), max(ema9, vwap)
-    distance_to_cross = max(cross_low - current_price, 0.0, current_price - cross_high) / volatility
-    # EMA/VWAP proximity cannot replace institutional location. Cross must be
-    # confirmed at the approved OB/zone and the executable price must still be there.
-    if distance_to_zone > min(max_zone_distance, 0.35):
-        return False, (
-            f"execution_price_outside_institutional_zone="
-            f"{distance_to_zone:.4f}ATR"
-        )
-    return True, (
-        f"cross_retest_verified anchor=INSTITUTIONAL_ZONE "
-        f"cross={distance_to_cross:.4f}ATR zone={distance_to_zone:.4f}ATR"
-    )
-
+    if distance_to_zone > 0.35:
+        return False, f"golden_cross_entry_outside_institutional_zone={distance_to_zone:.4f}ATR"
+    return True, f"golden_cross_verified mode={mode} institutional_zone_distance={distance_to_zone:.4f}ATR"
 
 def smart_opportunity_selection():
     """Unified Watchlist -> institutional engines -> one existing GGP execution path."""
