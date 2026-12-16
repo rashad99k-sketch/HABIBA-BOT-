@@ -1419,8 +1419,6 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
     if _retest_confirmed is None:
         _retest_confirmed = any("retest" in item and ("confirmed" in item or "accepted" in item) for item in _decision_evidence)
     _rejection_confirmed = _readiness_retest_data.get("rejection_confirmed")
-    if _rejection_confirmed is None and _readiness_retest_data.get("confirmed") is True:
-        _rejection_confirmed = True
     if _rejection_confirmed is None:
         _rejection_confirmed = any("rejection" in item and ("confirmed" in item or "accepted" in item) for item in _decision_evidence)
     _authorized_zone_side = str(
