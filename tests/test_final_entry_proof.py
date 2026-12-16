@@ -83,15 +83,19 @@ def _independent_context(setup):
     context = _context()
     context.update({
         "setup_type": setup,
+        "decision_state": "ENTRY_READY",
         "event_id": "independent-event-1",
         "evidence": ["closed_candle_institutional_setup", "directional_retest_confirmed"],
         "independent_setup_gate": {
             "allowed": True,
+            "status": "ACCEPT",
             "mode": "INDEPENDENT_SETUP",
             "setup_type": setup,
             "event_id": "independent-event-1",
             "origin_timestamp": CROSS_TS,
             "retest_timestamp": LATEST,
+            "zone_available_timestamp": CROSS_TS - 900_000,
+            "entry_zone_kind": "ORDER_BLOCK",
             "max_event_age_bars": 48,
             "entry_zone_low": 99.5,
             "entry_zone_high": 100.5,
@@ -128,12 +132,33 @@ def test_final_proof_rejects_independent_event_identity_mismatch():
     assert reason == "independent_setup_event_zone_or_freshness_mismatch"
 
 
-def test_final_proof_keeps_legacy_ema9_cross_path_disabled():
+def test_final_proof_requires_entry_ready_and_keeps_legacy_ema9_cross_disabled():
     context = _context()
     context["setup_type"] = "EARLY_CROSS_CONTINUATION"
+    context["decision_state"] = "ENTRY_READY"
     ok, reason = _final_entry_proof(context, "BUY", 100.2, 1.0)
     assert not ok
     assert reason == "unsupported_institutional_setup_type"
+
+    context = _context()
+    context["decision_state"] = "WAITING_FOR_RETEST"
+    ok, reason = _final_entry_proof(context, "BUY", 100.2, 1.0)
+    assert not ok
+    assert reason == "entry_decision_not_ready"
+
+
+def test_final_proof_rejects_independent_setup_without_exact_zone_gate():
+    context = _independent_context("FAILED_AUCTION_REVERSAL")
+    context.pop("independent_setup_gate")
+    ok, reason = _final_entry_proof(context, "BUY", 100.2, 1.0)
+    assert not ok
+    assert reason == "independent_setup_type_or_gate_missing"
+
+    context = _independent_context("FAILED_AUCTION_REVERSAL")
+    context["independent_setup_gate"]["zone_available_timestamp"] = LATEST
+    ok, reason = _final_entry_proof(context, "BUY", 100.2, 1.0)
+    assert not ok
+    assert reason == "independent_setup_event_zone_or_freshness_mismatch"
 
 
 def test_final_proof_rejects_side_mismatch_and_missing_proof_flag():
