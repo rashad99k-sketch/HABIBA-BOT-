@@ -57,8 +57,9 @@ def test_missing_zone_inputs_are_unrated_by_evidence_not_fabricated():
         as_of_timestamp=int(frame.timestamp.iloc[-1]),
     )
 
-    assert result["score"] == 0
-    assert result["classification"] == "WEAK"
+    assert result["score"] is None
+    assert result["classification"] == "UNRATED"
+    assert result["status"] == "INSUFFICIENT_DATA"
     assert result["points"]["origin_strength"] == 0
     assert result["points"]["zone_freshness"] == 0
     assert result["points"]["mitigation_health"] == 0
