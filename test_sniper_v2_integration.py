@@ -435,32 +435,49 @@ def test_entry_capability_is_bound_to_thread_event_symbol_side_and_setup(monkeyp
     "TREND_CONTINUATION_RETEST",
     "ACCEPTANCE_CONTINUATION",
 ])
-def test_independent_institutional_capability_does_not_require_cross_event_id(setup_type):
+def test_independent_institutional_capability_requires_exact_gate_but_not_cross_id(setup_type):
     symbol = "BTC/USDT:USDT"
     canonical = ggpbot.roro_canonical_symbol(symbol)
     event_id = f"independent-event:{setup_type}"
+    gate = {
+        "allowed": True, "status": "ACCEPT", "mode": "INDEPENDENT_SETUP",
+        "setup_type": setup_type, "event_id": event_id,
+        "entry_zone_kind": "ORDER_BLOCK",
+        "entry_zone_low": 99.5, "entry_zone_high": 100.5,
+        "zone_available_timestamp": 1_699_999_000_000,
+        "origin_timestamp": 1_700_000_000_000,
+        "retest_timestamp": 1_700_000_900_000,
+        "max_entry_zone_distance_atr": 1.5,
+    }
     context = {
         "entry_authority": "UNIFIED_WATCHLIST",
         "entry_type": "RORO_INSTITUTIONAL",
+        "decision_state": "ENTRY_READY",
         "event_id": event_id,
-        "symbol": canonical,
-        "side": "SELL",
-        "setup_type": setup_type,
+        "symbol": canonical, "side": "SELL", "setup_type": setup_type,
+        "independent_setup_gate": gate,
         "authorization": {
-            "authority": "UNIFIED_WATCHLIST",
-            "event_id": event_id,
-            "symbol": canonical,
-            "side": "SELL",
+            "authority": "UNIFIED_WATCHLIST", "event_id": event_id,
+            "symbol": canonical, "side": "SELL",
+            "decision_state": "ENTRY_READY", "setup_type": setup_type,
+            "strategy_family": "INSTITUTIONAL_PRICE_ACTION",
         },
     }
     ggpbot._ENTRY_AUTHORITY_LOCAL.context = context
     try:
+        # Independent entry is valid without a cross event ID.
+        assert ggpbot._entry_authorized_for(symbol, "SELL", "RORO_INSTITUTIONAL")
+        # A missing gate must fail closed.
+        context.pop("independent_setup_gate")
+        assert not ggpbot._entry_authorized_for(symbol, "SELL", "RORO_INSTITUTIONAL")
+        # Restore and verify a mismatched zone/event cannot authorize.
+        context["independent_setup_gate"] = dict(gate, event_id="different-event")
         assert not ggpbot._entry_authorized_for(symbol, "SELL", "RORO_INSTITUTIONAL")
     finally:
         ggpbot._ENTRY_AUTHORITY_LOCAL.context = None
 
 
-def test_early_cross_capability_still_requires_exact_cross_identity():
+def test_early_cross_capability_is_disabled_even_with_exact_cross_identity():
     symbol = "BTC/USDT:USDT"
     canonical = ggpbot.roro_canonical_symbol(symbol)
     event_id = "early-cross-event"
@@ -468,60 +485,53 @@ def test_early_cross_capability_still_requires_exact_cross_identity():
     context = {
         "entry_authority": "UNIFIED_WATCHLIST",
         "entry_type": "RORO_INSTITUTIONAL",
+        "decision_state": "ENTRY_READY",
         "event_id": event_id,
-        "symbol": canonical,
-        "side": "BUY",
+        "symbol": canonical, "side": "BUY",
         "setup_type": "EARLY_CROSS_CONTINUATION",
         "cross_event_id": cross_event_id,
         "authorization": {
-            "authority": "UNIFIED_WATCHLIST",
-            "event_id": event_id,
-            "symbol": canonical,
-            "side": "BUY",
+            "authority": "UNIFIED_WATCHLIST", "event_id": event_id,
+            "symbol": canonical, "side": "BUY",
+            "decision_state": "ENTRY_READY",
+            "setup_type": "EARLY_CROSS_CONTINUATION",
             "cross_event_id": cross_event_id,
         },
     }
     ggpbot._ENTRY_AUTHORITY_LOCAL.context = context
     try:
         assert not ggpbot._entry_authorized_for(symbol, "BUY", "RORO_INSTITUTIONAL")
-        context["authorization"]["cross_event_id"] = "different-cross-event"
-        assert not ggpbot._entry_authorized_for(symbol, "BUY", "RORO_INSTITUTIONAL")
-        context["authorization"].pop("cross_event_id")
-        assert not ggpbot._entry_authorized_for(symbol, "BUY", "RORO_INSTITUTIONAL")
-        context["cross_event_id"] = ""
-        assert not ggpbot._entry_authorized_for(symbol, "BUY", "RORO_INSTITUTIONAL")
+
+
     finally:
         ggpbot._ENTRY_AUTHORITY_LOCAL.context = None
 
 
-def test_independent_capability_reaches_execute_entry_final_proof_without_cross_id(monkeypatch):
+def test_execute_entry_rejects_independent_setup_without_exact_retest_gate(monkeypatch):
     logs = []
     monkeypatch.setattr(ggpbot, "log_execution", lambda message, *args, **kwargs: logs.append(str(message)))
     symbol = "BTC/USDT:USDT"
     canonical = ggpbot.roro_canonical_symbol(symbol)
     event_id = "independent-event:execute-entry"
     context = {
-        "entry_authority": "UNIFIED_WATCHLIST",
-        "entry_type": "RORO_INSTITUTIONAL",
-        "event_id": event_id,
-        "symbol": canonical,
-        "side": "SELL",
+        "entry_authority": "UNIFIED_WATCHLIST", "entry_type": "RORO_INSTITUTIONAL",
+        "decision_state": "ENTRY_READY", "event_id": event_id,
+        "symbol": canonical, "side": "SELL",
         "setup_type": "LIQUIDITY_SWEEP_REVERSAL",
-        # Missing cross_event_id is intentional: this is an independent setup.
         "authorization": {
-            "authority": "UNIFIED_WATCHLIST",
-            "event_id": event_id,
-            "symbol": canonical,
-            "side": "SELL",
+            "authority": "UNIFIED_WATCHLIST", "event_id": event_id,
+            "symbol": canonical, "side": "SELL",
+            "decision_state": "ENTRY_READY", "setup_type": "LIQUIDITY_SWEEP_REVERSAL",
+            "strategy_family": "INSTITUTIONAL_PRICE_ACTION",
         },
-        # Force the existing final proof to reject safely before any order path.
         "final_entry_proof_required": False,
+        # No independent_setup_gate: must be rejected before order path.
     }
     ggpbot._ENTRY_AUTHORITY_LOCAL.context = context
     try:
         result = ggpbot.execute_entry(
             "SELL", symbol, 100.0, 102.0, 99.0, 98.0,
-            5.0, "test independent authority", 1.0,
+            5.0, "test missing independent proof", 1.0,
             "REVERSAL", "RORO_INSTITUTIONAL", "INSTITUTIONAL",
         )
     finally:
