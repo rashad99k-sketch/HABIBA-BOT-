@@ -206,3 +206,20 @@ def test_market_wide_structure_liquidity_fvg_and_volume_do_not_score_unrelated_z
     assert evidence["liquidity_sweep"]["points"] == 0
     assert evidence["fvg_imbalance"]["points"] == 0
     assert evidence["volume_confirmation"]["points"] == 0
+
+
+def test_bridge_keeps_zone_with_only_price_bounds_unrated():
+    frame = _candles()
+    context = {
+        "price": 100.5,
+        "atr": 1.0,
+        "support_resistance": {
+            "supports": [{"low": 99.0, "high": 100.0}],
+        },
+    }
+
+    zones = bridge._watchlist_zone_assessments(context, "BUY", frame)
+    assert len(zones) == 1
+    assert zones[0]["quality_score"] is None
+    assert zones[0]["classification"] == "UNRATED"
+    assert zones[0]["color"] == "#475569"
