@@ -9897,7 +9897,9 @@ function updateUI(d) {{
                 zone = zone || {{}};
                 const bounds = Number.isFinite(Number(zone.low)) && Number.isFinite(Number(zone.high))
                     ? `${{Number(zone.low).toPrecision(8)}}–${{Number(zone.high).toPrecision(8)}}` : "NOT IDENTIFIED";
-                const score = Number(zone.quality_score);
+                const rawScore = zone.quality_score;
+                const score = rawScore === null || rawScore === undefined || rawScore === ""
+                    ? Number.NaN : Number(rawScore);
                 const scored = Number.isFinite(score);
                 const color = zone.color || "#475569";
                 const evidence = Object.entries(zone.evidence || {{}})
