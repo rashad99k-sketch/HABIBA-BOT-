@@ -421,8 +421,8 @@ def evaluate_watchlist_zone_quality(
     return {
         "status": status, "score": score, "classification": classification,
         "side": str(side or "").upper(), "zone_id": str(raw.get("zone_id") or ""),
-        "trade_quality": "NORMAL_TRADE_QUALITY" if score >= 80 and not invalidated else
-                         "SCALP_QUALITY" if score >= 65 and not invalidated else "LOW_QUALITY",
+        "trade_quality": "NORMAL_TRADE_QUALITY" if score >= 70 and not invalidated else
+                         "SCALP_QUALITY" if score >= 55 and not invalidated else "LOW_QUALITY",
         "points": points, "evidence": evidence, "warnings": list(dict.fromkeys(warnings)),
         "retest_quality": base.get("retest_quality", "NOT_CONFIRMED"),
         "zone_tests": base.get("zone_tests"), "invalidated": invalidated,
