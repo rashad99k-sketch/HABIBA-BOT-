@@ -140,3 +140,27 @@ def test_watchlist_zone_scoring_is_observational_and_not_an_entry_authority():
     before = dict(zone)
     evaluate_watchlist_zone_quality("BUY", zone, frame.to_dict("records"))
     assert zone == before
+
+
+def test_old_zone_rejection_is_not_misreported_as_a_current_retest():
+    frame = _candles()
+    ts = int(frame.timestamp.iloc[10])
+    frame.loc[30, ["open", "high", "low", "close"]] = [99.5, 101.0, 99.0, 100.5]
+    frame.loc[30, "volume"] = 1800.0
+    frame.loc[59, ["open", "high", "low", "close"]] = [100.0, 100.3, 99.7, 100.0]
+    context = {
+        "price": 100.0, "atr": 1.0,
+        "order_block": {
+            "zone_id": "old-ob", "low": 99.0, "high": 100.0,
+            "strength": 9.0, "distance_atr": 0.0,
+            "timestamp": ts, "impulse_timestamp": ts + 900_000,
+            "fill_pct": 0.0, "validation": {"valid": True},
+        },
+        "support_resistance": {"supports": [], "resistances": []},
+        "structure": {"bos": None, "choch": None, "mss": None},
+        "liquidity": SimpleNamespace(event="NONE", direction="UNKNOWN"),
+        "fvg": None, "volume_ratio": 1.0,
+    }
+    result = bridge._watchlist_zone_assessments(context, "BUY", frame)
+    assert result
+    assert result[0]["retest_status"] == "NOT_CONFIRMED"
