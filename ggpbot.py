@@ -11733,6 +11733,8 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
             or not math.isfinite(volatility) or current_price <= 0 or volatility <= 0):
         return False, "closed_candle_or_execution_reference_invalid"
     setup_name = str(context.get("setup_type") or "").strip().upper()
+    if context.get("decision_state") != "ENTRY_READY":
+        return False, "entry_decision_not_ready"
     if setup_name in {
         "LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL",
         "EXHAUSTION_REVERSAL", "TREND_CONTINUATION_RETEST",
@@ -11748,26 +11750,31 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
         }
         independent = context.get("independent_setup_gate")
         if not isinstance(independent, dict):
-            independent = context.get("zone_retest_gate")
-        if setup_name not in allowed_setups or not isinstance(independent, dict):
             return False, "independent_setup_type_or_gate_missing"
         try:
             event_id = str(context.get("event_id") or "")
             gate_event_id = str(independent.get("event_id") or "")
             origin_ts = int(independent.get("origin_timestamp"))
             retest_ts = int(independent.get("retest_timestamp") or 0)
+            zone_available_ts = int(independent.get("zone_available_timestamp"))
             max_age_bars = int(independent.get("max_event_age_bars", 48))
-            zone_low = float(independent.get("entry_zone_low", context.get("entry_zone_low")))
-            zone_high = float(independent.get("entry_zone_high", context.get("entry_zone_high")))
+            zone_low = float(independent.get("entry_zone_low"))
+            zone_high = float(independent.get("entry_zone_high"))
             max_zone_distance = float(independent.get("max_entry_zone_distance_atr", 1.5))
+            zone_kind = str(independent.get("entry_zone_kind") or "").upper()
         except (TypeError, ValueError, OverflowError):
             return False, "independent_setup_location_or_event_proof_missing"
         if (
             independent.get("allowed") is not True
+            or independent.get("status") != "ACCEPT"
             or independent.get("mode") != "INDEPENDENT_SETUP"
             or str(independent.get("setup_type") or "").upper() != setup_name
+            or zone_kind not in {"ORDER_BLOCK", "FVG", "SUPPORT", "RESISTANCE"}
             or not event_id or gate_event_id != event_id
             or origin_ts <= 0 or origin_ts not in closed_timestamps
+            or zone_available_ts <= 0 or zone_available_ts >= retest_ts
+            or retest_ts <= origin_ts or retest_ts not in closed_timestamps
+            or latest_ts < retest_ts
             or latest_ts < origin_ts or latest_ts - origin_ts > max_age_bars * timeframe_ms
             or (
                 setup_name in {"LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL",
