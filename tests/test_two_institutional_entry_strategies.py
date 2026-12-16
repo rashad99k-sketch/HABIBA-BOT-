@@ -118,7 +118,7 @@ def test_golden_cross_outside_strong_zone_is_invalidated(monkeypatch):
         "kind": "DEMAND", "low": 10, "high": 20, "strength": 9,
     }])
     assert result["state"] == OpportunityState.INVALIDATED.value
-    assert result["reason"] == "CROSS_OUTSIDE_STRONG_INSTITUTIONAL_ZONE"
+    assert result["reason"] == "NO_CAUSAL_QUALIFIED_INSTITUTIONAL_ZONE"
 
 
 def test_golden_cross_inside_zone_retest_and_momentum_reaches_entry_ready(monkeypatch):
@@ -218,3 +218,97 @@ def test_strategy_contract_has_no_third_entry_strategy():
     assert strategy_for_setup("LIQUIDITY_SWEEP_REVERSAL") == INSTITUTIONAL_PRICE_ACTION
     assert strategy_for_setup("EARLY_CROSS_CONTINUATION") == INSTITUTIONAL_ZONE_GOLDEN_CROSS
     assert strategy_for_setup("EMA9_VWAP_STANDALONE") == "NONE"
+
+
+def _zone_eval_frame():
+    values = np.r_[np.linspace(100, 80, 110), [81, 82, 83]]
+    frame = _frame(values)
+    frame.loc[111, ["open", "low", "high", "close"]] = [82.7, 81.8, 83.5, 83.2]
+    frame.loc[112, ["open", "low", "high", "close"]] = [82.0, 81.7, 83.5, 83.1]
+    return frame
+
+
+def test_zone_can_form_after_cross_without_cross_candle_overlap(monkeypatch):
+    frame = _zone_eval_frame()
+    cross_ts = int(frame.timestamp.iloc[105])
+    monkeypatch.setattr(ies, "detect_ema50_100_cross", lambda *args, **kwargs: {
+        "status": "CONFIRMED", "cross_timestamp": cross_ts, "cross_event_id": "cross-later-zone",
+        "direction": "BUY", "cross_age_bars": 7, "ema50": 90.0, "ema100": 89.0,
+    })
+    monkeypatch.setattr(ies, "_momentum", lambda x: {
+        "macd_direction": "BULLISH", "macd_histogram": 0.1, "tsi_direction": "BEARISH",
+        "macd": 1.0, "tsi": -1.0,
+    })
+    monkeypatch.setattr(ies, "_adx", lambda x: 12.0)
+    monkeypatch.setattr(zone_quality_evaluator, "evaluate_zone_quality", lambda *args, **kwargs: {
+        "status": "VALID", "score": 80, "classification": "STRONG BULLISH",
+    })
+    result = evaluate_golden_cross_setup(frame, "BUY", [{
+        "kind": "DEMAND", "low": 80.5, "high": 82.5,
+        "zone_id": "zone-after-cross", "formation_timestamp": int(frame.timestamp.iloc[110]),
+    }])
+    assert result["state"] == OpportunityState.ENTRY_READY.value
+    assert result["entry_mode"] == "TREND_RETEST"
+
+
+def test_moderate_zone_can_trigger_early_scalp_without_adx_or_volume_veto(monkeypatch):
+    frame = _zone_eval_frame()
+    cross_ts = int(frame.timestamp.iloc[105])
+    monkeypatch.setattr(ies, "detect_ema50_100_cross", lambda *args, **kwargs: {
+        "status": "CONFIRMED", "cross_timestamp": cross_ts, "cross_event_id": "cross-scalp",
+        "direction": "BUY", "cross_age_bars": 8, "ema50": 90.0, "ema100": 89.0,
+    })
+    monkeypatch.setattr(ies, "_momentum", lambda x: {
+        "macd_direction": "BULLISH", "macd_histogram": 0.1, "tsi_direction": "BULLISH",
+        "macd": 1.0, "tsi": 20.0,
+    })
+    monkeypatch.setattr(ies, "_adx", lambda x: 12.0)
+    monkeypatch.setattr(zone_quality_evaluator, "evaluate_zone_quality", lambda *args, **kwargs: {
+        "status": "VALID", "score": 60, "classification": "MODERATE BULLISH",
+        "trade_quality": "SCALP_QUALITY",
+    })
+    result = evaluate_golden_cross_setup(frame, "BUY", [{
+        "kind": "DEMAND", "low": 80.5, "high": 82.5,
+        "zone_id": "moderate-scalp", "formation_timestamp": int(frame.timestamp.iloc[110]),
+    }])
+    assert result["state"] == OpportunityState.ENTRY_READY.value
+    assert result["entry_mode"] == "EARLY_SCALP"
+    assert result["confirmations"]["entry_allowed"] is True
+    assert result["confirmations"]["adx_supportive"] is False
+    assert result["confirmations"]["volume_supportive"] is False
+
+
+def test_both_macd_and_tsi_opposing_block_early_scalp(monkeypatch):
+    frame = _zone_eval_frame()
+    cross_ts = int(frame.timestamp.iloc[105])
+    monkeypatch.setattr(ies, "detect_ema50_100_cross", lambda *args, **kwargs: {
+        "status": "CONFIRMED", "cross_timestamp": cross_ts, "cross_event_id": "cross-opposed",
+        "direction": "BUY", "cross_age_bars": 8, "ema50": 90.0, "ema100": 89.0,
+    })
+    monkeypatch.setattr(ies, "_momentum", lambda x: {
+        "macd_direction": "BEARISH", "macd_histogram": -0.1, "tsi_direction": "BEARISH",
+        "macd": -1.0, "tsi": -20.0,
+    })
+    monkeypatch.setattr(ies, "_adx", lambda x: 20.0)
+    monkeypatch.setattr(zone_quality_evaluator, "evaluate_zone_quality", lambda *args, **kwargs: {
+        "status": "VALID", "score": 60, "classification": "MODERATE BULLISH",
+        "trade_quality": "SCALP_QUALITY",
+    })
+    result = evaluate_golden_cross_setup(frame, "BUY", [{
+        "kind": "DEMAND", "low": 80.5, "high": 82.5, "zone_id": "opposed-scalp",
+        "formation_timestamp": int(frame.timestamp.iloc[110]),
+    }])
+    assert result["state"] == OpportunityState.RETEST_CONFIRMED.value
+    assert result["reason"] == "CONFIRMED_OPPOSING_MACD_TSI"
+
+
+def test_evaluator_requests_full_closed_history_for_active_ema_regime(monkeypatch):
+    frame = _zone_eval_frame()
+    seen = {}
+    def detector(*args, **kwargs):
+        seen.update(kwargs)
+        return {"status": "WAIT", "reason": "NO_FRESH_EMA50_EMA100_CROSS"}
+    monkeypatch.setattr(ies, "detect_ema50_100_cross", detector)
+    result = evaluate_golden_cross_setup(frame, "BUY", [])
+    assert seen["max_age_bars"] == len(frame)
+    assert result["state"] == OpportunityState.NEAR_SETUP.value
