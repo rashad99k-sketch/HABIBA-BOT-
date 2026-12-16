@@ -1304,7 +1304,8 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             and np.isfinite(_zone_low) and np.isfinite(_zone_high)
             and 0 < _zone_low < _zone_high):
         _zone_low = _zone_high = None
-    if _zone_low is None:
+    if (_zone_low is None
+            and zone_retest_gate.get("mode") != "INDEPENDENT_SETUP"):
         _sr = context.get("support_resistance") if isinstance(context.get("support_resistance"), dict) else {}
         _sr_key = "supports" if side == "BUY" else "resistances"
         _sr_rows = _sr.get(_sr_key, []) if isinstance(_sr.get(_sr_key, []), list) else []
@@ -1331,10 +1332,43 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             _, _zone_low, _zone_high = min(_sr_valid, key=lambda row: row[0])
             _zone_low, _zone_high = float(_zone_low), float(_zone_high)
     if zone_retest_gate.get("mode") == "INDEPENDENT_SETUP":
+        # Independent entry proof must use the exact zone the engine retested.
+        # A nearby generic SR zone may not replace a missing/mismatched causal zone.
+        _decision_zone_low = getattr(decision, "entry_zone_low", None)
+        _decision_zone_high = getattr(decision, "entry_zone_high", None)
+        _decision_zone_kind = str(getattr(decision, "entry_zone_kind", "") or "").upper()
+        _decision_zone_ts = getattr(decision, "zone_available_timestamp", None)
+        _causal_kinds = {"ORDER_BLOCK", "FVG", "SUPPORT", "RESISTANCE"}
+        try:
+            _decision_zone_low = float(_decision_zone_low)
+            _decision_zone_high = float(_decision_zone_high)
+            _decision_zone_valid = (
+                np.isfinite(_decision_zone_low) and np.isfinite(_decision_zone_high)
+                and 0 < _decision_zone_low < _decision_zone_high
+                and _decision_zone_kind in _causal_kinds
+                and _decision_zone_ts is not None
+                and int(_decision_zone_ts) > 0
+                and int(_decision_zone_ts) < int(_retest_ts)
+            )
+        except (TypeError, ValueError, OverflowError):
+            _decision_zone_valid = False
+        if _decision_zone_valid:
+            _zone_low, _zone_high = _decision_zone_low, _decision_zone_high
+            _retest_zone_kind = _decision_zone_kind
+        else:
+            _zone_low = _zone_high = None
+            zone_retest_gate.update({
+                "allowed": False, "status": "WAIT",
+                "reason": "INDEPENDENT_CAUSAL_RETEST_ZONE_PROOF_MISSING",
+            })
+            if decision_state == DecisionState.ENTRY_READY.value:
+                decision_state = DecisionState.WAITING_FOR_RETEST.value
+                decision_reason = zone_retest_gate["reason"]
         zone_retest_gate.update({
             "entry_zone_low": _zone_low,
             "entry_zone_high": _zone_high,
-            "entry_zone_kind": _retest_zone_kind or ("ORDER_BLOCK" if ob_ok else "FVG" if fvg_ok else "SUPPORT" if side == "BUY" else "RESISTANCE"),
+            "entry_zone_kind": _retest_zone_kind,
+            "zone_available_timestamp": int(_decision_zone_ts) if _decision_zone_valid else None,
         })
         try:
             _zone_distance = (
