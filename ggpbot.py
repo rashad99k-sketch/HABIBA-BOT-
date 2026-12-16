@@ -2411,7 +2411,7 @@ class InstitutionalTradeBrain:
 
 # ========== NEW TRADE MANAGEMENT BOARD (INSTITUTIONAL GRADE) ==========
 from enum import Enum as PyEnum
-from ggp_profit_brain import (classify_profit_mode, advance_profit_mode, range_target_price, target_reached,
+from ggp_profit_brain import (classify_profit_mode, classify_entry_management_profile, advance_profit_mode, range_target_price, target_reached,
                               select_range_target_pct, tp2_reassessment, thesis_failure_action,
                               adaptive_trail_multiplier, ema_trend_context, adaptive_range_target_price,
                               range_reversal_should_exit, range_intrabar_reversal_should_exit,
@@ -2651,6 +2651,10 @@ class TradeManagementBoard:
                 "side": side, "price": current, "roe_pct": roe,
                 "initial_qty": initial, "remaining_qty": remaining,
                 "profit_mode": profit_mode,
+                "entry_setup_type": str(ctx.get("entry_setup_type") or STATE.get("entry_setup_type") or "UNKNOWN"),
+                "entry_management_profile": str(ctx.get("entry_management_profile") or STATE.get("entry_management_profile") or "STANDARD"),
+                "entry_strategy_family": str(ctx.get("entry_strategy_family") or STATE.get("entry_strategy_family") or "NONE"),
+                "entry_event_id": str(ctx.get("entry_event_id") or STATE.get("entry_event_id") or ""),
                 "entry_mode": str(ctx.get("entry_mode") or "UNCLASSIFIED"),
                 "entry_behavior": str(ctx.get("entry_behavior") or "WAIT_FOR_STRUCTURE"),
                 "entry_mode_confidence": safe_float(ctx.get("entry_mode_confidence"), 0.0),
@@ -6225,6 +6229,8 @@ STATE = {
     "peak_drawdown_roe": 0.0,
     "ema_profit_state": "INSUFFICIENT_DATA",
     "entry_quality_snapshot": {},
+    "entry_setup_type": "UNKNOWN", "entry_management_profile": "STANDARD",
+    "entry_strategy_family": "NONE", "entry_event_id": "", "entry_proof_summary": {},
     "profit_mode": STANDARD_MODE, "profit_mode_reason": "awaiting_confirmed_market_regime", "profit_mode_evidence": [],
     "profit_mode_candidate": None, "profit_mode_candidate_count": 0, "profit_mode_last_candle_ts": 0.0,
     "scalp_single_exit_enabled": False,
@@ -7360,6 +7366,11 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 estimated_stop_loss / margin * 100.0 if margin > 0 else 0.0
             ),
             "trade_type": trade_type, "entry_type": entry_type, "be_done": False,
+            "entry_setup_type": str(institutional_entry_ctx.get("setup_type") or "UNKNOWN"),
+            "entry_management_profile": str(institutional_entry_ctx.get("entry_management_profile") or classify_entry_management_profile(institutional_entry_ctx.get("setup_type"), institutional_entry_ctx.get("entry_mode"))),
+            "entry_strategy_family": str(institutional_entry_ctx.get("entry_strategy_family") or "NONE"),
+            "entry_event_id": str(institutional_entry_ctx.get("event_id") or ""),
+            "entry_proof_summary": dict(pending_management_state.get("entry_proof_summary") or {}),
             "strategy_momentum_enabled": bool(institutional_entry_ctx.get("early_cross") or institutional_entry_ctx.get("setup_type") in {"EARLY_CROSS_CONTINUATION", "TREND_CONTINUATION_RETEST", "LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL", "EXHAUSTION_REVERSAL", "ACCEPTANCE_CONTINUATION"}),
             "strategy_momentum": {"status": "WAITING", "reversal_confirmed": False},
             "zone_event": "INSIDE_ZONE" if safe_float(institutional_entry_ctx.get("entry_zone_low"), 0.0) > 0 else "INSUFFICIENT_DATA",
@@ -7464,6 +7475,17 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         "sizing_balance_usdt": balance,
         "entry_time": time.time(), "tp1_hit": False, "tp2_hit": False,
         "trail_activated": False, "be_done": False,
+        "entry_setup_type": str(institutional_entry_ctx.get("setup_type") or "UNKNOWN"),
+        "entry_management_profile": str(institutional_entry_ctx.get("entry_management_profile") or classify_entry_management_profile(institutional_entry_ctx.get("setup_type"), institutional_entry_ctx.get("entry_mode"))),
+        "entry_strategy_family": str(institutional_entry_ctx.get("entry_strategy_family") or "NONE"),
+        "entry_event_id": str(institutional_entry_ctx.get("event_id") or ""),
+        "entry_proof_summary": {
+            "decision_state": str(institutional_entry_ctx.get("decision_state") or ""),
+            "evidence": list(institutional_entry_ctx.get("evidence") or []),
+            "entry_zone_low": safe_float(institutional_entry_ctx.get("entry_zone_low"), 0.0),
+            "entry_zone_high": safe_float(institutional_entry_ctx.get("entry_zone_high"), 0.0),
+            "entry_zone_kind": str((institutional_entry_ctx.get("independent_setup_gate") or {}).get("entry_zone_kind") or ""),
+        },
         "entry_zone_identity": dict(institutional_entry_ctx.get("entry_zone_identity") or {}),
         "entry_zone_id": str((institutional_entry_ctx.get("entry_zone_identity") or {}).get("zone_id") or ""),
     }
@@ -12038,8 +12060,10 @@ def smart_opportunity_selection():
             _INSTITUTIONAL_ENTRY_CONTEXT = {
                 "setup_type": setup,
                 "decision_state": str(item.get("decision_state") or ""),
-                "entry_management_profile": classify_entry_management_profile(setup, str(item.get("entry_mode") or "")),
+                "entry_mode": str(item.get("entry_mode") or (item.get("golden_cross") or {}).get("entry_mode") or ""),
+                "entry_management_profile": classify_entry_management_profile(setup, str(item.get("entry_mode") or (item.get("golden_cross") or {}).get("entry_mode") or "")),
                 "entry_strategy_family": ("INSTITUTIONAL_ZONE_GOLDEN_CROSS" if setup == "INSTITUTIONAL_GOLDEN_CROSS" else "INSTITUTIONAL_PRICE_ACTION" if setup in {"LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL", "EXHAUSTION_REVERSAL", "TREND_CONTINUATION_RETEST", "ACCEPTANCE_CONTINUATION"} else "NONE"),
+                "entry_mode": str(item.get("entry_mode") or (item.get("golden_cross") or {}).get("entry_mode") or ""),
                 "event_id": item.get("event_id"),
                 "origin_timestamp": item.get("origin_timestamp"),
                 "evidence": evidence,
@@ -12083,6 +12107,7 @@ def smart_opportunity_selection():
                                   "decision_state": str(item.get("decision_state") or ""),
                                   "setup_type": setup,
                                   "strategy_family": ("INSTITUTIONAL_ZONE_GOLDEN_CROSS" if setup == "INSTITUTIONAL_GOLDEN_CROSS" else "INSTITUTIONAL_PRICE_ACTION" if setup in {"LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL", "EXHAUSTION_REVERSAL", "TREND_CONTINUATION_RETEST", "ACCEPTANCE_CONTINUATION"} else "NONE"),
+                                  "entry_mode": str(item.get("entry_mode") or (item.get("golden_cross") or {}).get("entry_mode") or ""),
                                   "cross_event_id": item.get("golden_cross_event_id") or item.get("cross_event_id") or (item.get("early_cross") or {}).get("cross_event_id")},
             })
             _ENTRY_AUTHORITY_LOCAL.context = dict(_INSTITUTIONAL_ENTRY_CONTEXT)
