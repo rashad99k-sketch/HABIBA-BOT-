@@ -729,14 +729,29 @@ def _watchlist_zone_assessments(context: Dict[str, Any], side: str,
             and abs(volume_timestamp - anchor_ts) <= event_window_ms
         )
 
-        raw["structure_direction"] = structure_direction
-        raw["bos_confirmed"] = structure_ok
-        raw["liquidity_sweep_confirmed"] = sweep_ok
-        raw["fvg_confirmed"] = fvg_ok
-        raw["volume_confirmed"] = volume_ok
-        raw["volume_direction"] = zone_volume_direction
+        # Preserve UNKNOWN separately from a verified negative observation.
+        structure_known = any(raw.get(key) is not None for key in (
+            "bos_confirmed", "choch_confirmed", "bos_timestamp",
+            "choch_timestamp", "structure_event_timestamp",
+        ))
+        liquidity_known = liq_event in {"SWEEP", "GRAB", "RUN"}
+        fvg_known = any(fvg.get(key) is not None for key in (
+            "direction", "status", "timestamp", "lower", "upper",
+        ))
+        volume_known = zone_volume_ratio is not None or raw.get("volume_confirmed") is not None
+        raw["structure_direction"] = structure_direction or None
+        raw["bos_confirmed"] = structure_ok if structure_known else None
+        raw["liquidity_sweep_confirmed"] = sweep_ok if liquidity_known else None
+        raw["fvg_confirmed"] = fvg_ok if fvg_known else None
+        raw["volume_confirmed"] = volume_ok if volume_known else None
+        raw["volume_direction"] = zone_volume_direction or None
 
         validation = raw.get("validation") if isinstance(raw.get("validation"), dict) else {}
+        displacement_known = (
+            source_type == "ORDER_BLOCK" and validation.get("valid") is not None
+        ) or (
+            source_type != "ORDER_BLOCK" and raw.get("reaction_atr") is not None
+        ) or formation is not None
         displacement = (
             source_type == "ORDER_BLOCK" and bool(validation.get("valid"))
         ) or (source_type != "ORDER_BLOCK" and float(raw.get("reaction_atr", 0) or 0) >= 0.6)
@@ -749,7 +764,7 @@ def _watchlist_zone_assessments(context: Dict[str, Any], side: str,
                 ):
                     displacement = True
                     break
-        raw["displacement_confirmed"] = bool(displacement)
+        raw["displacement_confirmed"] = bool(displacement) if displacement_known else None
 
         fill = raw.get("fill_pct")
         if fill is None:
