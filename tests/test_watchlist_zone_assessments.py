@@ -41,7 +41,7 @@ def test_watchlist_score_explains_origin_strength_and_all_major_evidence():
     )
 
     assert result["score"] == 100
-    assert result["classification"] == "STRONG"
+    assert result["classification"] == "VERY STRONG"
     assert result["points"]["origin_strength"] == 15
     assert result["points"]["liquidity_sweep"] == 10
     assert result["points"]["volume_confirmation"] == 10
@@ -106,7 +106,7 @@ def test_watchlist_bridge_scores_order_block_and_directional_structure_zones():
     assert all(zone["quality_score"] is not None for zone in buy)
     ob = next(zone for zone in buy if zone["kind"] == "ORDER_BLOCK")
     assert ob["touch_count"] == 1  # adjacent candles in one visit are one retest episode
-    assert all(zone["classification"] in {"STRONG", "MODERATE", "WEAK", "INVALIDATED"} for zone in buy)
+    assert all(zone["classification"] in {"VERY STRONG", "STRONG", "MODERATE", "WEAK", "INVALIDATED"} for zone in buy)
     assert {zone["kind"] for zone in sell} == {"SUPPLY"}
     assert all(zone["side"] == "SELL" for zone in sell)
 
