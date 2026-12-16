@@ -2756,6 +2756,28 @@ class TradeManagementBoard:
         if trade_state in ("PANIC_EXIT", "MOMENTUM_COLLAPSE", "LIQUIDITY_EXHAUSTION"):
             return decision(TradeDecisionType.FULL_CLOSE, f"hard_exit_state_{trade_state.lower()}")
 
+        # A reversal entry is managed as a scalp even during a broader trend.
+        # Exit early only when the adaptive engine confirms both adverse reversal
+        # and a closed-candle structural break; wick noise alone is insufficient.
+        entry_profile = str(ctx.get("entry_management_profile") or STATE.get("entry_management_profile") or "STANDARD").upper()
+        adaptive = ctx.get("adaptive_management") if isinstance(ctx.get("adaptive_management"), dict) else {}
+        if (
+            entry_profile == "SCALP"
+            and bool(adaptive.get("valid"))
+            and bool(adaptive.get("reversal_confirmed"))
+            and bool(adaptive.get("structure_break") or adaptive.get("closed_structure_break"))
+        ):
+            return decision(
+                TradeDecisionType.THESIS_FAILURE_EXIT,
+                "scalp_entry_thesis_invalidated_by_confirmed_reversal_and_structure_break",
+                close_reason="SCALP_THESIS_INVALIDATED",
+                entry_setup_type=str(ctx.get("entry_setup_type") or STATE.get("entry_setup_type") or "UNKNOWN"),
+                reversal_score=safe_float(adaptive.get("reversal_score"), 0.0),
+                reversal_type=str(adaptive.get("reversal_type") or "UNKNOWN"),
+                closed_structure_break=True,
+                roe_pct=roe,
+            )
+
         # The new EMA9/VWAP strategy feeds its closed-candle momentum state into
         # this sole management authority. Never act on missing/stale indicator data.
         strategy_momentum = ctx.get("strategy_momentum") if isinstance(ctx.get("strategy_momentum"), dict) else {}
@@ -4334,7 +4356,9 @@ class LiveTradeManager:
                     STATE["range_target_price"] = 0.0
                     STATE["range_target_move_pct"] = 0.0
                 log_execution(
-                    f"[PROFIT_MODE] {symbol} entry_mode={STATE.get('trading_mode', 'UNCLASSIFIED')} "
+                    f"[PROFIT_MODE] {symbol} entry_setup={STATE.get('entry_setup_type', 'UNKNOWN')} "
+                    f"entry_profile={STATE.get('entry_management_profile', 'STANDARD')} "
+                    f"entry_mode={STATE.get('trading_mode', 'UNCLASSIFIED')} "
                     f"management_mode={current_mode} candidate={candidate_mode} "
                     f"reason={candidate_reason} evidence={','.join(candidate_evidence)}", "INFO")
 
@@ -4657,6 +4681,10 @@ class LiveTradeManager:
 
             "profit_mode": STATE.get("profit_mode", STANDARD_MODE),
             "profit_mode_reason": STATE.get("profit_mode_reason", ""),
+            "entry_setup_type": str(STATE.get("entry_setup_type") or "UNKNOWN"),
+            "entry_management_profile": str(STATE.get("entry_management_profile") or "STANDARD"),
+            "entry_strategy_family": str(STATE.get("entry_strategy_family") or "NONE"),
+            "entry_event_id": str(STATE.get("entry_event_id") or ""),
             "entry_zone_identity": dict(STATE.get("entry_zone_identity") or {}),
             "entry_zone_id": str(STATE.get("entry_zone_id") or ""),
             "zone_protection_confirmed": bool(STATE.get("zone_protection_confirmed", False)),
