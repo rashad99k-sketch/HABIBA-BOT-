@@ -652,7 +652,7 @@ def _watchlist_zone_assessments(context: Dict[str, Any], side: str,
         raw["zone_id"] = zone_id
         raw["formation_timestamp"] = formation
         raw["test_count"] = test_count
-        raw["fresh"] = bool(test_count is not None and test_count <= 1)
+        raw["fresh"] = bool(test_count <= 1) if test_count is not None else None
         # Event anchor: the impulse confirms an OB; structural zones use their
         # own confirmation timestamp. Never borrow the latest market-wide event.
         anchor_ts = _safe_float(
@@ -774,9 +774,10 @@ def _watchlist_zone_assessments(context: Dict[str, Any], side: str,
             direction, raw, rows, strength_scale=strength_scale,
             retest=retest, as_of_timestamp=int(rows[-1]["timestamp"]),
         )
-        score = int(assessment.get("score", 0) or 0)
+        raw_score = assessment.get("score")
+        score = int(raw_score) if raw_score is not None else None
         invalid = assessment.get("status") == "INVALIDATED"
-        classification = str(assessment.get("classification") or "WEAK")
+        classification = str(assessment.get("classification") or "UNRATED")
         color = (
             "#475569" if invalid else
             "#14532d" if direction == "BUY" and classification in {"STRONG", "VERY STRONG"} else
