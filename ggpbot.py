@@ -9846,9 +9846,9 @@ function updateUI(d) {{
             const goldenCrossIcon = goldenCrossInvalid ? "⛔" :
                 goldenCrossState === "ENTRY_READY" ? "🎯" :
                 goldenCrossDetected ? "⚡" : "⚪";
-            const goldenCrossLabel = goldenCrossState === "ENTRY_READY" ? "CROSS + ZONE + RETEST CONFIRMED" :
+            const goldenCrossLabel = goldenCrossInvalid ? "CROSS / ZONE INVALIDATED OR EXPIRED" :
+                goldenCrossState === "ENTRY_READY" ? "CROSS + ZONE + RETEST CONFIRMED" :
                 goldenCrossDetected ? "GOLDEN CROSS DETECTED · MONITORING ZONE" :
-                goldenCrossInvalid ? "CROSS / ZONE INVALIDATED OR EXPIRED" :
                 goldenCrossState.replaceAll("_", " ");
             const zoneClass = String(goldenCrossQuality.classification || goldenCrossZone.classification || "").toUpperCase();
             const zoneScore = Number(goldenCrossQuality.score ?? goldenCrossZone.quality_score);
@@ -9858,7 +9858,7 @@ function updateUI(d) {{
                 ["INVALIDATED", "EXPIRED"].includes(String(goldenCrossQuality.status || "").toUpperCase()) ||
                 ["INVALIDATED", "EXPIRED"].includes(String(goldenCrossZone.invalidation_status || "").toUpperCase());
             const zoneSide = String(goldenCrossQuality.side || goldenCrossZone.side || w.side || "").toUpperCase();
-            const zoneColor = zoneInvalid ? "#7f1d1d" :
+            const zoneColor = zoneInvalid ? "#475569" :
                 zoneIsStrong ? (zoneSide === "BUY" ? "#14532d" : "#7f1d1d") :
                 Number.isFinite(zoneScore) && zoneScore >= 50 ? "#854d0e" : "#475569";
             const zoneLabel = goldenCrossZone.label || (zoneSide === "BUY" ? "BUY DEMAND / ORDER BLOCK" : "SELL SUPPLY / ORDER BLOCK");
