@@ -383,8 +383,15 @@ def evaluate_golden_cross_setup(
         return base
     if consumed:
         item = consumed[0]
+        # Preserve the established rejection reason for a failed first touch;
+        # use a separate reason when the retest candle was valid but quality fell.
+        consumed_reason = (
+            "FIRST_RETEST_FAILED_ZONE_CONSUMED"
+            if item.get("retest", {}).get("confirmed") is False
+            else "ZONE_QUALITY_BELOW_THRESHOLD_AFTER_RETEST"
+        )
         base.update({"state": OpportunityState.INVALIDATED.value,
-            "reason": "FIRST_ZONE_REJECTION_FAILED_OR_QUALITY_CONSUMED",
+            "reason": consumed_reason,
             "zone": item["zone"], "zone_quality": item["zone_quality"],
             "breakout": item["breakout"], "retest": item["retest"],
             "consumed_zone_count": len(consumed)})
