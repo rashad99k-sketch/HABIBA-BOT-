@@ -1078,9 +1078,9 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             "golden_zone": "🌟" if golden.get("state") == "GOLDEN_CONFLUENCE" else "🟨" if golden.get("score", 0) >= 35 else "⚪",
             "volume": "📊" if context["volume_confirmed"] else "⚪",
             "golden_cross": (
+                "⛔" if str(golden_cross.get("state") or "").upper() in {"INVALIDATED", "EXPIRED"} else
                 "🎯" if golden_cross.get("state") == "ENTRY_READY" else
-                "⚡" if (golden_cross.get("cross") or {}).get("status") == "CONFIRMED" else
-                "⛔" if golden_cross.get("state") == "INVALIDATED" else "⚪"
+                "⚡" if (golden_cross.get("cross") or {}).get("status") == "CONFIRMED" else "⚪"
             ),
             "early_cross": "⚡" if early_cross.get("status") == "ACCEPT" else "⚪",
             "setup": "🎯" if decision_state == DecisionState.ENTRY_READY.value else "👁",
@@ -1105,9 +1105,19 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         "quality_score": _gc_quality.get("score"),
         "classification": _gc_quality.get("classification"),
         "retest_status": "CONFIRMED" if (golden_cross.get("retest") or {}).get("confirmed") else _gc_state,
-        "invalidation_status": "INVALIDATED" if _gc_state == "INVALIDATED" else "VALID",
-        "invalidation_reason": _gc_reason if _gc_state == "INVALIDATED" else "",
-        "color": "#14532d" if side == "BUY" else "#7f1d1d",
+        "invalidation_status": "INVALIDATED" if _gc_state in {"INVALIDATED", "EXPIRED"} else "VALID",
+        "invalidation_reason": _gc_reason if _gc_state in {"INVALIDATED", "EXPIRED"} else "",
+        "color": (
+            "#475569" if _gc_state in {"INVALIDATED", "EXPIRED"} else
+            "#14532d" if side == "BUY" and _gc_quality.get("status") == "VALID"
+                and int(_gc_quality.get("score", 0) or 0) >= 70
+                and "STRONG" in str(_gc_quality.get("classification") or "").upper() else
+            "#7f1d1d" if side == "SELL" and _gc_quality.get("status") == "VALID"
+                and int(_gc_quality.get("score", 0) or 0) >= 70
+                and "STRONG" in str(_gc_quality.get("classification") or "").upper() else
+            "#854d0e" if _gc_quality.get("status") == "VALID"
+                and int(_gc_quality.get("score", 0) or 0) >= 50 else "#475569"
+        ),
         "zone_event_id": golden_cross.get("zone_event_id"),
     }
     return result
@@ -1132,12 +1142,29 @@ def analyze_symbol_both(symbol: str, frame: pd.DataFrame, now_ms: Optional[int] 
         selected = dict(max(results, key=lambda row: (_decision_priority(row), row.get("side") in hints)))
     def _zone(row, side):
         value = row.get("institutional_zone") if isinstance(row, dict) else None
-        return dict(value) if isinstance(value, dict) and value.get("side") == side else {
+        if isinstance(value, dict) and value.get("side") == side:
+            zone = dict(value)
+            try:
+                score = float(zone.get("quality_score"))
+            except (TypeError, ValueError):
+                score = float("nan")
+            classification = str(zone.get("classification") or "").upper()
+            invalid = str(zone.get("invalidation_status") or "").upper() in {"INVALIDATED", "EXPIRED"}
+            strong = not invalid and np.isfinite(score) and score >= 70 and "STRONG" in classification
+            moderate = not invalid and np.isfinite(score) and score >= 50
+            zone["color"] = (
+                "#475569" if invalid else
+                "#14532d" if strong and side == "BUY" else
+                "#7f1d1d" if strong and side == "SELL" else
+                "#854d0e" if moderate else "#475569"
+            )
+            return zone
+        return {
             "label": "BUY DEMAND ZONE" if side == "BUY" else "SELL SUPPLY ZONE",
             "side": side, "low": None, "high": None, "quality_score": None,
             "classification": "NO_VALID_ZONE", "retest_status": "PENDING",
             "invalidation_status": "UNKNOWN", "invalidation_reason": "no_valid_golden_cross_zone",
-            "color": "#14532d" if side == "BUY" else "#7f1d1d",
+            "color": "#475569",
         }
     selected["strongest_buy_zone"] = _zone(next((r for r in results if r.get("side") == "BUY"), {}), "BUY")
     selected["strongest_sell_zone"] = _zone(next((r for r in results if r.get("side") == "SELL"), {}), "SELL")
