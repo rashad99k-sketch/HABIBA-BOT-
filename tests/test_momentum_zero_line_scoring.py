@@ -10,11 +10,15 @@ def _component(current, cross="NONE", age=None, zero="UNKNOWN", available=True):
         "macd_cross_direction": cross,
         "macd_cross_age_bars": age,
         "macd_zero_position": zero,
+        "macd_zero_cross_direction": "NONE",
+        "macd_zero_cross_age_bars": None,
         "macd_available": available,
         "tsi_direction": "NEUTRAL",
         "tsi_cross_direction": "NONE",
         "tsi_cross_age_bars": None,
         "tsi_zero_position": "UNKNOWN",
+        "tsi_zero_cross_direction": "NONE",
+        "tsi_zero_cross_age_bars": None,
         "tsi_available": False,
     }
 
@@ -94,3 +98,21 @@ def test_signal_cross_records_its_position_relative_to_zero_line():
     assert above["cross_direction"] == "BULLISH"
     assert above["zero_position"] == "ABOVE_ZERO"
 
+
+
+def test_recent_indicator_zero_line_cross_adds_directional_confirmation():
+    assessment = ies.build_momentum_assessment({
+        **_component("BULLISH", "NONE", None, "ABOVE_ZERO"),
+        "macd_zero_cross_direction": "BULLISH",
+        "macd_zero_cross_age_bars": 0,
+    }, "BUY")
+    assert assessment["components"]["macd"]["points"] == 8
+    assert assessment["components"]["macd"]["zero_line_confirmation"] is True
+    assert assessment["grade"] == "MODERATE"
+
+
+def test_zero_line_cross_is_detected_as_its_own_event():
+    bullish = ies._last_zero_cross(pd.Series([-1.0, -0.2, 0.1, 0.4]))
+    bearish = ies._last_zero_cross(pd.Series([1.0, 0.2, -0.1, -0.4]))
+    assert bullish == {"direction": "BULLISH", "age_bars": 1}
+    assert bearish == {"direction": "BEARISH", "age_bars": 1}
