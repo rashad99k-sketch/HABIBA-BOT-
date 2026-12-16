@@ -2,6 +2,7 @@ import numpy as np
 import pandas as pd
 
 from ggp_discovery_scanner import ema50_ema100_proximity
+from ggp_strategy_proximity import score_strategy_proximity
 
 
 def _frame(direction="up", count=125):
@@ -58,3 +59,18 @@ def test_ema50_ema100_context_fails_closed_on_insufficient_history():
     assert result["direction"] == "NEUTRAL"
     assert result["state"] == "INSUFFICIENT_DATA"
     assert result["cross_event_id"] is None
+
+
+
+def test_strategy_proximity_ranks_ema50_ema100_not_ema9_or_vwap():
+    frame = _frame("up", count=150)
+    result = score_strategy_proximity(
+        frame, timeframe_seconds=900,
+        now_ms=int(frame.timestamp.iloc[-1]) + 900_000,
+    )
+    assert result["data_quality"] == "VALID_CLOSED_CANDLES"
+    assert result["ema50"] > result["ema100"]
+    assert "ema50_ema100_gap_atr" in result
+    assert "price_ema50_distance_atr" in result
+    assert "ema9" not in result
+    assert "session_vwap" not in result
