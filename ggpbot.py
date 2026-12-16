@@ -7716,6 +7716,10 @@ def scan_market_rf(top_n=40, symbols=None):
             df = _get_scanner_frame(sym, 150)
             if df is None or not validate_dataframe(df, 100):
                 continue
+            ema_context = _ema50_ema100_proximity(df, sym, _roro_timeframe_seconds(INTERVAL))
+            trend_side = str(ema_context.get("direction") or "NEUTRAL")
+            if trend_side not in ("BUY", "SELL"):
+                continue
             try:
                 atr_series = compute_atr(df, 14)
                 adx_series = compute_adx(df, 14)
@@ -7751,7 +7755,12 @@ def scan_market_rf(top_n=40, symbols=None):
                 "symbol": sym,
                 "score": round(score, 3),
                 "rf_signal": rf["signal"],
-                "rf_triggered": rf["triggered"],
+                "signal": trend_side,
+                "ema50": ema_context.get("ema50"), "ema100": ema_context.get("ema100"),
+                "cross_event_id": ema_context.get("cross_event_id"),
+                "ema_trend_state": ema_context.get("state"),
+                "rf_aligned": rf.get("signal") in (None, trend_side),
+                "rf_triggered": bool(rf["triggered"] and rf.get("signal") in (None, trend_side)),
                 "rf_distance": round(rf.get("distance", 0), 4),
                 "adx": round(adx_val, 1),
                 "rsi": round(rsi_val, 1),
@@ -7775,6 +7784,10 @@ def smart_scanner_v2(symbols=None):
         try:
             df = _get_scanner_frame(sym, 150)
             if df is None or len(df) < 100:
+                continue
+            ema_context = _ema50_ema100_proximity(df, sym, _roro_timeframe_seconds(INTERVAL))
+            trend_side = str(ema_context.get("direction") or "NEUTRAL")
+            if trend_side not in ("BUY", "SELL"):
                 continue
             price = df['close'].iloc[-1]
             rf_engine = RFEngine(period=20, multiplier=3.5)
@@ -7872,9 +7885,11 @@ def smart_scanner_v2(symbols=None):
             final_score_buy = base_score_buy + score_mod_buy
             final_score_sell = base_score_sell + score_mod_sell
 
-            if final_score_buy >= 5:
+            if trend_side == "BUY" and final_score_buy >= 5:
                 buy_candidates.append({
-                    "symbol": sym,
+                    "symbol": sym, "direction": "BUY",
+                    "ema50": ema_context.get("ema50"), "ema100": ema_context.get("ema100"),
+                    "cross_event_id": ema_context.get("cross_event_id"), "ema_trend_state": ema_context.get("state"),
                     "score": round(final_score_buy, 2),
                     "rf_prox": round(rf_prox*100, 3),
                     "liquidity": liquidity_ctx,
@@ -7897,9 +7912,11 @@ def smart_scanner_v2(symbols=None):
                         "greed": momentum["greed_state"]
                     }
                 })
-            if final_score_sell >= 5:
+            if trend_side == "SELL" and final_score_sell >= 5:
                 sell_candidates.append({
-                    "symbol": sym,
+                    "symbol": sym, "direction": "SELL",
+                    "ema50": ema_context.get("ema50"), "ema100": ema_context.get("ema100"),
+                    "cross_event_id": ema_context.get("cross_event_id"), "ema_trend_state": ema_context.get("state"),
                     "score": round(final_score_sell, 2),
                     "rf_prox": round(rf_prox*100, 3),
                     "liquidity": liquidity_ctx,
@@ -11192,7 +11209,7 @@ from ggp_institutional_bridge import (
     canonical_symbol as roro_canonical_symbol, exchange_symbol as roro_exchange_symbol,
     merge_candidates as roro_merge_candidates, AUTHORITY as RORO_ENTRY_AUTHORITY,
 )
-from ggp_discovery_scanner import professional_lightweight_scan as _professional_lightweight_scan
+from ggp_discovery_scanner import professional_lightweight_scan as _professional_lightweight_scan, ema50_ema100_proximity as _ema50_ema100_proximity
 from ggp_strategy_proximity import rank_active_usdt_perpetuals as _rank_active_usdt_perpetuals, strategy_proximity_scan as _strategy_proximity_scan
 from roro_confluence import ema9_vwap_proximity as _roro_ema9_vwap_proximity, timeframe_seconds as _roro_timeframe_seconds
 try:
