@@ -60,6 +60,32 @@ def _finite(value: Any) -> bool:
         return False
 
 
+def canonical_cross_symbol(symbol: Any) -> str:
+    """Normalize exchange/base symbols for stable cross-event identity."""
+    value = str(symbol or "").strip().upper().replace(" ", "")
+    if not value:
+        return ""
+    value = value.split(":", 1)[0].replace("-PERP", "").replace("_PERP", "")
+    if "/" in value:
+        value = value.split("/", 1)[0]
+    elif value.endswith("USDT"):
+        value = value[:-4]
+    return value
+
+
+def build_cross_event_key(symbol: Any, direction: Any, timeframe_ms: int, timestamp: Any) -> str:
+    """Build the one canonical identity key shared by discovery and entry analysis."""
+    return (
+        f"{canonical_cross_symbol(symbol)}|{str(direction or '').upper()}|"
+        f"{int(timeframe_ms)}|{int(timestamp)}|EMA50_100"
+    )
+
+
+def build_cross_event_id(symbol: Any, direction: Any, timeframe_ms: int, timestamp: Any) -> str:
+    """Return the stable hash for a closed EMA50/EMA100 cross event."""
+    return hashlib.sha256(build_cross_event_key(symbol, direction, timeframe_ms, timestamp).encode()).hexdigest()[:24]
+
+
 def _closed_frame(frame: Any, now_ms: Optional[int] = None,
                   timeframe_ms: int = 900_000) -> pd.DataFrame:
     required = ["timestamp", "open", "high", "low", "close", "volume"]
@@ -146,8 +172,8 @@ def detect_ema50_100_cross(frame: pd.DataFrame, side: str, *, now_ms: Optional[i
             "cross_timestamp": int(x.timestamp.iloc[cross_idx]),
             "ema50": float(ema50.iloc[-1]), "ema100": float(ema100.iloc[-1])}
     ts = int(x.timestamp.iloc[cross_idx])
-    event_key = f"{str(symbol or '').upper()}|{direction}|{int(timeframe_ms)}|{ts}|EMA50_100"
-    event_id = hashlib.sha256(event_key.encode()).hexdigest()[:24]
+    event_key = build_cross_event_key(symbol, direction, timeframe_ms, ts)
+    event_id = build_cross_event_id(symbol, direction, timeframe_ms, ts)
     return {"status": "CONFIRMED", "reason": "CLOSED_EMA50_EMA100_CROSS", "strategy": INSTITUTIONAL_ZONE_GOLDEN_CROSS,
             "direction": direction, "cross_timestamp": ts, "cross_event_id": event_id,
             "ema50": float(ema50.iloc[-1]), "ema100": float(ema100.iloc[-1]),

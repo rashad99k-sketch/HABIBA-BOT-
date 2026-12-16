@@ -7,12 +7,17 @@ requires the existing institutional-zone, retest, and confirmation gates.
 from __future__ import annotations
 
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
-import hashlib
 import math
 import time
 
 import numpy as np
 import pandas as pd
+
+from institutional_entry_system import (
+    build_cross_event_id,
+    build_cross_event_key,
+    canonical_cross_symbol,
+)
 
 REQUIRED = ("timestamp", "open", "high", "low", "close", "volume")
 EMA_FAST = 50
@@ -95,8 +100,8 @@ def _cross_discovery(x: pd.DataFrame, symbol: str, timeframe_seconds: int) -> Di
     if cross_idx is None:
         return {**empty, "ema50": float(ema50.iloc[-1]), "ema100": float(ema100.iloc[-1])}
     ts = int(x.timestamp.iloc[cross_idx])
-    event_key = f"{symbol}|{side}|{timeframe_seconds}|{ts}|EMA50_100"
-    event_id = hashlib.sha256(event_key.encode()).hexdigest()[:24]
+    event_key = build_cross_event_key(symbol, side, timeframe_seconds * 1000, ts)
+    event_id = build_cross_event_id(symbol, side, timeframe_seconds * 1000, ts)
     gap = abs(float(ema50.iloc[cross_idx] - ema100.iloc[cross_idx]))
     atr = _atr_series(x).iloc[cross_idx]
     gap_atr = gap / float(atr) if pd.notna(atr) and float(atr) > 0 else None
@@ -107,6 +112,15 @@ def _cross_discovery(x: pd.DataFrame, symbol: str, timeframe_seconds: int) -> Di
         "cross_ema_gap": gap, "cross_gap_atr": round(float(gap_atr), 4) if gap_atr is not None else None,
         "event_key": event_key,
     }
+
+
+def cross_freshness_score(cross_age_bars: Any) -> int:
+    """Return the discovery-priority points assigned to a cross by age."""
+    try:
+        age = max(0, int(cross_age_bars))
+    except (TypeError, ValueError, OverflowError):
+        age = 48
+    return 10 if age == 0 else 8 if age <= 3 else 5 if age <= 8 else 2 if age <= 16 else 0
 
 
 def score_professional_frame(frame: pd.DataFrame, min_dollar_volume: float = 500_000.0,
@@ -139,6 +153,13 @@ def score_professional_frame(frame: pd.DataFrame, min_dollar_volume: float = 500
     score = 30.0
     reasons = ["fresh_closed_ema50_ema100_cross"]
     failed: List[str] = []
+    cross_age = int(cross.get("cross_age_bars", 0) or 0)
+    freshness_score = cross_freshness_score(cross_age)
+    score += freshness_score
+    if freshness_score:
+        reasons.append(f"cross_freshness_{freshness_score}_of_10")
+    else:
+        failed.append("cross_stale_for_priority")
     adx, plus_di, minus_di = _adx_di(x)
     atr = _atr_series(x)
     idx = len(x) - 1
@@ -174,11 +195,22 @@ def score_professional_frame(frame: pd.DataFrame, min_dollar_volume: float = 500
     levels = [v for _, v in highs[-6:]] + [v for _, v in lows[-6:]]
     price = float(x.close.iloc[-1])
     atr_now = float(atr.iloc[-1]) if pd.notna(atr.iloc[-1]) else 0.0
-    near_liquidity = bool(levels and atr_now > 0 and min(abs(price - level) for level in levels) <= 1.5 * atr_now)
-    if near_liquidity:
-        score += 10; reasons.append("near_confirmed_liquidity_pool")
+    swing_proximity = bool(levels and atr_now > 0 and min(abs(price - level) for level in levels) <= 1.5 * atr_now)
+    pool_tolerance = max(atr_now * 0.12, price * 0.00015) if atr_now > 0 else price * 0.0003
+    high_values = [value for _, value in highs[-8:]]
+    low_values = [value for _, value in lows[-8:]]
+    def has_equal_pool(values: List[float]) -> bool:
+        return any(abs(left - right) <= pool_tolerance
+                   for index, left in enumerate(values) for right in values[index + 1:])
+    liquidity_pool_confirmed = bool(has_equal_pool(high_values) or has_equal_pool(low_values))
+    if swing_proximity:
+        score += 5; reasons.append("near_confirmed_swing")
     else:
-        failed.append("nearby_liquidity_pool")
+        failed.append("swing_proximity")
+    if liquidity_pool_confirmed:
+        score += 5; reasons.append("equal_high_low_liquidity_pool_confirmed")
+    else:
+        failed.append("liquidity_confirmation_evidence")
     ema50 = x.close.ewm(span=EMA_FAST, adjust=False).mean()
     ema100 = x.close.ewm(span=EMA_SLOW, adjust=False).mean()
     aligned = (side == "BUY" and ema50.iloc[-1] > ema100.iloc[-1]) or (side == "SELL" and ema50.iloc[-1] < ema100.iloc[-1])
@@ -202,11 +234,14 @@ def score_professional_frame(frame: pd.DataFrame, min_dollar_volume: float = 500
         "failed_features": failed, "data_quality": "VALID_CLOSED_CANDLES", "price": price,
         "atr": atr_now, "volume_ratio": round(volume_ratio, 3),
         "average_dollar_volume": round(dollar_volume, 2), "volume_confirmed": volume_ratio >= 1.0,
-        "structure_confirmed": near_liquidity, "liquidity_pool_near": near_liquidity,
+        "structure_confirmed": swing_proximity, "swing_proximity": swing_proximity,
+        "liquidity_pool_near": bool(swing_proximity and liquidity_pool_confirmed),
+        "liquidity_pool_confirmed": liquidity_pool_confirmed,
         "adx": round(adx_now, 3) if math.isfinite(adx_now) else None,
         "di_spread": round(di_spread, 3), "ema50": float(ema50.iloc[-1]), "ema100": float(ema100.iloc[-1]),
         "cross_event_id": cross["cross_event_id"], "cross_timestamp": cross["cross_timestamp"],
-        "cross_age_bars": cross["cross_age_bars"], "cross_gap_atr": cross.get("cross_gap_atr"),
+        "cross_age_bars": cross["cross_age_bars"], "cross_freshness_score": freshness_score,
+        "cross_gap_atr": cross.get("cross_gap_atr"),
         "latest_closed_timestamp": int(x.timestamp.iloc[-1]),
     })
     return result
@@ -242,13 +277,16 @@ def professional_lightweight_scan(symbols: Iterable[str], fetch_frame: Callable[
                 continue
             if event_id:
                 seen_events.add(event_id)
-            rows.append({"symbol": str(symbol), "source": "professional_ema50_ema100_scan", **scored})
+            rows.append({"symbol": str(symbol), "canonical_symbol": canonical_cross_symbol(symbol),
+                         "source": "professional_ema50_ema100_scan", **scored})
         except Exception as exc:
             stats["data_error"] += 1
             reason = f"{type(exc).__name__}:{str(exc)[:80]}"
             stats["data_error_reasons"][reason] = stats["data_error_reasons"].get(reason, 0) + 1
-    rows.sort(key=lambda item: (float(item.get("score", 0) or 0), bool(item.get("volume_confirmed")),
-                               bool(item.get("structure_confirmed"))), reverse=True)
+    rows.sort(key=lambda item: (float(item.get("score", 0) or 0),
+                               int(item.get("cross_freshness_score", 0) or 0),
+                               bool(item.get("volume_confirmed")),
+                               bool(item.get("liquidity_pool_confirmed"))), reverse=True)
     qualified = [row for row in rows if float(row.get("score", 0) or 0) >= float(min_score)]
     selected = qualified[:max(0, int(top_n))]
     stats.update({"low_score": len(rows) - len(qualified), "score_qualified": len(qualified),
