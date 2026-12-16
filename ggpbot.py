@@ -12005,19 +12005,49 @@ def smart_opportunity_selection():
                 cross_zone_gate.get("allowed") is True
                 and cross_zone_gate.get("selected_anchor") in {"CROSS_ANCHOR", "INSTITUTIONAL_ZONE"}
             )
-            # The strict event-bound gate is authoritative; the older broad
-            # 1.5-ATR zone scan is diagnostic and must not veto a valid cross retest.
+            setup = str(item.get("decision_setup_type") or item.get("setup_type") or "").upper()
             golden_cross_gate_valid = (
                 str(cross_zone_gate.get("mode") or "").upper() == "GOLDEN_CROSS"
                 and cross_zone_gate.get("allowed") is True
-                and str(item.get("decision_setup_type") or item.get("setup_type") or "").upper()
-                == "INSTITUTIONAL_GOLDEN_CROSS"
+                and setup == "INSTITUTIONAL_GOLDEN_CROSS"
             )
-            if not actionable_locations and not cross_zone_anchor_valid and not golden_cross_gate_valid:
-                item["decision_state"] = "NO_CHASE"
-                item["rejection_reason"] = "ENTRY_WINDOW_MISSED_EXECUTION_PRICE_OUTSIDE_CROSS_AND_INSTITUTIONAL_ZONE"
+            independent_gate = item.get("zone_retest_gate") if isinstance(item.get("zone_retest_gate"), dict) else {}
+            independent_zone_valid = False
+            if (setup in {"LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL",
+                          "EXHAUSTION_REVERSAL", "TREND_CONTINUATION_RETEST",
+                          "ACCEPTANCE_CONTINUATION"}
+                    and independent_gate.get("mode") == "INDEPENDENT_SETUP"
+                    and independent_gate.get("allowed") is True):
+                try:
+                    gate_low = float(independent_gate.get("entry_zone_low"))
+                    gate_high = float(independent_gate.get("entry_zone_high"))
+                    gate_distance = max(gate_low - price, 0.0, price - gate_high) / float(atr_value)
+                    independent_zone_valid = (
+                        np.isfinite(gate_low) and np.isfinite(gate_high)
+                        and 0 < gate_low < gate_high and np.isfinite(gate_distance)
+                        and gate_distance <= float(independent_gate.get("max_entry_zone_distance_atr", 1.5))
+                    )
+                except (TypeError, ValueError, OverflowError, ZeroDivisionError):
+                    independent_zone_valid = False
+            # Each strategy is checked against its own causal zone. A broad
+            # unrelated location scan cannot substitute for or veto that proof.
+            if setup == "INSTITUTIONAL_GOLDEN_CROSS":
+                location_ready = cross_zone_anchor_valid or golden_cross_gate_valid
+            elif setup in {"LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL",
+                           "EXHAUSTION_REVERSAL", "TREND_CONTINUATION_RETEST",
+                           "ACCEPTANCE_CONTINUATION"}:
+                location_ready = independent_zone_valid
+            else:
+                location_ready = bool(actionable_locations)
+            if not location_ready:
+                item["decision_state"] = "NO_CHASE" if setup in {
+                    "LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL",
+                    "EXHAUSTION_REVERSAL", "TREND_CONTINUATION_RETEST",
+                    "ACCEPTANCE_CONTINUATION", "INSTITUTIONAL_GOLDEN_CROSS",
+                } else "WAITING_FOR_RETEST"
+                item["rejection_reason"] = "ENTRY_WINDOW_MISSED_OR_EXACT_CAUSAL_ZONE_PROOF_MISSING"
                 log_execution(
-                    f"[LOCATION_FIRST] {exchange_sym} {side} blocked: no approved cross or related institutional zone at execution price",
+                    f"[LOCATION_FIRST] {exchange_sym} {side} blocked: exact strategy entry zone unavailable at execution price",
                     "WARN",
                 )
                 continue
