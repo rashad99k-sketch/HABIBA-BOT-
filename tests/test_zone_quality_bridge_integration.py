@@ -169,7 +169,7 @@ def test_golden_cross_does_not_accept_generic_support_resistance_as_institutiona
     monkeypatch.setattr(ies, "detect_ema50_100_cross", lambda *args, **kwargs: {
         "status": "CONFIRMED", "cross_timestamp": cross_ts,
         "cross_event_id": "generic-support-must-not-authorize",
-        "direction": "BUY", "cross_age_bars": 2,
+        "direction": "BUY", "cross_age_bars": 2, "ema50": 90.0, "ema100": 89.0,
     })
     result = evaluate_golden_cross_setup(frame, "BUY", [{
         "kind": "SUPPORT", "low": 80.5, "high": 82.5,
