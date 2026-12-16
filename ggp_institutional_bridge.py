@@ -1304,6 +1304,32 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
     return result
 
 
+
+def _best_watchlist_zone(row: Dict[str, Any], side: str) -> Dict[str, Any]:
+    """Return the highest-ranked assessed zone; never fabricate a numeric score."""
+    candidates = [
+        item for item in (row.get("watchlist_zones") or [])
+        if isinstance(item, dict) and str(item.get("side") or "").upper() == side
+    ]
+    if candidates:
+        selected = max(candidates, key=lambda item: (
+            str(item.get("invalidation_status") or "").upper() != "INVALIDATED",
+            int(item.get("quality_score", 0) or 0),
+            -float(item.get("distance_atr") or 999.0),
+        ))
+        return dict(selected)
+    legacy = row.get("institutional_zone") if isinstance(row.get("institutional_zone"), dict) else {}
+    if legacy and legacy.get("quality_score") is not None:
+        return dict(legacy)
+    return {
+        "label": "BUY DEMAND / ORDER BLOCK" if side == "BUY" else "SELL SUPPLY / ORDER BLOCK",
+        "side": side, "low": None, "high": None, "quality_score": None,
+        "classification": "UNRATED", "retest_status": "UNKNOWN",
+        "invalidation_status": "UNKNOWN", "invalidation_reason": "no_assessable_zone",
+        "color": "#475569", "warnings": ["No valid directional zone data available"],
+    }
+
+
 def analyze_symbol_both(symbol: str, frame: pd.DataFrame, now_ms: Optional[int] = None,
                         side_hints: Optional[List[str]] = None) -> Dict[str, Any]:
     # Always test both hypotheses. RF/Scanner direction is a ranking hint only.
@@ -1321,32 +1347,14 @@ def analyze_symbol_both(symbol: str, frame: pd.DataFrame, now_ms: Optional[int] 
                          "icons": {**(selected.get("icons") or {}), "status": "⛔", "setup": "⚠️", "stop": "⚪"}})
     else:
         selected = dict(max(results, key=lambda row: (_decision_priority(row), row.get("side") in hints)))
+    buy_row = next((r for r in results if r.get("side") == "BUY"), {})
+    sell_row = next((r for r in results if r.get("side") == "SELL"), {})
+    selected["watchlist_zones"] = (
+        list(buy_row.get("watchlist_zones") or [])
+        + list(sell_row.get("watchlist_zones") or [])
+    )
     def _zone(row, side):
-        value = row.get("institutional_zone") if isinstance(row, dict) else None
-        if isinstance(value, dict) and value.get("side") == side:
-            zone = dict(value)
-            try:
-                score = float(zone.get("quality_score"))
-            except (TypeError, ValueError):
-                score = float("nan")
-            classification = str(zone.get("classification") or "").upper()
-            invalid = str(zone.get("invalidation_status") or "").upper() in {"INVALIDATED", "EXPIRED"}
-            strong = not invalid and np.isfinite(score) and score >= 70 and "STRONG" in classification
-            moderate = not invalid and np.isfinite(score) and score >= 50
-            zone["color"] = (
-                "#475569" if invalid else
-                "#14532d" if strong and side == "BUY" else
-                "#7f1d1d" if strong and side == "SELL" else
-                "#854d0e" if moderate else "#475569"
-            )
-            return zone
-        return {
-            "label": "BUY DEMAND ZONE" if side == "BUY" else "SELL SUPPLY ZONE",
-            "side": side, "low": None, "high": None, "quality_score": None,
-            "classification": "NO_VALID_ZONE", "retest_status": "PENDING",
-            "invalidation_status": "UNKNOWN", "invalidation_reason": "no_valid_golden_cross_zone",
-            "color": "#475569",
-        }
+        return _best_watchlist_zone(row if isinstance(row, dict) else {}, side)
     selected["strongest_buy_zone"] = _zone(next((r for r in results if r.get("side") == "BUY"), {}), "BUY")
     selected["strongest_sell_zone"] = _zone(next((r for r in results if r.get("side") == "SELL"), {}), "SELL")
     selected["watchlist_zone_labels"] = {
@@ -1480,15 +1488,14 @@ def update_unified_watchlist(memory: Dict[str, Any], fetch_frame,
                 best = dict(max(results, key=lambda row: (_decision_priority(row), row.get("side") in hints)))
                 best["side_hint_used_as_gate"] = False
                 best["side_selection_reason"] = "both_directions_analyzed; discovery_side_is_soft_hint"
+            buy_row = next((r for r in results if r.get("side") == "BUY"), {})
+            sell_row = next((r for r in results if r.get("side") == "SELL"), {})
+            best["watchlist_zones"] = (
+                list(buy_row.get("watchlist_zones") or [])
+                + list(sell_row.get("watchlist_zones") or [])
+            )
             def _zone(row, side):
-                value = row.get("institutional_zone") if isinstance(row, dict) else None
-                return dict(value) if isinstance(value, dict) and value.get("side") == side else {
-                    "label": "BUY DEMAND ZONE" if side == "BUY" else "SELL SUPPLY ZONE",
-                    "side": side, "low": None, "high": None, "quality_score": None,
-                    "classification": "NO_VALID_ZONE", "retest_status": "PENDING",
-                    "invalidation_status": "UNKNOWN", "invalidation_reason": "no_valid_golden_cross_zone",
-                    "color": "#14532d" if side == "BUY" else "#7f1d1d",
-                }
+                return _best_watchlist_zone(row if isinstance(row, dict) else {}, side)
             best["strongest_buy_zone"] = _zone(next((r for r in results if r.get("side") == "BUY"), {}), "BUY")
             best["strongest_sell_zone"] = _zone(next((r for r in results if r.get("side") == "SELL"), {}), "SELL")
             best["watchlist_zone_labels"] = {
