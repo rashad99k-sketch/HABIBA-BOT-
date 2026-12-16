@@ -11643,7 +11643,11 @@ def _entry_authorized_for(symbol, side, entry_type):
     context = _get_institutional_entry_context()
     authorization = context.get("authorization")
     # This deployment mode authorizes one entry family only.
-    allowed = {"INSTITUTIONAL_GOLDEN_CROSS"}
+    allowed = {
+        "LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL",
+        "EXHAUSTION_REVERSAL", "TREND_CONTINUATION_RETEST",
+        "ACCEPTANCE_CONTINUATION", "INSTITUTIONAL_GOLDEN_CROSS",
+    }
     try:
         canonical = roro_canonical_symbol(symbol)
     except Exception:
@@ -11667,15 +11671,39 @@ def _entry_authorized_for(symbol, side, entry_type):
     ):
         return False
 
-    # Cross-based setups must carry the exact cross event identity selected by
-    # the unified authority. The legacy EMA9 label remains compatibility-only;
-    # the canonical path is EMA50/EMA100.
-    # Independent institutional setups are bound to their own event_id and are
-    # subsequently checked by _final_entry_proof for setup/retest/zone evidence.
+    # The legacy EMA9 standalone entry path is intentionally disabled.
     if setup_name == "EARLY_CROSS_CONTINUATION":
-        cross_event_id = str(context.get("cross_event_id") or "").strip()
-        authorized_cross_event_id = str(authorization.get("cross_event_id") or "").strip()
-        return bool(cross_event_id and authorized_cross_event_id == cross_event_id)
+        return False
+
+    # An independent Price Action/Continuation capability is not executable
+    # until its own pattern-specific gate is present and bound to this exact
+    # watchlist event. The final execution proof repeats the full candle/zone
+    # checks; this boundary only prevents a bare identity token from authorizing.
+    if setup_name in {
+        "LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL",
+        "EXHAUSTION_REVERSAL", "TREND_CONTINUATION_RETEST",
+        "ACCEPTANCE_CONTINUATION",
+    }:
+        gate = context.get("independent_setup_gate")
+        if not isinstance(gate, dict):
+            gate = context.get("zone_retest_gate")
+        if not isinstance(gate, dict):
+            return False
+        if not (
+            context.get("final_entry_proof_required") is True
+            and gate.get("allowed") is True
+            and gate.get("mode") == "INDEPENDENT_SETUP"
+            and str(gate.get("setup_type") or "").strip().upper() == setup_name
+            and str(gate.get("event_id") or "") == str(context.get("event_id") or "")
+            and int(gate.get("origin_timestamp") or 0) > 0
+        ):
+            return False
+        if setup_name in {
+            "LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL",
+            "EXHAUSTION_REVERSAL", "TREND_CONTINUATION_RETEST",
+        } and int(gate.get("retest_timestamp") or 0) <= int(gate.get("origin_timestamp") or 0):
+            return False
+        return True
 
     if setup_name == "INSTITUTIONAL_GOLDEN_CROSS":
         cross_event_id = str(context.get("golden_cross_event_id") or "").strip()
@@ -11706,8 +11734,111 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
     if (latest_ts <= 0 or timeframe_ms <= 0 or not math.isfinite(current_price)
             or not math.isfinite(volatility) or current_price <= 0 or volatility <= 0):
         return False, "closed_candle_or_execution_reference_invalid"
-    if str(context.get("setup_type") or "").strip().upper() != "INSTITUTIONAL_GOLDEN_CROSS":
-        return False, "ONLY_EMA50_EMA100_INSTITUTIONAL_ZONE_ENTRY_ENABLED"
+    setup_name = str(context.get("setup_type") or "").strip().upper()
+    if setup_name in {
+        "LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL",
+        "EXHAUSTION_REVERSAL", "TREND_CONTINUATION_RETEST",
+        "ACCEPTANCE_CONTINUATION",
+    }:
+        # Independent Reversal/Continuation engines authorize their own
+        # pattern. The execution boundary independently verifies event freshness
+        # and that price has not escaped the exact institutional entry zone.
+        allowed_setups = {
+            "LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL",
+            "EXHAUSTION_REVERSAL", "TREND_CONTINUATION_RETEST",
+            "ACCEPTANCE_CONTINUATION",
+        }
+        independent = context.get("independent_setup_gate")
+        if not isinstance(independent, dict):
+            independent = context.get("zone_retest_gate")
+        if setup_name not in allowed_setups or not isinstance(independent, dict):
+            return False, "independent_setup_type_or_gate_missing"
+        try:
+            event_id = str(context.get("event_id") or "")
+            gate_event_id = str(independent.get("event_id") or "")
+            origin_ts = int(independent.get("origin_timestamp"))
+            retest_ts = int(independent.get("retest_timestamp") or 0)
+            max_age_bars = int(independent.get("max_event_age_bars", 48))
+            zone_low = float(independent.get("entry_zone_low", context.get("entry_zone_low")))
+            zone_high = float(independent.get("entry_zone_high", context.get("entry_zone_high")))
+            max_zone_distance = float(independent.get("max_entry_zone_distance_atr", 1.5))
+        except (TypeError, ValueError, OverflowError):
+            return False, "independent_setup_location_or_event_proof_missing"
+        quality = independent.get("zone_quality") if isinstance(independent.get("zone_quality"), dict) else {}
+        quality_class = str(quality.get("classification") or "").upper()
+        try:
+            quality_score = float(quality.get("score"))
+            quality_as_of = int(independent.get("zone_quality_as_of_timestamp"))
+            formation_ts = int(independent.get("zone_formation_timestamp"))
+            quality_zone_id = str(quality.get("zone_id") or "")
+            gate_zone_id = str(independent.get("zone_id") or "")
+            quality_side = str(quality.get("side") or direction).upper()
+        except (TypeError, ValueError, OverflowError):
+            return False, "independent_zone_quality_proof_missing"
+        strong_quality = (
+            quality.get("status") == "VALID" and quality_score >= 70
+            and quality_class.startswith("STRONG")
+        )
+        moderate_quality = (
+            quality.get("status") == "VALID" and 50 <= quality_score < 70
+            and quality_class.startswith("MODERATE")
+            and independent.get("zone_trade_mode") == "SCALP"
+        )
+        if (
+            not gate_zone_id or quality_zone_id != gate_zone_id
+            or quality_side != direction
+            or not math.isfinite(quality_score)
+            or not (strong_quality or moderate_quality)
+            or quality_as_of != latest_ts
+            or formation_ts <= 0 or formation_ts > retest_ts
+        ):
+            return False, "independent_zone_quality_identity_or_policy_mismatch"
+        if (
+            independent.get("allowed") is not True
+            or independent.get("mode") != "INDEPENDENT_SETUP"
+            or str(independent.get("setup_type") or "").upper() != setup_name
+            or not event_id or gate_event_id != event_id
+            or str(independent.get("zone_retest_event_id") or "") != gate_event_id
+            or origin_ts <= 0 or origin_ts not in closed_timestamps
+            or latest_ts < origin_ts or latest_ts - origin_ts > max_age_bars * timeframe_ms
+            or (
+                setup_name in {"LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL",
+                               "EXHAUSTION_REVERSAL", "TREND_CONTINUATION_RETEST"}
+                and not (retest_ts > origin_ts and retest_ts in closed_timestamps and latest_ts >= retest_ts)
+            )
+            or (retest_ts > 0 and (retest_ts not in closed_timestamps or retest_ts <= origin_ts or latest_ts < retest_ts))
+            or not context.get("evidence")
+            or not all(math.isfinite(v) for v in (zone_low, zone_high, max_zone_distance))
+            or zone_low <= 0 or zone_high <= zone_low or max_zone_distance <= 0
+        ):
+            return False, "independent_setup_event_zone_or_freshness_mismatch"
+        if setup_name == "TREND_CONTINUATION_RETEST":
+            try:
+                structure_ts = int(independent.get("structure_timestamp"))
+                structure_retest_ts = int(independent.get("structure_retest_timestamp"))
+                structure_event = str(independent.get("structure_event") or "").upper()
+            except (TypeError, ValueError, OverflowError):
+                return False, "independent_continuation_structure_proof_missing"
+            expected_direction = "BULLISH" if direction == "BUY" else "BEARISH"
+            if (
+                structure_ts != origin_ts or structure_ts not in closed_timestamps
+                or retest_ts <= 0 or structure_retest_ts != retest_ts or structure_retest_ts not in closed_timestamps
+                or not (structure_ts < structure_retest_ts)
+                or not ("BOS" in structure_event or "CHOCH" in structure_event)
+                or expected_direction not in structure_event
+            ):
+                return False, "independent_continuation_bos_choch_retest_mismatch"
+        distance_to_zone = max(zone_low - current_price, 0.0, current_price - zone_high) / volatility
+        if distance_to_zone > max_zone_distance:
+            return False, f"independent_setup_entry_chased_zone={distance_to_zone:.4f}ATR"
+        return True, (
+            f"independent_setup_verified setup={setup_name} "
+            f"zone_distance={distance_to_zone:.4f}ATR event_age_bars="
+            f"{(latest_ts - origin_ts) // timeframe_ms}"
+        )
+
+    if setup_name != "INSTITUTIONAL_GOLDEN_CROSS":
+        return False, "unsupported_institutional_setup_type"
 
     gate = context.get("zone_retest_gate") if isinstance(context.get("zone_retest_gate"), dict) else {}
     golden = context.get("golden_cross") if isinstance(context.get("golden_cross"), dict) else {}
