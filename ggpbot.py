@@ -9838,6 +9838,7 @@ function updateUI(d) {{
             const goldenCrossData = goldenCross.cross || {{}};
             const goldenCrossZone = goldenCross.zone || w.institutional_zone || {{}};
             const goldenCrossQuality = goldenCross.zone_quality || w.golden_cross_zone_quality || {{}};
+            const emaContext = w.ema50_ema100_proximity || {{}};
             const goldenCrossId = goldenCrossData.cross_event_id || w.golden_cross_event_id || "";
             const goldenCrossState = String(goldenCross.state || "NOT_DETECTED").toUpperCase();
             const goldenCrossDetected = Boolean(goldenCrossId) && ["CONFIRMED", "ACCEPT", "VALID"].includes(String(goldenCrossData.status || "").toUpperCase());
@@ -9866,7 +9867,7 @@ function updateUI(d) {{
             const goldenCrossHtml = `<div style="display:flex;gap:7px;flex-wrap:wrap;margin:7px 0;">
                 <div style="flex:1;min-width:220px;padding:7px 9px;border-left:4px solid ${goldenCrossDetected ? "#facc15" : "#64748b"};background:${goldenCrossDetected ? "rgba(250,204,21,.12)" : "rgba(100,116,139,.10)"};border-radius:5px;">
                     <b>${goldenCrossIcon} EMA50 / EMA100 · ${goldenCrossLabel}</b><br>
-                    <small>EMA50: ${w.ema50 ?? "-"} · EMA100: ${w.ema100 ?? "-"} · Cross ID: ${goldenCrossId || "NOT CONFIRMED"}</small>
+                    <small>EMA50: ${emaContext.ema50 ?? w.ema50 ?? "-"} · EMA100: ${emaContext.ema100 ?? w.ema100 ?? "-"} · Cross ID: ${goldenCrossId || "NOT CONFIRMED"}</small>
                 </div>
                 <div style="flex:1;min-width:220px;padding:7px 9px;border-left:4px solid ${zoneColor};background:${zoneColor}33;border-radius:5px;">
                     <b style="color:${zoneIsStrong && !zoneInvalid ? zoneColor : "#cbd5e1"}">${zoneInvalid ? "⛔" : zoneIsStrong ? (zoneSide === "BUY" ? "🟢" : "🔴") : Number.isFinite(zoneScore) && zoneScore >= 50 ? "🟡" : "⚪"} ${zoneLabel} · ${zoneClass || "QUALITY NOT CONFIRMED"}</b><br>
