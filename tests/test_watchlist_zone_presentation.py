@@ -27,3 +27,9 @@ def test_missing_assessment_is_not_rendered_as_zero_or_strong_color():
     source = (ROOT / "ggpbot.py").read_text(encoding="utf-8")
     assert 'scored ? score + "/100" : "UNRATED"' in source
     assert 'zone.color || "#475569"' in source
+
+
+def test_null_quality_score_remains_unrated_instead_of_becoming_zero():
+    source = (ROOT / "ggpbot.py").read_text(encoding="utf-8")
+    assert 'rawScore === null || rawScore === undefined || rawScore === ""' in source
+    assert 'Number.NaN : Number(rawScore)' in source
