@@ -41,6 +41,15 @@ def test_cross_requires_a_closed_ema50_ema100_event():
     assert result["cross_event_id"]
 
 
+def test_active_ema_regime_can_use_cross_older_than_48_bars():
+    values = np.r_[np.linspace(100, 80, 110), np.linspace(80, 180, 140)]
+    frame = _frame(values)
+    result = detect_ema50_100_cross(frame, "BUY", max_age_bars=len(frame))
+    assert result["status"] == "CONFIRMED"
+    assert result["cross_age_bars"] > 48
+    assert result["ema50"] > result["ema100"]
+
+
 def test_forming_last_candle_is_not_used_for_cross_confirmation():
     values = np.r_[np.linspace(100, 80, 110), np.linspace(80, 180, 9)]
     frame = _frame(values)
