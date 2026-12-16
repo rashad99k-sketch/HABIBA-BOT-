@@ -1,21 +1,23 @@
-"""Bounded, closed-candle professional discovery scoring for GGP.
+"""Bounded EMA50/EMA100 institutional discovery for GGP.
 
-This module ranks symbols for institutional Watchlist analysis. It never authorizes
-or submits trades. A directional hint is informational only; downstream analysis
-must independently evaluate BUY and SELL hypotheses.
+This module is discovery-only. It never authorizes or submits trades. The
+Unified Active Watchlist re-analyzes every candidate in both directions and
+requires the existing institutional-zone, retest, and confirmation gates.
 """
 from __future__ import annotations
 
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+import hashlib
 import math
 import time
 
 import numpy as np
 import pandas as pd
 
-from roro_confluence import compute_session_vwap
-
 REQUIRED = ("timestamp", "open", "high", "low", "close", "volume")
+EMA_FAST = 50
+EMA_SLOW = 100
+MIN_CLOSED_CANDLES = 100
 
 
 def _valid_closed_frame(frame: Any, timeframe_seconds: int, now_ms: Optional[int] = None) -> pd.DataFrame:
@@ -39,76 +41,23 @@ def _valid_closed_frame(frame: Any, timeframe_seconds: int, now_ms: Optional[int
 def _atr_series(x: pd.DataFrame, period: int = 14) -> pd.Series:
     prev = x.close.shift(1)
     tr = pd.concat([x.high - x.low, (x.high - prev).abs(), (x.low - prev).abs()], axis=1).max(axis=1)
-    return tr.rolling(period, min_periods=period).mean()
+    return tr.ewm(alpha=1 / period, adjust=False, min_periods=period).mean()
 
 
-def _early_cross_discovery(x: pd.DataFrame, timeframe_seconds: int = 900) -> Dict[str, Any]:
-    """Discovery-only fresh EMA10/EMA50 cross with VWAP, ADX and DI alignment."""
-    empty = {"candidate": False, "side": "NEUTRAL", "adx": None, "di_spread": None}
-    if not isinstance(x, pd.DataFrame) or len(x) < 110:
-        return empty
-    try:
-        now_ms = int(x.timestamp.iloc[-1]) + int(timeframe_seconds) * 1000
-        vwap = compute_session_vwap(x, timeframe_seconds=timeframe_seconds, now_ms=now_ms)
-        if vwap is None or len(vwap) != len(x):
-            return empty
-        close, high, low = x.close, x.high, x.low
-        ema9 = close.ewm(span=9, adjust=False).mean()
-        ema10 = close.ewm(span=10, adjust=False).mean()
-        ema50 = close.ewm(span=50, adjust=False).mean()
-        up, down = high.diff(), -low.diff()
-        plus_dm = up.where((up > down) & (up > 0), 0.0)
-        minus_dm = down.where((down > up) & (down > 0), 0.0)
-        prev = close.shift(1)
-        tr = pd.concat([high-low, (high-prev).abs(), (low-prev).abs()], axis=1).max(axis=1)
-        atr = tr.ewm(alpha=1/14, adjust=False, min_periods=14).mean()
-        plus_di = 100.0 * plus_dm.ewm(alpha=1/14, adjust=False, min_periods=14).mean() / atr.replace(0, np.nan)
-        minus_di = 100.0 * minus_dm.ewm(alpha=1/14, adjust=False, min_periods=14).mean() / atr.replace(0, np.nan)
-        dx = 100.0 * (plus_di-minus_di).abs() / (plus_di+minus_di).replace(0, np.nan)
-        adx = dx.ewm(alpha=1/14, adjust=False, min_periods=14).mean()
-        last = len(x) - 1
-        cross_idx = None
-        for idx in (last, last - 1):
-            previous_gap = float(ema10.iloc[idx-1] - ema50.iloc[idx-1])
-            current_gap = float(ema10.iloc[idx] - ema50.iloc[idx])
-            crossed = previous_gap <= 0 < current_gap if current_gap > 0 else previous_gap >= 0 > current_gap
-            if crossed:
-                cross_idx = idx
-                break
-        if cross_idx is None:
-            return empty
-        idx = cross_idx
-        values = [vwap.iloc[idx], vwap.iloc[last], ema9.iloc[idx], ema10.iloc[idx],
-                  ema50.iloc[idx], ema9.iloc[last], ema10.iloc[last], ema50.iloc[last],
-                  adx.iloc[idx], adx.iloc[idx-2], adx.iloc[last], plus_di.iloc[idx],
-                  minus_di.iloc[idx], plus_di.iloc[last], minus_di.iloc[last],
-                  atr.iloc[idx], x.volume.iloc[idx]]
-        if not all(np.isfinite(float(value)) for value in values):
-            return empty
-        side = "BUY" if ema10.iloc[idx] > ema50.iloc[idx] else "SELL"
-        if side == "BUY":
-            aligned = (ema9.iloc[idx] > ema10.iloc[idx] > ema50.iloc[idx]
-                       and ema9.iloc[last] > ema10.iloc[last] > ema50.iloc[last]
-                       and close.iloc[idx] > vwap.iloc[idx] and close.iloc[last] > vwap.iloc[last])
-            di_ok = plus_di.iloc[idx] > minus_di.iloc[idx] and plus_di.iloc[last] > minus_di.iloc[last]
-        else:
-            aligned = (ema9.iloc[idx] < ema10.iloc[idx] < ema50.iloc[idx]
-                       and ema9.iloc[last] < ema10.iloc[last] < ema50.iloc[last]
-                       and close.iloc[idx] < vwap.iloc[idx] and close.iloc[last] < vwap.iloc[last])
-            di_ok = minus_di.iloc[idx] > plus_di.iloc[idx] and minus_di.iloc[last] > plus_di.iloc[last]
-        volume_base = float(x.volume.iloc[max(0, idx-20):idx].mean())
-        volume_ratio = float(x.volume.iloc[idx]) / volume_base if volume_base > 0 else 0.0
-        adx_ok = (float(adx.iloc[idx]) >= 18.0
-                  and float(adx.iloc[idx]) > float(adx.iloc[idx-2])
-                  and float(adx.iloc[last]) >= 18.0)
-        spread = abs(float(plus_di.iloc[idx]) - float(minus_di.iloc[idx]))
-        if not (aligned and di_ok and adx_ok and spread >= 3.0 and volume_ratio >= 0.90):
-            return empty
-        return {"candidate": True, "side": side, "adx": round(float(adx.iloc[idx]), 3),
-                "di_spread": round(spread, 3), "volume_ratio": round(volume_ratio, 3),
-                "cross_timestamp": int(x.timestamp.iloc[idx])}
-    except Exception:
-        return empty
+def _adx_di(x: pd.DataFrame, period: int = 14) -> Tuple[pd.Series, pd.Series, pd.Series]:
+    high, low, close = x.high, x.low, x.close
+    up, down = high.diff(), -low.diff()
+    plus_dm = up.where((up > down) & (up > 0), 0.0)
+    minus_dm = down.where((down > up) & (down > 0), 0.0)
+    prev = close.shift(1)
+    tr = pd.concat([high - low, (high - prev).abs(), (low - prev).abs()], axis=1).max(axis=1)
+    atr = tr.ewm(alpha=1 / period, adjust=False, min_periods=period).mean()
+    plus_di = 100 * plus_dm.ewm(alpha=1 / period, adjust=False, min_periods=period).mean() / atr.replace(0, np.nan)
+    minus_di = 100 * minus_dm.ewm(alpha=1 / period, adjust=False, min_periods=period).mean() / atr.replace(0, np.nan)
+    dx = 100 * (plus_di - minus_di).abs() / (plus_di + minus_di).replace(0, np.nan)
+    adx = dx.ewm(alpha=1 / period, adjust=False, min_periods=period).mean()
+    return adx, plus_di, minus_di
+
 
 def _confirmed_pivots(x: pd.DataFrame, left_right: int = 2) -> Tuple[List[Tuple[int, float]], List[Tuple[int, float]]]:
     highs: List[Tuple[int, float]] = []
@@ -123,196 +72,187 @@ def _confirmed_pivots(x: pd.DataFrame, left_right: int = 2) -> Tuple[List[Tuple[
     return highs, lows
 
 
-def _nearest_confirmed_zone_distance(x: pd.DataFrame, price: float, atr: float) -> Tuple[Optional[float], Optional[str]]:
-    highs, lows = _confirmed_pivots(x.tail(80).reset_index(drop=True), left_right=2)
-    levels = [(v, "SUPPORT") for _, v in lows[-8:]] + [(v, "RESISTANCE") for _, v in highs[-8:]]
-    if not levels:
-        return None, None
-    level, kind = min(levels, key=lambda item: abs(price - item[0]))
-    # Express distance in both percent and ATR terms; choose nearest in relative terms.
-    return abs(price - level) / max(price, 1e-12), kind
+def _cross_discovery(x: pd.DataFrame, symbol: str, timeframe_seconds: int) -> Dict[str, Any]:
+    empty = {"candidate": False, "side": "NEUTRAL", "cross_event_id": None}
+    if not isinstance(x, pd.DataFrame) or len(x) < MIN_CLOSED_CANDLES:
+        return empty
+    close = x.close
+    ema50 = close.ewm(span=EMA_FAST, adjust=False, min_periods=EMA_FAST).mean()
+    ema100 = close.ewm(span=EMA_SLOW, adjust=False, min_periods=EMA_SLOW).mean()
+    last = len(x) - 1
+    cross_idx = None
+    side = None
+    # The latest closed cross owns the event. No open candle is present here.
+    for idx in range(last, max(1, last - 48), -1):
+        previous_gap = float(ema50.iloc[idx - 1] - ema100.iloc[idx - 1])
+        current_gap = float(ema50.iloc[idx] - ema100.iloc[idx])
+        if previous_gap <= 0 < current_gap:
+            cross_idx, side = idx, "BUY"
+            break
+        if previous_gap >= 0 > current_gap:
+            cross_idx, side = idx, "SELL"
+            break
+    if cross_idx is None:
+        return {**empty, "ema50": float(ema50.iloc[-1]), "ema100": float(ema100.iloc[-1])}
+    ts = int(x.timestamp.iloc[cross_idx])
+    event_key = f"{symbol}|{side}|{timeframe_seconds}|{ts}|EMA50_100"
+    event_id = hashlib.sha256(event_key.encode()).hexdigest()[:24]
+    gap = abs(float(ema50.iloc[cross_idx] - ema100.iloc[cross_idx]))
+    atr = _atr_series(x).iloc[cross_idx]
+    gap_atr = gap / float(atr) if pd.notna(atr) and float(atr) > 0 else None
+    return {
+        "candidate": True, "side": side, "cross_timestamp": ts,
+        "cross_event_id": event_id, "cross_age_bars": last - cross_idx,
+        "ema50": float(ema50.iloc[-1]), "ema100": float(ema100.iloc[-1]),
+        "cross_ema_gap": gap, "cross_gap_atr": round(float(gap_atr), 4) if gap_atr is not None else None,
+        "event_key": event_key,
+    }
 
 
-def score_professional_frame(frame: pd.DataFrame, min_dollar_volume: float = 500_000.0, timeframe_seconds: int = 900) -> Dict[str, Any]:
-    """Score one already-closed OHLCV frame on a transparent 0-10 scale."""
-    x = frame.copy() if isinstance(frame, pd.DataFrame) else pd.DataFrame()
+def score_professional_frame(frame: pd.DataFrame, min_dollar_volume: float = 500_000.0,
+                             timeframe_seconds: int = 900, symbol: str = "") -> Dict[str, Any]:
+    """Score a closed-candle EMA50/EMA100 discovery candidate from 0 to 100.
+
+    Institutional-zone provenance is intentionally not inferred from ordinary
+    support/resistance. The score records that validation as deferred to the
+    Unified Active Watchlist instead of manufacturing an Order Block label.
+    """
     result: Dict[str, Any] = {
         "score": 0.0, "side_hint": "NEUTRAL", "reasons": [], "failed_features": [],
         "volume_confirmed": False, "structure_confirmed": False,
-        "data_quality": "UNKNOWN_CLOSED_CANDLES",
+        "data_quality": "UNKNOWN_CLOSED_CANDLES", "institutional_zone_validation": "DEFERRED_TO_WATCHLIST",
+        "institutional_zone_source_required": True,
     }
-    if len(x) < 55 or any(c not in x.columns for c in REQUIRED):
-        result["data_quality"] = "INSUFFICIENT_CLOSED_CANDLES"
-        result["failed_features"].append("history_under_55_closed_candles")
+    if len(frame) < MIN_CLOSED_CANDLES or any(c not in frame.columns for c in REQUIRED):
+        result.update(data_quality="INSUFFICIENT_CLOSED_CANDLES")
+        result["failed_features"].append(f"history_under_{MIN_CLOSED_CANDLES}_closed_candles")
         return result
-    price = float(x.close.iloc[-1])
-    atr_s = _atr_series(x)
-    atr = float(atr_s.iloc[-1]) if len(atr_s) else float("nan")
-    if not math.isfinite(price) or price <= 0 or not math.isfinite(atr) or atr <= 0:
-        result["data_quality"] = "INVALID_PRICE_OR_ATR"
-        result["failed_features"].append("invalid_price_or_atr")
+    x = frame.copy()
+    cross = _cross_discovery(x, symbol, timeframe_seconds)
+    if not cross.get("candidate"):
+        result.update(data_quality="VALID_CLOSED_CANDLES", latest_closed_timestamp=int(x.timestamp.iloc[-1]),
+                      ema50=cross.get("ema50"), ema100=cross.get("ema100"), cross_event_id=None)
+        result["failed_features"].append("no_fresh_ema50_ema100_cross")
         return result
 
-    score = 0.0
-    reasons: List[str] = []
+    side = str(cross["side"])
+    score = 30.0
+    reasons = ["fresh_closed_ema50_ema100_cross"]
     failed: List[str] = []
-    early_cross = _early_cross_discovery(x, timeframe_seconds=timeframe_seconds)
-    if early_cross.get("candidate"):
-        score += 3.0
-        reasons.append(f"fresh_institutional_ema_cross_{str(early_cross.get('side')).lower()}")
-    atr_pct = atr / price * 100.0
-    atr_baseline = float(atr_s.iloc[-21:-1].mean()) if len(atr_s) >= 21 else atr
-    atr_ratio = atr / atr_baseline if atr_baseline > 0 else 1.0
-    if atr_pct >= 0.30 and atr_ratio >= 1.10:
-        score += 1.5; reasons.append("volatility_expansion")
-    elif atr_pct >= 0.30:
-        score += 0.5; reasons.append("volatility_healthy")
+    adx, plus_di, minus_di = _adx_di(x)
+    atr = _atr_series(x)
+    idx = len(x) - 1
+    adx_now = float(adx.iloc[-1]) if pd.notna(adx.iloc[-1]) else float("nan")
+    di_spread = abs(float(plus_di.iloc[-1]) - float(minus_di.iloc[-1])) if pd.notna(plus_di.iloc[-1]) and pd.notna(minus_di.iloc[-1]) else 0.0
+    if math.isfinite(adx_now) and adx_now >= 25 and di_spread >= 5:
+        score += 10; reasons.append("strong_adx_di_alignment")
+    elif math.isfinite(adx_now) and adx_now >= 18 and di_spread >= 3:
+        score += 6; reasons.append("acceptable_adx_di_alignment")
     else:
-        failed.append("volatility_quality")
-
-    volume_base = float(x.volume.iloc[-25:-5].mean()) if len(x) >= 25 else float(x.volume.iloc[:-5].mean())
-    last5_volume = float(x.volume.iloc[-5:].mean())
-    vol_ratio = last5_volume / volume_base if volume_base > 0 else 0.0
-    last_vol_ratio = float(x.volume.iloc[-1]) / float(x.volume.iloc[-21:-1].mean()) if float(x.volume.iloc[-21:-1].mean()) > 0 else 0.0
-    if vol_ratio >= 1.50:
-        score += 1.5; reasons.append("volume_acceleration_high")
-    elif vol_ratio >= 1.20:
-        score += 0.75; reasons.append("volume_acceleration_medium")
+        failed.append("adx_di_alignment")
+    volume_base = float(x.volume.iloc[max(0, idx - 20):idx].mean())
+    volume_ratio = float(x.volume.iloc[-1]) / volume_base if volume_base > 0 else 0.0
+    if volume_ratio >= 1.5:
+        score += 10; reasons.append("volume_confirmation_strong")
+    elif volume_ratio >= 1.0:
+        score += 6; reasons.append("volume_confirmation_present")
     else:
-        failed.append("volume_acceleration")
-
+        failed.append("volume_confirmation")
     dollar_volume = float((x.volume.iloc[-20:] * x.close.iloc[-20:]).mean())
     if dollar_volume >= min_dollar_volume:
-        score += 0.5; reasons.append("dollar_liquidity_acceptable")
+        score += 10; reasons.append("dollar_liquidity_acceptable")
     else:
         failed.append("average_dollar_liquidity")
-
-    prior = float(x.close.iloc[-6])
-    mom5 = (price - prior) / prior * 100.0 if prior > 0 else 0.0
-    weighted_momentum = abs(mom5) * max(0.0, vol_ratio)
-    if weighted_momentum >= 3.0:
-        score += 1.5; reasons.append("volume_weighted_momentum_strong")
-    elif weighted_momentum >= 1.5:
-        score += 0.75; reasons.append("volume_weighted_momentum_medium")
+    cross_candle = x.iloc[-1 - int(cross.get("cross_age_bars", 0))]
+    body = abs(float(cross_candle.close) - float(cross_candle.open))
+    cross_atr = float(atr.iloc[-1 - int(cross.get("cross_age_bars", 0))]) if pd.notna(atr.iloc[-1 - int(cross.get("cross_age_bars", 0))]) else 0.0
+    if cross_atr > 0 and body / cross_atr >= 0.5:
+        score += 10; reasons.append("cross_candle_displacement")
     else:
-        failed.append("volume_weighted_momentum")
-
-    zone_distance, zone_kind = _nearest_confirmed_zone_distance(x, price, atr)
-    if zone_distance is not None and zone_distance <= 0.005:
-        score += 2.0; reasons.append(f"near_confirmed_{str(zone_kind).lower()}")
-    elif zone_distance is not None and zone_distance <= 0.010:
-        score += 1.0; reasons.append(f"approaching_confirmed_{str(zone_kind).lower()}")
+        failed.append("cross_candle_strength")
+    highs, lows = _confirmed_pivots(x.tail(80).reset_index(drop=True))
+    levels = [v for _, v in highs[-6:]] + [v for _, v in lows[-6:]]
+    price = float(x.close.iloc[-1])
+    atr_now = float(atr.iloc[-1]) if pd.notna(atr.iloc[-1]) else 0.0
+    near_liquidity = bool(levels and atr_now > 0 and min(abs(price - level) for level in levels) <= 1.5 * atr_now)
+    if near_liquidity:
+        score += 10; reasons.append("near_confirmed_liquidity_pool")
     else:
-        failed.append("confirmed_zone_proximity")
-
-    ema20_s = x.close.ewm(span=20, adjust=False).mean()
-    ema50_s = x.close.ewm(span=50, adjust=False).mean()
-    ema20, ema50 = float(ema20_s.iloc[-1]), float(ema50_s.iloc[-1])
-    bullish = price > ema20 > ema50 and float(ema20_s.iloc[-1]) > float(ema20_s.iloc[-4])
-    bearish = price < ema20 < ema50 and float(ema20_s.iloc[-1]) < float(ema20_s.iloc[-4])
-    if bullish or bearish:
-        score += 1.0; reasons.append("trend_alignment")
+        failed.append("nearby_liquidity_pool")
+    ema50 = x.close.ewm(span=EMA_FAST, adjust=False).mean()
+    ema100 = x.close.ewm(span=EMA_SLOW, adjust=False).mean()
+    aligned = (side == "BUY" and ema50.iloc[-1] > ema100.iloc[-1]) or (side == "SELL" and ema50.iloc[-1] < ema100.iloc[-1])
+    if aligned:
+        score += 5; reasons.append("post_cross_regime_alignment")
     else:
-        failed.append("trend_alignment")
-
-    highs, lows = _confirmed_pivots(x, left_right=2)
-    prior_high = float(highs[-1][1]) if highs else None
-    prior_low = float(lows[-1][1]) if lows else None
-    bos_up = prior_high is not None and price > prior_high
-    bos_down = prior_low is not None and price < prior_low
-    structure_confirmed = bool(bos_up or bos_down)
-    if structure_confirmed:
-        score += 1.0; reasons.append("confirmed_swing_break")
-    elif len(highs) >= 2 and len(lows) >= 2:
-        # Valid structure context without a breakout; useful for prioritization only.
-        score += 0.25; reasons.append("confirmed_swing_context")
-        failed.append("no_fresh_structure_break")
+        failed.append("post_cross_regime_alignment")
+    macd_fast = x.close.ewm(span=12, adjust=False).mean()
+    macd_slow = x.close.ewm(span=26, adjust=False).mean()
+    macd_hist = (macd_fast - macd_slow) - (macd_fast - macd_slow).ewm(span=9, adjust=False).mean()
+    macd_ok = (side == "BUY" and macd_hist.iloc[-1] > 0) or (side == "SELL" and macd_hist.iloc[-1] < 0)
+    if macd_ok:
+        score += 5; reasons.append("macd_directional_confirmation")
     else:
-        failed.append("market_structure_signal")
-
-    score = round(min(10.0, score), 2)
-    side_hint = (str(early_cross.get("side")) if early_cross.get("candidate") else
-                 "BUY" if bos_up or bullish and mom5 > 0 else "SELL" if bos_down or bearish and mom5 < 0 else "NEUTRAL")
+        failed.append("macd_directional_confirmation")
+    # Five points remain deliberately reserved for the Watchlist's validated
+    # institutional zone; no generic pivot is promoted to an Order Block here.
+    failed.append("institutional_zone_validation_deferred")
     result.update({
-        "score": score, "side_hint": side_hint, "reasons": reasons, "failed_features": failed,
-        "data_quality": "VALID_CLOSED_CANDLES", "price": price, "atr": atr,
-        "atr_pct": round(atr_pct, 4), "atr_ratio": round(atr_ratio, 3),
-        "volume_ratio": round(vol_ratio, 3), "last_volume_ratio": round(last_vol_ratio, 3),
-        "volume_confirmed": bool(vol_ratio >= 1.20 or last_vol_ratio >= 1.50),
-        "average_dollar_volume": round(dollar_volume, 2), "momentum_5_pct": round(mom5, 4),
-        "volume_weighted_momentum": round(weighted_momentum, 4),
-        "zone_distance_pct": round(zone_distance * 100.0, 4) if zone_distance is not None else None,
-        "zone_kind": zone_kind, "ema20": ema20, "ema50": ema50,
-        "structure_confirmed": structure_confirmed, "bos_up": bool(bos_up), "bos_down": bool(bos_down),
-        "early_cross_candidate": bool(early_cross.get("candidate")),
-        "early_cross_side": early_cross.get("side"),
-        "early_cross_timestamp": early_cross.get("cross_timestamp"),
-        "early_cross_adx": early_cross.get("adx"),
-        "early_cross_di_spread": early_cross.get("di_spread"),
-        "early_cross_volume_ratio": early_cross.get("volume_ratio"),
+        "score": round(min(100.0, score), 2), "side_hint": side, "reasons": reasons,
+        "failed_features": failed, "data_quality": "VALID_CLOSED_CANDLES", "price": price,
+        "atr": atr_now, "volume_ratio": round(volume_ratio, 3),
+        "average_dollar_volume": round(dollar_volume, 2), "volume_confirmed": volume_ratio >= 1.0,
+        "structure_confirmed": near_liquidity, "liquidity_pool_near": near_liquidity,
+        "adx": round(adx_now, 3) if math.isfinite(adx_now) else None,
+        "di_spread": round(di_spread, 3), "ema50": float(ema50.iloc[-1]), "ema100": float(ema100.iloc[-1]),
+        "cross_event_id": cross["cross_event_id"], "cross_timestamp": cross["cross_timestamp"],
+        "cross_age_bars": cross["cross_age_bars"], "cross_gap_atr": cross.get("cross_gap_atr"),
         "latest_closed_timestamp": int(x.timestamp.iloc[-1]),
     })
     return result
 
 
-def professional_lightweight_scan(
-    symbols: Iterable[str],
-    fetch_frame: Callable[[str], Optional[pd.DataFrame]],
-    timeframe_seconds: int = 900,
-    top_n: int = 40,
-    min_score: float = 4.5,
-    max_symbols: int = 80,
-    should_stop: Optional[Callable[[], bool]] = None,
-    now_ms: Optional[int] = None,
-) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-    """Bounded scan using a caller-provided shared cache; no order/execution calls."""
+def professional_lightweight_scan(symbols: Iterable[str], fetch_frame: Callable[[str], Optional[pd.DataFrame]],
+                                  timeframe_seconds: int = 900, top_n: int = 40, min_score: float = 50.0,
+                                  max_symbols: int = 80, should_stop: Optional[Callable[[], bool]] = None,
+                                  now_ms: Optional[int] = None) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """Bounded scan using a caller-provided cache; one failed symbol never aborts the cycle."""
     symbols = list(symbols)[:max(1, int(max_symbols))]
     now_ms = int(now_ms if now_ms is not None else time.time() * 1000)
-    stats: Dict[str, Any] = {
-        "total": len(symbols), "valid_data": 0, "data_error": 0,
-        "low_score": 0, "score_qualified": 0, "selected": 0,
-        "deferred_by_top_n": 0, "stopped_early": False,
-        "data_error_reasons": {}, "feature_failure_counts": {},
-        "reason_incidence": {}, "outcome_counts": {},
-    }
+    stats: Dict[str, Any] = {"total": len(symbols), "valid_data": 0, "data_error": 0,
+                             "low_score": 0, "score_qualified": 0, "selected": 0,
+                             "deferred_by_top_n": 0, "stopped_early": False, "data_error_reasons": {}}
     rows: List[Dict[str, Any]] = []
+    seen_events = set()
     for symbol in symbols:
         if should_stop and should_stop():
             stats["stopped_early"] = True
             break
         try:
-            raw = fetch_frame(symbol)
-            closed = _valid_closed_frame(raw, timeframe_seconds, now_ms=now_ms)
-            scored = score_professional_frame(closed, timeframe_seconds=timeframe_seconds)
+            closed = _valid_closed_frame(fetch_frame(symbol), timeframe_seconds, now_ms=now_ms)
+            scored = score_professional_frame(closed, timeframe_seconds=timeframe_seconds, symbol=str(symbol))
             if scored.get("data_quality") != "VALID_CLOSED_CANDLES":
                 stats["data_error"] += 1
                 reason = str(scored.get("data_quality", "invalid_data"))
                 stats["data_error_reasons"][reason] = stats["data_error_reasons"].get(reason, 0) + 1
                 continue
             stats["valid_data"] += 1
-            row = {"symbol": str(symbol), "source": "professional_lightweight_scan", **scored}
-            rows.append(row)
+            event_id = scored.get("cross_event_id")
+            if event_id and event_id in seen_events:
+                continue
+            if event_id:
+                seen_events.add(event_id)
+            rows.append({"symbol": str(symbol), "source": "professional_ema50_ema100_scan", **scored})
         except Exception as exc:
             stats["data_error"] += 1
             reason = f"{type(exc).__name__}:{str(exc)[:80]}"
             stats["data_error_reasons"][reason] = stats["data_error_reasons"].get(reason, 0) + 1
-
-    rows.sort(key=lambda item: (bool(item.get("early_cross_candidate")),
-                                float(item.get("score", 0) or 0), bool(item.get("volume_confirmed")),
-                                bool(item.get("structure_confirmed"))), reverse=True)
-    qualified = [row for row in rows if (bool(row.get("early_cross_candidate"))
-                or float(row.get("score", 0) or 0) >= float(min_score))]
-    low = [row for row in rows if float(row.get("score", 0) or 0) < float(min_score)]
+    rows.sort(key=lambda item: (float(item.get("score", 0) or 0), bool(item.get("volume_confirmed")),
+                               bool(item.get("structure_confirmed"))), reverse=True)
+    qualified = [row for row in rows if float(row.get("score", 0) or 0) >= float(min_score)]
     selected = qualified[:max(0, int(top_n))]
-    for row in rows:
-        for key in row.get("reasons", []):
-            stats["reason_incidence"][key] = stats["reason_incidence"].get(key, 0) + 1
-        for key in row.get("failed_features", []):
-            stats["feature_failure_counts"][key] = stats["feature_failure_counts"].get(key, 0) + 1
-    stats.update({
-        "low_score": len(low), "score_qualified": len(qualified),
-        "selected": len(selected), "deferred_by_top_n": max(0, len(qualified) - len(selected)),
-        "outcome_counts": {"data_error": stats["data_error"], "low_score": len(low),
-                           "selected": len(selected), "deferred_by_top_n": max(0, len(qualified) - len(selected))},
-    })
+    stats.update({"low_score": len(rows) - len(qualified), "score_qualified": len(qualified),
+                  "selected": len(selected), "deferred_by_top_n": max(0, len(qualified) - len(selected)),
+                  "outcome_counts": {"data_error": stats["data_error"], "low_score": len(rows) - len(qualified),
+                                     "selected": len(selected)}})
     return selected, stats

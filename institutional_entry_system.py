@@ -115,7 +115,8 @@ def _momentum(x: pd.DataFrame) -> dict[str, Any]:
 
 
 def detect_ema50_100_cross(frame: pd.DataFrame, side: str, *, now_ms: Optional[int] = None,
-                           timeframe_ms: int = 900_000, max_age_bars: int = 48) -> dict[str, Any]:
+                           timeframe_ms: int = 900_000, max_age_bars: int = 48,
+                           symbol: str = "") -> dict[str, Any]:
     """Detect a fresh EMA50/EMA100 event using closed candles only."""
     direction = str(side or "").upper()
     x = _closed_frame(frame, now_ms, timeframe_ms)
@@ -145,21 +146,24 @@ def detect_ema50_100_cross(frame: pd.DataFrame, side: str, *, now_ms: Optional[i
             "cross_timestamp": int(x.timestamp.iloc[cross_idx]),
             "ema50": float(ema50.iloc[-1]), "ema100": float(ema100.iloc[-1])}
     ts = int(x.timestamp.iloc[cross_idx])
-    event_id = hashlib.sha256(f"{ts}|{direction}|EMA50_100".encode()).hexdigest()[:24]
+    event_key = f"{str(symbol or '').upper()}|{direction}|{int(timeframe_ms)}|{ts}|EMA50_100"
+    event_id = hashlib.sha256(event_key.encode()).hexdigest()[:24]
     return {"status": "CONFIRMED", "reason": "CLOSED_EMA50_EMA100_CROSS", "strategy": INSTITUTIONAL_ZONE_GOLDEN_CROSS,
             "direction": direction, "cross_timestamp": ts, "cross_event_id": event_id,
             "ema50": float(ema50.iloc[-1]), "ema100": float(ema100.iloc[-1]),
-            "cross_location_timestamp": ts, "cross_age_bars": len(x) - 1 - cross_idx}
+            "cross_location_timestamp": ts, "cross_age_bars": len(x) - 1 - cross_idx,
+            "cross_event_key": event_key}
 
 
 def evaluate_golden_cross_setup(
     frame: pd.DataFrame, side: str, zones: Iterable[Mapping[str, Any]], *,
-    now_ms: Optional[int] = None, timeframe_ms: int = 900_000,
+    now_ms: Optional[int] = None, timeframe_ms: int = 900_000, symbol: str = "",
 ) -> dict[str, Any]:
     """Evaluate the complete EMA50/EMA100 + institutional-zone entry contract."""
     direction = str(side or "").upper()
     x = _closed_frame(frame, now_ms, timeframe_ms)
-    cross = detect_ema50_100_cross(x, direction, max_age_bars=48)
+    cross = detect_ema50_100_cross(x, direction, max_age_bars=48,
+                                   timeframe_ms=timeframe_ms, symbol=symbol)
     base = {"strategy": INSTITUTIONAL_ZONE_GOLDEN_CROSS, "setup_type": GOLDEN_CROSS_SETUP,
             "side": direction, "cross": cross, "state": OpportunityState.SETUP_FORMING.value}
     if cross.get("status") != "CONFIRMED":

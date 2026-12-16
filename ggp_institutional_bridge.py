@@ -600,6 +600,7 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
     golden_cross = evaluate_golden_cross_setup(
         closed, side, golden_zones, now_ms=None,
         timeframe_ms=TIMEFRAME_SECONDS * 1000,
+        symbol=canonical_symbol(symbol),
     )
     if golden_cross.get("state") == "ENTRY_READY":
         _gc_zone = golden_cross.get("zone") or {}
