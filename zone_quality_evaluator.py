@@ -363,7 +363,18 @@ def evaluate_watchlist_zone_quality(
         "mitigation_health": mitigation,
         "distance_atr": distance_points,
     }
-    score = int(max(0, min(100, sum(points.values()))))
+    # A proximity-only number is not a quality assessment. Distinguish a
+    # genuinely weak zone from one whose source/lifecycle evidence is absent.
+    assessable_fields = (
+        "strength", "formation_timestamp", "zone_created_timestamp",
+        "created_timestamp", "origin_timestamp", "available_timestamp",
+        "test_count", "interaction_tests", "fresh", "fill_pct",
+        "mitigation_pct", "displacement_confirmed", "bos_confirmed",
+        "choch_confirmed", "liquidity_sweep_confirmed", "fvg_confirmed",
+        "imbalance_confirmed", "volume_confirmed", "reaction_atr",
+    )
+    has_assessable_data = any(raw.get(key) is not None for key in assessable_fields)
+    score = int(max(0, min(100, sum(points.values())))) if has_assessable_data else None
     lifecycle = str(raw.get("status") or "").upper()
     invalid_lifecycle = lifecycle in {
         "INVALIDATED", "EXPIRED", "BROKEN", "BROKEN_UNCONFIRMED",
@@ -372,6 +383,8 @@ def evaluate_watchlist_zone_quality(
     invalidated = bool(base.get("invalidated") or invalid_lifecycle or raw.get("invalidated") is True)
     if invalidated:
         classification, status = "INVALIDATED", "INVALIDATED"
+    elif score is None:
+        classification, status = "UNRATED", "INSUFFICIENT_DATA"
     elif score >= 85:
         classification, status = "VERY STRONG", "VALID"
     elif score >= 70:
@@ -421,8 +434,8 @@ def evaluate_watchlist_zone_quality(
     return {
         "status": status, "score": score, "classification": classification,
         "side": str(side or "").upper(), "zone_id": str(raw.get("zone_id") or ""),
-        "trade_quality": "NORMAL_TRADE_QUALITY" if score >= 70 and not invalidated else
-                         "SCALP_QUALITY" if score >= 55 and not invalidated else "LOW_QUALITY",
+        "trade_quality": "NORMAL_TRADE_QUALITY" if score is not None and score >= 70 and not invalidated else
+                         "SCALP_QUALITY" if score is not None and score >= 55 and not invalidated else "LOW_QUALITY",
         "points": points, "evidence": evidence, "warnings": list(dict.fromkeys(warnings)),
         "retest_quality": base.get("retest_quality", "NOT_CONFIRMED"),
         "zone_tests": base.get("zone_tests"), "invalidated": invalidated,
