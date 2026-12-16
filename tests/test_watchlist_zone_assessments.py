@@ -1,0 +1,140 @@
+from types import SimpleNamespace
+
+import pandas as pd
+
+from zone_quality_evaluator import evaluate_watchlist_zone_quality
+import ggp_institutional_bridge as bridge
+
+
+def _candles():
+    rows = []
+    start = 1_800_000_000_000
+    for index in range(60):
+        rows.append({
+            "timestamp": start + index * 900_000,
+            "open": 100.0, "high": 100.3, "low": 99.7,
+            "close": 100.0, "volume": 1000.0,
+        })
+    rows[-1].update({
+        "open": 99.5, "high": 101.0, "low": 99.0,
+        "close": 100.5, "volume": 1800.0,
+    })
+    return pd.DataFrame(rows)
+
+
+def test_watchlist_score_explains_origin_strength_and_all_major_evidence():
+    frame = _candles()
+    ts = int(frame.timestamp.iloc[10])
+    zone = {
+        "zone_id": "ob-buy-1", "low": 99.0, "high": 100.0,
+        "strength": 10.0, "formation_timestamp": ts,
+        "test_count": 0, "fresh": True, "fill_pct": 0.0,
+        "distance_atr": 0.25, "displacement_confirmed": True,
+        "bos_confirmed": True, "structure_direction": "BULLISH",
+        "liquidity_sweep_confirmed": True, "fvg_confirmed": True,
+        "volume_confirmed": True, "volume_direction": "BULLISH",
+    }
+    result = evaluate_watchlist_zone_quality(
+        "BUY", zone, frame.to_dict("records"), strength_scale=10.0,
+        retest={"timestamp": int(frame.timestamp.iloc[-1])},
+        as_of_timestamp=int(frame.timestamp.iloc[-1]),
+    )
+
+    assert result["score"] == 100
+    assert result["classification"] == "STRONG"
+    assert result["points"]["origin_strength"] == 15
+    assert result["points"]["liquidity_sweep"] == 10
+    assert result["points"]["volume_confirmation"] == 10
+    assert result["points"]["retest_rejection"] == 10
+    assert result["entry_gate_score"] is not None
+
+
+def test_missing_zone_inputs_are_unrated_by_evidence_not_fabricated():
+    frame = _candles()
+    zone = {"zone_id": "unknown-zone", "low": 99.0, "high": 100.0}
+    result = evaluate_watchlist_zone_quality(
+        "BUY", zone, frame.to_dict("records"),
+        as_of_timestamp=int(frame.timestamp.iloc[-1]),
+    )
+
+    assert result["score"] == 0
+    assert result["classification"] == "WEAK"
+    assert result["points"]["origin_strength"] == 0
+    assert result["points"]["zone_freshness"] == 0
+    assert result["points"]["mitigation_health"] == 0
+    assert any("source strength unavailable" in item for item in result["warnings"])
+
+
+def test_watchlist_bridge_scores_order_block_and_directional_structure_zones():
+    frame = _candles()
+    ts = int(frame.timestamp.iloc[10])
+    context = {
+        "price": 100.5,
+        "atr": 1.0,
+        "order_block": {
+            "zone_id": "causal-ob", "low": 99.0, "high": 100.0,
+            "strength": 9.0, "distance_atr": 0.25,
+            "timestamp": ts, "impulse_timestamp": ts + 900_000,
+            "fill_pct": 0.0,
+            "validation": {"valid": True, "status": "FRESH"},
+        },
+        "support_resistance": {
+            "supports": [{
+                "low": 98.8, "high": 99.2, "strength": 85.0,
+                "distance_atr": 0.4, "interaction_tests": 1,
+                "confirmed_at_timestamp": ts, "reaction_atr": 0.8,
+                "status": "CONFIRMED", "deepest_penetration_atr": 0.02,
+            }],
+            "resistances": [{
+                "low": 101.5, "high": 102.0, "strength": 90.0,
+                "distance_atr": 1.0, "interaction_tests": 0,
+                "confirmed_at_timestamp": ts, "reaction_atr": 0.8,
+                "status": "CONFIRMED",
+            }],
+        },
+        "structure": {"bos": "BULLISH_BOS", "choch": None, "mss": None},
+        "liquidity": SimpleNamespace(event="SWEEP", direction="BULLISH"),
+        "fvg": {"direction": "BULLISH", "status": "UNFILLED"},
+        "volume_ratio": 1.8,
+    }
+
+    buy = bridge._watchlist_zone_assessments(context, "BUY", frame)
+    sell = bridge._watchlist_zone_assessments(context, "SELL", frame)
+
+    assert {zone["kind"] for zone in buy} == {"ORDER_BLOCK", "DEMAND"}
+    assert all(zone["side"] == "BUY" for zone in buy)
+    assert all(zone["quality_score"] is not None for zone in buy)
+    assert all(zone["classification"] in {"STRONG", "MODERATE", "WEAK", "INVALIDATED"} for zone in buy)
+    assert {zone["kind"] for zone in sell} == {"SUPPLY"}
+    assert all(zone["side"] == "SELL" for zone in sell)
+
+
+def test_best_watchlist_zone_selects_scored_zone_without_fake_zero_fallback():
+    row = {
+        "watchlist_zones": [
+            {"side": "BUY", "quality_score": 54, "invalidation_status": "VALID",
+             "distance_atr": 0.2, "label": "DEMAND"},
+            {"side": "BUY", "quality_score": 86, "invalidation_status": "VALID",
+             "distance_atr": 0.8, "label": "ORDER BLOCK"},
+        ]
+    }
+    best = bridge._best_watchlist_zone(row, "BUY")
+    missing = bridge._best_watchlist_zone({}, "SELL")
+
+    assert best["quality_score"] == 86
+    assert best["label"] == "ORDER BLOCK"
+    assert missing["quality_score"] is None
+    assert missing["classification"] == "UNRATED"
+    assert missing["color"] == "#475569"
+
+
+def test_watchlist_zone_scoring_is_observational_and_not_an_entry_authority():
+    frame = _candles()
+    zone = {
+        "zone_id": "display-only", "low": 99.0, "high": 100.0,
+        "strength": 9.0, "distance_atr": 0.2, "fill_pct": 0.0,
+        "test_count": 0, "fresh": True,
+    }
+    before = dict(zone)
+    evaluate_watchlist_zone_quality("BUY", zone, frame.to_dict("records"))
+    assert zone == before
