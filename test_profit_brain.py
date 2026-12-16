@@ -2,6 +2,7 @@ from ggp_profit_brain import (
     RANGE_MODE, TREND_MODE, STANDARD_MODE, range_intrabar_reversal_should_exit,
     classify_profit_mode, advance_profit_mode, range_target_price, target_reached,
     select_range_target_pct, tp2_reassessment, range_reversal_should_exit,
+    classify_entry_management_profile,
 )
 from ggp_market_intelligence import build_scalp_target
 
@@ -766,6 +767,35 @@ def test_multi_factor_closed_regime_is_used_by_the_existing_profit_mode_classifi
     assert trend_mode == TREND_MODE
     assert "closed_candle_multi_factor_trend" in trend_evidence
 
+
+
+def test_entry_management_profile_is_fixed_by_strategy_identity():
+    assert classify_entry_management_profile("LIQUIDITY_SWEEP_REVERSAL") == "SCALP"
+    assert classify_entry_management_profile("FAILED_AUCTION_REVERSAL") == "SCALP"
+    assert classify_entry_management_profile("EXHAUSTION_REVERSAL") == "SCALP"
+    assert classify_entry_management_profile("TREND_CONTINUATION_RETEST") == "TREND"
+    assert classify_entry_management_profile("ACCEPTANCE_CONTINUATION") == "TREND"
+    assert classify_entry_management_profile("INSTITUTIONAL_GOLDEN_CROSS", "EARLY_SCALP") == "SCALP"
+    assert classify_entry_management_profile("INSTITUTIONAL_GOLDEN_CROSS", "TREND_RETEST") == "TREND"
+    assert classify_entry_management_profile("UNKNOWN_SETUP") == "STANDARD"
+
+
+def test_entry_management_profile_is_independent_from_dynamic_profit_regime():
+    profile = classify_entry_management_profile("LIQUIDITY_SWEEP_REVERSAL")
+    assert profile == "SCALP"
+    # Dynamic profit regime may change after two confirmed closed candles.
+    # It must not rewrite the immutable identity chosen at entry.
+    current, pending, count, changed = advance_profit_mode(
+        current_mode=STANDARD_MODE, candidate_mode=TREND_MODE,
+        previous_candidate="", candidate_count=0,
+    )
+    assert current == STANDARD_MODE and not changed
+    current, pending, count, changed = advance_profit_mode(
+        current_mode=current, candidate_mode=TREND_MODE,
+        previous_candidate=pending, candidate_count=count,
+    )
+    assert current == TREND_MODE and changed
+    assert profile == "SCALP"
 
 def test_price_only_fallback_triggers_only_improved_buy_synthetic_stop():
     from ggp_profit_brain import price_only_management_decision
