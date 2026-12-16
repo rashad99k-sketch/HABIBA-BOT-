@@ -162,6 +162,25 @@ def _last_signal_cross(line: pd.Series, signal: pd.Series) -> dict[str, Any]:
     }
 
 
+def _last_zero_cross(line: pd.Series) -> dict[str, Any]:
+    """Detect the latest closed-candle cross of the indicator's own zero line."""
+    cross_direction, cross_idx = "NONE", None
+    for idx in range(len(line) - 1, 0, -1):
+        previous, current = line.iloc[idx - 1], line.iloc[idx]
+        if not (_finite(previous) and _finite(current)):
+            continue
+        if float(previous) <= 0 < float(current):
+            cross_direction, cross_idx = "BULLISH", idx
+            break
+        if float(previous) >= 0 > float(current):
+            cross_direction, cross_idx = "BEARISH", idx
+            break
+    return {
+        "direction": cross_direction,
+        "age_bars": len(line) - 1 - cross_idx if cross_idx is not None else None,
+    }
+
+
 def _momentum(x: pd.DataFrame) -> dict[str, Any]:
     """Calculate MACD/TSI signal-line crosses on closed candles, not indicator slope."""
     close = x.close
@@ -179,6 +198,8 @@ def _momentum(x: pd.DataFrame) -> dict[str, Any]:
 
     macd_state = _last_signal_cross(macd, macd_signal)
     tsi_state = _last_signal_cross(tsi, tsi_signal)
+    macd_zero_cross = _last_zero_cross(macd)
+    tsi_zero_cross = _last_zero_cross(tsi)
     return {
         "macd": float(macd.iloc[-1]) if _finite(macd.iloc[-1]) else None,
         "macd_signal": float(macd_signal.iloc[-1]) if _finite(macd_signal.iloc[-1]) else None,
@@ -188,6 +209,8 @@ def _momentum(x: pd.DataFrame) -> dict[str, Any]:
         "macd_cross_age_bars": macd_state["cross_age_bars"],
         "macd_zero_position": macd_state["zero_position"],
         "macd_cross_location": macd_state["cross_location"],
+        "macd_zero_cross_direction": macd_zero_cross["direction"],
+        "macd_zero_cross_age_bars": macd_zero_cross["age_bars"],
         "macd_available": macd_state["available"],
         "tsi": float(tsi.iloc[-1]) if _finite(tsi.iloc[-1]) else None,
         "tsi_signal": float(tsi_signal.iloc[-1]) if _finite(tsi_signal.iloc[-1]) else None,
@@ -196,6 +219,8 @@ def _momentum(x: pd.DataFrame) -> dict[str, Any]:
         "tsi_cross_age_bars": tsi_state["cross_age_bars"],
         "tsi_zero_position": tsi_state["zero_position"],
         "tsi_cross_location": tsi_state["cross_location"],
+        "tsi_zero_cross_direction": tsi_zero_cross["direction"],
+        "tsi_zero_cross_age_bars": tsi_zero_cross["age_bars"],
         "tsi_available": tsi_state["available"],
     }
 
@@ -218,17 +243,29 @@ def build_momentum_assessment(momentum: Mapping[str, Any], side: str) -> dict[st
         available = momentum.get(f"{name}_available")
         if available is None:
             available = current in {"BULLISH", "BEARISH"} or cross in {"BULLISH", "BEARISH"}
+        zero_cross = str(momentum.get(f"{name}_zero_cross_direction") or "NONE").upper()
+        zero_age_raw = momentum.get(f"{name}_zero_cross_age_bars")
+        try:
+            zero_age = int(zero_age_raw) if zero_age_raw is not None else None
+        except (TypeError, ValueError, OverflowError):
+            zero_age = None
         fresh_cross = age is not None and 0 <= age <= 3
+        fresh_zero_cross = zero_age is not None and 0 <= zero_age <= 3
         early_cross = bool(
             available and fresh_cross and cross == expected and zero == early_zero
         )
         if not available:
             points, state = 5, "UNAVAILABLE"
         elif fresh_cross and cross == expected:
-            points, state = (10 if zero == early_zero else 7), "SUPPORTIVE"
+            points = 10 if zero == early_zero else 9 if zero == "AT_ZERO" else 7
+            if fresh_zero_cross and zero_cross == expected:
+                points = max(points, 8)
+            state = "SUPPORTIVE"
+        elif fresh_zero_cross and zero_cross == expected:
+            points, state = 8, "SUPPORTIVE"
         elif current == expected:
             points, state = 6, "SUPPORTIVE"
-        elif fresh_cross and cross == opposite:
+        elif (fresh_cross and cross == opposite) or (fresh_zero_cross and zero_cross == opposite):
             points, state = 2, "OPPOSING"
         elif current == opposite:
             points, state = 3, "OPPOSING"
@@ -239,6 +276,9 @@ def build_momentum_assessment(momentum: Mapping[str, Any], side: str) -> dict[st
             "direction": current, "cross_direction": cross,
             "cross_age_bars": age, "zero_position": zero,
             "cross_location": momentum.get(f"{name}_cross_location") or "UNKNOWN",
+            "zero_line_cross_direction": zero_cross,
+            "zero_line_cross_age_bars": zero_age,
+            "zero_line_confirmation": bool(fresh_zero_cross and zero_cross == expected),
             "early_cross": early_cross, "available": bool(available),
         }
 
