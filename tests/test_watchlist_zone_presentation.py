@@ -33,3 +33,12 @@ def test_null_quality_score_remains_unrated_instead_of_becoming_zero():
     source = (ROOT / "ggpbot.py").read_text(encoding="utf-8")
     assert 'rawScore === null || rawScore === undefined || rawScore === ""' in source
     assert 'Number.NaN : Number(rawScore)' in source
+
+
+def test_watchlist_distinguishes_cross_lifecycle_entry_gate_and_observational_zone_rank():
+    source = (ROOT / "ggpbot.py").read_text(encoding="utf-8")
+    assert "Cross candle:" in source
+    assert "crossAgeBars" in source
+    assert "Entry-gate quality:" in source
+    assert "WATCHLIST ZONE RANKING" in source
+    assert "NOT ENTRY AUTHORIZATION" in source
