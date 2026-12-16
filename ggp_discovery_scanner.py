@@ -294,3 +294,50 @@ def professional_lightweight_scan(symbols: Iterable[str], fetch_frame: Callable[
                   "outcome_counts": {"data_error": stats["data_error"], "low_score": len(rows) - len(qualified),
                                      "selected": len(selected)}})
     return selected, stats
+
+
+def ema50_ema100_proximity(frame: Any, symbol: str, timeframe_seconds: int = 900,
+                           now_ms: Optional[int] = None) -> Dict[str, Any]:
+    """Closed-candle EMA50/EMA100 ranking context; never authorizes entry."""
+    x = _valid_closed_frame(frame, timeframe_seconds, now_ms=now_ms)
+    empty = {"state": "INSUFFICIENT_DATA", "direction": "NEUTRAL", "score": 0.0,
+             "ema50": None, "ema100": None, "gap_atr": None, "cross_event_id": None,
+             "cross_timestamp": None, "latest_closed_timestamp": None,
+             "role": "RANKING_ONLY_NOT_ENTRY_GATE"}
+    if len(x) < MIN_CLOSED_CANDLES:
+        return empty
+    close = x.close.astype(float)
+    fast = close.ewm(span=EMA_FAST, adjust=False, min_periods=EMA_FAST).mean()
+    slow = close.ewm(span=EMA_SLOW, adjust=False, min_periods=EMA_SLOW).mean()
+    atr = _atr_series(x).iloc[-1]
+    if pd.isna(atr) or float(atr) <= 0:
+        return {**empty, "state": "INVALID_ATR"}
+    gap = float(fast.iloc[-1] - slow.iloc[-1])
+    previous_gap = float(fast.iloc[-2] - slow.iloc[-2])
+    gap_atr = abs(gap) / float(atr)
+    direction = "BUY" if gap > 0 else "SELL" if gap < 0 else "NEUTRAL"
+    cross = _cross_discovery(x, symbol, timeframe_seconds)
+    recent_cross = bool(cross.get("candidate"))
+    converging = abs(gap) < abs(previous_gap)
+    if recent_cross and int(cross.get("cross_age_bars", 99)) == 0:
+        state = "CROSS_CONFIRMED"
+    elif recent_cross:
+        state = "POST_CROSS_ALIGNED"
+    elif direction != "NEUTRAL" and gap_atr <= 0.25 and converging:
+        state = "NEAR_CROSS"
+    elif direction != "NEUTRAL" and converging:
+        state = "CONVERGING"
+    elif direction != "NEUTRAL":
+        state = "ALIGNED_NOT_CROSSING"
+    else:
+        state = "RANGE"
+    proximity = max(0.0, 55.0 * (1.0 - min(gap_atr, 2.0) / 2.0))
+    score = min(100.0, proximity + (20.0 if converging else 0.0) + (25.0 if recent_cross else 0.0))
+    return {"state": state, "direction": direction, "score": round(score, 2),
+            "ema50": float(fast.iloc[-1]), "ema100": float(slow.iloc[-1]),
+            "gap": gap, "gap_atr": round(gap_atr, 4), "converging": converging,
+            "cross_event_id": cross.get("cross_event_id") if recent_cross else None,
+            "cross_timestamp": cross.get("cross_timestamp") if recent_cross else None,
+            "cross_age_bars": cross.get("cross_age_bars") if recent_cross else None,
+            "latest_closed_timestamp": int(x.timestamp.iloc[-1]),
+            "role": "RANKING_ONLY_NOT_ENTRY_GATE"}
