@@ -9394,7 +9394,7 @@ def dashboard():
         mom_str = ""
         if mom.get("expansion"): mom_str += "🚀"
         if mom.get("decay"): mom_str += "📉"
-        buy_html += f"<div>{icon} {b['symbol']} | Score: {b['score']}<br>📍 {b['location']} | RF: {b['rf_prox']}% | Vol: {'Spike' if b['volume_spike'] else 'Norm'} | Rej: {'✔' if b['rejection'] else '✖'}<br>🏦 {sm_str} | 📈 {mom_str}</div><hr>"
+        buy_html += f"<div>{icon} {b['symbol']} | Score: {b['score']}<br>EMA50: {b.get('ema50', 0):.8f} | EMA100: {b.get('ema100', 0):.8f} | {b.get('ema_trend_state', 'UNKNOWN')}<br>📍 {b['location']} | RF proximity: {b['rf_prox']}% | Vol: {'Spike' if b['volume_spike'] else 'Norm'} | Rej: {'✔' if b['rejection'] else '✖'}<br>🏦 {sm_str} | 📈 {mom_str}</div><hr>"
     sell_html = ""
     for s in scanner_sell:
         icon = "🔥" if s["score"] >= 7 else "⚡"
