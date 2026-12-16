@@ -28,6 +28,7 @@ from ggp_market_intelligence import (build_intelligence_decision, classify_price
 from zone_quality_evaluator import (apply_crossover_quality_gate, evaluate_zone_quality,
                                      evaluate_watchlist_zone_quality)
 from institutional_entry_system import normalize_analysis, evaluate_golden_cross_setup
+from entry_readiness_diagnostics import evaluate_entry_readiness
 
 
 REVERSAL = ReversalEngine()
@@ -1392,6 +1393,49 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         or zone_retest_gate.get("zone_id")
         or ""
     )
+    _readiness_zone = dict(_authorized_zone or {})
+    if not _readiness_zone and isinstance(ob, dict) and ob_ok:
+        _readiness_zone = dict(ob)
+        _readiness_zone.setdefault("status", "VALID")
+    _readiness_zone_id = str(_readiness_zone.get("zone_id") or _readiness_zone.get("id") or "")
+    _readiness_distance = None
+    try:
+        if _readiness_zone.get("low") is not None and _readiness_zone.get("high") is not None:
+            _readiness_distance = max(float(_readiness_zone["low"]) - float(context["price"]), 0.0,
+                float(context["price"]) - float(_readiness_zone["high"])) / float(context["atr"])
+    except (TypeError, ValueError, OverflowError, ZeroDivisionError):
+        _readiness_distance = None
+    _readiness_retest_data = golden_cross.get("retest") if isinstance(golden_cross.get("retest"), dict) else {}
+    _readiness_cross_data = golden_cross.get("cross") if isinstance(golden_cross.get("cross"), dict) else {}
+    _readiness_confirmations = golden_cross.get("confirmations") if isinstance(golden_cross.get("confirmations"), dict) else {}
+    _decision_evidence = [str(item).lower() for item in (decision.evidence or ())]
+    _retest_confirmed = _readiness_retest_data.get("confirmed")
+    if _retest_confirmed is None:
+        _retest_confirmed = any("retest" in item and ("confirmed" in item or "accepted" in item) for item in _decision_evidence)
+    _rejection_confirmed = _readiness_retest_data.get("rejection_confirmed")
+    if _rejection_confirmed is None and _readiness_retest_data.get("confirmed") is True:
+        _rejection_confirmed = True
+    if _rejection_confirmed is None:
+        _rejection_confirmed = any("rejection" in item and ("confirmed" in item or "accepted" in item) for item in _decision_evidence)
+    _existing_authority = bool(
+        decision_state == DecisionState.ENTRY_READY.value
+        and _authorized_zone_id
+        and _authorized_zone_id == _readiness_zone_id
+    )
+    _readiness = evaluate_entry_readiness(
+        setup_type=decision.setup_type,
+        event_id=decision.event_id or _readiness_cross_data.get("cross_event_id") or early_cross.get("cross_event_id"),
+        cross=_readiness_cross_data, early_cross=early_cross,
+        zone=_readiness_zone,
+        retest_confirmed=_retest_confirmed if isinstance(_retest_confirmed, bool) else None,
+        rejection_confirmed=_rejection_confirmed if isinstance(_rejection_confirmed, bool) else None,
+        confirmations=_readiness_confirmations,
+        adx=_adx_value, volume_ratio=context.get("volume_ratio"),
+        distance_atr=_readiness_distance,
+        cross_age_bars=_readiness_cross_data.get("cross_age_bars"),
+        data_quality="VALID_CLOSED_CANDLES" if not closed.empty else "UNKNOWN",
+        decision_state=decision_state, entry_authorized=_existing_authority,
+    )
     for assessed_zone in watchlist_zones:
         assessed_zone["entry_authorized"] = bool(
             decision_state == DecisionState.ENTRY_READY.value
@@ -1409,7 +1453,19 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         "decision_setup_type": decision.setup_type, "decision_state": decision_state,
         "decision_reason": decision_reason, "evidence": d.get("evidence", []),
         "rejection_reasons": d.get("rejection_reasons", []), "event_id": decision.event_id,
-        "entry_readiness": decision_state, "entry_readiness_score": float(decision.score),
+        "entry_readiness": decision_state,
+        "entry_readiness_score": _readiness.get("score"),
+        "entry_readiness_status": _readiness.get("status"),
+        "entry_readiness_evidence": _readiness.get("evidence"),
+        "entry_readiness_points": _readiness.get("points"),
+        "entry_readiness_blockers": _readiness.get("blockers"),
+        "entry_authorization": {
+            "authorized": _existing_authority,
+            "state": decision_state,
+            "zone_id": _authorized_zone_id or None,
+            "side": side,
+            "source": "EXISTING_ENTRY_AUTHORITY",
+        },
         "retest_timestamp": decision.retest_timestamp,
         "origin_timestamp": decision.origin_timestamp, "structural_stop": decision.structural_stop,
         "invalidation_level": decision.invalidation_level, "score": float(decision.score),
