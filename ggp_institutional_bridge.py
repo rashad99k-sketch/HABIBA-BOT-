@@ -677,10 +677,52 @@ def _watchlist_zone_assessments(context: Dict[str, Any], side: str,
             raw.get("bos_direction") or raw.get("choch_direction")
             or raw.get("structure_direction") or ""
         ).upper()
+        explicit_structure_known = any(raw.get(key) is not None for key in (
+            "bos_confirmed", "choch_confirmed", "bos_timestamp",
+            "choch_timestamp", "structure_event_timestamp",
+        ))
         structure_ok = bool(
             raw.get("bos_confirmed") is True or raw.get("choch_confirmed") is True
         ) and structure_direction == expected and anchor_ts is not None \
           and structure_ts is not None and abs(structure_ts - anchor_ts) <= event_window_ms
+
+        # If the source does not carry an event ID, independently confirm a
+        # directional structure break from closed candles immediately around
+        # this zone's own formation/impulse. Never borrow the market-wide label.
+        computed_structure_known = False
+        computed_structure_ok = False
+        computed_structure_ts = None
+        if anchor_ts is not None:
+            anchor_index = next(
+                (index for index, candle in enumerate(rows)
+                 if float(candle["timestamp"]) >= anchor_ts),
+                None,
+            )
+            if anchor_index is not None:
+                for index in range(anchor_index, min(len(rows), anchor_index + 4)):
+                    prior = rows[max(0, index - 20):index]
+                    if len(prior) < 5:
+                        continue
+                    computed_structure_known = True
+                    candle = rows[index]
+                    body = float(candle["close"]) - float(candle["open"])
+                    prior_high = max(float(item["high"]) for item in prior)
+                    prior_low = min(float(item["low"]) for item in prior)
+                    if (
+                        direction == "BUY" and body >= 0.25 * atr
+                        and float(candle["close"]) > prior_high
+                    ) or (
+                        direction == "SELL" and body <= -0.25 * atr
+                        and float(candle["close"]) < prior_low
+                    ):
+                        computed_structure_ok = True
+                        computed_structure_ts = float(candle["timestamp"])
+                        break
+        if not structure_ok and computed_structure_ok:
+            structure_ok = True
+            structure_ts = computed_structure_ts
+            structure_direction = expected
+        structure_known = explicit_structure_known or computed_structure_known
 
         sweep_ok = bool(
             liq_event in {"SWEEP", "GRAB"} and liq_direction == expected
@@ -730,10 +772,6 @@ def _watchlist_zone_assessments(context: Dict[str, Any], side: str,
         )
 
         # Preserve UNKNOWN separately from a verified negative observation.
-        structure_known = any(raw.get(key) is not None for key in (
-            "bos_confirmed", "choch_confirmed", "bos_timestamp",
-            "choch_timestamp", "structure_event_timestamp",
-        ))
         liquidity_known = liq_event in {"SWEEP", "GRAB", "RUN"}
         fvg_known = any(fvg.get(key) is not None for key in (
             "direction", "status", "timestamp", "lower", "upper",
