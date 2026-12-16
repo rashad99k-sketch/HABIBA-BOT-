@@ -9842,19 +9842,21 @@ function updateUI(d) {{
             const goldenCrossId = goldenCrossData.cross_event_id || w.golden_cross_event_id || "";
             const goldenCrossState = String(goldenCross.state || "NOT_DETECTED").toUpperCase();
             const goldenCrossDetected = Boolean(goldenCrossId) && ["CONFIRMED", "ACCEPT", "VALID"].includes(String(goldenCrossData.status || "").toUpperCase());
-            const goldenCrossIcon = goldenCrossState === "ENTRY_READY" ? "🎯" :
-                goldenCrossDetected ? "⚡" : goldenCrossState.includes("INVALID") ? "⛔" : "⚪";
+            const goldenCrossInvalid = goldenCrossState.includes("INVALID") || goldenCrossState === "EXPIRED";
+            const goldenCrossIcon = goldenCrossInvalid ? "⛔" :
+                goldenCrossState === "ENTRY_READY" ? "🎯" :
+                goldenCrossDetected ? "⚡" : "⚪";
             const goldenCrossLabel = goldenCrossState === "ENTRY_READY" ? "CROSS + ZONE + RETEST CONFIRMED" :
                 goldenCrossDetected ? "GOLDEN CROSS DETECTED · MONITORING ZONE" :
-                goldenCrossState.includes("INVALID") ? "CROSS / ZONE INVALIDATED" :
+                goldenCrossInvalid ? "CROSS / ZONE INVALIDATED OR EXPIRED" :
                 goldenCrossState.replaceAll("_", " ");
             const zoneClass = String(goldenCrossQuality.classification || goldenCrossZone.classification || "").toUpperCase();
             const zoneScore = Number(goldenCrossQuality.score ?? goldenCrossZone.quality_score);
             const zoneIsStrong = Number.isFinite(zoneScore) && zoneScore >= 70 &&
                 (zoneClass.includes("STRONG") || goldenCrossQuality.trade_quality === "NORMAL_TRADE_QUALITY");
-            const zoneInvalid = goldenCrossQuality.invalidated === true ||
-                String(goldenCrossQuality.status || "").toUpperCase() === "INVALIDATED" ||
-                String(goldenCrossZone.invalidation_status || "").toUpperCase() === "INVALIDATED";
+            const zoneInvalid = goldenCrossInvalid || goldenCrossQuality.invalidated === true ||
+                ["INVALIDATED", "EXPIRED"].includes(String(goldenCrossQuality.status || "").toUpperCase()) ||
+                ["INVALIDATED", "EXPIRED"].includes(String(goldenCrossZone.invalidation_status || "").toUpperCase());
             const zoneSide = String(goldenCrossQuality.side || goldenCrossZone.side || w.side || "").toUpperCase();
             const zoneColor = zoneInvalid ? "#7f1d1d" :
                 zoneIsStrong ? (zoneSide === "BUY" ? "#14532d" : "#7f1d1d") :
