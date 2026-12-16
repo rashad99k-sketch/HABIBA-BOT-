@@ -11785,10 +11785,20 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
             and independent.get("zone_trade_mode") == "SCALP"
         )
         if (
+            not gate_zone_id or quality_zone_id != gate_zone_id
+            or quality_side != direction
+            or not math.isfinite(quality_score)
+            or not (strong_quality or moderate_quality)
+            or quality_as_of != latest_ts
+            or formation_ts <= 0 or formation_ts > retest_ts
+        ):
+            return False, "independent_zone_quality_identity_or_policy_mismatch"
+        if (
             independent.get("allowed") is not True
             or independent.get("mode") != "INDEPENDENT_SETUP"
             or str(independent.get("setup_type") or "").upper() != setup_name
             or not event_id or gate_event_id != event_id
+            or str(independent.get("zone_retest_event_id") or "") != gate_event_id
             or origin_ts <= 0 or origin_ts not in closed_timestamps
             or latest_ts < origin_ts or latest_ts - origin_ts > max_age_bars * timeframe_ms
             or (
@@ -13853,13 +13863,3 @@ if __name__ == "__main__":
     except Exception:
         log_execution(f"[SHUTDOWN] Fatal supervisor error: {traceback.format_exc()}", "ERROR")
         raise
-        if (
-            not gate_zone_id or quality_zone_id != gate_zone_id
-            or quality_side != direction
-            or not math.isfinite(quality_score)
-            or not (strong_quality or moderate_quality)
-            or quality_as_of != latest_ts
-            or formation_ts <= 0 or formation_ts > retest_ts
-            or str(independent.get("zone_retest_event_id") or "") != gate_event_id
-        ):
-            return False, "independent_zone_quality_identity_or_policy_mismatch"
