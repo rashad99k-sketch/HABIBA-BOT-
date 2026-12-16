@@ -164,3 +164,43 @@ def test_old_zone_rejection_is_not_misreported_as_a_current_retest():
     result = bridge._watchlist_zone_assessments(context, "BUY", frame)
     assert result
     assert result[0]["retest_status"] == "NOT_CONFIRMED"
+
+
+def test_market_wide_structure_liquidity_fvg_and_volume_do_not_score_unrelated_zone():
+    frame = _candles()
+    start_ts = int(frame.timestamp.iloc[10])
+    latest_ts = int(frame.timestamp.iloc[-1])
+    context = {
+        "price": 100.5,
+        "atr": 1.0,
+        "support_resistance": {
+            "supports": [{
+                "zone_id": "unrelated-support",
+                "low": 99.0, "high": 100.0, "strength": 90.0,
+                "distance_atr": 0.25, "interaction_tests": 0,
+                "confirmed_at_timestamp": start_ts,
+                "reaction_atr": 0.2, "status": "CONFIRMED",
+                "deepest_penetration_atr": 0.0,
+            }],
+        },
+        # These events exist in the market snapshot but are too late to be
+        # causally associated with this zone's formation.
+        "structure": {"bos": "BULLISH_BOS", "choch": None, "mss": None},
+        "liquidity": SimpleNamespace(
+            event="SWEEP", direction="BULLISH", level=99.5,
+            candle_timestamp=latest_ts,
+        ),
+        "fvg": {
+            "direction": "BULLISH", "status": "UNFILLED",
+            "lower": 99.1, "upper": 99.4, "timestamp": latest_ts,
+        },
+        "volume_ratio": 3.0,
+    }
+
+    zones = bridge._watchlist_zone_assessments(context, "BUY", frame)
+    assert len(zones) == 1
+    evidence = zones[0]["evidence"]
+    assert evidence["bos_choch"]["points"] == 0
+    assert evidence["liquidity_sweep"]["points"] == 0
+    assert evidence["fvg_imbalance"]["points"] == 0
+    assert evidence["volume_confirmation"]["points"] == 0
