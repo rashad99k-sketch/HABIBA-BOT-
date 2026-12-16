@@ -38,7 +38,9 @@ def test_null_quality_score_remains_unrated_instead_of_becoming_zero():
 def test_watchlist_distinguishes_cross_lifecycle_entry_gate_and_observational_zone_rank():
     source = (ROOT / "ggpbot.py").read_text(encoding="utf-8")
     assert "Cross candle:" in source
-    assert "crossAgeBars" in source
+    assert "crossAgeLabel" in source
+    assert "crossAgeRaw >= 0" in source
+    assert 'Age: ${{crossAgeLabel}}' in source
     assert "Zone Quality:" in source
     assert "Entry Readiness Score:" in source
     assert "Opportunity: " in source
