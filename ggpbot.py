@@ -3645,18 +3645,52 @@ class LiveTradeManager:
                 try:
                     snap = self.exchange_sync.fetch_live_snapshot(symbol)
                     self._last_liquidation_snapshot_ts = now
-                    if snap is None:
+                    fetch_status = str(
+                        getattr(self.exchange_sync, "last_fetch_status", "UNKNOWN") or "UNKNOWN"
+                    ).upper()
+                    if fetch_status == "FLAT":
                         _clear_confirmed_flat(symbol, reason="LIQUIDATION_GUARD_CONFIRMED_FLAT")
                         return
+                    if fetch_status != "OPEN" or snap is None:
+                        # None is not synonymous with FLAT: the exchange adapter
+                        # also returns None for UNKNOWN. Preserve the open trade,
+                        # pause this management cycle, and block any new entry.
+                        MEMORY["position_status"] = "UNKNOWN"
+                        MEMORY["recovery_status"] = "EXCHANGE_POSITION_STATE_UNKNOWN"
+                        globals()["RECOVERY_BLOCK_ENTRIES"] = True
+                        log_execution(
+                            f"[LIQUIDATION_GUARD] {symbol} position read UNKNOWN; "
+                            "local trade preserved, management cycle paused",
+                            "ERROR",
+                            debounce_key=f"liquidation_guard_position_unknown_{symbol}",
+                            debounce_sec=10,
+                        )
+                        return
+                    # A fresh positive OPEN read resolves only the entry block
+                    # created by a prior UNKNOWN read; the active trade lock remains.
+                    if (
+                        MEMORY.get("recovery_status") == "EXCHANGE_POSITION_STATE_UNKNOWN"
+                        and not STATE.get("recovery_hold")
+                        and not STATE.get("execution_unresolved")
+                        and not STATE.get("close_reconciliation_required")
+                    ):
+                        MEMORY["position_status"] = "OPEN"
+                        MEMORY["recovery_status"] = ""
+                        globals()["RECOVERY_BLOCK_ENTRIES"] = False
                     if _liquidation_precedes_native_stop(symbol, snap, now):
                         self._log_live_status()
                         return
                 except Exception as exc:
                     self._last_liquidation_snapshot_ts = now
+                    MEMORY["position_status"] = "UNKNOWN"
+                    MEMORY["recovery_status"] = "EXCHANGE_POSITION_STATE_UNKNOWN"
+                    globals()["RECOVERY_BLOCK_ENTRIES"] = True
                     log_execution(
-                        f"[LIQUIDATION_GUARD] fresh BingX read unavailable for {symbol}: {type(exc).__name__}: {exc}",
-                        "WARN", debounce_key=f"liquidation_guard_fetch_{symbol}", debounce_sec=10
+                        f"[LIQUIDATION_GUARD] fresh BingX read unavailable for {symbol}: "
+                        f"{type(exc).__name__}: {exc}; local trade preserved",
+                        "ERROR", debounce_key=f"liquidation_guard_fetch_{symbol}", debounce_sec=10
                     )
+                    return
             if now - self.last_position_sync_ts >= 10:
                 self.exchange_sync.reconcile(symbol, STATE)
                 self.last_position_sync_ts = now
@@ -6912,6 +6946,69 @@ def record_entry_data_rejection(symbol, side, diagnostic, *, stage="INSTITUTIONA
     )
 
 
+def _institutional_entry_structure_valid_after_final_proof(setup_type, evidence):
+    """Validate strategy-owned structure after _final_entry_proof has passed."""
+    setup = str(setup_type or "").strip().upper()
+    evidence = [str(value).lower() for value in (evidence or [])]
+    if setup in {"REVERSAL_ENGINE", "LIQUIDITY_SWEEP_REVERSAL"}:
+        required = ("prior_liquidity_pool", "sweep", "reclaim", "closed_mss", "directional_trigger")
+        return all(any(token in item for item in evidence) for token in required) and any(
+            item.startswith("post_mss_retest:") for item in evidence
+        )
+    if setup == "FAILED_AUCTION_REVERSAL":
+        required = ("failed_auction", "outside_acceptance_failed", "reclaim", "closed_mss", "directional_trigger")
+        return all(any(token in item for item in evidence) for token in required) and any(
+            item.startswith("post_mss_retest:") for item in evidence
+        )
+    if setup in {"TREND_CONTINUATION_ENGINE", "TREND_CONTINUATION_RETEST"}:
+        has_bos = any("bos" in item or "choch" in item for item in evidence)
+        has_displacement = any("displacement" in item for item in evidence)
+        has_retest = any(token in item for item in evidence for token in ("retest:", "pullback:", "micro_pullback:"))
+        has_trigger = any("post_retest_trigger" in item for item in evidence)
+        return has_bos and has_displacement and has_retest and has_trigger
+    if setup == "INSTITUTIONAL_GOLDEN_CROSS":
+        # Its full EMA50/EMA100 cross, zone, retest and confirmation contract
+        # must already have passed _final_entry_proof at execute_entry entry.
+        return True
+    return False
+
+
+def _entry_momentum_policy(df, side, setup_type, evidence, context):
+    """Route momentum confirmation to the already-authorized strategy, never a sibling path."""
+    setup = str(setup_type or "").strip().upper()
+    if setup == "INSTITUTIONAL_GOLDEN_CROSS":
+        golden = context.get("golden_cross") if isinstance(context.get("golden_cross"), dict) else {}
+        confirmations = golden.get("confirmations") if isinstance(golden.get("confirmations"), dict) else {}
+        if golden.get("state") != "ENTRY_READY" or confirmations.get("entry_allowed") is not True:
+            return {
+                "status": "WAIT",
+                "reason": "GOLDEN_CROSS_SETUP_PROOF_INCOMPLETE",
+                "momentum_mode": "GOLDEN_CROSS_SETUP_PROOF",
+                "trend": "UNKNOWN",
+                "macd": "UNKNOWN",
+                "tsi": "UNKNOWN",
+            }
+        assessment = golden.get("momentum_assessment") if isinstance(golden.get("momentum_assessment"), dict) else {}
+        components = assessment.get("components") if isinstance(assessment.get("components"), dict) else {}
+        macd = components.get("macd") if isinstance(components.get("macd"), dict) else {}
+        tsi = components.get("tsi") if isinstance(components.get("tsi"), dict) else {}
+        return {
+            "status": "ACCEPT",
+            "reason": "GOLDEN_CROSS_DEDICATED_SETUP_PROOF_ACCEPTED",
+            "momentum_mode": "GOLDEN_CROSS_SETUP_PROOF",
+            "trend": "CONFIRMED_BY_GOLDEN_CROSS_PROOF",
+            "macd": str(macd.get("state") or assessment.get("signal") or "CONFIRMED"),
+            "tsi": str(tsi.get("state") or assessment.get("signal") or "CONFIRMED"),
+            "momentum_grade": str(assessment.get("grade") or "CONFIRMED"),
+        }
+
+    return evaluate_trend_momentum_gate(
+        df, side, setup_type=setup, evidence=evidence,
+        cross_timestamp=(context.get("early_cross") or {}).get("cross_timestamp")
+        if setup == "EARLY_CROSS_CONTINUATION" else None,
+    )
+
+
 def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, trade_type, entry_type, classification):
     if not _entry_authorized_for(symbol, side, entry_type):
         log_execution(f"[ENTRY_AUTHORITY_REJECT] {symbol} {side}: Unified Watchlist institutional capability required", "ERROR")
@@ -7207,24 +7304,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             # only after the setup itself has proved its closed-candle evidence.
             setup = str(institutional_ctx.get("setup_type", "")).upper()
             evidence = [str(x).lower() for x in institutional_ctx.get("evidence", [])]
-            if setup in ("REVERSAL_ENGINE", "LIQUIDITY_SWEEP_REVERSAL"):
-                required = ("prior_liquidity_pool", "sweep", "reclaim", "closed_mss", "directional_trigger")
-                valid = all(any(token in ev for ev in evidence) for token in required) and any(
-                    ev.startswith("post_mss_retest:") for ev in evidence
-                )
-            elif setup == "FAILED_AUCTION_REVERSAL":
-                required = ("failed_auction", "outside_acceptance_failed", "reclaim", "closed_mss", "directional_trigger")
-                valid = all(any(token in ev for ev in evidence) for token in required) and any(
-                    ev.startswith("post_mss_retest:") for ev in evidence
-                )
-            elif setup in ("TREND_CONTINUATION_ENGINE", "TREND_CONTINUATION_RETEST"):
-                has_bos = any("bos" in ev or "choch" in ev for ev in evidence)
-                has_displacement = any("displacement" in ev for ev in evidence)
-                has_retest = any(token in ev for ev in evidence for token in ("retest:", "pullback:", "micro_pullback:"))
-                has_trigger = any("post_retest_trigger" in ev for ev in evidence)
-                valid = has_bos and has_displacement and has_retest and has_trigger
-            else:
-                valid = False
+            valid = _institutional_entry_structure_valid_after_final_proof(setup, evidence)
             if not valid:
                 log_execution(f"[ENTRY] Institutional authorization incomplete for {setup}; LIVE blocked", "ERROR")
                 return False
@@ -7240,10 +7320,8 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                     "momentum_mode": "UNAVAILABLE",
                 }
             else:
-                momentum_gate = evaluate_trend_momentum_gate(
-                    df, side, setup_type=setup, evidence=evidence,
-                    cross_timestamp=(institutional_entry_ctx.get("early_cross") or {}).get("cross_timestamp")
-                    if setup == "EARLY_CROSS_CONTINUATION" else None,
+                momentum_gate = _entry_momentum_policy(
+                    df, side, setup, evidence, institutional_entry_ctx
                 )
             gate_status = str(momentum_gate.get("status", "WAIT")).upper()
             log_execution(
@@ -13858,7 +13936,24 @@ def _exchange_fetch_live_snapshot(self, symbol):
     if PAPER_MODE:
         self.last_fetch_status = "OPEN" if STATE.get("open") else "FLAT"
         return self._paper_snapshot(symbol)
-    status, pos = fetch_position_tri_state(symbol)
+
+    # Never allow a previous OPEN/FLAT result to leak through an API exception.
+    # UNKNOWN is the default until this read positively proves OPEN or FLAT.
+    self.last_fetch_status = "UNKNOWN"
+    try:
+        status, pos = fetch_position_tri_state(symbol)
+    except Exception as exc:
+        self.last_fetch_status = "UNKNOWN"
+        log_execution(
+            f"[SYNC] exchange position read failed for {symbol}; status UNKNOWN: "
+            f"{type(exc).__name__}: {exc}",
+            "ERROR",
+        )
+        return None
+
+    status = str(status or "UNKNOWN").strip().upper()
+    if status not in {"OPEN", "FLAT"}:
+        status = "UNKNOWN"
     self.last_fetch_status = status
     if status != "OPEN":
         return None
@@ -13941,28 +14036,69 @@ ExchangeSyncService.reconcile = _exchange_reconcile
 
 _original_sync_position_state = sync_position_state
 def sync_position_state(symbol=None):
+    global RECOVERY_BLOCK_ENTRIES
     if PAPER_MODE:
         return _original_sync_position_state(symbol)
     if not symbol:
         symbol = STATE.get("current_symbol") if STATE.get("open") else TRADE_STATE.get("symbol")
     if not symbol:
         return None, None, None, None
-    snap = _exchange_sync.fetch_live_snapshot(symbol)
-    status = getattr(_exchange_sync, "last_fetch_status", "UNKNOWN")
-    if status == "UNKNOWN":
+
+    try:
+        snap = _exchange_sync.fetch_live_snapshot(symbol)
+        status = str(getattr(_exchange_sync, "last_fetch_status", "UNKNOWN") or "UNKNOWN").upper()
+    except Exception as exc:
+        # A transport/adapter exception is not evidence that the position is flat.
+        snap, status = None, "UNKNOWN"
+        try:
+            _exchange_sync.last_fetch_status = "UNKNOWN"
+        except Exception:
+            pass
+        log_execution(
+            f"[POS_SYNC] {symbol} read raised; preserving local exposure: "
+            f"{type(exc).__name__}: {exc}",
+            "ERROR",
+        )
+
+    # OPEN without a valid snapshot is also UNKNOWN. Only an explicit FLAT
+    # returned by fetch_position_tri_state is allowed to clear local exposure.
+    if status not in {"OPEN", "FLAT"} or (status == "OPEN" and snap is None):
         MEMORY["position_status"] = "UNKNOWN"
-        log_execution(f"[POS_SYNC] {symbol} status UNKNOWN; local state retained", "WARN")
+        MEMORY["recovery_status"] = "EXCHANGE_POSITION_STATE_UNKNOWN"
+        RECOVERY_BLOCK_ENTRIES = True
+        if STATE.get("open"):
+            STATE["recovery_hold"] = True
+            STATE["recovery_reason"] = "EXCHANGE_POSITION_STATE_UNKNOWN"
+            DASHBOARD_STATE["live_trade_mode"] = False
+        log_execution(
+            f"[POS_SYNC] {symbol} status UNKNOWN; local exposure preserved and entries blocked",
+            "ERROR",
+            debounce_key=f"position_sync_unknown_{symbol}",
+            debounce_sec=15,
+        )
         return None, None, None, None
+
     if status == "FLAT":
         if STATE.get("open"):
             _clear_confirmed_flat(symbol)
         else:
             MEMORY["position_status"] = "FLAT"
             MEMORY["current_position"] = None
+            # Clear only the block created by this UNKNOWN->FLAT read sequence.
+            # Other execution/recovery holds remain authoritative.
+            if (
+                MEMORY.get("recovery_status") == "EXCHANGE_POSITION_STATE_UNKNOWN"
+                and not TRADE_STATE.get("in_position")
+                and not STATE.get("execution_unresolved")
+                and not STATE.get("close_reconciliation_required")
+            ):
+                if STATE.get("recovery_reason") == "EXCHANGE_POSITION_STATE_UNKNOWN":
+                    STATE["recovery_hold"] = False
+                    STATE["recovery_reason"] = ""
+                RECOVERY_BLOCK_ENTRIES = False
+                MEMORY["recovery_status"] = "RECONCILED_FLAT"
         return None, None, None, None
-    if snap is None:
-        MEMORY["position_status"] = "UNKNOWN"
-        return None, None, None, None
+
     if STATE.get("pending_close_order_id") or STATE.get("pending_close_client_order_id"):
         _resolve_pending_close_from_snapshot(symbol, snap)
     _apply_open_snapshot(symbol, snap)

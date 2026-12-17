@@ -585,12 +585,17 @@ def test_diagnostic_same_watchlist_event_traces_entry_manager_and_verified_paper
     # close verification remain the production implementations.
     manager.last_management_ts = 0.0
     manager.last_position_sync_ts = 0.0
-    monkeypatch.setattr(
-        manager.exchange_sync, "fetch_live_snapshot",
-        lambda symbol: SimpleNamespace(
+    def confirmed_open_snapshot(symbol):
+        # The live manager now requires the exchange tri-state alongside the
+        # snapshot; a non-None object alone is not proof of OPEN.
+        manager.exchange_sync.last_fetch_status = "OPEN"
+        return SimpleNamespace(
             symbol=symbol, side="BUY", contracts=ggpbot.STATE["remaining_qty"],
             liquidation_price=None, mark_price=100.2,
-        ),
+        )
+
+    monkeypatch.setattr(
+        manager.exchange_sync, "fetch_live_snapshot", confirmed_open_snapshot
     )
     monkeypatch.setattr(manager.exchange_sync, "reconcile", lambda *args, **kwargs: True)
     monkeypatch.setattr(ggpbot, "_liquidation_precedes_native_stop", lambda *args, **kwargs: False)
