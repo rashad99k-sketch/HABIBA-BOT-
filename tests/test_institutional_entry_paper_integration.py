@@ -478,7 +478,7 @@ def test_diagnostic_same_watchlist_event_traces_entry_manager_and_verified_paper
     original_authorize = ggpbot._entry_authorized_for
     original_proof = ggpbot._final_entry_proof
     original_sizer = ggpbot.calculate_position_size
-    original_execute = ggpbot.execute_entry
+    original_execute = ggpbot._original_execute_entry_for_journal
     original_start = manager.start_trade
     original_record_event = ggpbot.record_trade_management_event
     original_safe_close = ggpbot.safe_close_position
@@ -524,7 +524,7 @@ def test_diagnostic_same_watchlist_event_traces_entry_manager_and_verified_paper
     monkeypatch.setattr(ggpbot, "_entry_authorized_for", traced_authorize)
     monkeypatch.setattr(ggpbot, "_final_entry_proof", traced_proof)
     monkeypatch.setattr(ggpbot, "calculate_position_size", traced_sizer)
-    monkeypatch.setattr(ggpbot, "execute_entry", traced_execute)
+    monkeypatch.setattr(ggpbot, "_original_execute_entry_for_journal", traced_execute)
     monkeypatch.setattr(manager, "start_trade", traced_start)
     monkeypatch.setattr(ggpbot, "record_trade_management_event", traced_management_event)
     monkeypatch.setattr(ggpbot, "safe_close_position", traced_safe_close)
