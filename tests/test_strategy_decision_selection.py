@@ -142,11 +142,13 @@ def test_duplicate_ready_event_does_not_hide_other_strategy_wait_state():
 def test_single_duplicate_ready_event_still_fails_closed():
     authority = UnifiedEntryAuthority()
     assert authority.consume("already-traded-event")
-    duplicate = _decision(
-        "INSTITUTIONAL_GOLDEN_CROSS",
-        DecisionState.ENTRY_READY.value,
-        90,
-        "already-traded-event",
+    duplicate = InstitutionalDecision(
+        state=DecisionState.ENTRY_READY.value,
+        setup_type="INSTITUTIONAL_GOLDEN_CROSS",
+        side="BUY",
+        reason="already-traded-event",
+        event_id="already-traded-event",
+        score=90,
     )
 
     selected = authority.decide(
