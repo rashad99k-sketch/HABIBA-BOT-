@@ -153,8 +153,19 @@ def evaluate_zone_quality(
         "formation_timestamp", "zone_created_timestamp", "created_timestamp",
         "origin_timestamp", "created_at_timestamp", "available_timestamp"
     ) if _num(raw_zone.get(key)) is not None), None)
-    invalidated = _bool(raw_zone.get("invalidated")) or _zone_invalidated(
-        direction, low, high, rows, formation_ts
+    lifecycle_status = str(
+        raw_zone.get("lifecycle_status") or raw_zone.get("status") or ""
+    ).strip().upper()
+    invalidated = (
+        _bool(raw_zone.get("invalidated"))
+        or lifecycle_status in {"INVALIDATED", "EXPIRED", "CONSUMED", "CONSUMED_OR_DAMAGED"}
+        or _zone_invalidated(direction, low, high, rows, formation_ts)
+    )
+    # Explicit exhaustion/fully-filled lifecycle states are hard rejections,
+    # even when other historical evidence would otherwise produce a high score.
+    exhausted = (
+        _bool(raw_zone.get("exhausted"))
+        or lifecycle_status in {"EXHAUSTED", "FULLY_FILLED"}
     )
 
     # Reject BOS/CHOCH evidence that explicitly conflicts with the trade direction.
@@ -241,13 +252,15 @@ def evaluate_zone_quality(
     warnings = []
     if tests is None: warnings.append("zone test count unknown; freshness not credited")
     if tests is not None and tests >= 2: warnings.append("repeated zone tests")
-    if (tests is not None and tests >= 3) or _bool(raw_zone.get("exhausted")): warnings.append("zone may be exhausted")
+    if (tests is not None and tests >= 3) or exhausted: warnings.append("zone may be exhausted")
     if not rejected and retested: warnings.append("simple touch or wick is not confirmation")
     if _bool(raw_zone.get("opposing_momentum")): warnings.append("opposing momentum developing")
     if _bool(raw_zone.get("consolidating")): warnings.append("price consolidating inside/near zone")
     if failed_attempts: warnings.append(f"{failed_attempts} verified failed attempt(s) around this zone")
     if invalidated:
         classification, trade_quality, status = "INVALIDATED", "LOW_QUALITY", "INVALIDATED"
+    elif exhausted:
+        classification, trade_quality, status = "EXHAUSTED", "LOW_QUALITY", "EXHAUSTED"
     elif score >= 70:
         classification, trade_quality, status = ("STRONG BULLISH" if direction == "BUY" else "STRONG BEARISH"), "NORMAL_TRADE_QUALITY", "VALID"
     elif score >= 50:
@@ -256,6 +269,9 @@ def evaluate_zone_quality(
         classification, trade_quality, status = "WEAK / EXHAUSTED", "LOW_QUALITY", "VALID"
     return {
         "status": status, "zone_id": str(raw_zone.get("zone_id") or ""), "side": direction,
+        "zone_source": str(raw_zone.get("source") or raw_zone.get("provider") or raw_zone.get("kind") or raw_zone.get("type") or "").strip().upper(),
+        "zone_kind": str(raw_zone.get("kind") or raw_zone.get("type") or "").strip().upper(),
+        "zone_low": low, "zone_high": high, "zone_exhausted": exhausted,
         "zone_type": "DEMAND" if direction == "BUY" else "SUPPLY", "score": score,
         "crossover": "CONFIRMED" if cross.get("status") == "ACCEPT" else "NOT_CONFIRMED",
         "crossover_event_id": str(cross.get("event_id") or cross.get("cross_event_id") or ""),
@@ -286,6 +302,8 @@ def apply_crossover_quality_gate(existing_gate: Any, quality: Any) -> Dict[str, 
         return result
     if quality.get("status") == "INVALIDATED" or quality.get("invalidated") is True:
         result.update({"allowed": False, "status": "REJECT", "reason": "CROSS_ZONE_QUALITY_INVALIDATED"})
+    elif quality.get("status") == "EXHAUSTED":
+        result.update({"allowed": False, "status": "REJECT", "reason": "CROSS_ZONE_QUALITY_EXHAUSTED"})
     elif _num(quality.get("score")) is None or float(quality.get("score", 0)) < 50:
         result.update({"allowed": False, "status": "REJECT", "reason": "CROSS_ZONE_QUALITY_WEAK_OR_EXHAUSTED"})
     elif quality.get("status") != "VALID" or quality.get("classification") not in {"STRONG BULLISH", "STRONG BEARISH"}:
@@ -390,8 +408,12 @@ def evaluate_watchlist_zone_quality(
         "INVALIDATED", "EXPIRED", "CONSUMED", "CONSUMED_OR_DAMAGED",
     }
     invalidated = bool(base.get("invalidated") or invalid_lifecycle or raw.get("invalidated") is True)
+    exhausted = bool(base.get("zone_exhausted") is True or raw.get("exhausted") is True
+                     or lifecycle == "EXHAUSTED")
     if invalidated:
         classification, status = "INVALIDATED", "INVALIDATED"
+    elif exhausted:
+        classification, status = "EXHAUSTED", "EXHAUSTED"
     elif score is None:
         classification, status = "UNRATED", "INSUFFICIENT_DATA"
     elif score >= 85:
@@ -448,15 +470,18 @@ def evaluate_watchlist_zone_quality(
         warnings.append("raw penetration exceeded zone depth; displayed fill capped at 100%; not an invalidation by itself")
     if invalidated:
         warnings.append("zone lifecycle is invalidated/consumed")
+    if exhausted:
+        warnings.append("zone lifecycle is exhausted")
 
     base_retest = base.get("retest_quality", "NOT_CONFIRMED")
-    historical_retest = bool(invalidated and base_retest in {"STRONG", "MODERATE"})
+    historical_retest = bool((invalidated or exhausted) and base_retest in {"STRONG", "MODERATE"})
     displayed_retest = "HISTORICAL_RETEST" if historical_retest else base_retest
     return {
         "status": status, "score": score, "classification": classification,
         "side": str(side or "").upper(), "zone_id": str(raw.get("zone_id") or ""),
-        "trade_quality": "NORMAL_TRADE_QUALITY" if score is not None and score >= 70 and not invalidated else
-                         "SCALP_QUALITY" if score is not None and score >= 55 and not invalidated else "LOW_QUALITY",
+        "exhausted": exhausted,
+        "trade_quality": "NORMAL_TRADE_QUALITY" if score is not None and score >= 70 and not invalidated and not exhausted else
+                         "SCALP_QUALITY" if score is not None and score >= 55 and not invalidated and not exhausted else "LOW_QUALITY",
         "points": points, "evidence": evidence, "warnings": list(dict.fromkeys(warnings)),
         "retest_quality": displayed_retest, "retest_was_historical": historical_retest,
         "zone_tests": base.get("zone_tests"), "invalidated": invalidated,

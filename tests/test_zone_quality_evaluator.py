@@ -73,7 +73,8 @@ def test_weak_exhausted_zone_does_not_keep_strong_label():
         [candle(100, 100.5, 101.0, 100.1, 100.7)],
         retest={"timestamp": 100}, as_of_timestamp=100,
     )
-    assert result["classification"] == "WEAK / EXHAUSTED"
+    assert result["classification"] == "EXHAUSTED"
+    assert result["status"] == "EXHAUSTED"
     assert result["trade_quality"] == "LOW_QUALITY"
     assert result["score"] == 0
     assert "zone may be exhausted" in result["warnings"]
@@ -88,6 +89,32 @@ def test_touch_or_wick_without_directional_close_is_not_retest_confirmation():
     assert result["retest_quality"] == "MODERATE"
     assert result["evidence"]["retest_rejection"]["points"] == 0
     assert "simple touch or wick is not confirmation" in result["warnings"]
+
+
+def test_explicitly_exhausted_zone_is_rejected_even_with_otherwise_strong_evidence():
+    result = evaluate_zone_quality(
+        "BUY", zone(exhausted=True),
+        [candle(100, 99.5, 100.4, 99.2, 100.2)],
+        retest={"timestamp": 100}, as_of_timestamp=100,
+    )
+    assert result["score"] >= 70
+    assert result["status"] == "EXHAUSTED"
+    assert result["classification"] == "EXHAUSTED"
+    assert result["trade_quality"] == "LOW_QUALITY"
+    assert result["zone_exhausted"] is True
+
+
+def test_watchlist_zone_quality_preserves_explicit_exhaustion_as_hard_reject():
+    result = evaluate_watchlist_zone_quality(
+        "BUY", {**zone(), "strength": 10, "exhausted": True},
+        [candle(100, 99.5, 100.4, 99.2, 100.2)],
+        retest={"timestamp": 100}, as_of_timestamp=100,
+    )
+    assert result["score"] >= 70
+    assert result["status"] == "EXHAUSTED"
+    assert result["classification"] == "EXHAUSTED"
+    assert result["trade_quality"] == "LOW_QUALITY"
+    assert result["exhausted"] is True
 
 
 def test_confirmed_close_through_zone_invalidates_it():
@@ -168,9 +195,11 @@ def test_moderate_quality_waits_and_weak_or_invalidated_quality_rejects():
     moderate = apply_crossover_quality_gate(base, {"status": "VALID", "score": 58, "retest_quality": "STRONG"})
     weak = apply_crossover_quality_gate(base, {"status": "VALID", "score": 34, "retest_quality": "NOT_CONFIRMED"})
     invalid = apply_crossover_quality_gate(base, {"status": "INVALIDATED", "score": 90, "retest_quality": "STRONG"})
+    exhausted = apply_crossover_quality_gate(base, {"status": "EXHAUSTED", "score": 95, "retest_quality": "STRONG"})
     assert (moderate["allowed"], moderate["status"]) == (False, "WAIT")
     assert (weak["allowed"], weak["status"]) == (False, "REJECT")
     assert (invalid["allowed"], invalid["status"]) == (False, "REJECT")
+    assert (exhausted["allowed"], exhausted["status"]) == (False, "REJECT")
 
 
 def test_missing_or_unconfirmed_retest_never_authorizes_even_with_strong_score():

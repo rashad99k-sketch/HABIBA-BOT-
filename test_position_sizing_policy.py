@@ -636,6 +636,9 @@ def test_open_position_reduces_exchange_rounding_drift_before_order_submission(m
     monkeypatch.setattr(ggpbot, "MODE_LIVE", True)
     monkeypatch.setattr(ggpbot, "ex", FakeExchange())
     monkeypatch.setattr(ggpbot, "_entry_authorized_for", lambda *a, **k: True)
+    # This regression isolates execution-size rounding; bypass the separate
+    # institutional capability proof so it reaches the fake execution service.
+    monkeypatch.setattr(ggpbot, "_confirm_trade_entry", lambda *a, **k: (True, "test_snapshot_approved"))
     monkeypatch.setattr(ggpbot, "TradeExecutionService", FakeService)
     monkeypatch.setattr(ggpbot, "safe_api_call", lambda fn, *a, **k: fn(*a, **k))
     monkeypatch.setattr(ggpbot, "dynamic_spread_tolerance", lambda *a, **k: 1.0)

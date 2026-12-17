@@ -73,6 +73,44 @@ def exchange_symbol(symbol: Any) -> str:
     return f"{base}/USDT:USDT" if base else ""
 
 
+
+def _select_best_waiting_decision(decisions):
+    """Select the most advanced live strategy state without coupling strategy gates.
+
+    ENTRY_READY decisions are selected only after UnifiedEntryAuthority has
+    validated the candidate set. This helper is for the no-ready case only:
+    it prevents a pending Golden Cross from masking a more informative
+    Reversal or Continuation state in the Watchlist.
+    """
+    rows = [item for item in decisions if item is not None]
+    ready = [item for item in rows if item.state == DecisionState.ENTRY_READY.value]
+    if ready:
+        return max(ready, key=lambda item: float(item.score or 0))
+    waiting = [
+        item for item in rows
+        if item.state in {
+            DecisionState.WAITING_FOR_CONFIRMATION.value,
+            DecisionState.WAITING_FOR_RETEST.value,
+            DecisionState.NO_CHASE.value,
+        }
+    ]
+    if not waiting:
+        return max(rows, key=lambda item: float(item.score or 0)) if rows else None
+    state_priority = {
+        DecisionState.WAITING_FOR_CONFIRMATION.value: 3,
+        DecisionState.WAITING_FOR_RETEST.value: 2,
+        DecisionState.NO_CHASE.value: 1,
+    }
+    return max(
+        waiting,
+        key=lambda item: (
+            state_priority.get(item.state, 0),
+            float(item.score or 0),
+            bool(item.event_id),
+        ),
+    )
+
+
 def _frame(df: Any) -> pd.DataFrame:
     if not isinstance(df, pd.DataFrame):
         return pd.DataFrame()
@@ -975,7 +1013,7 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         )
     elif _gc_state in {"INVALIDATED", "EXPIRED"}:
         _gc_decision = InstitutionalDecision(
-            state=DecisionState.WAITING_FOR_CONFIRMATION.value,
+            state=DecisionState.INVALIDATED.value,
             setup_type="INSTITUTIONAL_GOLDEN_CROSS", side=side,
             reason=_gc_reason or "GOLDEN_CROSS_SETUP_INVALIDATED",
             rejection_reasons=(_gc_reason or "GOLDEN_CROSS_SETUP_INVALIDATED",),
@@ -1017,17 +1055,23 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             # Do not let the pending/watchlist state shadow the independent engine decision.
             pass
 
-    decision = AUTHORITY.decide(
-        _gc_decision if golden_cross.get("state") == "ENTRY_READY" and _gc_stop is not None
-        else InstitutionalDecision(
-            state=DecisionState.WAITING_FOR_CONFIRMATION.value,
-            setup_type="INSTITUTIONAL_GOLDEN_CROSS", side=side,
-            reason=_gc_reason or "WAITING_FOR_EMA50_EMA100_CROSS",
-            rejection_reasons=(), score=_gc_score,
-        ),
-        independent_decision,
-        risk_ok=True,
+    # UnifiedEntryAuthority remains the only arbiter for executable
+    # candidates. Its no-ready fallback is intentionally NOT used for display:
+    # that fallback returns the first waiting strategy and used to let a
+    # pending Golden Cross hide independent Reversal/Continuation diagnostics.
+    _authority_decision = AUTHORITY.decide(
+        _gc_decision, independent_decision, risk_ok=True,
     )
+    if (
+        _authority_decision.state == DecisionState.ENTRY_READY.value
+        or str(_authority_decision.reason or "") == "duplicate_event"
+        or str(_authority_decision.reason or "") == "risk_gate_failed"
+    ):
+        decision = _authority_decision
+    else:
+        decision = _select_best_waiting_decision((rev, cont, _gc_decision))
+        if decision is None:
+            decision = _authority_decision
 
     # Legacy EMA9/Session-VWAP authorization is deliberately disabled.
     early_cross = {"status": "NOT_USED", "reason": "EMA50_EMA100_ZONE_ONLY"}
@@ -1401,11 +1445,14 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             if _candidate_ts > 0:
                 _zone_formation_ts = _candidate_ts
                 break
-        # The selected zone is bound to the engine's exact retest event and
-        # exact bounds. Never substitute a nearby watchlist/Golden-Cross zone.
+        # Zone identity describes the persistent market zone, not one retest
+        # attempt. Event/retest timestamps are bound separately in the contract.
+        _zone_source_name = str(
+            _zone_source.get("source") or _zone_source.get("provider") or _zone_kind
+        ).strip().upper()
         _zone_identity_seed = (
-            f"{symbol}|{side}|{_zone_kind}|{_zone_low_num:.12g}|"
-            f"{_zone_high_num:.12g}|{_zone_formation_ts or _origin_ts}|{_retest_ts}"
+            f"{canonical_symbol(symbol)}|{_zone_source_name}|{_zone_kind}|{side}|"
+            f"{_zone_low_num:.12g}|{_zone_high_num:.12g}|{_zone_formation_ts or _origin_ts}"
         )
         _zone_id = hashlib.sha256(_zone_identity_seed.encode()).hexdigest()[:24] if _zone_bounds_valid else ""
         _source_tests = next((
@@ -1423,6 +1470,7 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             "zone_id": _zone_id, "low": _zone_low_num, "high": _zone_high_num,
             "formation_timestamp": _zone_formation_ts or _origin_ts,
             "kind": _zone_kind,
+            "source": _zone_source_name,
             "strength": _zone_source.get("strength"),
             # The evaluator consumes test_count/interaction_tests; source engines
             # also emit touch_count/touches. Normalize without inventing evidence.
@@ -1453,10 +1501,25 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         )
         _zone_policy_ok = bool(_strong_zone or (_moderate_zone and _trigger_confirmed))
         _zone_trade_mode = "TREND" if _strong_zone and setup_name == "TREND_CONTINUATION_RETEST" else "SCALP" if _moderate_zone and _trigger_confirmed else "TREND"
+        _zone_formation_timestamp = int(_zone_formation_ts or _origin_ts)
+        _zone_identity = {
+            "zone_id": _zone_id,
+            "source": _zone_source_name,
+            "kind": _zone_kind,
+            "side": side,
+            "low": _zone_low_num if _zone_bounds_valid else None,
+            "high": _zone_high_num if _zone_bounds_valid else None,
+            "formation_timestamp": _zone_formation_timestamp,
+            "retest_timestamp": int(_retest_ts),
+            "event_id": str(decision.event_id or ""),
+            "setup_type": setup_name,
+        }
         zone_retest_gate.update({
             "entry_zone_low": _zone_low_num if _zone_bounds_valid else None,
             "entry_zone_high": _zone_high_num if _zone_bounds_valid else None,
             "entry_zone_kind": _zone_kind,
+            "entry_zone_source": _zone_source_name,
+            "zone_identity": _zone_identity,
             "zone_id": _zone_id,
             "zone_quality": _independent_quality,
             "zone_quality_class": _quality_class,
@@ -1468,12 +1531,16 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             "zone_quality_as_of_timestamp": _latest_ts,
         })
         if not _zone_policy_ok:
+            _quality_hard_reject = (
+                _quality_status in {"INVALIDATED", "EXHAUSTED"}
+                or (_quality_status == "VALID" and _quality_score < 50)
+            )
             zone_retest_gate.update({
-                "allowed": False, "status": "REJECT" if _quality_status in {"INVALIDATED", "VALID"} else "WAIT",
-                "reason": "INDEPENDENT_ZONE_QUALITY_REJECTED" if _quality_status in {"INVALIDATED", "VALID"} else "INDEPENDENT_ZONE_QUALITY_UNAVAILABLE",
+                "allowed": False, "status": "REJECT" if _quality_hard_reject else "WAIT",
+                "reason": "INDEPENDENT_ZONE_QUALITY_REJECTED" if _quality_hard_reject else "INDEPENDENT_ZONE_QUALITY_UNAVAILABLE",
             })
             if decision_state == DecisionState.ENTRY_READY.value:
-                decision_state = DecisionState.REJECTED.value if _quality_status in {"INVALIDATED", "VALID"} else DecisionState.WAITING_FOR_RETEST.value
+                decision_state = DecisionState.REJECTED.value if _quality_hard_reject else DecisionState.WAITING_FOR_RETEST.value
                 decision_reason = zone_retest_gate["reason"]
         try:
             _zone_distance = (
@@ -1523,24 +1590,69 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
     # A zone may display ENTRY READY only when its identity matches the exact
     # zone already selected by the existing entry authority. Otherwise readiness
     # remains a symbol-level state and the zone stays observational.
-    _authorized_zone_quality = golden_cross.get("zone_quality") if isinstance(golden_cross.get("zone_quality"), dict) else {}
-    _authorized_zone = golden_cross.get("zone") if isinstance(golden_cross.get("zone"), dict) else {}
-    _authorized_zone_id = str(
-        _authorized_zone_quality.get("zone_id")
-        or _authorized_zone.get("zone_id")
-        or zone_retest_gate.get("zone_id")
-        or ""
-    )
-    _readiness_zone = dict(_authorized_zone or {})
-    if _readiness_zone:
-        _readiness_zone.setdefault(
-            "status",
-            _authorized_zone_quality.get("status")
-            or ("INVALIDATED" if str(golden_cross.get("state") or "").upper() in {"INVALIDATED", "EXPIRED"} else "UNKNOWN"),
+    _golden_cross_selected = setup_name == "INSTITUTIONAL_GOLDEN_CROSS"
+    if _golden_cross_selected:
+        _authorized_zone_quality = (
+            golden_cross.get("zone_quality")
+            if isinstance(golden_cross.get("zone_quality"), dict) else {}
         )
-    if not _readiness_zone and isinstance(ob, dict) and ob_ok:
-        _readiness_zone = dict(ob)
-        _readiness_zone.setdefault("status", "VALID")
+        _authorized_zone = (
+            golden_cross.get("zone")
+            if isinstance(golden_cross.get("zone"), dict) else {}
+        )
+        _authorized_zone_id = str(
+            _authorized_zone_quality.get("zone_id")
+            or _authorized_zone.get("zone_id")
+            or zone_retest_gate.get("zone_id")
+            or ""
+        )
+        _readiness_zone = dict(_authorized_zone or {})
+        _readiness_retest_data = (
+            golden_cross.get("retest")
+            if isinstance(golden_cross.get("retest"), dict) else {}
+        )
+        _readiness_cross_data = (
+            golden_cross.get("cross")
+            if isinstance(golden_cross.get("cross"), dict) else {}
+        )
+        _readiness_confirmations = (
+            golden_cross.get("confirmations")
+            if isinstance(golden_cross.get("confirmations"), dict) else {}
+        )
+        _authorized_zone_side = str(
+            _authorized_zone.get("side") or golden_cross.get("side") or side
+        ).upper()
+    else:
+        # Reversal and Continuation readiness must consume their own exact
+        # zone/retest capability, never the unrelated EMA50/EMA100 snapshot.
+        _authorized_zone_quality = (
+            zone_retest_gate.get("zone_quality")
+            if isinstance(zone_retest_gate.get("zone_quality"), dict) else {}
+        )
+        _authorized_zone = (
+            zone_retest_gate.get("zone_identity")
+            if isinstance(zone_retest_gate.get("zone_identity"), dict) else {}
+        )
+        _authorized_zone_id = str(
+            zone_retest_gate.get("zone_id")
+            or _authorized_zone_quality.get("zone_id")
+            or _authorized_zone.get("zone_id")
+            or ""
+        )
+        _readiness_zone = {
+            **_authorized_zone,
+            "zone_id": _authorized_zone_id,
+            "low": zone_retest_gate.get("entry_zone_low", _authorized_zone.get("low")),
+            "high": zone_retest_gate.get("entry_zone_high", _authorized_zone.get("high")),
+            "side": _authorized_zone.get("side") or side,
+            "status": _authorized_zone_quality.get("status", "UNKNOWN"),
+            "quality_score": _authorized_zone_quality.get("score"),
+        }
+        _readiness_retest_data = {}
+        _readiness_cross_data = {}
+        _readiness_confirmations = {}
+        _authorized_zone_side = str(_authorized_zone.get("side") or side).upper()
+
     _readiness_zone_id = str(_readiness_zone.get("zone_id") or _readiness_zone.get("id") or "")
     _readiness_distance = None
     try:
@@ -1549,36 +1661,79 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
                 float(context["price"]) - float(_readiness_zone["high"])) / float(context["atr"])
     except (TypeError, ValueError, OverflowError, ZeroDivisionError):
         _readiness_distance = None
-    _readiness_retest_data = golden_cross.get("retest") if isinstance(golden_cross.get("retest"), dict) else {}
-    _readiness_cross_data = golden_cross.get("cross") if isinstance(golden_cross.get("cross"), dict) else {}
-    _readiness_confirmations = golden_cross.get("confirmations") if isinstance(golden_cross.get("confirmations"), dict) else {}
     _decision_evidence = [str(item).lower() for item in (decision.evidence or ())]
     _retest_confirmed = _readiness_retest_data.get("confirmed")
     if _retest_confirmed is None:
-        _retest_confirmed = any("retest" in item and ("confirmed" in item or "accepted" in item) for item in _decision_evidence)
+        if _golden_cross_selected:
+            _retest_confirmed = any(
+                "retest" in item and ("confirmed" in item or "accepted" in item)
+                for item in _decision_evidence
+            )
+        else:
+            _retest_confirmed = bool(
+                decision.retest_timestamp
+                and int(decision.retest_timestamp) in {
+                    int(value) for value in closed["timestamp"].tolist()
+                }
+            ) or any(
+                "retest_confirmed:" in item
+                or item.startswith(("post_mss_retest:", "pullback:"))
+                for item in _decision_evidence
+            )
     _rejection_confirmed = _readiness_retest_data.get("rejection_confirmed")
     if _rejection_confirmed is None:
-        _rejection_confirmed = any("rejection" in item and ("confirmed" in item or "accepted" in item) for item in _decision_evidence)
-    _authorized_zone_side = str(
-        _authorized_zone.get("side") or golden_cross.get("side") or side
-    ).upper()
+        _rejection_confirmed = any(
+            token in item
+            for item in _decision_evidence
+            for token in (
+                "rejection_confirmed", "directional_trigger",
+                "post_retest_trigger",
+            )
+        )
     _existing_authority = bool(
         decision_state == DecisionState.ENTRY_READY.value
         and _authorized_zone_id
         and _authorized_zone_id == _readiness_zone_id
         and _authorized_zone_side == str(side).upper()
     )
+    _readiness_volume_confirmed = None
+    if setup_name == "TREND_CONTINUATION_RETEST":
+        _has_bos_evidence = any("BOS" in item.upper() for item in (decision.evidence or ()))
+        if _has_bos_evidence:
+            # The ContinuationEngine only advances beyond its BOS stage after
+            # validating its own >=0.85 BOS-volume threshold.
+            _readiness_volume_confirmed = decision.reason != "bos_volume_not_confirmed"
+        elif decision.reason == "bos_volume_not_confirmed":
+            _readiness_volume_confirmed = False
+    _readiness_event_age_bars = (
+        _readiness_cross_data.get("cross_age_bars")
+        if _golden_cross_selected else None
+    )
+    if not _golden_cross_selected:
+        try:
+            _readiness_latest_ts = int(closed["timestamp"].iloc[-1])
+            _readiness_origin_ts = int(decision.origin_timestamp)
+            _readiness_event_age_bars = (
+                (_readiness_latest_ts - _readiness_origin_ts)
+                // int(TIMEFRAME_SECONDS * 1000)
+                if _readiness_origin_ts > 0 and _readiness_latest_ts >= _readiness_origin_ts
+                else 999
+            )
+        except (TypeError, ValueError, OverflowError, ZeroDivisionError):
+            _readiness_event_age_bars = 999
     _readiness = evaluate_entry_readiness(
         setup_type=decision.setup_type,
-        event_id=decision.event_id or _readiness_cross_data.get("cross_event_id") or early_cross.get("cross_event_id"),
-        cross=_readiness_cross_data, early_cross=early_cross,
+        event_id=decision.event_id,
+        cross=_readiness_cross_data if _golden_cross_selected else {},
+        early_cross=early_cross if _golden_cross_selected else {},
         zone=_readiness_zone,
         retest_confirmed=_retest_confirmed if isinstance(_retest_confirmed, bool) else None,
         rejection_confirmed=_rejection_confirmed if isinstance(_rejection_confirmed, bool) else None,
         confirmations=_readiness_confirmations,
         adx=_adx_value, volume_ratio=context.get("volume_ratio"),
+        volume_confirmed=_readiness_volume_confirmed,
         distance_atr=_readiness_distance,
-        cross_age_bars=_readiness_cross_data.get("cross_age_bars"),
+        cross_age_bars=_readiness_event_age_bars,
         data_quality="VALID_CLOSED_CANDLES" if not closed.empty else "UNKNOWN",
         decision_state=decision_state, entry_authorized=_existing_authority,
     )
@@ -1595,7 +1750,15 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         "symbol": canonical_symbol(symbol), "exchange_symbol": exchange_symbol(symbol),
         "side": side, "price": context["price"], "market_regime": reg.state,
         "regime_direction": reg.direction, "market_structure": context["structure"],
-        "setup_type": "REVERSAL_ENGINE" if "REVERSAL" in decision.setup_type or decision.setup_type == "FAILED_AUCTION_REVERSAL" else "TREND_CONTINUATION_ENGINE" if "CONTINUATION" in decision.setup_type else "NONE",
+        "setup_type": (
+            "EMA50_100_GOLDEN_CROSS"
+            if setup_name == "INSTITUTIONAL_GOLDEN_CROSS"
+            else "REVERSAL_ENGINE"
+            if "REVERSAL" in setup_name
+            else "TREND_CONTINUATION_ENGINE"
+            if "CONTINUATION" in setup_name
+            else "NONE"
+        ),
         "decision_setup_type": decision.setup_type, "decision_state": decision_state,
         "decision_reason": decision_reason, "evidence": d.get("evidence", []),
         "rejection_reasons": d.get("rejection_reasons", []), "event_id": decision.event_id,
@@ -1649,7 +1812,27 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             else "⚪ RANGE / NO TRADE"
         ),
         "location_guard": location_guard, "location_context": location_context,
-        "reversal": _decision_result(rev), "continuation": _decision_result(cont), "entry_status": decision_state,
+        "reversal": _decision_result(rev), "continuation": _decision_result(cont),
+        "golden_cross_decision": _decision_result(_gc_decision),
+        "strategy_decisions": {
+            "reversal": _decision_result(rev),
+            "trend_continuation": _decision_result(cont),
+            "ema50_ema100_golden_cross": {
+                **_decision_result(_gc_decision),
+                "cross_state": _gc_state,
+                "cross_reason": _gc_reason,
+                "cross_event_id": str((golden_cross.get("cross") or {}).get("cross_event_id") or ""),
+                "zone_quality": _gc_quality,
+                "zone_id": str(
+                    _gc_quality.get("zone_id")
+                    or (golden_cross.get("zone") or {}).get("zone_id")
+                    or ""
+                ),
+                "zone_event_id": str(golden_cross.get("zone_event_id") or ""),
+            },
+        },
+        "selected_strategy": setup_name,
+        "entry_status": decision_state,
         "icons": {
             "regime": "📈" if reg.direction == "BULLISH" else "📉" if reg.direction == "BEARISH" else "⚪",
             "structure": "🧭" if context["structure"].get("confirmed") else "⚪",
@@ -1788,9 +1971,15 @@ def analyze_symbol_both(symbol: str, frame: pd.DataFrame, now_ms: Optional[int] 
     selected["side_hints"] = sorted(hints)
     selected["side_hint_used_as_gate"] = False
     selected["side_analyses"] = {
-        row.get("side"): {"state": row.get("decision_state"), "setup": row.get("decision_setup_type"),
-                          "score": row.get("score"), "reason": row.get("decision_reason"),
-                          "event_id": row.get("event_id"), "structural_stop": row.get("structural_stop")}
+        row.get("side"): {
+            "state": row.get("decision_state"),
+            "setup": row.get("decision_setup_type"),
+            "score": row.get("score"),
+            "reason": row.get("decision_reason"),
+            "event_id": row.get("event_id"),
+            "structural_stop": row.get("structural_stop"),
+            "strategy_decisions": row.get("strategy_decisions") or {},
+        }
         for row in results
     }
     return selected

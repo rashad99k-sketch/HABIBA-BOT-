@@ -1,6 +1,8 @@
 from types import SimpleNamespace
+import hashlib
 
 import pandas as pd
+import pytest
 
 import ggpbot
 from ggpbot import _final_entry_proof, _entry_authorized_for
@@ -14,7 +16,9 @@ FRAME = pd.DataFrame({"timestamp": [CROSS_TS, BREAKOUT_TS, LATEST]})
 def _context(side="BUY"):
     direction = "BULLISH" if side == "BUY" else "BEARISH"
     cross_id = f"{side}:EMA50_EMA100:{CROSS_TS}"
-    zone_id = f"ob:{side.lower()}:zone-1"
+    zone_id = hashlib.sha256(
+        f"{ggpbot.roro_canonical_symbol('BTC/USDT:USDT')}|ORDER_BLOCK|ORDER_BLOCK|{side}|99.5|100.5|{CROSS_TS}".encode()
+    ).hexdigest()[:24]
     golden = {
         "state": "ENTRY_READY",
         "cross": {"status": "CONFIRMED", "cross_timestamp": CROSS_TS,
@@ -84,7 +88,13 @@ def test_final_proof_rejects_price_chased_away_from_institutional_zone():
 
 def _independent_context(setup):
     context = _context()
+    symbol_key = ggpbot.roro_canonical_symbol("BTC/USDT:USDT")
+    zone_id = hashlib.sha256(
+        f"{symbol_key}|ORDER_BLOCK|ORDER_BLOCK|BUY|99.5|100.5|{CROSS_TS}".encode()
+    ).hexdigest()[:24]
     context.update({
+        "symbol": symbol_key,
+        "exchange_symbol": "BTC/USDT:USDT",
         "setup_type": setup,
         "event_id": "independent-event-1",
         "evidence": ["closed_candle_institutional_setup", "directional_retest_confirmed"],
@@ -99,17 +109,31 @@ def _independent_context(setup):
             "entry_zone_low": 99.5,
             "entry_zone_high": 100.5,
             "max_entry_zone_distance_atr": 1.5,
-            "zone_id": "zone-independent-1",
+            "zone_id": zone_id,
+            "entry_zone_source": "ORDER_BLOCK",
+            "entry_zone_kind": "ORDER_BLOCK",
+            "zone_identity": {
+                "zone_id": zone_id, "source": "ORDER_BLOCK",
+                "kind": "ORDER_BLOCK", "side": "BUY",
+                "low": 99.5, "high": 100.5,
+                "formation_timestamp": CROSS_TS, "retest_timestamp": LATEST,
+                "event_id": "independent-event-1", "setup_type": setup,
+            },
             "zone_trade_mode": "TREND",
             "zone_retest_event_id": "independent-event-1",
             "zone_formation_timestamp": CROSS_TS,
             "zone_quality_as_of_timestamp": LATEST,
             "zone_quality": {
-                "zone_id": "zone-independent-1",
+                "zone_id": zone_id,
                 "side": "BUY",
                 "status": "VALID",
                 "classification": "STRONG BULLISH",
                 "score": 80,
+                "zone_source": "ORDER_BLOCK",
+                "zone_kind": "ORDER_BLOCK",
+                "zone_low": 99.5, "zone_high": 100.5,
+                "zone_formation_timestamp": CROSS_TS,
+                "zone_exhausted": False,
             },
         },
     })
@@ -181,6 +205,58 @@ def test_final_proof_rejects_weak_zone_even_if_entry_gate_claims_allowed():
 def test_final_proof_rejects_zone_identity_mismatch():
     context = _independent_context("FAILED_AUCTION_REVERSAL")
     context["independent_setup_gate"]["zone_id"] = "different-zone"
+    ok, reason = _final_entry_proof(context, "BUY", 100.2, 1.0)
+    assert not ok
+    assert reason == "independent_zone_quality_identity_or_policy_mismatch"
+
+
+@pytest.mark.parametrize("field,value", [
+    ("entry_zone_source", "FVG"),
+    ("entry_zone_kind", "FVG"),
+    ("entry_zone_low", 99.6),
+    ("entry_zone_high", 100.6),
+    ("zone_formation_timestamp", CROSS_TS + 900_000),
+])
+def test_final_proof_rejects_source_bounds_or_formation_mismatch(field, value):
+    context = _independent_context("FAILED_AUCTION_REVERSAL")
+    context["independent_setup_gate"][field] = value
+    ok, reason = _final_entry_proof(context, "BUY", 100.2, 1.0)
+    assert not ok
+    assert reason == "independent_zone_quality_identity_or_policy_mismatch"
+
+
+def test_final_proof_rejects_quality_snapshot_from_another_zone_or_future_time():
+    context = _independent_context("FAILED_AUCTION_REVERSAL")
+    context["independent_setup_gate"]["zone_quality"]["zone_source"] = "FVG"
+    ok, reason = _final_entry_proof(context, "BUY", 100.2, 1.0)
+    assert not ok
+    assert reason == "independent_zone_quality_identity_or_policy_mismatch"
+
+    context = _independent_context("FAILED_AUCTION_REVERSAL")
+    context["independent_setup_gate"]["zone_quality_as_of_timestamp"] = LATEST + 900_000
+    ok, reason = _final_entry_proof(context, "BUY", 100.2, 1.0)
+    assert not ok
+    assert reason == "independent_zone_quality_identity_or_policy_mismatch"
+
+
+def test_final_proof_rejects_forged_zone_id_even_when_all_copies_match():
+    context = _independent_context("FAILED_AUCTION_REVERSAL")
+    gate = context["independent_setup_gate"]
+    gate["zone_id"] = "forged-zone-id"
+    gate["zone_identity"]["zone_id"] = "forged-zone-id"
+    gate["zone_quality"]["zone_id"] = "forged-zone-id"
+    ok, reason = _final_entry_proof(context, "BUY", 100.2, 1.0)
+    assert not ok
+    assert reason == "independent_zone_quality_identity_or_policy_mismatch"
+
+
+def test_final_proof_rejects_exhausted_zone_even_if_score_is_strong():
+    context = _independent_context("FAILED_AUCTION_REVERSAL")
+    quality = context["independent_setup_gate"]["zone_quality"]
+    quality["status"] = "EXHAUSTED"
+    quality["classification"] = "EXHAUSTED"
+    quality["score"] = 95
+    quality["zone_exhausted"] = True
     ok, reason = _final_entry_proof(context, "BUY", 100.2, 1.0)
     assert not ok
     assert reason == "independent_zone_quality_identity_or_policy_mismatch"
@@ -300,6 +376,44 @@ def test_execute_entry_runs_authority_then_final_proof_before_existing_risk_gate
     )
     assert result is False
     assert [call[0] for call in calls] == ["authorization", "final_proof"]
+
+
+def test_confirm_trade_entry_rechecks_only_existing_capability_and_current_quote(monkeypatch):
+    context = _independent_context("FAILED_AUCTION_REVERSAL")
+    context.update({
+        "entry_authority": "UNIFIED_WATCHLIST",
+        "symbol": ggpbot.roro_canonical_symbol("BTC/USDT:USDT"),
+        "side": "BUY",
+        "entry_type": "RORO_INSTITUTIONAL",
+        "authorization": {
+            "authority": "UNIFIED_WATCHLIST",
+            "event_id": "independent-event-1",
+            "symbol": ggpbot.roro_canonical_symbol("BTC/USDT:USDT"),
+            "side": "BUY",
+        },
+    })
+    ggpbot._ENTRY_AUTHORITY_LOCAL.context = context
+    calls = []
+    monkeypatch.setattr(ggpbot, "_entry_authorized_for", lambda *args: calls.append(("authority", args)) or True)
+    monkeypatch.setattr(
+        ggpbot, "_final_entry_proof",
+        lambda ctx, side, **kwargs: calls.append(("proof", side, kwargs)) or (True, "snapshot_ok"),
+    )
+    ok, reason = ggpbot._confirm_trade_entry(
+        "BTC/USDT:USDT", "BUY", "RORO_INSTITUTIONAL", 100.25, 1.2
+    )
+    assert ok is True
+    assert reason == "snapshot_ok"
+    assert [call[0] for call in calls] == ["authority", "proof"]
+    assert calls[1][2] == {"execution_price": 100.25, "atr_value": 1.2}
+
+
+def test_open_position_runs_confirm_trade_entry_immediately_before_live_submit():
+    import inspect
+
+    source = inspect.getsource(ggpbot.open_position)
+    assert source.index("_confirm_trade_entry(") < source.index("service.submit_market_entry(")
+    assert "entry_atr_value" in inspect.getsource(ggpbot._original_execute_entry_for_journal)
 
 
 def test_execute_entry_stops_before_final_proof_when_authority_rejects(monkeypatch):

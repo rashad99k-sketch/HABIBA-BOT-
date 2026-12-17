@@ -395,6 +395,75 @@ def test_independent_support_retest_uses_exact_zone_source_and_normalizes_touch_
 
 
 
+def test_exact_support_zone_contract_flows_from_bridge_quality_into_final_entry_proof(monkeypatch):
+    import ggpbot
+
+    frame, ts = _market_frame()
+    decision = _Decision(
+        setup="LIQUIDITY_SWEEP_REVERSAL",
+        state="ENTRY_READY",
+        origin_ts=ts[-3],
+        retest_ts=ts[-2],
+    )
+    decision.evidence = (
+        "fresh_engine_event",
+        "retest:SUPPORT",
+        "directional_trigger:BUY",
+    )
+    support = {
+        "type": "SUPPORT", "status": "CONFIRMED",
+        "low": 99.8, "high": 100.0, "strength": 8.0,
+        "touches": 2, "reaction_atr": 0.5, "age_bars": 2,
+        "formation_timestamp": ts[-10],
+        "displacement_confirmed": True, "bos_confirmed": True,
+        "structure_direction": "BULLISH",
+        "liquidity_sweep_confirmed": True, "fvg_confirmed": True,
+        "volume_confirmed": True, "volume_direction": "BULLISH",
+        "higher_timeframe_aligned": True, "opposing_room_confirmed": True,
+    }
+    _patch_analyzer(
+        monkeypatch, decision, {"status": "NOT_EVALUATED"},
+        support_resistance={"supports": [support], "resistances": []},
+    )
+
+    result = bridge.analyze_symbol("TEST/USDT:USDT", "BUY", frame)
+    gate = result["zone_retest_gate"]
+    assert result["decision_state"] == bridge.DecisionState.ENTRY_READY.value
+    assert gate["allowed"] is True
+    assert gate["zone_identity"]["source"] == "SUPPORT"
+    assert gate["zone_identity"]["zone_id"] == gate["zone_quality"]["zone_id"]
+    assert gate["zone_quality"]["zone_source"] == "SUPPORT"
+    assert gate["zone_quality"]["zone_low"] == gate["entry_zone_low"]
+    assert gate["zone_quality"]["zone_high"] == gate["entry_zone_high"]
+
+    context = {
+        "symbol": result["symbol"],
+        "exchange_symbol": result["exchange_symbol"],
+        "setup_type": result["decision_setup_type"],
+        "event_id": result["event_id"],
+        "side": "BUY",
+        "independent_setup_gate": gate,
+        "final_entry_proof_required": True,
+        "evidence": result["evidence"],
+        "closed_candle_frame": frame,
+        "timeframe_ms": 900_000,
+    }
+    ok, reason = ggpbot._final_entry_proof(
+        context, "BUY", execution_price=99.95, atr_value=1.0
+    )
+    assert ok, reason
+
+    # A new retest/event is a new attempt on the same persistent zone. The
+    # stable zone identity must not be regenerated from the retest timestamp.
+    first_zone_id = gate["zone_id"]
+    decision.event_id = "decision-event-2"
+    decision.retest_timestamp = ts[-1]
+    result_again = bridge.analyze_symbol("TEST/USDT:USDT", "BUY", frame)
+    assert result_again["zone_retest_gate"]["zone_id"] == first_zone_id
+    assert result_again["zone_retest_gate"]["zone_identity"]["retest_timestamp"] == ts[-1]
+    assert result_again["zone_retest_gate"]["event_id"] == "decision-event-2"
+
+
 @pytest.mark.parametrize("bad_context", [
     {"price": float("nan"), "atr": 1.0},
     {"price": 100.4, "atr": 0.0},

@@ -13,6 +13,7 @@ import traceback
 import math
 import gc
 import uuid
+import hashlib
 from datetime import datetime, timezone, timedelta
 from typing import Dict, List, Tuple, Optional, Any
 from enum import Enum
@@ -6500,6 +6501,17 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
                 ex, journal=globals().get("INSTITUTIONAL_TRADE_JOURNAL"),
                 logger=lambda message: log_execution(f"[EXECUTION] {message}", "INFO"),
             )
+            final_entry_ok, final_entry_reason = _confirm_trade_entry(
+                sym, side, context.get("entry_type"),
+                execution_price=price,
+                atr_value=(management_state or {}).get("entry_atr_value"),
+            )
+            if not final_entry_ok:
+                log_execution(
+                    f"[CONFIRM_TRADE_ENTRY_REJECT] {sym} {side}: {final_entry_reason}",
+                    "WARN",
+                )
+                return None
             result = service.submit_market_entry(
                 symbol=sym, side=side, quantity=amount, leverage=LEVERAGE,
                 structural_stop=stop_value, trade_id=str(trade_id or STATE.get("trade_id") or uuid.uuid4().hex),
@@ -7466,6 +7478,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         "trail_activated": False, "be_done": False,
         "entry_zone_identity": dict(institutional_entry_ctx.get("entry_zone_identity") or {}),
         "entry_zone_id": str((institutional_entry_ctx.get("entry_zone_identity") or {}).get("zone_id") or ""),
+        "entry_atr_value": float(atr_val),
     }
     if daily_loss_cooldown_active():
         log_execution(f"[ENTRY_BLOCKED] cooldown activated during validation; order not submitted for {symbol}", "WARN")
@@ -11802,6 +11815,7 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
         except (TypeError, ValueError, OverflowError):
             return False, "independent_setup_location_or_event_proof_missing"
         quality = independent.get("zone_quality") if isinstance(independent.get("zone_quality"), dict) else {}
+        identity = independent.get("zone_identity") if isinstance(independent.get("zone_identity"), dict) else {}
         quality_class = str(quality.get("classification") or "").upper()
         try:
             quality_score = float(quality.get("score"))
@@ -11809,7 +11823,18 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
             formation_ts = int(independent.get("zone_formation_timestamp"))
             quality_zone_id = str(quality.get("zone_id") or "")
             gate_zone_id = str(independent.get("zone_id") or "")
-            quality_side = str(quality.get("side") or direction).upper()
+            quality_side = str(quality.get("side") or "").upper()
+            gate_source = str(independent.get("entry_zone_source") or "").strip().upper()
+            gate_kind = str(independent.get("entry_zone_kind") or "").strip().upper()
+            gate_low = float(independent.get("entry_zone_low"))
+            gate_high = float(independent.get("entry_zone_high"))
+            quality_low = float(quality.get("zone_low"))
+            quality_high = float(quality.get("zone_high"))
+            quality_formation = int(quality.get("zone_formation_timestamp"))
+            identity_low = float(identity.get("low"))
+            identity_high = float(identity.get("high"))
+            identity_formation = int(identity.get("formation_timestamp"))
+            identity_retest = int(identity.get("retest_timestamp"))
         except (TypeError, ValueError, OverflowError):
             return False, "independent_zone_quality_proof_missing"
         strong_quality = (
@@ -11821,11 +11846,46 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
             and quality_class.startswith("MODERATE")
             and independent.get("zone_trade_mode") == "SCALP"
         )
+        identity_symbol = str(context.get("symbol") or context.get("exchange_symbol") or "").strip()
+        identity_symbol_key = _entry_symbol_key(identity_symbol) if identity_symbol else ""
+        expected_zone_identity_seed = (
+            f"{identity_symbol_key}|{gate_source}|{gate_kind}|{direction}|"
+            f"{gate_low:.12g}|{gate_high:.12g}|{formation_ts}"
+        )
+        expected_zone_id = (
+            hashlib.sha256(expected_zone_identity_seed.encode()).hexdigest()[:24]
+            if identity_symbol_key and gate_source and gate_kind else ""
+        )
+        identity_matches = bool(
+            identity
+            and expected_zone_id
+            and expected_zone_id == gate_zone_id
+            and str(identity.get("zone_id") or "") == gate_zone_id
+            and str(identity.get("source") or "").strip().upper() == gate_source
+            and str(identity.get("kind") or "").strip().upper() == gate_kind
+            and str(identity.get("side") or "").strip().upper() == direction
+            and str(identity.get("setup_type") or "").strip().upper() == setup_name
+            and identity_retest == retest_ts
+            and math.isclose(identity_low, gate_low, rel_tol=0.0, abs_tol=1e-12)
+            and math.isclose(identity_high, gate_high, rel_tol=0.0, abs_tol=1e-12)
+            and identity_formation == formation_ts
+        )
+        quality_matches_zone = bool(
+            str(quality.get("zone_source") or "").strip().upper() == gate_source
+            and str(quality.get("zone_kind") or "").strip().upper() == gate_kind
+            and math.isclose(quality_low, gate_low, rel_tol=0.0, abs_tol=1e-12)
+            and math.isclose(quality_high, gate_high, rel_tol=0.0, abs_tol=1e-12)
+            and quality_formation == formation_ts
+            and quality.get("zone_exhausted") is False
+        )
         if (
             not gate_zone_id or quality_zone_id != gate_zone_id
             or quality_side != direction
+            or not gate_source or not gate_kind
+            or not identity_matches or not quality_matches_zone
             or not math.isfinite(quality_score)
             or not (strong_quality or moderate_quality)
+            or quality.get("status") != "VALID"
             or quality_as_of != latest_ts
             or formation_ts <= 0 or formation_ts > retest_ts
         ):
@@ -11835,6 +11895,7 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
             or independent.get("mode") != "INDEPENDENT_SETUP"
             or str(independent.get("setup_type") or "").upper() != setup_name
             or not event_id or gate_event_id != event_id
+            or str(identity.get("event_id") or "") != gate_event_id
             or str(independent.get("zone_retest_event_id") or "") != gate_event_id
             or origin_ts <= 0 or origin_ts not in closed_timestamps
             or latest_ts < origin_ts or latest_ts - origin_ts > max_age_bars * timeframe_ms
@@ -11925,6 +11986,21 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
     if distance_to_zone > 0.35:
         return False, f"golden_cross_entry_outside_institutional_zone={distance_to_zone:.4f}ATR"
     return True, f"golden_cross_verified mode={mode} institutional_zone_distance={distance_to_zone:.4f}ATR"
+
+def _confirm_trade_entry(symbol, side, entry_type, execution_price, atr_value):
+    """Last lightweight authorization check immediately before a LIVE entry order.
+
+    This validates the already-approved immutable capability and current quote.
+    It deliberately does not rerun strategy engines, indicators, zone discovery,
+    or quality scoring.
+    """
+    context = _get_institutional_entry_context()
+    if not _entry_authorized_for(symbol, side, entry_type):
+        return False, "entry_authority_changed_before_order"
+    return _final_entry_proof(
+        context, side, execution_price=execution_price, atr_value=atr_value
+    )
+
 
 def smart_opportunity_selection():
     """Unified Watchlist -> institutional engines -> one existing GGP execution path."""
@@ -12216,19 +12292,24 @@ def smart_opportunity_selection():
                     and _independent_retest_ts >= _independent_formation_ts
                 ):
                     _entry_zone_identity = {
+                        **dict(_independent_gate.get("zone_identity") or {}),
                         "zone_id": _independent_zone_id,
-                        "kind": str(_independent_quality.get("kind") or "INDEPENDENT_SETUP").upper(),
-                        "direction": str(_independent_quality.get("direction") or "").upper(),
+                        "source": str(_independent_gate.get("entry_zone_source") or "").upper(),
+                        "kind": str(_independent_gate.get("entry_zone_kind") or "INDEPENDENT_SETUP").upper(),
+                        "direction": "BULLISH" if _independent_zone_side == "BUY" else "BEARISH",
                         "side": _independent_zone_side,
                         "low": _independent_low,
                         "high": _independent_high,
                         "quality_score": _independent_quality_score,
+                        "quality_classification": str(_independent_quality.get("classification") or "UNKNOWN").upper(),
                         "status_at_entry": str(_independent_quality.get("status") or "UNKNOWN").upper(),
                         "created_timestamp": _independent_formation_ts,
+                        "quality_as_of_timestamp": int(_independent_gate.get("zone_quality_as_of_timestamp") or 0),
                         "retest_timestamp": _independent_retest_ts,
                         "entry_timestamp": 0.0,
                         "event_id": str(event_id or ""),
                         "entry_event_id": str(event_id or ""),
+                        "setup_type": setup,
                     }
             _golden_zone = (item.get("golden_cross") or {}).get("zone") if isinstance(item.get("golden_cross"), dict) else {}
             _causal_zone = _entry_zone_identity or (_golden_zone if isinstance(_golden_zone, dict) else {}) or {}

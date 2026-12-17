@@ -7,6 +7,7 @@ without submitting any CCXT order.
 from __future__ import annotations
 
 import copy
+import hashlib
 import math
 from types import SimpleNamespace
 
@@ -59,11 +60,15 @@ def _closed_frame():
 
 
 def _watchlist_item(frame, side="BUY", *, gate_event_id="paper-event-1",
-                    quality_timestamp=None, price=100.2, zone_id="paper-zone-1"):
+                    quality_timestamp=None, price=100.2, zone_id=None):
     timestamps = [int(value) for value in frame["timestamp"]]
     origin_ts = timestamps[-3]
     formation_ts = timestamps[-10]
     retest_ts = timestamps[-1]
+    if zone_id is None:
+        zone_id = hashlib.sha256(
+            f"{CANONICAL}|ORDER_BLOCK|ORDER_BLOCK|{side}|99.5|100.5|{formation_ts}".encode()
+        ).hexdigest()[:24]
     direction = "BULLISH" if side == "BUY" else "BEARISH"
     stop, tp1, tp2 = (
         (98.0, 102.0, 103.0) if side == "BUY" else (102.0, 98.0, 97.0)
@@ -81,6 +86,14 @@ def _watchlist_item(frame, side="BUY", *, gate_event_id="paper-event-1",
         "entry_zone_high": 100.5,
         "max_entry_zone_distance_atr": 1.5,
         "zone_id": zone_id,
+        "entry_zone_source": "ORDER_BLOCK",
+        "entry_zone_kind": "ORDER_BLOCK",
+        "zone_identity": {
+            "zone_id": zone_id, "source": "ORDER_BLOCK", "kind": "ORDER_BLOCK",
+            "side": side, "low": 99.5, "high": 100.5,
+            "formation_timestamp": formation_ts, "retest_timestamp": retest_ts,
+            "event_id": gate_event_id, "setup_type": "FAILED_AUCTION_REVERSAL",
+        },
         "zone_retest_event_id": gate_event_id,
         "zone_trade_mode": "TREND",
         "zone_formation_timestamp": formation_ts,
@@ -93,6 +106,12 @@ def _watchlist_item(frame, side="BUY", *, gate_event_id="paper-event-1",
             "status": "VALID",
             "classification": f"STRONG {direction}",
             "score": 82.0,
+            "zone_source": "ORDER_BLOCK",
+            "zone_kind": "ORDER_BLOCK",
+            "zone_low": 99.5,
+            "zone_high": 100.5,
+            "zone_formation_timestamp": formation_ts,
+            "zone_exhausted": False,
         },
     }
     return {
@@ -262,10 +281,10 @@ def test_ready_independent_watchlist_reaches_real_execute_entry_and_opens_paper_
     assert state["native_sl_status"] == "PAPER_SIMULATED"
     # The exact validated causal zone, quality snapshot, and event/retest
     # identity must survive the authorization-to-position handoff unchanged.
-    assert state["entry_zone_id"] == "paper-zone-1"
+    assert state["entry_zone_id"] == item["zone_retest_gate"]["zone_id"]
     assert state["entry_zone_low"] == 99.5
     assert state["entry_zone_high"] == 100.5
-    assert state["entry_zone_identity"]["zone_id"] == "paper-zone-1"
+    assert state["entry_zone_identity"]["zone_id"] == item["zone_retest_gate"]["zone_id"]
     assert state["entry_zone_identity"]["entry_timestamp"] > 0
     assert state["entry_zone_identity"]["event_id"] == "paper-event-1"
     assert state["trade_id"]
@@ -340,6 +359,8 @@ def test_execute_entry_final_proof_rejects_mismatched_independent_evidence_befor
     context = {
         "setup_type": "FAILED_AUCTION_REVERSAL",
         "event_id": "paper-event-1",
+        "symbol": CANONICAL,
+        "exchange_symbol": SYMBOL,
         "side": "BUY",
         "independent_setup_gate": gate,
         "zone_retest_gate": gate,
@@ -384,6 +405,8 @@ def test_final_proof_rejects_out_of_zone_price_on_exact_same_event_and_zone():
     context = {
         "setup_type": "FAILED_AUCTION_REVERSAL",
         "event_id": "paper-event-1",
+        "symbol": CANONICAL,
+        "exchange_symbol": SYMBOL,
         "side": "BUY",
         "independent_setup_gate": gate,
         "final_entry_proof_required": True,

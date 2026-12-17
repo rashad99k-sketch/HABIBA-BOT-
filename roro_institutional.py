@@ -708,20 +708,44 @@ class UnifiedEntryAuthority:
         self._consumed = set()
 
     def decide(self, reversal: InstitutionalDecision, continuation: InstitutionalDecision, risk_ok: bool = True) -> InstitutionalDecision:
-        candidates = [d for d in (reversal, continuation) if d.state == DecisionState.ENTRY_READY.value]
+        ready = [
+            d for d in (reversal, continuation)
+            if d.state == DecisionState.ENTRY_READY.value
+        ]
         if not risk_ok:
-            base = candidates[0] if candidates else reversal
+            base = max(ready, key=lambda d: float(d.score or 0)) if ready else reversal
             return InstitutionalDecision(DecisionState.REJECTED.value, base.setup_type, base.side, "risk_gate_failed", base.evidence, ("risk_gate_failed",), base.event_id, base.origin_timestamp, base.invalidation_level, base.structural_stop, base.score)
-        if not candidates:
-            # Shadow-only exhaustion/acceptance paths are intentionally not executable.
-            waiting = [d for d in (reversal, continuation) if d.state in {DecisionState.WAITING_FOR_CONFIRMATION.value, DecisionState.WAITING_FOR_RETEST.value}]
-            return waiting[0] if waiting else InstitutionalDecision(DecisionState.REJECTED.value, "UNKNOWN", reversal.side, "no_structural_setup", rejection_reasons=("no_structural_setup",))
-        candidate = max(candidates, key=lambda d: d.score)
-        if not candidate.event_id or candidate.event_id in self._consumed:
+
+        # A consumed/invalid event from one strategy must not veto a different
+        # strategy's fresh ENTRY_READY event. Filter each capability before
+        # ranking, rather than selecting the top score and rejecting the whole
+        # symbol after the fact.
+        candidates = [
+            d for d in ready
+            if d.event_id and d.event_id not in self._consumed
+        ]
+        if candidates:
+            candidate = max(candidates, key=lambda d: float(d.score or 0))
+            # Decision evaluation is side-effect free. Consumption occurs only
+            # after the existing execution engine confirms and persists entry.
+            return candidate
+
+        # A duplicate/invalid ready event should not hide another strategy's
+        # actionable WAIT state; keep monitoring that independent path.
+        waiting = [
+            d for d in (reversal, continuation)
+            if d.state in {
+                DecisionState.WAITING_FOR_CONFIRMATION.value,
+                DecisionState.WAITING_FOR_RETEST.value,
+            }
+        ]
+        if waiting:
+            return waiting[0]
+        if ready:
+            candidate = max(ready, key=lambda d: float(d.score or 0))
             return InstitutionalDecision(DecisionState.REJECTED.value, candidate.setup_type, candidate.side, "duplicate_event", candidate.evidence, ("duplicate_event",), candidate.event_id, candidate.origin_timestamp, candidate.invalidation_level, candidate.structural_stop, candidate.score)
-        # Decision evaluation is side-effect free. Consumption occurs only after
-        # the existing execution engine confirms an accepted entry and persists it.
-        return candidate
+        # Shadow-only exhaustion/acceptance paths are intentionally not executable.
+        return InstitutionalDecision(DecisionState.REJECTED.value, "UNKNOWN", reversal.side, "no_structural_setup", rejection_reasons=("no_structural_setup",))
 
     def consume(self, event_id: str) -> bool:
         if not event_id or event_id in self._consumed:
