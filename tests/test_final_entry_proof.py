@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 
 import pandas as pd
+import pytest
 
 import ggpbot
 from ggpbot import _final_entry_proof, _entry_authorized_for
