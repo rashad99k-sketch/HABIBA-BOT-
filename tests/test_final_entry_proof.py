@@ -16,7 +16,9 @@ FRAME = pd.DataFrame({"timestamp": [CROSS_TS, BREAKOUT_TS, LATEST]})
 def _context(side="BUY"):
     direction = "BULLISH" if side == "BUY" else "BEARISH"
     cross_id = f"{side}:EMA50_EMA100:{CROSS_TS}"
-    zone_id = f"ob:{side.lower()}:zone-1"
+    zone_id = hashlib.sha256(
+        f"{ggpbot.roro_canonical_symbol('BTC/USDT:USDT')}|ORDER_BLOCK|ORDER_BLOCK|{side}|99.5|100.5|{CROSS_TS}".encode()
+    ).hexdigest()[:24]
     golden = {
         "state": "ENTRY_READY",
         "cross": {"status": "CONFIRMED", "cross_timestamp": CROSS_TS,
