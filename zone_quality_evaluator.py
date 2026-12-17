@@ -400,8 +400,12 @@ def evaluate_watchlist_zone_quality(
         "INVALIDATED", "EXPIRED", "CONSUMED", "CONSUMED_OR_DAMAGED",
     }
     invalidated = bool(base.get("invalidated") or invalid_lifecycle or raw.get("invalidated") is True)
+    exhausted = bool(base.get("zone_exhausted") is True or raw.get("exhausted") is True
+                     or lifecycle == "EXHAUSTED")
     if invalidated:
         classification, status = "INVALIDATED", "INVALIDATED"
+    elif exhausted:
+        classification, status = "EXHAUSTED", "EXHAUSTED"
     elif score is None:
         classification, status = "UNRATED", "INSUFFICIENT_DATA"
     elif score >= 85:
@@ -465,6 +469,7 @@ def evaluate_watchlist_zone_quality(
     return {
         "status": status, "score": score, "classification": classification,
         "side": str(side or "").upper(), "zone_id": str(raw.get("zone_id") or ""),
+        "exhausted": exhausted,
         "trade_quality": "NORMAL_TRADE_QUALITY" if score is not None and score >= 70 and not invalidated else
                          "SCALP_QUALITY" if score is not None and score >= 55 and not invalidated else "LOW_QUALITY",
         "points": points, "evidence": evidence, "warnings": list(dict.fromkeys(warnings)),
