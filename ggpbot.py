@@ -3475,9 +3475,7 @@ class LiveTradeManager:
                     and closed_candle_ts > safe_float(STATE.get("momentum_lifecycle_candle_ts"), 0.0)
                     and str(STATE.get("momentum_management_mode") or "").upper() != MOMENTUM_SCALP_MODE
                     and ((momentum_snapshot.get("macd_opposite_cross") and momentum_snapshot.get("tsi_opposite_cross"))
-                         or (momentum_snapshot.get("pre_cross")
-                             and not momentum_snapshot.get("macd_supporting")
-                             and not momentum_snapshot.get("tsi_supporting")))):
+                         or momentum_snapshot.get("pre_cross")):
                 STATE["momentum_management_mode"] = MOMENTUM_SCALP_MODE
                 STATE["momentum_lifecycle_reason"] = "joint_macd_tsi_momentum_reversal_evidence"
                 STATE["momentum_lifecycle_evidence"] = list(dict.fromkeys(
