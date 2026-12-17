@@ -394,3 +394,191 @@ def test_final_proof_rejects_out_of_zone_price_on_exact_same_event_and_zone():
     )
     assert ok is False
     assert reason.startswith("independent_setup_entry_chased_zone=")
+
+
+
+def test_diagnostic_same_watchlist_event_traces_entry_manager_and_verified_paper_close(monkeypatch):
+    """Trace one event through the real PAPER entry, manager activation and close path.
+
+    No strategy, sizing, leverage, SL/TP or exchange execution code is replaced.
+    Only external market inputs and the manager's periodic decision calculation
+    are controlled so this test can isolate the lifecycle hand-offs.
+    """
+    from types import SimpleNamespace
+
+    frame = _closed_frame()
+    item = _watchlist_item(frame, side="BUY", price=100.2)
+    memory, consumed = _patch_watchlist_path(monkeypatch, frame, item, price=100.2)
+
+    exchange = _NoLiveOrderExchange()
+    paper_wallet = {"balance": 500.0, "position": None}
+    monkeypatch.setattr(ggpbot, "PAPER_MODE", True)
+    monkeypatch.setattr(ggpbot, "MODE_LIVE", False)
+    monkeypatch.setattr(ggpbot, "paper", paper_wallet)
+    monkeypatch.setattr(ggpbot, "ex", exchange)
+    monkeypatch.setattr(ggpbot, "get_ohlcv_safe", lambda *args, **kwargs: frame.copy())
+    monkeypatch.setattr(
+        ggpbot, "compute_adx",
+        lambda data: pd.Series(np.full(len(data), 25.0), index=data.index),
+    )
+    monkeypatch.setattr(ggpbot, "get_di_components", lambda data: (25.0, 10.0, None, None))
+    monkeypatch.setattr(
+        ggpbot, "detect_structure_shift",
+        lambda data: "bullish_shift",
+    )
+    monkeypatch.setattr(
+        ggpbot, "trend_engine",
+        SimpleNamespace(get_trend_health=lambda data, direction: 5),
+    )
+    monkeypatch.setattr(
+        ggpbot, "_thesis_engine",
+        SimpleNamespace(build_thesis=lambda *args, **kwargs: SimpleNamespace(test_thesis=True)),
+    )
+    monkeypatch.setattr(ggpbot.MarketRegimeClassifier, "classify", lambda *args, **kwargs: "STRONG_TREND")
+    monkeypatch.setattr(
+        ggpbot.ConfidenceEngine, "calculate_initial_confidence",
+        lambda *args, **kwargs: 80.0,
+    )
+    monkeypatch.setattr(
+        ggpbot.ConfidenceEngine, "apply_institutional_modifiers",
+        lambda confidence, *args, **kwargs: confidence,
+    )
+    monkeypatch.setattr(
+        ggpbot.SmartMoneyEngine, "analyze_smart_money",
+        lambda *args, **kwargs: {
+            "smart_money_dominant": True, "distribution_risk": 0.0,
+            "retail_euphoria": False, "banker_pressure": 60.0,
+            "retailer_pressure": 40.0,
+        },
+    )
+    monkeypatch.setattr(
+        ggpbot.MomentumFlowEngine, "analyze_momentum_flow",
+        lambda *args, **kwargs: {
+            "trend_expansion": True, "momentum_decay": False,
+            "continuation_strength": 60.0, "momentum_health": 30.0,
+            "climax_risk": 0.0,
+        },
+    )
+
+    trace = []
+    logs = []
+    management_events = []
+    manager = ggpbot._live_manager
+    original_lifecycle = manager.lifecycle_state
+    original_authorize = ggpbot._entry_authorized_for
+    original_proof = ggpbot._final_entry_proof
+    original_sizer = ggpbot.calculate_position_size
+    original_execute = ggpbot.execute_entry
+    original_start = manager.start_trade
+    original_record_event = ggpbot.record_trade_management_event
+
+    def traced_authorize(symbol, side, entry_type):
+        allowed = original_authorize(symbol, side, entry_type)
+        trace.append(("AUTHORITY", "PASS" if allowed else "REJECT"))
+        return allowed
+
+    def traced_proof(context, side, execution_price=None, atr_value=None, now_ms=None):
+        result = original_proof(context, side, execution_price, atr_value, now_ms)
+        trace.append(("FINAL_ENTRY_PROOF", "PASS" if result[0] else result[1]))
+        return result
+
+    def traced_sizer(*args, **kwargs):
+        result = original_sizer(*args, **kwargs)
+        trace.append(("POSITION_SIZING", "PASS", result.quantity))
+        return result
+
+    def traced_execute(*args, **kwargs):
+        trace.append(("EXECUTE_ENTRY", "CALLED"))
+        result = original_execute(*args, **kwargs)
+        trace.append(("EXECUTE_ENTRY", "OPENED" if result else "REJECTED"))
+        return result
+
+    def traced_start(*args, **kwargs):
+        result = original_start(*args, **kwargs)
+        trace.append(("LIVE_TRADE_MANAGER_START", manager.lifecycle_state.value))
+        return result
+
+    def traced_management_event(event_type, status="INFO", **fields):
+        management_events.append((event_type, status, dict(fields)))
+        return original_record_event(event_type, status, **fields)
+
+    monkeypatch.setattr(ggpbot, "_entry_authorized_for", traced_authorize)
+    monkeypatch.setattr(ggpbot, "_final_entry_proof", traced_proof)
+    monkeypatch.setattr(ggpbot, "calculate_position_size", traced_sizer)
+    monkeypatch.setattr(ggpbot, "execute_entry", traced_execute)
+    monkeypatch.setattr(manager, "start_trade", traced_start)
+    monkeypatch.setattr(ggpbot, "record_trade_management_event", traced_management_event)
+    monkeypatch.setattr(ggpbot, "log_execution", lambda message, *args, **kwargs: logs.append(str(message)))
+    monkeypatch.setattr(ggpbot, "_persist_trade_journal_snapshot", lambda *args, **kwargs: None)
+    monkeypatch.setattr(ggpbot, "update_position_dashboard", lambda *args, **kwargs: None)
+    monkeypatch.setattr(ggpbot, "tg_entry", lambda *args, **kwargs: None)
+
+    assert ggpbot.smart_opportunity_selection() is True
+    assert trace[0] == ("AUTHORITY", "PASS")
+    assert ("FINAL_ENTRY_PROOF", "PASS") in trace
+    assert any(row[0] == "POSITION_SIZING" and row[1] == "PASS" for row in trace)
+    assert ("EXECUTE_ENTRY", "CALLED") in trace
+    assert ("EXECUTE_ENTRY", "OPENED") in trace
+    assert ("LIVE_TRADE_MANAGER_START", ggpbot.TradeLifecycleState.LIVE.value) in trace
+    assert item["entry_status"] == "EXECUTED_VIA_GGP_EXECUTE_ENTRY"
+    assert consumed == ["paper-event-1"]
+    assert ggpbot.STATE["open"] is True
+    assert ggpbot.TRADE_STATE["in_position"] is True
+    assert manager.lifecycle_state is ggpbot.TradeLifecycleState.LIVE
+    assert paper_wallet["position"]["qty"] == ggpbot.STATE["qty"]
+    assert exchange.create_order_calls == []
+    assert exchange.fetch_balance_calls == 0
+
+    # Exercise the actual manager dispatcher. Only its periodic market-decision
+    # calculation is replaced; the lifecycle, close decision handler and PAPER
+    # close verification remain the production implementations.
+    manager.last_management_ts = 0.0
+    manager.last_position_sync_ts = 0.0
+    monkeypatch.setattr(
+        manager.exchange_sync, "fetch_live_snapshot",
+        lambda symbol: SimpleNamespace(
+            symbol=symbol, side="BUY", contracts=ggpbot.STATE["remaining_qty"],
+            liquidation_price=None, mark_price=100.2,
+        ),
+    )
+    monkeypatch.setattr(manager.exchange_sync, "reconcile", lambda *args, **kwargs: True)
+    monkeypatch.setattr(ggpbot, "_liquidation_precedes_native_stop", lambda *args, **kwargs: False)
+    monkeypatch.setattr(
+        manager, "_apply_management",
+        lambda symbol, now: trace.append(("MANAGEMENT_DISPATCH", "REACHED", symbol)),
+    )
+    manager.manage_live_trade()
+    assert ("MANAGEMENT_DISPATCH", "REACHED", SYMBOL) in trace
+
+    # Close through the real LiveTradeManager decision handler and the real
+    # verified PAPER reduction path, not by manually clearing STATE.
+    manager._execute_decision(
+        ggpbot.TradeDecision(
+            ggpbot.TradeDecisionType.FULL_CLOSE,
+            params={"close_reason": "DIAGNOSTIC_TEST_CLOSE"},
+            reason="diagnostic lifecycle close",
+        ),
+        SYMBOL,
+    )
+
+    assert ggpbot.STATE["close_verified"] is True
+    assert ggpbot.STATE["last_close_verified"] is True
+    assert ggpbot.STATE["remaining_qty"] == 0.0
+    assert ggpbot.STATE["open"] is False
+    assert paper_wallet["position"] is None
+    assert manager.lifecycle_state is ggpbot.TradeLifecycleState.CLOSED
+    assert any(
+        event == "STRICT_EXIT_VERIFIED" and status == "PAPER_SIMULATED"
+        for event, status, _fields in management_events
+    )
+    assert exchange.create_order_calls == []
+    assert exchange.fetch_balance_calls == 0
+
+    # Keep the diagnostic concise and reproducible in pytest output on failure.
+    assert [row[0] for row in trace].count("AUTHORITY") == 1
+    assert [row[0] for row in trace].count("FINAL_ENTRY_PROOF") == 1
+    assert any("[ENTRY_ADX_PASS]" in message for message in logs)
+    assert manager.lifecycle_state is ggpbot.TradeLifecycleState.CLOSED
+
+    # The singleton manager survives tests; restore its prior lifecycle label.
+    manager.lifecycle_state = original_lifecycle
