@@ -345,15 +345,12 @@ def test_execute_entry_stops_before_existing_risk_path_when_final_proof_rejects(
 
 
 
-def test_active_smart_opportunity_selection_is_discovery_only_legacy_hook(monkeypatch):
-    # The last definition in ggpbot.py intentionally shadows the institutional
-    # entry implementation above it. Keep this explicit until the entry owner is
-    # reconciled; do not make a misleading end-to-end entry claim.
-    refreshed = []
-    monkeypatch.setattr(
-        ggpbot,
-        "refresh_unified_institutional_watchlist",
-        lambda **kwargs: refreshed.append(kwargs),
-    )
-    assert ggpbot.smart_opportunity_selection() is False
-    assert refreshed == [{"force": True}]
+def test_active_smart_opportunity_selection_is_institutional_entry_owner():
+    # Python keeps the last top-level definition. The active function must be
+    # the institutional watchlist -> authorization -> execute_entry path.
+    import inspect
+
+    source = inspect.getsource(ggpbot.smart_opportunity_selection)
+    assert "Unified Watchlist -> institutional engines" in source
+    assert "execute_entry(" in source
+    assert "_entry_authorized_for" not in source  # execute_entry owns this gate
