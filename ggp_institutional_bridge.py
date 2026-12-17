@@ -1277,10 +1277,13 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
     # Prefer the causal order block as the primary zone; use a directionally
     # valid, unfilled FVG only when no qualified OB exists.
     _zone_low = _zone_high = None
+    _selected_zone_source = {}
     if ob_ok and isinstance(ob, dict):
+        _selected_zone_source = dict(ob)
         _zone_low = float(ob.get("low", 0) or 0)
         _zone_high = float(ob.get("high", 0) or 0)
     elif fvg_ok and isinstance(fvg, dict):
+        _selected_zone_source = dict(fvg)
         _zone_low = float(fvg.get("lower", 0) or 0)
         _zone_high = float(fvg.get("upper", 0) or 0)
     # Prefer the exact zone named by the engine's accepted retest evidence.
@@ -1297,21 +1300,40 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             break
     if _retest_zone_kind in {"ORDER_BLOCK", "FVG", "SUPPORT", "RESISTANCE"}:
         _zone_low = _zone_high = None
+        _selected_zone_source = {}
     if _retest_zone_kind == "ORDER_BLOCK" and ob_ok and isinstance(ob, dict):
+        _selected_zone_source = dict(ob)
         _zone_low, _zone_high = float(ob.get("low", 0) or 0), float(ob.get("high", 0) or 0)
     elif _retest_zone_kind == "FVG" and fvg_ok and isinstance(fvg, dict):
+        _selected_zone_source = dict(fvg)
         _zone_low, _zone_high = float(fvg.get("lower", 0) or 0), float(fvg.get("upper", 0) or 0)
     elif _retest_zone_kind in {"SUPPORT", "RESISTANCE"}:
         _sr = context.get("support_resistance") if isinstance(context.get("support_resistance"), dict) else {}
         _sr_key = "supports" if _retest_zone_kind == "SUPPORT" else "resistances"
         _sr_rows = _sr.get(_sr_key, []) if isinstance(_sr.get(_sr_key, []), list) else []
+        _retest_candle = closed.loc[pd.to_numeric(closed["timestamp"], errors="coerce") == _retest_ts]
+        _retest_row = _retest_candle.iloc[-1] if not _retest_candle.empty else None
+        _matched_sr = []
         for _sr_row in _sr_rows:
-            if isinstance(_sr_row, dict) and str(_sr_row.get("type") or _retest_zone_kind).upper() == _retest_zone_kind:
-                try:
-                    _zone_low, _zone_high = float(_sr_row.get("low")), float(_sr_row.get("high"))
-                    break
-                except (TypeError, ValueError, OverflowError):
+            if not isinstance(_sr_row, dict):
+                continue
+            if str(_sr_row.get("type") or _retest_zone_kind).upper() != _retest_zone_kind:
+                continue
+            try:
+                _lo, _hi = float(_sr_row.get("low")), float(_sr_row.get("high"))
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if not (np.isfinite(_lo) and np.isfinite(_hi) and 0 < _lo < _hi):
+                continue
+            # Bind the evidence to a zone actually touched by the engine's exact
+            # closed retest candle; never select the first unrelated S/R row.
+            if _retest_row is not None:
+                if float(_retest_row["low"]) > _hi or float(_retest_row["high"]) < _lo:
                     continue
+            _dist = max(_lo - float(context["price"]), 0.0, float(context["price"]) - _hi) / max(float(context["atr"]), 1e-12)
+            _matched_sr.append((_dist, _lo, _hi, dict(_sr_row)))
+        if _matched_sr:
+            _, _zone_low, _zone_high, _selected_zone_source = min(_matched_sr, key=lambda row: row[0])
     if not (_zone_low is not None and _zone_high is not None
             and np.isfinite(_zone_low) and np.isfinite(_zone_high)
             and 0 < _zone_low < _zone_high):
@@ -1344,7 +1366,7 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             _zone_low, _zone_high = float(_zone_low), float(_zone_high)
     if zone_retest_gate.get("mode") == "INDEPENDENT_SETUP":
         _zone_kind = _retest_zone_kind or ("ORDER_BLOCK" if ob_ok else "FVG" if fvg_ok else "SUPPORT" if side == "BUY" else "RESISTANCE")
-        _zone_source = ob if _zone_kind == "ORDER_BLOCK" and isinstance(ob, dict) else fvg if _zone_kind == "FVG" and isinstance(fvg, dict) else {}
+        _zone_source = dict(_selected_zone_source) if isinstance(_selected_zone_source, dict) else {}
         try:
             _zone_low_num, _zone_high_num = float(_zone_low), float(_zone_high)
         except (TypeError, ValueError, OverflowError):
@@ -1368,14 +1390,28 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             f"{_zone_high_num:.12g}|{_zone_formation_ts or _origin_ts}|{_retest_ts}"
         )
         _zone_id = hashlib.sha256(_zone_identity_seed.encode()).hexdigest()[:24] if _zone_bounds_valid else ""
+        _source_tests = next((
+            _zone_source.get(key) for key in ("test_count", "interaction_tests", "touch_count", "touches")
+            if _zone_source.get(key) is not None
+        ), None)
+        _source_fresh = _zone_source.get("fresh")
+        if _source_fresh is None and _source_tests is not None:
+            try:
+                _source_fresh = int(_source_tests) <= 1
+            except (TypeError, ValueError, OverflowError):
+                _source_fresh = None
         _quality_zone = {
+            **_zone_source,
             "zone_id": _zone_id, "low": _zone_low_num, "high": _zone_high_num,
             "formation_timestamp": _zone_formation_ts or _origin_ts,
             "kind": _zone_kind,
-            "strength": (_zone_source.get("strength") if isinstance(_zone_source, dict) else None),
-            "touch_count": (_zone_source.get("touch_count", _zone_source.get("test_count")) if isinstance(_zone_source, dict) else None),
-            "invalidated": bool(_zone_source.get("invalidated", False)) if isinstance(_zone_source, dict) else False,
-            "exhausted": bool(_zone_source.get("exhausted", False)) if isinstance(_zone_source, dict) else False,
+            "strength": _zone_source.get("strength"),
+            # The evaluator consumes test_count/interaction_tests; source engines
+            # also emit touch_count/touches. Normalize without inventing evidence.
+            "test_count": _source_tests,
+            "fresh": _source_fresh,
+            "invalidated": bool(_zone_source.get("invalidated", False)),
+            "exhausted": bool(_zone_source.get("exhausted", False)),
         }
         _quality_retest = {
             "timestamp": _retest_ts, "event_id": str(decision.event_id or ""),
