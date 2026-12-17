@@ -34,6 +34,18 @@ def test_missing_timestamp_and_short_history_fail_closed():
     assert macd_tsi_snapshot(f.iloc[-20:], "BUY")["valid"] is False
 
 
+def test_tsi_uses_tradingview_25_13_13_parameters():
+    f = frame_from_close(np.linspace(100, 120, 100))
+    out = macd_tsi_snapshot(f, "BUY")
+    delta = f["close"].diff()
+    numerator = delta.ewm(span=25, adjust=False).mean().ewm(span=13, adjust=False).mean()
+    denominator = delta.abs().ewm(span=25, adjust=False).mean().ewm(span=13, adjust=False).mean()
+    expected_tsi = 100.0 * numerator / denominator.replace(0, np.nan)
+    expected_signal = expected_tsi.ewm(span=13, adjust=False).mean()
+    assert out["tsi"] == pytest.approx(float(expected_tsi.iloc[-1]))
+    assert out["tsi_signal"] == pytest.approx(float(expected_signal.iloc[-1]))
+
+
 def test_early_entry_requires_aligned_expanding_momentum():
     snap = {"valid": True, "macd_supporting": True, "tsi_supporting": True,
             "histogram_expanding": True}
@@ -93,6 +105,17 @@ def test_reversal_needs_two_indicator_evidence_rejection_and_net_profit():
     assert not profitable_reversal(snap, rejection=True, estimated_net_profit=-1)
     assert not profitable_reversal({"valid": True, "macd_opposite_cross": True},
                                    rejection=True, estimated_net_profit=1)
+
+
+def test_joint_pre_cross_weakening_can_protect_profit_before_opposite_cross():
+    snap = {
+        "valid": True, "pre_cross": True,
+        "macd_supporting": True, "tsi_supporting": True,
+        "macd_opposite_cross": False, "tsi_opposite_cross": False,
+    }
+    assert profitable_reversal(snap, rejection=True, estimated_net_profit=0.25)
+    assert not profitable_reversal(snap, rejection=False, estimated_net_profit=0.25)
+    assert not profitable_reversal(snap, rejection=True, estimated_net_profit=0.0)
 
 
 def test_rejection_candle_uses_closed_bar_and_mirrored_directions():
