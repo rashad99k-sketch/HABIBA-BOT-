@@ -45,6 +45,21 @@ def test_tsi_uses_tradingview_25_13_13_parameters():
     assert out["tsi"] == pytest.approx(float(expected_tsi.iloc[-1]))
     assert out["tsi_signal"] == pytest.approx(float(expected_signal.iloc[-1]))
 
+def test_entry_tsi_signal_period_can_match_tradingview_25_13_7_without_changing_management_default():
+    f = frame_from_close(np.linspace(100, 120, 100) + np.sin(np.arange(100) / 3))
+    management = macd_tsi_snapshot(f, "BUY")
+    entry = macd_tsi_snapshot(f, "BUY", tsi_signal_period=7)
+    delta = f["close"].diff()
+    numerator = delta.ewm(span=25, adjust=False).mean().ewm(span=13, adjust=False).mean()
+    denominator = delta.abs().ewm(span=25, adjust=False).mean().ewm(span=13, adjust=False).mean()
+    expected_tsi = 100.0 * numerator / denominator.replace(0, np.nan)
+    expected_entry_signal = expected_tsi.ewm(span=7, adjust=False).mean()
+    expected_management_signal = expected_tsi.ewm(span=13, adjust=False).mean()
+    assert entry["tsi_signal_period"] == 7
+    assert management["tsi_signal_period"] == 13
+    assert entry["tsi_signal"] == pytest.approx(float(expected_entry_signal.iloc[-1]))
+    assert management["tsi_signal"] == pytest.approx(float(expected_management_signal.iloc[-1]))
+
 
 def test_early_entry_requires_aligned_expanding_momentum():
     snap = {"valid": True, "macd_supporting": True, "tsi_supporting": True,
