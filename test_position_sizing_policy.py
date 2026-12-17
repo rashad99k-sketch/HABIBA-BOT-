@@ -198,6 +198,9 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
     logs = []
     monkeypatch.setattr(ggpbot, "PAPER_MODE", True)
     monkeypatch.setattr(ggpbot, "MODE_LIVE", False)
+    # This suite verifies sizing/execution invariants, not momentum classification.
+    monkeypatch.setattr(ggpbot, "evaluate_institutional_momentum_gate",
+                        lambda *a, **k: {"valid": True, "allowed": True, "momentum_grade": "STRONG"})
     ggpbot.paper["balance"] = balance
     ggpbot.paper["position"] = None
     for key in ("open", "in_position"):

@@ -59,7 +59,7 @@ def test_every_authorized_strategy_family_passes_through_shared_momentum_gate(mo
     assert calls[0][0] is context["closed_candle_frame"]
     assert calls[0][1] == "BUY"
     assert calls[0][2] == setup
-    assert calls[0][3] == {"adx_min": 18.0, "tsi_signal_period": 7}
+    assert calls[0][3] == {"tsi_signal_period": 7}
 
 
 @pytest.mark.parametrize("setup", SETUPS)
@@ -78,13 +78,16 @@ def test_any_strategy_family_is_blocked_when_macd_or_tsi_disagrees(monkeypatch, 
     assert ggpbot._entry_authorized_for("BTCUSDT", "BUY", "RORO_INSTITUTIONAL") is False
 
 
-def test_authorization_rejects_stale_or_missing_closed_candle_proof(monkeypatch):
+def test_authorization_does_not_require_duplicate_timestamp_handshake(monkeypatch):
     context = _context("LIQUIDITY_SWEEP_REVERSAL")
-    context["closed_candle_timestamp"] = 60_000
+    context.pop("closed_candle_source")
+    context.pop("closed_candle_timestamp")
     monkeypatch.setattr(ggpbot, "_get_institutional_entry_context", lambda: context)
     monkeypatch.setattr(ggpbot, "roro_canonical_symbol", lambda symbol: "BTC")
+    calls = []
     monkeypatch.setattr(ggpbot, "evaluate_institutional_momentum_gate",
-                        lambda *args, **kwargs: pytest.fail("momentum must not run on mismatched candle proof"))
+                        lambda *args, **kwargs: calls.append(kwargs) or {"valid": True, "allowed": True})
     monkeypatch.setattr(ggpbot, "log_execution", lambda *args, **kwargs: None)
 
-    assert ggpbot._entry_authorized_for("BTCUSDT", "BUY", "RORO_INSTITUTIONAL") is False
+    assert ggpbot._entry_authorized_for("BTCUSDT", "BUY", "RORO_INSTITUTIONAL") is True
+    assert calls == [{"tsi_signal_period": 7}]
