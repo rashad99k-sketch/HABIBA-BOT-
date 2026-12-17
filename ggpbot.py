@@ -10633,17 +10633,17 @@ def _entry_authorized_for(symbol, side, entry_type):
     context["institutional_momentum_gate"] = momentum
     if not momentum.get("valid") or not momentum.get("allowed"):
         log_execution(
-            f"[ENTRY_MOMENTUM_GATE] {canonical} {direction} blocked "
+            f"[ENTRY_MOMENTUM_GATE] {canonical} {direction} waiting "
             f"setup={context.get('setup_type')} reason={momentum.get('reason')} "
-            f"MACD={momentum.get('macd_aligned')} TSI={momentum.get('tsi_aligned')} "
-            f"ADX={momentum.get('adx')}",
+            f"MACD_EXPANDING={momentum.get('macd_expanding')} "
+            f"TSI_SUPPORT={momentum.get('tsi_supporting')}",
             "WARN", debounce_key=f"entry_momentum_block:{canonical}:{direction}:{momentum.get('reason')}", debounce_sec=30,
         )
         return False
     log_execution(
         f"[ENTRY_MOMENTUM_GATE] {canonical} {direction} passed "
-        f"setup={context.get('setup_type')} MACD=OK TSI=OK ADX={momentum.get('adx'):.2f} "
-        f"EMA_REQUIRED={momentum.get('ema_required')}",
+        f"setup={context.get('setup_type')} MACD_EXPANDING=YES "
+        f"TSI_SUPPORT=YES GRADE={momentum.get('momentum_grade')}",
         "INFO", debounce_key=f"entry_momentum_pass:{canonical}:{direction}", debounce_sec=30,
     )
     return True
