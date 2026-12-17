@@ -13,6 +13,7 @@ import traceback
 import math
 import gc
 import uuid
+import hashlib
 from datetime import datetime, timezone, timedelta
 from typing import Dict, List, Tuple, Optional, Any
 from enum import Enum
@@ -11845,8 +11846,20 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
             and quality_class.startswith("MODERATE")
             and independent.get("zone_trade_mode") == "SCALP"
         )
+        identity_symbol = str(context.get("symbol") or context.get("exchange_symbol") or "").strip()
+        identity_symbol_key = _entry_symbol_key(identity_symbol) if identity_symbol else ""
+        expected_zone_identity_seed = (
+            f"{identity_symbol_key}|{gate_source}|{gate_kind}|{direction}|"
+            f"{gate_low:.12g}|{gate_high:.12g}|{formation_ts}"
+        )
+        expected_zone_id = (
+            hashlib.sha256(expected_zone_identity_seed.encode()).hexdigest()[:24]
+            if identity_symbol_key and gate_source and gate_kind else ""
+        )
         identity_matches = bool(
             identity
+            and expected_zone_id
+            and expected_zone_id == gate_zone_id
             and str(identity.get("zone_id") or "") == gate_zone_id
             and str(identity.get("source") or "").strip().upper() == gate_source
             and str(identity.get("kind") or "").strip().upper() == gate_kind
