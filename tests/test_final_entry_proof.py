@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import pandas as pd
 
 import ggpbot
