@@ -534,7 +534,15 @@ def test_diagnostic_same_watchlist_event_traces_entry_manager_and_verified_paper
     monkeypatch.setattr(ggpbot, "tg_entry", lambda *args, **kwargs: None)
 
     assert ggpbot.smart_opportunity_selection() is True
-    assert trace[0] == ("AUTHORITY", "PASS")
+    # The outer journal wrapper is called before the inner execute_entry gates.
+    # Assert gate order after excluding that wrapper-entry marker instead of
+    # incorrectly requiring AUTHORITY to be the first overall trace event.
+    gate_trace = [row for row in trace if row[0] != "EXECUTE_ENTRY"]
+    assert gate_trace[0] == ("AUTHORITY", "PASS")
+    assert gate_trace.index(("AUTHORITY", "PASS")) < gate_trace.index(("FINAL_ENTRY_PROOF", "PASS"))
+    assert gate_trace.index(("FINAL_ENTRY_PROOF", "PASS")) < next(
+        index for index, row in enumerate(gate_trace) if row[0] == "POSITION_SIZING"
+    )
     assert ("FINAL_ENTRY_PROOF", "PASS") in trace
     assert any(row[0] == "POSITION_SIZING" and row[1] == "PASS" for row in trace)
     assert ("EXECUTE_ENTRY", "CALLED") in trace
