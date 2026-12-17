@@ -1823,7 +1823,12 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
                 "cross_reason": _gc_reason,
                 "cross_event_id": str((golden_cross.get("cross") or {}).get("cross_event_id") or ""),
                 "zone_quality": _gc_quality,
-                "zone_id": str(golden_cross.get("zone_event_id") or ""),
+                "zone_id": str(
+                    _gc_quality.get("zone_id")
+                    or (golden_cross.get("zone") or {}).get("zone_id")
+                    or ""
+                ),
+                "zone_event_id": str(golden_cross.get("zone_event_id") or ""),
             },
         },
         "selected_strategy": setup_name,
