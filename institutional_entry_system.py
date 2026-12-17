@@ -109,7 +109,7 @@ def _momentum(x: pd.DataFrame) -> dict[str, Any]:
     tsi_num = change.ewm(span=25, adjust=False).mean().ewm(span=13, adjust=False).mean()
     tsi_den = change.abs().ewm(span=25, adjust=False).mean().ewm(span=13, adjust=False).mean()
     tsi = 100 * tsi_num / tsi_den.replace(0, float("nan"))
-    tsi_signal = tsi.ewm(span=9, adjust=False).mean()
+    tsi_signal = tsi.ewm(span=7, adjust=False).mean()
     return {"macd": float(macd.iloc[-1]), "macd_signal": float(signal.iloc[-1]),
             "macd_histogram": float(hist.iloc[-1]),
             "macd_direction": "BULLISH" if macd.iloc[-1] > signal.iloc[-1] else "BEARISH",

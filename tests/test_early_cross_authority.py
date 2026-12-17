@@ -274,7 +274,7 @@ def test_opportunity_ranking_prefers_better_zone_quality_before_adx():
     assert rank_early_cross_candidate(stronger) > rank_early_cross_candidate(weaker)
 
 
-def test_early_cross_tsi_signal_uses_tradingview_25_13_13():
+def test_early_cross_tsi_signal_uses_25_13_7():
     frame = _frame()
     actual = authority._indicators(frame)["tsi_signal"]
     momentum = frame.close.diff()
@@ -285,7 +285,7 @@ def test_early_cross_tsi_signal_uses_tradingview_25_13_13():
         span=13, adjust=False
     ).mean()
     tsi = 100.0 * smooth / smooth_abs.replace(0.0, np.nan)
-    expected = tsi.ewm(span=13, adjust=False).mean()
+    expected = tsi.ewm(span=7, adjust=False).mean()
     assert np.allclose(actual.to_numpy(), expected.to_numpy(), equal_nan=True)
 
 
@@ -370,4 +370,3 @@ def test_fresh_cross_accepts_clean_retest_at_ema9_vwap_band_away_from_order_bloc
     assert result["retest_anchor"] == "CROSS_RETEST"
     assert result["retest_anchor_low"] == 101.8
     assert result["retest_anchor_high"] == 102.0
-

@@ -250,12 +250,14 @@ def momentum_reversal_should_exit(profit_mode: str, strategy_momentum_enabled: b
         # closed-candle/intrabar reversal gates. Do not let this legacy path
         # bypass rejection and retracement evidence.
         return False
-    if quality in {"EARLY_ENTRY", "HEALTHY_PULLBACK", "LATE_ENTRY"}:
+    early_profit_exit = bool(momentum.get("early_profit_exit_ready"))
+    if not early_profit_exit and quality in {"EARLY_ENTRY", "HEALTHY_PULLBACK", "LATE_ENTRY"}:
         return False
-    if mode == TREND_MODE:
+    if not early_profit_exit and mode == TREND_MODE:
         return False
     return bool(strategy_momentum_enabled and momentum.get("status") == "READY"
-                and momentum.get("reversal_confirmed") and _number(roe, 0.0) > 0.25)
+                and (momentum.get("reversal_confirmed") or early_profit_exit)
+                and _number(roe, 0.0) > 0.25)
 
 
 def trend_runner_should_defer_weak_tp2_exit(profit_mode: str, reason: str,

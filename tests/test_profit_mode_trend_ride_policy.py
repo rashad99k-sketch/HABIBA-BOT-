@@ -1,4 +1,6 @@
 """Regression tests for adaptive profit-mode transitions and trend momentum exits."""
+import numpy as np
+import pandas as pd
 from ggp_profit_brain import (
     RANGE_MODE, TREND_MODE, STANDARD_MODE,
     advance_profit_mode, classify_profit_mode,
@@ -86,6 +88,44 @@ def test_confirmed_macd_tsi_rsi_reversal_keeps_standard_mode_policy():
 
 def test_ordinary_momentum_reversal_does_not_close_confirmed_trend_ride():
     assert not momentum_reversal_should_exit(TREND_MODE, True, _reversal(), 12.0)
+
+
+def test_profitable_early_macd_tsi_weakening_exits_before_full_reversal():
+    signal = {
+        "status": "READY", "early_profit_exit_ready": True,
+        "reversal_confirmed": False, "momentum_fading": True,
+    }
+    assert momentum_reversal_should_exit(TREND_MODE, True, signal, 1.0)
+
+
+def test_supported_macd_tsi_without_weakening_does_not_exit_early():
+    signal = {
+        "status": "READY", "early_profit_exit_ready": False,
+        "reversal_confirmed": False, "momentum_fading": False,
+    }
+    assert not momentum_reversal_should_exit(TREND_MODE, True, signal, 1.0)
+
+
+def test_open_trade_momentum_marks_closed_candle_weakening_before_full_reversal():
+    from ggpbot import _evaluate_open_trade_momentum
+
+    tail = [110.0, 110.5, 111.0, 111.5, 112.0, 112.65846846695953,
+            112.53204851751431, 112.3509273965632, 112.58709941708777,
+            112.37797250234289, 112.60265460407196, 112.30548320625081,
+            112.33316023945846, 112.87270564279844, 112.90300172152122,
+            113.01976801811743, 113.52135754469985, 113.67375895118576,
+            113.56877368275887, 113.53963289506399, 113.97726709778212,
+            114.39105058822858, 114.77339385627432, 114.8099620018247,
+            114.65418154385137]
+    frame = pd.DataFrame({
+        "close": np.r_[np.linspace(100.0, 110.0, 120), tail],
+        "timestamp": np.arange(145, dtype=np.int64) * 900_000,
+    })
+    result = _evaluate_open_trade_momentum(frame, "BUY")
+    assert result["support"] == "SUPPORTING"
+    assert result["momentum_fading"] is True
+    assert result["reversal_confirmed"] is False
+    assert result["early_profit_exit_ready"] is True
 
 
 def test_missing_or_unready_momentum_never_triggers_exit():
@@ -431,4 +471,3 @@ def test_closed_candle_range_reversal_also_requires_net_profit_after_costs():
     allowed = board.evaluate({**common, "current_price": 100.21})
     assert allowed.action == TradeDecisionType.FULL_CLOSE
     assert allowed.params["net_profit_pct"] >= 0.05
-

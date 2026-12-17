@@ -2452,7 +2452,7 @@ def _evaluate_open_trade_momentum(df, side):
     smooth = delta.ewm(span=25, adjust=False).mean().ewm(span=13, adjust=False).mean()
     smooth_abs = delta.abs().ewm(span=25, adjust=False).mean().ewm(span=13, adjust=False).mean()
     tsi = 100.0 * smooth / smooth_abs.replace(0.0, np.nan)
-    tsi_signal = tsi.ewm(span=13, adjust=False).mean()
+    tsi_signal = tsi.ewm(span=7, adjust=False).mean()
     tsi_spread = tsi - tsi_signal
     rsi = compute_rsi(pd.DataFrame({"close": close}), 14)
     hist = histogram.tail(3).to_numpy(dtype=float)
@@ -2467,6 +2467,7 @@ def _evaluate_open_trade_momentum(df, side):
     opposed_two_bars = bool((directional_hist[-2:] < 0).all() and (directional_tsi[-2:] < 0).all())
     rsi_confirms = bool(rsi_tail[-1] < 48.0) if direction == "BUY" else bool(rsi_tail[-1] > 52.0)
     momentum_fading = bool(directional_hist[-1] < directional_hist[-2] and directional_tsi[-1] < directional_tsi[-2])
+    early_profit_exit_ready = bool(supported and momentum_fading and not opposed_two_bars)
     reversal = bool(opposed_two_bars and rsi_confirms and momentum_fading)
     return {
         "status": "READY",
@@ -2475,6 +2476,8 @@ def _evaluate_open_trade_momentum(df, side):
         "tsi_spread": float(tsi_tail[-1]),
         "rsi": float(rsi_tail[-1]),
         "reversal_confirmed": reversal,
+        "momentum_fading": momentum_fading,
+        "early_profit_exit_ready": early_profit_exit_ready,
         "closed_candle_timestamp": float(df["timestamp"].iloc[-1]) if "timestamp" in df.columns else None,
     }
 
@@ -7272,7 +7275,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 estimated_stop_loss / margin * 100.0 if margin > 0 else 0.0
             ),
             "trade_type": trade_type, "entry_type": entry_type, "be_done": False,
-            "strategy_momentum_enabled": bool(institutional_entry_ctx.get("early_cross") or institutional_entry_ctx.get("setup_type") in {"EARLY_CROSS_CONTINUATION", "TREND_CONTINUATION_RETEST", "LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL", "EXHAUSTION_REVERSAL", "ACCEPTANCE_CONTINUATION"}),
+            "strategy_momentum_enabled": True,
             "strategy_momentum": {"status": "WAITING", "reversal_confirmed": False},
             "zone_event": "INSIDE_ZONE" if safe_float(institutional_entry_ctx.get("entry_zone_low"), 0.0) > 0 else "INSUFFICIENT_DATA",
             "zone_event_last_candle_ts": 0.0,
@@ -7411,7 +7414,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 estimated_stop_loss / margin * 100.0 if margin > 0 else 0.0
             ),
             "trade_type": trade_type, "entry_type": entry_type, "be_done": False,
-            "strategy_momentum_enabled": bool(institutional_entry_ctx.get("early_cross") or institutional_entry_ctx.get("setup_type") in {"EARLY_CROSS_CONTINUATION", "TREND_CONTINUATION_RETEST", "LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL", "EXHAUSTION_REVERSAL", "ACCEPTANCE_CONTINUATION"}),
+            "strategy_momentum_enabled": True,
             "strategy_momentum": {"status": "WAITING", "reversal_confirmed": False},
             "zone_event": "INSIDE_ZONE" if safe_float(institutional_entry_ctx.get("entry_zone_low"), 0.0) > 0 else "INSUFFICIENT_DATA",
             "zone_event_last_candle_ts": 0.0,

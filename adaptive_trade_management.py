@@ -45,7 +45,7 @@ def _momentum(frame: pd.DataFrame):
     sm = delta.ewm(span=25, adjust=False).mean().ewm(span=13, adjust=False).mean()
     sa = delta.abs().ewm(span=25, adjust=False).mean().ewm(span=13, adjust=False).mean()
     tsi = 100.0 * sm / sa.replace(0, float("nan"))
-    tsi_spread = tsi - tsi.ewm(span=13, adjust=False).mean()
+    tsi_spread = tsi - tsi.ewm(span=7, adjust=False).mean()
     return hist, tsi_spread
 
 

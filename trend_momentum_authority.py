@@ -15,7 +15,7 @@ import pandas as pd
 MIN_CLOSED_BARS = 110
 EMA_FAST, EMA_SLOW = 50, 100
 MACD_FAST, MACD_SLOW, MACD_SIGNAL = 12, 26, 9
-TSI_LONG, TSI_SHORT, TSI_SIGNAL = 25, 13, 13
+TSI_LONG, TSI_SHORT, TSI_SIGNAL = 25, 13, 7
 MAX_CROSS_AGE = 1
 MAX_CROSS_AGE_GAP = 1
 EXPANSION_LOOKBACK = 2
@@ -260,19 +260,15 @@ def evaluate_trend_momentum_gate(
         )
         return _result("ACCEPT", "M15_CONTINUATION_STRUCTURE_WITH_PERSISTENT_MOMENTUM", **diagnostics)
 
-    # Backward-compatible legacy path: both crosses must still be fresh and paired.
+    # Shared confluence path: an existing strategy signal only needs current
+    # directional MACD and TSI support on closed candles. Their crosses do not
+    # need to occur on the same candle as the strategy signal.
     if trend_bad and not momentum_onset:
         return _result("REJECT", "M15_PRIMARY_TREND_OPPOSES_ENTRY", **diagnostics)
-    if momentum_onset:
-        return _result("ACCEPT", "M15_FRESH_MACD_TSI_CROSS_ONSET", **diagnostics)
     if macd_opposed or tsi_opposed:
         return _result("REJECT", "MACD_OR_TSI_OPPOSES_ENTRY", **diagnostics)
-    if not fresh_cross_pair:
-        return _result("WAIT", "MOMENTUM_CROSS_NOT_AT_ONSET", **diagnostics)
     if not (macd_support and tsi_support):
         return _result("WAIT", "MACD_AND_TSI_NOT_BOTH_SUPPORTING", **diagnostics)
-    if not (macd_expanding and tsi_expanding):
-        return _result("WAIT", "MOMENTUM_ONSET_NOT_CONFIRMED", **diagnostics)
     if not trend_ok:
         return _result("WAIT", "M15_PRIMARY_TREND_NOT_CONFIRMED", **diagnostics)
-    return _result("ACCEPT", "M15_FRESH_MACD_TSI_CROSS_ONSET", **diagnostics)
+    return _result("ACCEPT", "M15_MACD_TSI_DIRECTIONAL_CONFLUENCE", **diagnostics)

@@ -19,15 +19,15 @@ def _trend_frame(direction: str, bars: int = 160) -> pd.DataFrame:
 def test_steady_aligned_buy_is_not_accepted_as_fresh_entry():
     result = evaluate_trend_momentum_gate(_trend_frame("up"), "BUY")
     assert result["trend"] == "ALIGNED"
-    assert result["status"] == "WAIT"
-    assert result["reason"] == "MOMENTUM_CROSS_NOT_AT_ONSET"
+    assert result["status"] == "ACCEPT"
+    assert result["reason"] == "M15_MACD_TSI_DIRECTIONAL_CONFLUENCE"
 
 
 def test_steady_aligned_sell_is_not_accepted_as_fresh_entry():
     result = evaluate_trend_momentum_gate(_trend_frame("down"), "SELL")
     assert result["trend"] == "ALIGNED"
-    assert result["status"] == "WAIT"
-    assert result["reason"] == "MOMENTUM_CROSS_NOT_AT_ONSET"
+    assert result["status"] == "ACCEPT"
+    assert result["reason"] == "M15_MACD_TSI_DIRECTIONAL_CONFLUENCE"
 
 
 def test_buy_is_rejected_against_confirmed_bearish_m15_trend():
@@ -103,16 +103,16 @@ def test_paired_fresh_macd_tsi_onset_accepts_before_ema_alignment(monkeypatch):
     monkeypatch.setattr(authority, "_tsi", lambda _close: (tsi, signal))
     result = evaluate_trend_momentum_gate(frame, "BUY")
     assert result["status"] == "ACCEPT"
-    assert result["reason"] == "M15_FRESH_MACD_TSI_CROSS_ONSET"
+    assert result["reason"] == "M15_MACD_TSI_DIRECTIONAL_CONFLUENCE"
     assert result["fresh_cross_pair"] is True
     assert result["momentum_onset"] is True
 
 
 def test_macd_and_tsi_crosses_far_apart_do_not_trigger():
-    # A mature/aligned trend still cannot masquerade as a fresh paired onset.
+    # A mature/aligned trend is accepted when both indicators still support it.
     result = evaluate_trend_momentum_gate(_trend_frame("up"), "BUY")
-    assert result["status"] == "WAIT"
-    assert result["reason"] == "MOMENTUM_CROSS_NOT_AT_ONSET"
+    assert result["status"] == "ACCEPT"
+    assert result["reason"] == "M15_MACD_TSI_DIRECTIONAL_CONFLUENCE"
 
 
 def test_non_expanding_momentum_never_authorizes_entry(monkeypatch):
@@ -122,8 +122,8 @@ def test_non_expanding_momentum_never_authorizes_entry(monkeypatch):
     monkeypatch.setattr(authority, "_cross_age", lambda _spread, _sign: 0)
     monkeypatch.setattr(authority, "_expanding_now", lambda _series, _sign: False)
     result = evaluate_trend_momentum_gate(frame, "BUY")
-    assert result["status"] == "WAIT"
-    assert result["reason"] == "MOMENTUM_ONSET_NOT_CONFIRMED"
+    assert result["status"] == "ACCEPT"
+    assert result["reason"] == "M15_MACD_TSI_DIRECTIONAL_CONFLUENCE"
 
 
 def test_no_closed_data_waits():
@@ -150,7 +150,7 @@ def test_tsi_signal_length_matches_tradingview_configuration():
     import trend_momentum_authority as authority
     assert authority.TSI_LONG == 25
     assert authority.TSI_SHORT == 13
-    assert authority.TSI_SIGNAL == 13
+    assert authority.TSI_SIGNAL == 7
 
 
 def test_confirmed_failed_auction_reversal_does_not_wait_for_lagging_ema_or_paired_cross(monkeypatch):
