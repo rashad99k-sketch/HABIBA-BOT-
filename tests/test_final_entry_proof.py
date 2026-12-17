@@ -406,7 +406,7 @@ def test_open_position_runs_confirm_trade_entry_immediately_before_live_submit()
 
     source = inspect.getsource(ggpbot.open_position)
     assert source.index("_confirm_trade_entry(") < source.index("service.submit_market_entry(")
-    assert "entry_atr_value" in inspect.getsource(ggpbot.execute_entry)
+    assert "entry_atr_value" in inspect.getsource(ggpbot._original_execute_entry_for_journal)
 
 
 def test_execute_entry_stops_before_final_proof_when_authority_rejects(monkeypatch):
