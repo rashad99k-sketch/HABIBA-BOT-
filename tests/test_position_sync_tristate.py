@@ -53,6 +53,8 @@ def isolated_live_position_state(monkeypatch):
         "recovery_reason": "",
         "execution_unresolved": False,
         "close_reconciliation_required": False,
+        "emergency_exit": False,
+        "external_close_detected": False,
     })
     ggpbot.TRADE_STATE.clear()
     ggpbot.TRADE_STATE.update(trade_before)
