@@ -83,6 +83,9 @@ def _select_best_waiting_decision(decisions):
     Reversal or Continuation state in the Watchlist.
     """
     rows = [item for item in decisions if item is not None]
+    ready = [item for item in rows if item.state == DecisionState.ENTRY_READY.value]
+    if ready:
+        return max(ready, key=lambda item: float(item.score or 0))
     waiting = [
         item for item in rows
         if item.state in {
