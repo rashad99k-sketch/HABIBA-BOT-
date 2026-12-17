@@ -12227,6 +12227,7 @@ def smart_opportunity_selection():
                         "created_timestamp": _independent_formation_ts,
                         "retest_timestamp": _independent_retest_ts,
                         "entry_timestamp": 0.0,
+                        "event_id": str(event_id or ""),
                         "entry_event_id": str(event_id or ""),
                     }
             _golden_zone = (item.get("golden_cross") or {}).get("zone") if isinstance(item.get("golden_cross"), dict) else {}
