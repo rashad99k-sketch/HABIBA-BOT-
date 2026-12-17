@@ -756,7 +756,8 @@ class ExhaustionReversalEngine:
         intervening = x.iloc[i1:i2+1]
         level = float(intervening.high.max()) if side=="BUY" else float(intervening.low.min())
         post = x.iloc[i2+1:]
-        breaks = [j for j in range(i2+1,len(x)-1)
+        # The second pivot is not knowable until its two right-side candles close.
+        breaks = [j for j in range(i2+3,len(x)-1)
                   if (float(x.close.iloc[j])>level if side=="BUY" else float(x.close.iloc[j])<level)]
         if not breaks:
             return InstitutionalDecision(DecisionState.WAITING_FOR_CONFIRMATION.value, name, side,
@@ -816,7 +817,7 @@ class UnifiedEntryAuthority:
         if not candidates:
             # Shadow-only exhaustion/acceptance paths are intentionally not executable.
             waiting = [d for d in all_decisions if d.state in {DecisionState.WAITING_FOR_CONFIRMATION.value, DecisionState.WAITING_FOR_RETEST.value, DecisionState.NO_CHASE.value}]
-            return waiting[0] if waiting else InstitutionalDecision(DecisionState.REJECTED.value, "UNKNOWN", reversal.side, "no_structural_setup", rejection_reasons=("no_structural_setup",))
+            return max(waiting, key=lambda d: d.score) if waiting else InstitutionalDecision(DecisionState.REJECTED.value, "UNKNOWN", reversal.side, "no_structural_setup", rejection_reasons=("no_structural_setup",))
         candidate = max(candidates, key=lambda d: d.score)
         if not candidate.event_id or candidate.event_id in self._consumed:
             return InstitutionalDecision(DecisionState.REJECTED.value, candidate.setup_type, candidate.side, "duplicate_event", candidate.evidence, ("duplicate_event",), candidate.event_id, candidate.origin_timestamp, candidate.invalidation_level, candidate.structural_stop, candidate.score)
