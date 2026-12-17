@@ -1590,24 +1590,69 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
     # A zone may display ENTRY READY only when its identity matches the exact
     # zone already selected by the existing entry authority. Otherwise readiness
     # remains a symbol-level state and the zone stays observational.
-    _authorized_zone_quality = golden_cross.get("zone_quality") if isinstance(golden_cross.get("zone_quality"), dict) else {}
-    _authorized_zone = golden_cross.get("zone") if isinstance(golden_cross.get("zone"), dict) else {}
-    _authorized_zone_id = str(
-        _authorized_zone_quality.get("zone_id")
-        or _authorized_zone.get("zone_id")
-        or zone_retest_gate.get("zone_id")
-        or ""
-    )
-    _readiness_zone = dict(_authorized_zone or {})
-    if _readiness_zone:
-        _readiness_zone.setdefault(
-            "status",
-            _authorized_zone_quality.get("status")
-            or ("INVALIDATED" if str(golden_cross.get("state") or "").upper() in {"INVALIDATED", "EXPIRED"} else "UNKNOWN"),
+    _golden_cross_selected = setup_name == "INSTITUTIONAL_GOLDEN_CROSS"
+    if _golden_cross_selected:
+        _authorized_zone_quality = (
+            golden_cross.get("zone_quality")
+            if isinstance(golden_cross.get("zone_quality"), dict) else {}
         )
-    if not _readiness_zone and isinstance(ob, dict) and ob_ok:
-        _readiness_zone = dict(ob)
-        _readiness_zone.setdefault("status", "VALID")
+        _authorized_zone = (
+            golden_cross.get("zone")
+            if isinstance(golden_cross.get("zone"), dict) else {}
+        )
+        _authorized_zone_id = str(
+            _authorized_zone_quality.get("zone_id")
+            or _authorized_zone.get("zone_id")
+            or zone_retest_gate.get("zone_id")
+            or ""
+        )
+        _readiness_zone = dict(_authorized_zone or {})
+        _readiness_retest_data = (
+            golden_cross.get("retest")
+            if isinstance(golden_cross.get("retest"), dict) else {}
+        )
+        _readiness_cross_data = (
+            golden_cross.get("cross")
+            if isinstance(golden_cross.get("cross"), dict) else {}
+        )
+        _readiness_confirmations = (
+            golden_cross.get("confirmations")
+            if isinstance(golden_cross.get("confirmations"), dict) else {}
+        )
+        _authorized_zone_side = str(
+            _authorized_zone.get("side") or golden_cross.get("side") or side
+        ).upper()
+    else:
+        # Reversal and Continuation readiness must consume their own exact
+        # zone/retest capability, never the unrelated EMA50/EMA100 snapshot.
+        _authorized_zone_quality = (
+            zone_retest_gate.get("zone_quality")
+            if isinstance(zone_retest_gate.get("zone_quality"), dict) else {}
+        )
+        _authorized_zone = (
+            zone_retest_gate.get("zone_identity")
+            if isinstance(zone_retest_gate.get("zone_identity"), dict) else {}
+        )
+        _authorized_zone_id = str(
+            zone_retest_gate.get("zone_id")
+            or _authorized_zone_quality.get("zone_id")
+            or _authorized_zone.get("zone_id")
+            or ""
+        )
+        _readiness_zone = {
+            **_authorized_zone,
+            "zone_id": _authorized_zone_id,
+            "low": zone_retest_gate.get("entry_zone_low", _authorized_zone.get("low")),
+            "high": zone_retest_gate.get("entry_zone_high", _authorized_zone.get("high")),
+            "side": _authorized_zone.get("side") or side,
+            "status": _authorized_zone_quality.get("status", "UNKNOWN"),
+            "quality_score": _authorized_zone_quality.get("score"),
+        }
+        _readiness_retest_data = {}
+        _readiness_cross_data = {}
+        _readiness_confirmations = {}
+        _authorized_zone_side = str(_authorized_zone.get("side") or side).upper()
+
     _readiness_zone_id = str(_readiness_zone.get("zone_id") or _readiness_zone.get("id") or "")
     _readiness_distance = None
     try:
@@ -1616,36 +1661,63 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
                 float(context["price"]) - float(_readiness_zone["high"])) / float(context["atr"])
     except (TypeError, ValueError, OverflowError, ZeroDivisionError):
         _readiness_distance = None
-    _readiness_retest_data = golden_cross.get("retest") if isinstance(golden_cross.get("retest"), dict) else {}
-    _readiness_cross_data = golden_cross.get("cross") if isinstance(golden_cross.get("cross"), dict) else {}
-    _readiness_confirmations = golden_cross.get("confirmations") if isinstance(golden_cross.get("confirmations"), dict) else {}
     _decision_evidence = [str(item).lower() for item in (decision.evidence or ())]
     _retest_confirmed = _readiness_retest_data.get("confirmed")
     if _retest_confirmed is None:
-        _retest_confirmed = any("retest" in item and ("confirmed" in item or "accepted" in item) for item in _decision_evidence)
+        if _golden_cross_selected:
+            _retest_confirmed = any(
+                "retest" in item and ("confirmed" in item or "accepted" in item)
+                for item in _decision_evidence
+            )
+        else:
+            _retest_confirmed = bool(
+                decision.retest_timestamp
+                and int(decision.retest_timestamp) in {
+                    int(value) for value in closed["timestamp"].tolist()
+                }
+            ) or any(
+                "retest_confirmed:" in item
+                or item.startswith(("post_mss_retest:", "pullback:"))
+                for item in _decision_evidence
+            )
     _rejection_confirmed = _readiness_retest_data.get("rejection_confirmed")
     if _rejection_confirmed is None:
-        _rejection_confirmed = any("rejection" in item and ("confirmed" in item or "accepted" in item) for item in _decision_evidence)
-    _authorized_zone_side = str(
-        _authorized_zone.get("side") or golden_cross.get("side") or side
-    ).upper()
+        _rejection_confirmed = any(
+            token in item
+            for item in _decision_evidence
+            for token in (
+                "rejection_confirmed", "directional_trigger",
+                "post_retest_trigger",
+            )
+        )
     _existing_authority = bool(
         decision_state == DecisionState.ENTRY_READY.value
         and _authorized_zone_id
         and _authorized_zone_id == _readiness_zone_id
         and _authorized_zone_side == str(side).upper()
     )
+    _readiness_volume_confirmed = None
+    if setup_name == "TREND_CONTINUATION_RETEST":
+        _has_bos_evidence = any("BOS" in item.upper() for item in (decision.evidence or ()))
+        if _has_bos_evidence:
+            # The ContinuationEngine only advances beyond its BOS stage after
+            # validating its own >=0.85 BOS-volume threshold.
+            _readiness_volume_confirmed = decision.reason != "bos_volume_not_confirmed"
+        elif decision.reason == "bos_volume_not_confirmed":
+            _readiness_volume_confirmed = False
     _readiness = evaluate_entry_readiness(
         setup_type=decision.setup_type,
-        event_id=decision.event_id or _readiness_cross_data.get("cross_event_id") or early_cross.get("cross_event_id"),
-        cross=_readiness_cross_data, early_cross=early_cross,
+        event_id=decision.event_id,
+        cross=_readiness_cross_data if _golden_cross_selected else {},
+        early_cross=early_cross if _golden_cross_selected else {},
         zone=_readiness_zone,
         retest_confirmed=_retest_confirmed if isinstance(_retest_confirmed, bool) else None,
         rejection_confirmed=_rejection_confirmed if isinstance(_rejection_confirmed, bool) else None,
         confirmations=_readiness_confirmations,
         adx=_adx_value, volume_ratio=context.get("volume_ratio"),
+        volume_confirmed=_readiness_volume_confirmed,
         distance_atr=_readiness_distance,
-        cross_age_bars=_readiness_cross_data.get("cross_age_bars"),
+        cross_age_bars=_readiness_cross_data.get("cross_age_bars") if _golden_cross_selected else None,
         data_quality="VALID_CLOSED_CANDLES" if not closed.empty else "UNKNOWN",
         decision_state=decision_state, entry_authorized=_existing_authority,
     )
