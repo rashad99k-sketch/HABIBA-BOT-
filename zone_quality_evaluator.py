@@ -156,6 +156,9 @@ def evaluate_zone_quality(
     invalidated = _bool(raw_zone.get("invalidated")) or _zone_invalidated(
         direction, low, high, rows, formation_ts
     )
+    # An explicit lifecycle exhaustion flag is a hard rejection, even when
+    # historical evidence would otherwise produce a high numeric score.
+    exhausted = _bool(raw_zone.get("exhausted"))
 
     # Reject BOS/CHOCH evidence that explicitly conflicts with the trade direction.
     expected_structure = "BULLISH" if direction == "BUY" else "BEARISH"
@@ -241,13 +244,15 @@ def evaluate_zone_quality(
     warnings = []
     if tests is None: warnings.append("zone test count unknown; freshness not credited")
     if tests is not None and tests >= 2: warnings.append("repeated zone tests")
-    if (tests is not None and tests >= 3) or _bool(raw_zone.get("exhausted")): warnings.append("zone may be exhausted")
+    if (tests is not None and tests >= 3) or exhausted: warnings.append("zone may be exhausted")
     if not rejected and retested: warnings.append("simple touch or wick is not confirmation")
     if _bool(raw_zone.get("opposing_momentum")): warnings.append("opposing momentum developing")
     if _bool(raw_zone.get("consolidating")): warnings.append("price consolidating inside/near zone")
     if failed_attempts: warnings.append(f"{failed_attempts} verified failed attempt(s) around this zone")
     if invalidated:
         classification, trade_quality, status = "INVALIDATED", "LOW_QUALITY", "INVALIDATED"
+    elif exhausted:
+        classification, trade_quality, status = "EXHAUSTED", "LOW_QUALITY", "EXHAUSTED"
     elif score >= 70:
         classification, trade_quality, status = ("STRONG BULLISH" if direction == "BUY" else "STRONG BEARISH"), "NORMAL_TRADE_QUALITY", "VALID"
     elif score >= 50:
@@ -256,6 +261,9 @@ def evaluate_zone_quality(
         classification, trade_quality, status = "WEAK / EXHAUSTED", "LOW_QUALITY", "VALID"
     return {
         "status": status, "zone_id": str(raw_zone.get("zone_id") or ""), "side": direction,
+        "zone_source": str(raw_zone.get("source") or raw_zone.get("provider") or raw_zone.get("kind") or raw_zone.get("type") or "").strip().upper(),
+        "zone_kind": str(raw_zone.get("kind") or raw_zone.get("type") or "").strip().upper(),
+        "zone_low": low, "zone_high": high, "zone_exhausted": exhausted,
         "zone_type": "DEMAND" if direction == "BUY" else "SUPPLY", "score": score,
         "crossover": "CONFIRMED" if cross.get("status") == "ACCEPT" else "NOT_CONFIRMED",
         "crossover_event_id": str(cross.get("event_id") or cross.get("cross_event_id") or ""),
