@@ -27,7 +27,7 @@ def _num(value: Any, default: Optional[float] = None) -> Optional[float]:
 
 
 def macd_tsi_snapshot(frame: Any, side: str, *, minimum_rows: int = 60) -> Dict[str, Any]:
-    """Calculate MACD(12,26,9), TSI(13,13,25) from completed candles only.
+    """Calculate MACD(12,26,9), TSI(25,13,13) from completed candles only.
 
     The function requires an explicit timestamp column and finite OHLCV values;
     it intentionally refuses data without timestamps so a forming bar cannot be
@@ -65,10 +65,11 @@ def macd_tsi_snapshot(frame: Any, side: str, *, minimum_rows: int = 60) -> Dict[
         macd_signal = macd_line.ewm(span=9, adjust=False).mean()
         hist = macd_line - macd_signal
         delta = close.diff()
-        smooth = delta.ewm(span=13, adjust=False).mean().ewm(span=13, adjust=False).mean()
-        abs_smooth = delta.abs().ewm(span=13, adjust=False).mean().ewm(span=13, adjust=False).mean()
+        # TradingView-style TSI parameters: long=25, short=13, signal=13.
+        smooth = delta.ewm(span=25, adjust=False).mean().ewm(span=13, adjust=False).mean()
+        abs_smooth = delta.abs().ewm(span=25, adjust=False).mean().ewm(span=13, adjust=False).mean()
         tsi = 100.0 * smooth / abs_smooth.replace(0, float("nan"))
-        tsi_signal = tsi.ewm(span=25, adjust=False).mean()
+        tsi_signal = tsi.ewm(span=13, adjust=False).mean()
         tsi_hist = tsi - tsi_signal
         values = [macd_line.iloc[-1], macd_signal.iloc[-1], hist.iloc[-1],
                   tsi.iloc[-1], tsi_signal.iloc[-1], tsi_hist.iloc[-1],
