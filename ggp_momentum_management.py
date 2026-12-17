@@ -284,8 +284,11 @@ def profitable_reversal(snapshot: Dict[str, Any], *, rejection: bool,
     snap = snapshot if isinstance(snapshot, dict) else {}
     if not snap.get("valid") or not rejection or (_num(estimated_net_profit, 0.0) or 0.0) <= 0:
         return False
-    return bool((snap.get("macd_opposite_cross") and snap.get("tsi_opposite_cross")) or
-                (snap.get("pre_cross") and not snap.get("macd_supporting") and not snap.get("tsi_supporting")))
+    # A joint pre-cross is already confirmed weakening in BOTH directional
+    # MACD and TSI spreads. With a closed rejection candle and positive net PnL,
+    # do not wait for both lines to complete the opposite crossover.
+    return bool((snap.get("macd_opposite_cross") and snap.get("tsi_opposite_cross"))
+                or snap.get("pre_cross"))
 
 
 def estimate_net_profit(*, side: str, entry_price: float, exit_price: float,
