@@ -1662,7 +1662,15 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         "symbol": canonical_symbol(symbol), "exchange_symbol": exchange_symbol(symbol),
         "side": side, "price": context["price"], "market_regime": reg.state,
         "regime_direction": reg.direction, "market_structure": context["structure"],
-        "setup_type": "REVERSAL_ENGINE" if "REVERSAL" in decision.setup_type or decision.setup_type == "FAILED_AUCTION_REVERSAL" else "TREND_CONTINUATION_ENGINE" if "CONTINUATION" in decision.setup_type else "NONE",
+        "setup_type": (
+            "EMA50_100_GOLDEN_CROSS"
+            if setup_name == "INSTITUTIONAL_GOLDEN_CROSS"
+            else "REVERSAL_ENGINE"
+            if "REVERSAL" in setup_name
+            else "TREND_CONTINUATION_ENGINE"
+            if "CONTINUATION" in setup_name
+            else "NONE"
+        ),
         "decision_setup_type": decision.setup_type, "decision_state": decision_state,
         "decision_reason": decision_reason, "evidence": d.get("evidence", []),
         "rejection_reasons": d.get("rejection_reasons", []), "event_id": decision.event_id,
@@ -1870,9 +1878,15 @@ def analyze_symbol_both(symbol: str, frame: pd.DataFrame, now_ms: Optional[int] 
     selected["side_hints"] = sorted(hints)
     selected["side_hint_used_as_gate"] = False
     selected["side_analyses"] = {
-        row.get("side"): {"state": row.get("decision_state"), "setup": row.get("decision_setup_type"),
-                          "score": row.get("score"), "reason": row.get("decision_reason"),
-                          "event_id": row.get("event_id"), "structural_stop": row.get("structural_stop")}
+        row.get("side"): {
+            "state": row.get("decision_state"),
+            "setup": row.get("decision_setup_type"),
+            "score": row.get("score"),
+            "reason": row.get("decision_reason"),
+            "event_id": row.get("event_id"),
+            "structural_stop": row.get("structural_stop"),
+            "strategy_decisions": row.get("strategy_decisions") or {},
+        }
         for row in results
     }
     return selected
