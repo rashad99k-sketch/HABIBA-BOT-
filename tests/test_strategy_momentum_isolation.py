@@ -82,3 +82,39 @@ def test_reversal_and_continuation_use_their_own_structural_momentum_policies(mo
     assert result["status"] == "ACCEPT"
     assert seen["setup_type"] == setup
     assert seen["evidence"] == ["closed_structure", "directional_trigger"]
+
+
+def test_structural_router_keeps_reversal_and_continuation_evidence_separate():
+    import ggpbot
+
+    reversal_evidence = [
+        "prior_liquidity_pool", "sweep", "reclaim", "closed_mss",
+        "directional_trigger", "post_mss_retest:ORDER_BLOCK",
+    ]
+    continuation_evidence = [
+        "BULLISH_BOS", "displacement", "PULLBACK:ORDER_BLOCK",
+        "post_retest_trigger",
+    ]
+
+    assert ggpbot._institutional_entry_structure_valid_after_final_proof(
+        "FAILED_AUCTION_REVERSAL", reversal_evidence
+    ) is True
+    assert ggpbot._institutional_entry_structure_valid_after_final_proof(
+        "FAILED_AUCTION_REVERSAL", continuation_evidence
+    ) is False
+    assert ggpbot._institutional_entry_structure_valid_after_final_proof(
+        "TREND_CONTINUATION_RETEST", continuation_evidence
+    ) is True
+    assert ggpbot._institutional_entry_structure_valid_after_final_proof(
+        "TREND_CONTINUATION_RETEST", reversal_evidence
+    ) is False
+
+
+def test_golden_cross_is_not_rejected_by_reversal_or_continuation_structure_gate():
+    import ggpbot
+
+    # This router runs only after execute_entry has passed _final_entry_proof,
+    # which already checks the exact cross event, zone, retest and confirmations.
+    assert ggpbot._institutional_entry_structure_valid_after_final_proof(
+        "INSTITUTIONAL_GOLDEN_CROSS", []
+    ) is True
