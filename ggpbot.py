@@ -6982,7 +6982,7 @@ def _entry_momentum_policy(df, side, setup_type, evidence, context):
         if golden.get("state") != "ENTRY_READY" or confirmations.get("entry_allowed") is not True:
             return {
                 "status": "WAIT",
-                "reason": "GOLDEN_CROSS_NATIVE_CONFIRMATION_INCOMPLETE",
+                "reason": "GOLDEN_CROSS_SETUP_PROOF_INCOMPLETE",
                 "momentum_mode": "GOLDEN_CROSS_DEDICATED",
                 "trend": "UNKNOWN",
                 "macd": "UNKNOWN",
@@ -6994,7 +6994,7 @@ def _entry_momentum_policy(df, side, setup_type, evidence, context):
         tsi = components.get("tsi") if isinstance(components.get("tsi"), dict) else {}
         return {
             "status": "ACCEPT",
-            "reason": "GOLDEN_CROSS_NATIVE_CONFIRMATION_ACCEPTED",
+            "reason": "GOLDEN_CROSS_DEDICATED_SETUP_PROOF_ACCEPTED",
             "momentum_mode": "GOLDEN_CROSS_DEDICATED",
             "trend": "CONFIRMED_BY_GOLDEN_CROSS_PROOF",
             "macd": str(macd.get("state") or assessment.get("signal") or "CONFIRMED"),
