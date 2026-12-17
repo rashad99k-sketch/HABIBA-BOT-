@@ -272,3 +272,71 @@ def test_final_proof_checks_independent_setup_identity_quality_timestamp_and_dis
     })
     ok, reason = _final_entry_proof(continuation, "BUY", 100.2, 1.0)
     assert ok, reason
+
+
+
+def test_execute_entry_runs_authority_then_final_proof_before_existing_risk_gate(monkeypatch):
+    calls = []
+
+    def authorize(symbol, side, entry_type):
+        calls.append(("authorization", symbol, side, entry_type))
+        return True
+
+    def prove(context, side, *, execution_price=None, atr_value=None):
+        calls.append(("final_proof", side, execution_price, atr_value))
+        return True, "independent_setup_verified"
+
+    monkeypatch.setattr(ggpbot, "_entry_authorized_for", authorize)
+    monkeypatch.setattr(ggpbot, "_final_entry_proof", prove)
+    # Stop at the next existing safety gate: this test must never submit an order.
+    monkeypatch.setattr(ggpbot, "daily_loss_cooldown_active", lambda: True)
+
+    result = ggpbot.execute_entry(
+        "BUY", "BTC/USDT:USDT", 100.0, 99.0, 101.0, 102.0,
+        90.0, "test independent setup", 1.0, "TREND",
+        "RORO_INSTITUTIONAL", "TEST",
+    )
+    assert result is False
+    assert [call[0] for call in calls] == ["authorization", "final_proof"]
+
+
+def test_execute_entry_stops_before_final_proof_when_authority_rejects(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        ggpbot, "_entry_authorized_for",
+        lambda *args: calls.append("authorization") or False,
+    )
+    monkeypatch.setattr(
+        ggpbot, "_final_entry_proof",
+        lambda *args, **kwargs: calls.append("final_proof") or (True, "unexpected"),
+    )
+    result = ggpbot.execute_entry(
+        "BUY", "BTC/USDT:USDT", 100.0, 99.0, 101.0, 102.0,
+        90.0, "test rejected authority", 1.0, "TREND",
+        "RORO_INSTITUTIONAL", "TEST",
+    )
+    assert result is False
+    assert calls == ["authorization"]
+
+
+def test_execute_entry_stops_before_existing_risk_path_when_final_proof_rejects(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        ggpbot, "_entry_authorized_for",
+        lambda *args: calls.append("authorization") or True,
+    )
+    monkeypatch.setattr(
+        ggpbot, "_final_entry_proof",
+        lambda *args, **kwargs: calls.append("final_proof") or (False, "zone_identity_mismatch"),
+    )
+    monkeypatch.setattr(
+        ggpbot, "daily_loss_cooldown_active",
+        lambda: calls.append("risk_gate") or False,
+    )
+    result = ggpbot.execute_entry(
+        "BUY", "BTC/USDT:USDT", 100.0, 99.0, 101.0, 102.0,
+        90.0, "test rejected final proof", 1.0, "TREND",
+        "RORO_INSTITUTIONAL", "TEST",
+    )
+    assert result is False
+    assert calls == ["authorization", "final_proof"]
