@@ -359,6 +359,8 @@ def test_execute_entry_final_proof_rejects_mismatched_independent_evidence_befor
     context = {
         "setup_type": "FAILED_AUCTION_REVERSAL",
         "event_id": "paper-event-1",
+        "symbol": CANONICAL,
+        "exchange_symbol": SYMBOL,
         "side": "BUY",
         "independent_setup_gate": gate,
         "zone_retest_gate": gate,
