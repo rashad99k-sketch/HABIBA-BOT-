@@ -10,7 +10,7 @@ def _frame(bars=160):
     return pd.DataFrame({"close": close})
 
 
-def test_golden_cross_uses_its_dedicated_confirmed_momentum(monkeypatch):
+def test_golden_cross_uses_its_dedicated_setup_proof(monkeypatch):
     import ggpbot
 
     def unexpected_shared_gate(*args, **kwargs):
