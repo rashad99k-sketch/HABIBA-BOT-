@@ -246,6 +246,7 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
             "symbol": canonical,
             "side": side,
         },
+        "closed_candle_frame": frame,
     }
     try:
         ok = ggpbot.execute_entry(side, "DOGE/USDT", price, stop, tp1, tp2, 80,

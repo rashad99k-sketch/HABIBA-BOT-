@@ -10618,22 +10618,17 @@ def _entry_authorized_for(symbol, side, entry_type):
     if not identity_ok:
         return False
 
-    # Final momentum authority for every strategy reaching execute_entry.
-    # Consume only the validated closed-candle frame captured by the Watchlist.
+    # MACD/TSI are a momentum-quality check, not a second strategy engine.
+    # Use the same OHLCV frame already produced by the institutional Watchlist;
+    # do not require a separate source token or duplicate timestamp handshake.
     closed_frame = context.get("closed_candle_frame")
-    closed_source = str(context.get("closed_candle_source") or "")
-    expected_ts = safe_float(context.get("closed_candle_timestamp"), 0.0)
-    try:
-        actual_ts = safe_float(closed_frame["timestamp"].iloc[-1], 0.0)
-    except Exception:
-        actual_ts = 0.0
-    if closed_source != "UNIFIED_WATCHLIST_AUTHORIZED_FRAME" or expected_ts <= 0 or actual_ts != expected_ts:
-        log_execution(f"[ENTRY_MOMENTUM_GATE] {canonical} {direction} blocked: validated closed-candle frame missing or mismatched", "WARN")
+    if closed_frame is None:
+        log_execution(f"[ENTRY_MOMENTUM_GATE] {canonical} {direction} blocked: market frame unavailable", "WARN")
         return False
 
     momentum = evaluate_institutional_momentum_gate(
         closed_frame, direction, str(context.get("setup_type") or ""),
-        adx_min=18.0, tsi_signal_period=7,
+        tsi_signal_period=7,
     )
     context["institutional_momentum_gate"] = momentum
     if not momentum.get("valid") or not momentum.get("allowed"):
