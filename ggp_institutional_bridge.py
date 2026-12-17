@@ -1711,10 +1711,13 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
     )
     if not _golden_cross_selected:
         try:
-            _readiness_event_age_bars = max(
-                0,
-                (int(closed["timestamp"].iloc[-1]) - int(decision.origin_timestamp))
-                // int(TIMEFRAME_SECONDS * 1000),
+            _readiness_latest_ts = int(closed["timestamp"].iloc[-1])
+            _readiness_origin_ts = int(decision.origin_timestamp)
+            _readiness_event_age_bars = (
+                (_readiness_latest_ts - _readiness_origin_ts)
+                // int(TIMEFRAME_SECONDS * 1000)
+                if _readiness_origin_ts > 0 and _readiness_latest_ts >= _readiness_origin_ts
+                else 999
             )
         except (TypeError, ValueError, OverflowError, ZeroDivisionError):
             _readiness_event_age_bars = 999
