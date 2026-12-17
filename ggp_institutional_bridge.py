@@ -1404,8 +1404,7 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         # Zone identity describes the persistent market zone, not one retest
         # attempt. Event/retest timestamps are bound separately in the contract.
         _zone_source_name = str(
-            _zone_source.get("source") or _zone_source.get("provider")
-            or _zone_source.get("origin") or _zone_kind
+            _zone_source.get("source") or _zone_source.get("provider") or _zone_kind
         ).strip().upper()
         _zone_identity_seed = (
             f"{canonical_symbol(symbol)}|{_zone_source_name}|{_zone_kind}|{side}|"
