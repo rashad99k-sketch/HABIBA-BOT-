@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+import hashlib
 
 import pandas as pd
 import pytest
