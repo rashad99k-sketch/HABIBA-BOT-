@@ -405,6 +405,8 @@ def test_final_proof_rejects_out_of_zone_price_on_exact_same_event_and_zone():
     context = {
         "setup_type": "FAILED_AUCTION_REVERSAL",
         "event_id": "paper-event-1",
+        "symbol": CANONICAL,
+        "exchange_symbol": SYMBOL,
         "side": "BUY",
         "independent_setup_gate": gate,
         "final_entry_proof_required": True,
