@@ -196,3 +196,39 @@ def test_unknown_without_local_trade_blocks_entries_until_flat_is_confirmed(
     assert ggpbot.MEMORY["position_status"] == "FLAT"
     assert ggpbot.MEMORY["recovery_status"] == "RECONCILED_FLAT"
     assert ggpbot.RECOVERY_BLOCK_ENTRIES is False
+
+
+def test_live_manager_does_not_finalize_trade_when_snapshot_none_means_unknown(
+    monkeypatch, isolated_live_position_state
+):
+    ggpbot.STATE.update({
+        "native_sl_verified": True,
+        "roe_pct": 0.0,
+        "adx_live": 20.0,
+        "execution_unresolved": False,
+        "close_reconciliation_required": False,
+    })
+    ggpbot._live_manager.last_management_ts = 0.0
+    ggpbot._live_manager._last_liquidation_snapshot_ts = 0.0
+    cleared = []
+    monkeypatch.setattr(
+        ggpbot, "_clear_confirmed_flat",
+        lambda *args, **kwargs: cleared.append((args, kwargs)),
+    )
+
+    def unknown_snapshot(symbol):
+        ggpbot._live_manager.exchange_sync.last_fetch_status = "UNKNOWN"
+        return None
+
+    monkeypatch.setattr(
+        ggpbot._live_manager.exchange_sync, "fetch_live_snapshot", unknown_snapshot
+    )
+
+    ggpbot._live_manager.manage_live_trade()
+
+    assert ggpbot.STATE["open"] is True
+    assert ggpbot.STATE["current_symbol"] == SYMBOL
+    assert ggpbot.MEMORY["position_status"] == "UNKNOWN"
+    assert ggpbot.MEMORY["recovery_status"] == "EXCHANGE_POSITION_STATE_UNKNOWN"
+    assert ggpbot.RECOVERY_BLOCK_ENTRIES is True
+    assert cleared == []
