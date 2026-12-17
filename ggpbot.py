@@ -6946,6 +6946,42 @@ def record_entry_data_rejection(symbol, side, diagnostic, *, stage="INSTITUTIONA
     )
 
 
+def _entry_momentum_policy(df, side, setup_type, evidence, context):
+    """Route momentum confirmation to the already-authorized strategy, never a sibling path."""
+    setup = str(setup_type or "").strip().upper()
+    if setup == "INSTITUTIONAL_GOLDEN_CROSS":
+        golden = context.get("golden_cross") if isinstance(context.get("golden_cross"), dict) else {}
+        confirmations = golden.get("confirmations") if isinstance(golden.get("confirmations"), dict) else {}
+        if golden.get("state") != "ENTRY_READY" or confirmations.get("entry_allowed") is not True:
+            return {
+                "status": "WAIT",
+                "reason": "GOLDEN_CROSS_NATIVE_CONFIRMATION_INCOMPLETE",
+                "momentum_mode": "GOLDEN_CROSS_DEDICATED",
+                "trend": "UNKNOWN",
+                "macd": "UNKNOWN",
+                "tsi": "UNKNOWN",
+            }
+        assessment = golden.get("momentum_assessment") if isinstance(golden.get("momentum_assessment"), dict) else {}
+        components = assessment.get("components") if isinstance(assessment.get("components"), dict) else {}
+        macd = components.get("macd") if isinstance(components.get("macd"), dict) else {}
+        tsi = components.get("tsi") if isinstance(components.get("tsi"), dict) else {}
+        return {
+            "status": "ACCEPT",
+            "reason": "GOLDEN_CROSS_NATIVE_CONFIRMATION_ACCEPTED",
+            "momentum_mode": "GOLDEN_CROSS_DEDICATED",
+            "trend": "CONFIRMED_BY_GOLDEN_CROSS_PROOF",
+            "macd": str(macd.get("state") or assessment.get("signal") or "CONFIRMED"),
+            "tsi": str(tsi.get("state") or assessment.get("signal") or "CONFIRMED"),
+            "momentum_grade": str(assessment.get("grade") or "CONFIRMED"),
+        }
+
+    return evaluate_trend_momentum_gate(
+        df, side, setup_type=setup, evidence=evidence,
+        cross_timestamp=(context.get("early_cross") or {}).get("cross_timestamp")
+        if setup == "EARLY_CROSS_CONTINUATION" else None,
+    )
+
+
 def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, trade_type, entry_type, classification):
     if not _entry_authorized_for(symbol, side, entry_type):
         log_execution(f"[ENTRY_AUTHORITY_REJECT] {symbol} {side}: Unified Watchlist institutional capability required", "ERROR")
@@ -7257,6 +7293,10 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 has_retest = any(token in ev for ev in evidence for token in ("retest:", "pullback:", "micro_pullback:"))
                 has_trigger = any("post_retest_trigger" in ev for ev in evidence)
                 valid = has_bos and has_displacement and has_retest and has_trigger
+            elif setup == "INSTITUTIONAL_GOLDEN_CROSS":
+                # The complete cross/zone/retest/confirmation contract was
+                # independently revalidated by _final_entry_proof at function entry.
+                valid = True
             else:
                 valid = False
             if not valid:
@@ -7274,10 +7314,8 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                     "momentum_mode": "UNAVAILABLE",
                 }
             else:
-                momentum_gate = evaluate_trend_momentum_gate(
-                    df, side, setup_type=setup, evidence=evidence,
-                    cross_timestamp=(institutional_entry_ctx.get("early_cross") or {}).get("cross_timestamp")
-                    if setup == "EARLY_CROSS_CONTINUATION" else None,
+                momentum_gate = _entry_momentum_policy(
+                    df, side, setup, evidence, institutional_entry_ctx
                 )
             gate_status = str(momentum_gate.get("status", "WAIT")).upper()
             log_execution(
