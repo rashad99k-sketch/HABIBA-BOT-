@@ -38,7 +38,7 @@ def test_golden_cross_uses_its_dedicated_confirmed_momentum(monkeypatch):
 
     assert result["status"] == "ACCEPT"
     assert result["momentum_mode"] == "GOLDEN_CROSS_SETUP_PROOF"
-    assert result["reason"] == "GOLDEN_CROSS_SETUP_PROOF_SETUP_PROOF_ACCEPTED"
+    assert result["reason"] == "GOLDEN_CROSS_DEDICATED_SETUP_PROOF_ACCEPTED"
     assert result["macd"] == "SUPPORTIVE"
     assert result["tsi"] == "SUPPORTIVE"
 
