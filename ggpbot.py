@@ -13858,7 +13858,24 @@ def _exchange_fetch_live_snapshot(self, symbol):
     if PAPER_MODE:
         self.last_fetch_status = "OPEN" if STATE.get("open") else "FLAT"
         return self._paper_snapshot(symbol)
-    status, pos = fetch_position_tri_state(symbol)
+
+    # Never allow a previous OPEN/FLAT result to leak through an API exception.
+    # UNKNOWN is the default until this read positively proves OPEN or FLAT.
+    self.last_fetch_status = "UNKNOWN"
+    try:
+        status, pos = fetch_position_tri_state(symbol)
+    except Exception as exc:
+        self.last_fetch_status = "UNKNOWN"
+        log_execution(
+            f"[SYNC] exchange position read failed for {symbol}; status UNKNOWN: "
+            f"{type(exc).__name__}: {exc}",
+            "ERROR",
+        )
+        return None
+
+    status = str(status or "UNKNOWN").strip().upper()
+    if status not in {"OPEN", "FLAT"}:
+        status = "UNKNOWN"
     self.last_fetch_status = status
     if status != "OPEN":
         return None
@@ -13941,28 +13958,69 @@ ExchangeSyncService.reconcile = _exchange_reconcile
 
 _original_sync_position_state = sync_position_state
 def sync_position_state(symbol=None):
+    global RECOVERY_BLOCK_ENTRIES
     if PAPER_MODE:
         return _original_sync_position_state(symbol)
     if not symbol:
         symbol = STATE.get("current_symbol") if STATE.get("open") else TRADE_STATE.get("symbol")
     if not symbol:
         return None, None, None, None
-    snap = _exchange_sync.fetch_live_snapshot(symbol)
-    status = getattr(_exchange_sync, "last_fetch_status", "UNKNOWN")
-    if status == "UNKNOWN":
+
+    try:
+        snap = _exchange_sync.fetch_live_snapshot(symbol)
+        status = str(getattr(_exchange_sync, "last_fetch_status", "UNKNOWN") or "UNKNOWN").upper()
+    except Exception as exc:
+        # A transport/adapter exception is not evidence that the position is flat.
+        snap, status = None, "UNKNOWN"
+        try:
+            _exchange_sync.last_fetch_status = "UNKNOWN"
+        except Exception:
+            pass
+        log_execution(
+            f"[POS_SYNC] {symbol} read raised; preserving local exposure: "
+            f"{type(exc).__name__}: {exc}",
+            "ERROR",
+        )
+
+    # OPEN without a valid snapshot is also UNKNOWN. Only an explicit FLAT
+    # returned by fetch_position_tri_state is allowed to clear local exposure.
+    if status not in {"OPEN", "FLAT"} or (status == "OPEN" and snap is None):
         MEMORY["position_status"] = "UNKNOWN"
-        log_execution(f"[POS_SYNC] {symbol} status UNKNOWN; local state retained", "WARN")
+        MEMORY["recovery_status"] = "EXCHANGE_POSITION_STATE_UNKNOWN"
+        RECOVERY_BLOCK_ENTRIES = True
+        if STATE.get("open"):
+            STATE["recovery_hold"] = True
+            STATE["recovery_reason"] = "EXCHANGE_POSITION_STATE_UNKNOWN"
+            DASHBOARD_STATE["live_trade_mode"] = False
+        log_execution(
+            f"[POS_SYNC] {symbol} status UNKNOWN; local exposure preserved and entries blocked",
+            "ERROR",
+            debounce_key=f"position_sync_unknown_{symbol}",
+            debounce_sec=15,
+        )
         return None, None, None, None
+
     if status == "FLAT":
         if STATE.get("open"):
             _clear_confirmed_flat(symbol)
         else:
             MEMORY["position_status"] = "FLAT"
             MEMORY["current_position"] = None
+            # Clear only the block created by this UNKNOWN->FLAT read sequence.
+            # Other execution/recovery holds remain authoritative.
+            if (
+                MEMORY.get("recovery_status") == "EXCHANGE_POSITION_STATE_UNKNOWN"
+                and not TRADE_STATE.get("in_position")
+                and not STATE.get("execution_unresolved")
+                and not STATE.get("close_reconciliation_required")
+            ):
+                if STATE.get("recovery_reason") == "EXCHANGE_POSITION_STATE_UNKNOWN":
+                    STATE["recovery_hold"] = False
+                    STATE["recovery_reason"] = ""
+                RECOVERY_BLOCK_ENTRIES = False
+                MEMORY["recovery_status"] = "RECONCILED_FLAT"
         return None, None, None, None
-    if snap is None:
-        MEMORY["position_status"] = "UNKNOWN"
-        return None, None, None, None
+
     if STATE.get("pending_close_order_id") or STATE.get("pending_close_client_order_id"):
         _resolve_pending_close_from_snapshot(symbol, snap)
     _apply_open_snapshot(symbol, snap)
