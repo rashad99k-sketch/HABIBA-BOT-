@@ -88,6 +88,7 @@ from ggp_market_intelligence import (
 )
 from ggp_institutional_bridge import build_liquidity_pools
 from location_authority import validate_location_zone
+from institutional_momentum_gate import evaluate_institutional_momentum_gate
 from ggp_momentum_management import (
     macd_tsi_snapshot, classify_entry_quality, adaptive_single_target,
     rejection_candle, profitable_reversal, estimate_net_profit,
@@ -10621,6 +10622,25 @@ def smart_opportunity_selection():
             if item.get("decision_state") != "ENTRY_READY":
                 continue
             side = str(item.get("side", "")).upper()
+            setup_for_momentum = str(item.get("decision_setup_type") or item.get("setup_type", "")).upper()
+            momentum_gate = evaluate_institutional_momentum_gate(closed_df, side, setup_for_momentum, adx_min=18.0)
+            item["institutional_momentum_gate"] = momentum_gate
+            if not momentum_gate.get("valid") or not momentum_gate.get("allowed"):
+                item["decision_state"] = "WAITING_FOR_CONFIRMATION"
+                item["rejection_reason"] = momentum_gate.get("reason", "institutional_momentum_not_confirmed")
+                log_execution(
+                    f"[INSTITUTIONAL_MOMENTUM_GATE] {exchange_sym} {side} WAIT "
+                    f"reason={item['rejection_reason']} MACD={momentum_gate.get('macd_aligned')} "
+                    f"TSI={momentum_gate.get('tsi_aligned')} ADX={momentum_gate.get('adx')}",
+                    "INFO", debounce_key=f"momentum_gate_{canonical}:{side}:{momentum_gate.get('reason')}", debounce_sec=30
+                )
+                continue
+            log_execution(
+                f"[INSTITUTIONAL_MOMENTUM_GATE] {exchange_sym} {side} ACCEPT "
+                f"MACD={momentum_gate.get('macd_aligned')} TSI={momentum_gate.get('tsi_aligned')} "
+                f"ADX={momentum_gate.get('adx'):.2f} EMA_REQUIRED={momentum_gate.get('ema_required')}",
+                "INFO", debounce_key=f"momentum_gate_accept_{canonical}:{side}", debounce_sec=30
+            )
             if side not in ("BUY", "SELL"):
                 item["decision_state"] = "REJECTED"
                 item["rejection_reason"] = "no_unambiguous_authorized_side"
