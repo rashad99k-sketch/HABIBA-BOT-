@@ -470,16 +470,18 @@ def evaluate_watchlist_zone_quality(
         warnings.append("raw penetration exceeded zone depth; displayed fill capped at 100%; not an invalidation by itself")
     if invalidated:
         warnings.append("zone lifecycle is invalidated/consumed")
+    if exhausted:
+        warnings.append("zone lifecycle is exhausted")
 
     base_retest = base.get("retest_quality", "NOT_CONFIRMED")
-    historical_retest = bool(invalidated and base_retest in {"STRONG", "MODERATE"})
+    historical_retest = bool((invalidated or exhausted) and base_retest in {"STRONG", "MODERATE"})
     displayed_retest = "HISTORICAL_RETEST" if historical_retest else base_retest
     return {
         "status": status, "score": score, "classification": classification,
         "side": str(side or "").upper(), "zone_id": str(raw.get("zone_id") or ""),
         "exhausted": exhausted,
-        "trade_quality": "NORMAL_TRADE_QUALITY" if score is not None and score >= 70 and not invalidated else
-                         "SCALP_QUALITY" if score is not None and score >= 55 and not invalidated else "LOW_QUALITY",
+        "trade_quality": "NORMAL_TRADE_QUALITY" if score is not None and score >= 70 and not invalidated and not exhausted else
+                         "SCALP_QUALITY" if score is not None and score >= 55 and not invalidated and not exhausted else "LOW_QUALITY",
         "points": points, "evidence": evidence, "warnings": list(dict.fromkeys(warnings)),
         "retest_quality": displayed_retest, "retest_was_historical": historical_retest,
         "zone_tests": base.get("zone_tests"), "invalidated": invalidated,
