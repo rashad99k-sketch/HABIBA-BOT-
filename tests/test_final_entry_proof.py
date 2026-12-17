@@ -88,8 +88,12 @@ def test_final_proof_rejects_price_chased_away_from_institutional_zone():
 
 def _independent_context(setup):
     context = _context()
+    symbol_key = ggpbot.roro_canonical_symbol("BTC/USDT:USDT")
+    zone_id = hashlib.sha256(
+        f"{symbol_key}|ORDER_BLOCK|ORDER_BLOCK|BUY|99.5|100.5|{CROSS_TS}".encode()
+    ).hexdigest()[:24]
     context.update({
-        "symbol": ggpbot.roro_canonical_symbol("BTC/USDT:USDT"),
+        "symbol": symbol_key,
         "exchange_symbol": "BTC/USDT:USDT",
         "setup_type": setup,
         "event_id": "independent-event-1",
@@ -105,11 +109,11 @@ def _independent_context(setup):
             "entry_zone_low": 99.5,
             "entry_zone_high": 100.5,
             "max_entry_zone_distance_atr": 1.5,
-            "zone_id": "zone-independent-1",
+            "zone_id": zone_id,
             "entry_zone_source": "ORDER_BLOCK",
             "entry_zone_kind": "ORDER_BLOCK",
             "zone_identity": {
-                "zone_id": "zone-independent-1", "source": "ORDER_BLOCK",
+                "zone_id": zone_id, "source": "ORDER_BLOCK",
                 "kind": "ORDER_BLOCK", "side": "BUY",
                 "low": 99.5, "high": 100.5,
                 "formation_timestamp": CROSS_TS, "retest_timestamp": LATEST,
@@ -120,7 +124,7 @@ def _independent_context(setup):
             "zone_formation_timestamp": CROSS_TS,
             "zone_quality_as_of_timestamp": LATEST,
             "zone_quality": {
-                "zone_id": "zone-independent-1",
+                "zone_id": zone_id,
                 "side": "BUY",
                 "status": "VALID",
                 "classification": "STRONG BULLISH",
