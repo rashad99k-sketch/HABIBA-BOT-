@@ -42,7 +42,7 @@ def test_golden_cross_does_not_inherit_reversal_or_continuation_momentum_overrid
     assert "momentum_confirmation" not in result
 
 
-def test_golden_cross_requires_its_own_fresh_momentum_onset_when_using_shared_gate(monkeypatch):
+def test_golden_cross_uses_strict_paired_onset_without_structural_overrides(monkeypatch):
     import trend_momentum_authority as authority
 
     frame = _up_frame()
