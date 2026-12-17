@@ -86,6 +86,8 @@ def test_final_proof_rejects_price_chased_away_from_institutional_zone():
 def _independent_context(setup):
     context = _context()
     context.update({
+        "symbol": ggpbot.roro_canonical_symbol("BTC/USDT:USDT"),
+        "exchange_symbol": "BTC/USDT:USDT",
         "setup_type": setup,
         "event_id": "independent-event-1",
         "evidence": ["closed_candle_institutional_setup", "directional_retest_confirmed"],
@@ -225,6 +227,17 @@ def test_final_proof_rejects_quality_snapshot_from_another_zone_or_future_time()
 
     context = _independent_context("FAILED_AUCTION_REVERSAL")
     context["independent_setup_gate"]["zone_quality_as_of_timestamp"] = LATEST + 900_000
+    ok, reason = _final_entry_proof(context, "BUY", 100.2, 1.0)
+    assert not ok
+    assert reason == "independent_zone_quality_identity_or_policy_mismatch"
+
+
+def test_final_proof_rejects_forged_zone_id_even_when_all_copies_match():
+    context = _independent_context("FAILED_AUCTION_REVERSAL")
+    gate = context["independent_setup_gate"]
+    gate["zone_id"] = "forged-zone-id"
+    gate["zone_identity"]["zone_id"] = "forged-zone-id"
+    gate["zone_quality"]["zone_id"] = "forged-zone-id"
     ok, reason = _final_entry_proof(context, "BUY", 100.2, 1.0)
     assert not ok
     assert reason == "independent_zone_quality_identity_or_policy_mismatch"
