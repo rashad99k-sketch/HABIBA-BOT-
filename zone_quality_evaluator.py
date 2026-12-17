@@ -294,6 +294,8 @@ def apply_crossover_quality_gate(existing_gate: Any, quality: Any) -> Dict[str, 
         return result
     if quality.get("status") == "INVALIDATED" or quality.get("invalidated") is True:
         result.update({"allowed": False, "status": "REJECT", "reason": "CROSS_ZONE_QUALITY_INVALIDATED"})
+    elif quality.get("status") == "EXHAUSTED":
+        result.update({"allowed": False, "status": "REJECT", "reason": "CROSS_ZONE_QUALITY_EXHAUSTED"})
     elif _num(quality.get("score")) is None or float(quality.get("score", 0)) < 50:
         result.update({"allowed": False, "status": "REJECT", "reason": "CROSS_ZONE_QUALITY_WEAK_OR_EXHAUSTED"})
     elif quality.get("status") != "VALID" or quality.get("classification") not in {"STRONG BULLISH", "STRONG BEARISH"}:
