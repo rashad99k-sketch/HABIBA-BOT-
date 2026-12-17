@@ -451,6 +451,16 @@ def test_exact_support_zone_contract_flows_from_bridge_quality_into_final_entry_
     )
     assert ok, reason
 
+    # A new retest/event is a new attempt on the same persistent zone. The
+    # stable zone identity must not be regenerated from the retest timestamp.
+    first_zone_id = gate["zone_id"]
+    decision.event_id = "decision-event-2"
+    decision.retest_timestamp = ts[-1]
+    result_again = bridge.analyze_symbol("TEST/USDT:USDT", "BUY", frame)
+    assert result_again["zone_retest_gate"]["zone_id"] == first_zone_id
+    assert result_again["zone_retest_gate"]["zone_identity"]["retest_timestamp"] == ts[-1]
+    assert result_again["zone_retest_gate"]["event_id"] == "decision-event-2"
+
 
 @pytest.mark.parametrize("bad_context", [
     {"price": float("nan"), "atr": 1.0},
