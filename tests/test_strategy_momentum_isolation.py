@@ -87,7 +87,11 @@ def test_reversal_and_continuation_use_their_own_structural_momentum_policies(mo
 def test_structural_router_keeps_reversal_and_continuation_evidence_separate():
     import ggpbot
 
-    reversal_evidence = [
+    failed_auction_evidence = [
+        "failed_auction", "outside_acceptance_failed", "reclaim", "closed_mss",
+        "directional_trigger", "post_mss_retest:ORDER_BLOCK",
+    ]
+    liquidity_sweep_evidence = [
         "prior_liquidity_pool", "sweep", "reclaim", "closed_mss",
         "directional_trigger", "post_mss_retest:ORDER_BLOCK",
     ]
@@ -97,16 +101,22 @@ def test_structural_router_keeps_reversal_and_continuation_evidence_separate():
     ]
 
     assert ggpbot._institutional_entry_structure_valid_after_final_proof(
-        "FAILED_AUCTION_REVERSAL", reversal_evidence
+        "FAILED_AUCTION_REVERSAL", failed_auction_evidence
     ) is True
     assert ggpbot._institutional_entry_structure_valid_after_final_proof(
         "FAILED_AUCTION_REVERSAL", continuation_evidence
     ) is False
     assert ggpbot._institutional_entry_structure_valid_after_final_proof(
+        "LIQUIDITY_SWEEP_REVERSAL", liquidity_sweep_evidence
+    ) is True
+    assert ggpbot._institutional_entry_structure_valid_after_final_proof(
+        "LIQUIDITY_SWEEP_REVERSAL", continuation_evidence
+    ) is False
+    assert ggpbot._institutional_entry_structure_valid_after_final_proof(
         "TREND_CONTINUATION_RETEST", continuation_evidence
     ) is True
     assert ggpbot._institutional_entry_structure_valid_after_final_proof(
-        "TREND_CONTINUATION_RETEST", reversal_evidence
+        "TREND_CONTINUATION_RETEST", failed_auction_evidence
     ) is False
 
 
