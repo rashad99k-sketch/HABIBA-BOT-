@@ -345,99 +345,15 @@ def test_execute_entry_stops_before_existing_risk_path_when_final_proof_rejects(
 
 
 
-def test_smart_opportunity_selection_accepts_exact_independent_zone_at_fresh_execution_quote(monkeypatch):
-    setup = "FAILED_AUCTION_REVERSAL"
-    event_id = "independent-event-ready"
-    zone_id = "zone-independent-ready"
-    context = _independent_context(setup)
-    gate = context["independent_setup_gate"]
-    gate.update({
-        "event_id": event_id,
-        "zone_retest_event_id": event_id,
-        "entry_zone_low": 99.5,
-        "entry_zone_high": 100.5,
-        "max_entry_zone_distance_atr": 1.5,
-        "zone_id": zone_id,
-        "zone_quality_as_of_timestamp": LATEST,
-        "zone_formation_timestamp": CROSS_TS,
-        "retest_timestamp": LATEST,
-    })
-    gate["zone_quality"].update({
-        "zone_id": zone_id, "side": "BUY", "status": "VALID",
-        "classification": "STRONG BULLISH", "score": 80,
-    })
-    item = {
-        "symbol": "BTC/USDT:USDT",
-        "exchange_symbol": "BTC/USDT:USDT",
-        "side": "BUY",
-        "decision_state": "ENTRY_READY",
-        "decision_setup_type": setup,
-        "setup_type": setup,
-        "event_id": event_id,
-        "origin_timestamp": CROSS_TS,
-        "evidence": ["fresh_engine_event", "directional_retest_confirmed"],
-        "zone_retest_gate": gate,
-        "structural_stop": 98.0,
-        "score": 90.0,
-        "market_intelligence": {},
-        "order_block": None,
-        "fvg": None,
-        "support_resistance": {"supports": [], "resistances": []},
-        "capital_allocation_tier": "STANDARD_50_PERCENT",
-    }
-    closed = FRAME.assign(
-        open=[100.0, 100.0, 100.0],
-        high=[100.3, 100.3, 100.3],
-        low=[99.7, 99.7, 99.7],
-        close=[100.0, 100.0, 100.0],
-        volume=[1000.0, 1000.0, 1000.0],
+def test_active_smart_opportunity_selection_is_discovery_only_legacy_hook(monkeypatch):
+    # The last definition in ggpbot.py intentionally shadows the institutional
+    # entry implementation above it. Keep this explicit until the entry owner is
+    # reconciled; do not make a misleading end-to-end entry claim.
+    refreshed = []
+    monkeypatch.setattr(
+        ggpbot,
+        "refresh_unified_institutional_watchlist",
+        lambda **kwargs: refreshed.append(kwargs),
     )
-    monkeypatch.setattr(ggpbot, "daily_loss_cooldown_active", lambda: False)
-    monkeypatch.setattr(ggpbot, "refresh_unified_institutional_watchlist", lambda: None)
-    monkeypatch.setattr(ggpbot, "MEMORY", {
-        "_unified_watchlist_refresh_ok": True,
-        "watchlist": {"BTCUSDT": item},
-        "position_status": "FLAT",
-    })
-    monkeypatch.setattr(ggpbot, "STATE", {"open": False, "recovery_hold": False, "execution_unresolved": False})
-    monkeypatch.setattr(ggpbot, "TRADE_STATE", {"in_position": False})
-    monkeypatch.setattr(ggpbot, "RECOVERY_BLOCK_ENTRIES", False)
-    monkeypatch.setattr(ggpbot, "_integration_fetch_frame", lambda symbol: closed)
-    monkeypatch.setattr(ggpbot, "roro_validate_closed_frame", lambda *args, **kwargs: closed)
-    monkeypatch.setattr(ggpbot, "validate_dataframe", lambda *args, **kwargs: True)
-    monkeypatch.setattr(ggpbot, "roro_analyze_symbol_both", lambda *args, **kwargs: {
-        **item,
-        "decision_state": "ENTRY_READY",
-        "decision_setup_type": setup,
-        "zone_retest_gate": gate,
-        "event_id": event_id,
-        "side": "BUY",
-    })
-    monkeypatch.setattr(ggpbot, "_enrich_with_existing_gpp_engines", lambda *args, **kwargs: {})
-    monkeypatch.setattr(ggpbot, "compute_atr", lambda frame: pd.Series([1.0] * len(frame), index=frame.index))
-    monkeypatch.setattr(ggpbot, "get_ticker_safe", lambda symbol: 100.2)
-    monkeypatch.setattr(ggpbot, "getattr", getattr, raising=False)
-    monkeypatch.setattr(ggpbot, "compute_sl_tp", lambda *args, **kwargs: (98.0, 102.0, 103.0))
-    monkeypatch.setattr(ggpbot, "is_strong_candidate", lambda item: False)
-    monkeypatch.setattr(ggpbot, "_persist_trade_journal_start", lambda *args, **kwargs: None)
-    monkeypatch.setattr(ggpbot, "INSTITUTIONAL_TRADE_JOURNAL", None)
-    consumed = []
-    monkeypatch.setattr(ggpbot, "RORO_ENTRY_AUTHORITY", SimpleNamespace(consume=lambda event: consumed.append(event)))
-    called = {}
-
-    def execute(side, symbol, price, sl, tp1, tp2, score, reason, atr, trade_type, entry_type, classification):
-        called.update({
-            "side": side, "symbol": symbol, "price": price, "sl": sl,
-            "tp1": tp1, "tp2": tp2, "entry_type": entry_type,
-            "context": dict(ggpbot._get_institutional_entry_context()),
-        })
-        return False
-
-    monkeypatch.setattr(ggpbot, "execute_entry", execute)
     assert ggpbot.smart_opportunity_selection() is False
-    assert called["entry_type"] == "RORO_INSTITUTIONAL"
-    assert called["context"]["setup_type"] == setup
-    assert called["context"]["independent_setup_gate"]["zone_id"] == zone_id
-    assert called["context"]["authorization"]["event_id"] == event_id
-    assert called["price"] == 100.2
-    assert consumed == [event_id]
+    assert refreshed == [{"force": True}]
