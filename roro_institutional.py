@@ -628,19 +628,194 @@ class ContinuationEngine:
                                      location_event_id, ts, broken_level, stop, min(100.0, score))
 
 
+class AcceptanceContinuationEngine:
+    """Breakout acceptance -> retest/hold -> later continuation trigger; closed candles only."""
+    def analyze(self, symbol: str, side: str, frame: pd.DataFrame,
+                now_ms: Optional[int] = None,
+                context: Optional[Dict[str, Any]] = None) -> InstitutionalDecision:
+        x = _closed(frame, now_ms)
+        side = str(side or "").upper()
+        name = "ACCEPTANCE_CONTINUATION"
+        if side not in {"BUY", "SELL"} or len(x) < 55:
+            return InstitutionalDecision(DecisionState.REJECTED.value, name, side, "insufficient_closed_data",
+                                         rejection_reasons=("insufficient_closed_data",))
+        context = context or {}
+        atr = _atr(x)
+        if not math.isfinite(atr):
+            return InstitutionalDecision(DecisionState.REJECTED.value, name, side, "atr_unavailable",
+                                         rejection_reasons=("atr_unavailable",))
+        highs, lows = _confirmed_pivots(x, end=len(x)-2, left_right=2)
+        refs = highs if side == "BUY" else lows
+        if not refs:
+            return InstitutionalDecision(DecisionState.WAITING_FOR_CONFIRMATION.value, name, side,
+                                         "waiting_for_confirmed_breakout_level",
+                                         rejection_reasons=("confirmed_level_unavailable",))
+        # Search only recent, already closed candles; use the most recent prior swing.
+        start = max(55, len(x)-14)
+        event = None
+        for j in range(start, len(x)-1):
+            prior = [(i, v) for i, v in refs if i < j]
+            if not prior:
+                continue
+            level = float(prior[-1][1])
+            candle = x.iloc[j]
+            body = float(candle.close-candle.open) if side == "BUY" else float(candle.open-candle.close)
+            broke = float(candle.close) > level if side == "BUY" else float(candle.close) < level
+            if broke and body >= 0.55*atr:
+                event = (j, level)
+        if event is None:
+            return InstitutionalDecision(DecisionState.WAITING_FOR_CONFIRMATION.value, name, side,
+                                         "waiting_for_closed_breakout_and_displacement",
+                                         rejection_reasons=("acceptance_breakout_pending",))
+        idx, level = event
+        base = float(x.volume.iloc[max(0, idx-20):idx].mean())
+        ratio = float(x.volume.iloc[idx])/base if base > 0 else 0.0
+        if ratio < 0.85:
+            return InstitutionalDecision(DecisionState.WAITING_FOR_CONFIRMATION.value, name, side,
+                                         "breakout_volume_not_confirmed", ("closed_breakout",),
+                                         ("breakout_volume_weak",),
+                                         _event_id(symbol, side, name, int(x.timestamp.iloc[idx])),
+                                         int(x.timestamp.iloc[idx]), level, None, 45.0)
+        # A later candle must revisit the broken level (or a validated causal zone)
+        # and close on the accepted side. The final candle is the separate trigger.
+        retest_idx = None
+        for k in range(idx+1, len(x)-1):
+            c = x.iloc[k]
+            touched = float(c.low) <= level+0.15*atr and float(c.high) >= level-0.15*atr
+            held = float(c.close) > level if side == "BUY" else float(c.close) < level
+            if touched and held:
+                retest_idx = k
+                break
+        if retest_idx is None:
+            distance = abs(float(x.close.iloc[-1])-level)/atr
+            state = DecisionState.NO_CHASE.value if distance > 1.5 else DecisionState.WAITING_FOR_RETEST.value
+            return InstitutionalDecision(state, name, side,
+                                         "breakout_accepted_waiting_for_retest" if state != DecisionState.NO_CHASE.value else "breakout_overextended_no_chase",
+                                         ("closed_breakout", "displacement", f"volume_ratio:{ratio:.2f}"),
+                                         ("acceptance_retest_pending",),
+                                         _event_id(symbol, side, name, int(x.timestamp.iloc[idx])),
+                                         int(x.timestamp.iloc[idx]), level, None, 55.0)
+        retest = x.iloc[retest_idx]
+        last = x.iloc[-1]
+        trigger = (float(last.close) > max(level, float(retest.high)) and float(last.close)>float(last.open)) if side=="BUY" else (float(last.close)<min(level,float(retest.low)) and float(last.close)<float(last.open))
+        event_id = _event_id(symbol, side, name, int(x.timestamp.iloc[idx]))
+        if not trigger:
+            return InstitutionalDecision(DecisionState.WAITING_FOR_CONFIRMATION.value, name, side,
+                                         "waiting_for_post_acceptance_retest_trigger",
+                                         ("closed_breakout", "acceptance_hold", "retest"),
+                                         ("continuation_trigger_pending",), event_id,
+                                         int(x.timestamp.iloc[idx]), level, None, 70.0)
+        extreme = min(float(retest.low), float(x.low.iloc[idx])) if side=="BUY" else max(float(retest.high),float(x.high.iloc[idx]))
+        stop, reason = StructuralStopLossEngine.calculate(side, name, float(last.close), extreme, atr)
+        if stop is None:
+            return InstitutionalDecision(DecisionState.REJECTED.value, name, side, reason, rejection_reasons=(reason,))
+        return InstitutionalDecision(DecisionState.ENTRY_READY.value, name, side,
+                                     "breakout_acceptance_retest_confirmed",
+                                     ("closed_breakout", "displacement", "volume_confirmed",
+                                      "acceptance_hold", "post_breakout_retest", "continuation_trigger"),
+                                     (), event_id, int(x.timestamp.iloc[idx]), level, stop,
+                                     min(100.0, 75.0+(10.0 if context.get("volume_confirmed") else 0.0)))
+
+
+class ExhaustionReversalEngine:
+    """Divergence + volatility extension + closed reversal structure; never trades divergence alone."""
+    def analyze(self, symbol: str, side: str, frame: pd.DataFrame,
+                now_ms: Optional[int] = None,
+                context: Optional[Dict[str, Any]] = None) -> InstitutionalDecision:
+        x = _closed(frame, now_ms)
+        side = str(side or "").upper()
+        name = "EXHAUSTION_REVERSAL"
+        if side not in {"BUY", "SELL"} or len(x) < 60:
+            return InstitutionalDecision(DecisionState.REJECTED.value, name, side, "insufficient_closed_data",
+                                         rejection_reasons=("insufficient_closed_data",))
+        atr = _atr(x)
+        if not math.isfinite(atr):
+            return InstitutionalDecision(DecisionState.REJECTED.value, name, side, "atr_unavailable",
+                                         rejection_reasons=("atr_unavailable",))
+        close = x.close.astype(float)
+        delta = close.diff()
+        gain = delta.clip(lower=0).ewm(alpha=1/14, adjust=False).mean()
+        loss = (-delta.clip(upper=0)).ewm(alpha=1/14, adjust=False).mean()
+        rsi = 100-(100/(1+gain/loss.replace(0, float("nan"))))
+        highs, lows = _confirmed_pivots(x, end=len(x)-2, left_right=2)
+        pivots = lows if side=="BUY" else highs
+        if len(pivots) < 2:
+            return InstitutionalDecision(DecisionState.WAITING_FOR_CONFIRMATION.value, name, side,
+                                         "waiting_for_two_confirmed_momentum_pivots",
+                                         rejection_reasons=("divergence_not_confirmed",))
+        (i1,p1),(i2,p2)=pivots[-2],pivots[-1]
+        divergence = (p2 < p1 and float(rsi.iloc[i2]) > float(rsi.iloc[i1])) if side=="BUY" else (p2 > p1 and float(rsi.iloc[i2]) < float(rsi.iloc[i1]))
+        ema20=close.ewm(span=20,adjust=False).mean()
+        extension=abs(float(close.iloc[i2])-float(ema20.iloc[i2]))/atr
+        if not divergence or extension < 1.0:
+            return InstitutionalDecision(DecisionState.WAITING_FOR_CONFIRMATION.value, name, side,
+                                         "exhaustion_divergence_or_extension_missing",
+                                         rejection_reasons=("confirmed_divergence_and_extension_required",))
+        # Require a later close through the intervening swing: divergence is context,
+        # the structure break is the actual reversal confirmation.
+        intervening = x.iloc[i1:i2+1]
+        level = float(intervening.high.max()) if side=="BUY" else float(intervening.low.min())
+        post = x.iloc[i2+1:]
+        breaks = [j for j in range(i2+1,len(x)-1)
+                  if (float(x.close.iloc[j])>level if side=="BUY" else float(x.close.iloc[j])<level)]
+        if not breaks:
+            return InstitutionalDecision(DecisionState.WAITING_FOR_CONFIRMATION.value, name, side,
+                                         "divergence_detected_waiting_for_mss",
+                                         ("regular_rsi_divergence", "atr_extension"),
+                                         ("closed_reversal_structure_pending",),
+                                         _event_id(symbol,side,name,int(x.timestamp.iloc[i2])),
+                                         int(x.timestamp.iloc[i2]),level,None,55.0)
+        j=breaks[0]
+        # Keep this path conservative: require a subsequent retest of the reclaimed
+        # structure level and a distinct directional trigger candle.
+        retest_idx=None
+        for k in range(j+1,len(x)-1):
+            c=x.iloc[k]
+            touched=float(c.low)<=level+0.15*atr and float(c.high)>=level-0.15*atr
+            held=float(c.close)>level if side=="BUY" else float(c.close)<level
+            if touched and held:
+                retest_idx=k; break
+        event_id=_event_id(symbol,side,name,int(x.timestamp.iloc[i2]))
+        if retest_idx is None:
+            return InstitutionalDecision(DecisionState.WAITING_FOR_RETEST.value,name,side,
+                                         "exhaustion_mss_waiting_for_retest",
+                                         ("regular_rsi_divergence","atr_extension","closed_mss"),
+                                         ("post_mss_retest_pending",),event_id,
+                                         int(x.timestamp.iloc[i2]),level,None,65.0)
+        retest=x.iloc[retest_idx]; last=x.iloc[-1]
+        trigger=(float(last.close)>float(retest.high) and float(last.close)>float(last.open)) if side=="BUY" else (float(last.close)<float(retest.low) and float(last.close)<float(last.open))
+        if not trigger:
+            return InstitutionalDecision(DecisionState.WAITING_FOR_CONFIRMATION.value,name,side,
+                                         "exhaustion_retest_trigger_pending",
+                                         ("regular_rsi_divergence","atr_extension","closed_mss","retest"),
+                                         ("directional_trigger_pending",),event_id,
+                                         int(x.timestamp.iloc[i2]),level,None,75.0)
+        extreme=float(x.low.iloc[i2]) if side=="BUY" else float(x.high.iloc[i2])
+        stop,reason=StructuralStopLossEngine.calculate(side,name,float(last.close),extreme,atr)
+        if stop is None:
+            return InstitutionalDecision(DecisionState.REJECTED.value,name,side,reason,rejection_reasons=(reason,))
+        return InstitutionalDecision(DecisionState.ENTRY_READY.value,name,side,
+                                     "exhaustion_reversal_sequence_confirmed",
+                                     ("regular_rsi_divergence","atr_extension","closed_mss",
+                                      "post_mss_retest","directional_trigger"),(),event_id,
+                                     int(x.timestamp.iloc[i2]),level,stop,80.0)
+
+
+
 class UnifiedEntryAuthority:
     """Single decision point; scores cannot override structural gates."""
     def __init__(self):
         self._consumed = set()
 
-    def decide(self, reversal: InstitutionalDecision, continuation: InstitutionalDecision, risk_ok: bool = True) -> InstitutionalDecision:
-        candidates = [d for d in (reversal, continuation) if d.state == DecisionState.ENTRY_READY.value]
+    def decide(self, reversal: InstitutionalDecision, continuation: InstitutionalDecision, risk_ok: bool = True, additional=()) -> InstitutionalDecision:
+        all_decisions = (reversal, continuation, *tuple(additional or ()))
+        candidates = [d for d in all_decisions if d.state == DecisionState.ENTRY_READY.value]
         if not risk_ok:
             base = candidates[0] if candidates else reversal
             return InstitutionalDecision(DecisionState.REJECTED.value, base.setup_type, base.side, "risk_gate_failed", base.evidence, ("risk_gate_failed",), base.event_id, base.origin_timestamp, base.invalidation_level, base.structural_stop, base.score)
         if not candidates:
             # Shadow-only exhaustion/acceptance paths are intentionally not executable.
-            waiting = [d for d in (reversal, continuation) if d.state in {DecisionState.WAITING_FOR_CONFIRMATION.value, DecisionState.WAITING_FOR_RETEST.value}]
+            waiting = [d for d in all_decisions if d.state in {DecisionState.WAITING_FOR_CONFIRMATION.value, DecisionState.WAITING_FOR_RETEST.value, DecisionState.NO_CHASE.value}]
             return waiting[0] if waiting else InstitutionalDecision(DecisionState.REJECTED.value, "UNKNOWN", reversal.side, "no_structural_setup", rejection_reasons=("no_structural_setup",))
         candidate = max(candidates, key=lambda d: d.score)
         if not candidate.event_id or candidate.event_id in self._consumed:
