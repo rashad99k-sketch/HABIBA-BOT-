@@ -73,6 +73,41 @@ def exchange_symbol(symbol: Any) -> str:
     return f"{base}/USDT:USDT" if base else ""
 
 
+
+def _select_best_waiting_decision(decisions):
+    """Select the most advanced live strategy state without coupling strategy gates.
+
+    ENTRY_READY decisions are selected only after UnifiedEntryAuthority has
+    validated the candidate set. This helper is for the no-ready case only:
+    it prevents a pending Golden Cross from masking a more informative
+    Reversal or Continuation state in the Watchlist.
+    """
+    rows = [item for item in decisions if item is not None]
+    waiting = [
+        item for item in rows
+        if item.state in {
+            DecisionState.WAITING_FOR_CONFIRMATION.value,
+            DecisionState.WAITING_FOR_RETEST.value,
+            DecisionState.NO_CHASE.value,
+        }
+    ]
+    if not waiting:
+        return max(rows, key=lambda item: float(item.score or 0)) if rows else None
+    state_priority = {
+        DecisionState.WAITING_FOR_CONFIRMATION.value: 3,
+        DecisionState.WAITING_FOR_RETEST.value: 2,
+        DecisionState.NO_CHASE.value: 1,
+    }
+    return max(
+        waiting,
+        key=lambda item: (
+            state_priority.get(item.state, 0),
+            float(item.score or 0),
+            bool(item.event_id),
+        ),
+    )
+
+
 def _frame(df: Any) -> pd.DataFrame:
     if not isinstance(df, pd.DataFrame):
         return pd.DataFrame()
@@ -975,7 +1010,7 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         )
     elif _gc_state in {"INVALIDATED", "EXPIRED"}:
         _gc_decision = InstitutionalDecision(
-            state=DecisionState.WAITING_FOR_CONFIRMATION.value,
+            state=DecisionState.INVALIDATED.value,
             setup_type="INSTITUTIONAL_GOLDEN_CROSS", side=side,
             reason=_gc_reason or "GOLDEN_CROSS_SETUP_INVALIDATED",
             rejection_reasons=(_gc_reason or "GOLDEN_CROSS_SETUP_INVALIDATED",),
@@ -1017,17 +1052,23 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             # Do not let the pending/watchlist state shadow the independent engine decision.
             pass
 
-    decision = AUTHORITY.decide(
-        _gc_decision if golden_cross.get("state") == "ENTRY_READY" and _gc_stop is not None
-        else InstitutionalDecision(
-            state=DecisionState.WAITING_FOR_CONFIRMATION.value,
-            setup_type="INSTITUTIONAL_GOLDEN_CROSS", side=side,
-            reason=_gc_reason or "WAITING_FOR_EMA50_EMA100_CROSS",
-            rejection_reasons=(), score=_gc_score,
-        ),
-        independent_decision,
-        risk_ok=True,
+    # UnifiedEntryAuthority remains the only arbiter for executable
+    # candidates. Its no-ready fallback is intentionally NOT used for display:
+    # that fallback returns the first waiting strategy and used to let a
+    # pending Golden Cross hide independent Reversal/Continuation diagnostics.
+    _authority_decision = AUTHORITY.decide(
+        _gc_decision, independent_decision, risk_ok=True,
     )
+    if (
+        _authority_decision.state == DecisionState.ENTRY_READY.value
+        or str(_authority_decision.reason or "") == "duplicate_event"
+        or str(_authority_decision.reason or "") == "risk_gate_failed"
+    ):
+        decision = _authority_decision
+    else:
+        decision = _select_best_waiting_decision((rev, cont, _gc_decision))
+        if decision is None:
+            decision = _authority_decision
 
     # Legacy EMA9/Session-VWAP authorization is deliberately disabled.
     early_cross = {"status": "NOT_USED", "reason": "EMA50_EMA100_ZONE_ONLY"}
@@ -1672,7 +1713,22 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             else "⚪ RANGE / NO TRADE"
         ),
         "location_guard": location_guard, "location_context": location_context,
-        "reversal": _decision_result(rev), "continuation": _decision_result(cont), "entry_status": decision_state,
+        "reversal": _decision_result(rev), "continuation": _decision_result(cont),
+        "golden_cross_decision": _decision_result(_gc_decision),
+        "strategy_decisions": {
+            "reversal": _decision_result(rev),
+            "trend_continuation": _decision_result(cont),
+            "ema50_ema100_golden_cross": {
+                **_decision_result(_gc_decision),
+                "cross_state": _gc_state,
+                "cross_reason": _gc_reason,
+                "cross_event_id": str((golden_cross.get("cross") or {}).get("cross_event_id") or ""),
+                "zone_quality": _gc_quality,
+                "zone_id": str(golden_cross.get("zone_event_id") or ""),
+            },
+        },
+        "selected_strategy": setup_name,
+        "entry_status": decision_state,
         "icons": {
             "regime": "📈" if reg.direction == "BULLISH" else "📉" if reg.direction == "BEARISH" else "⚪",
             "structure": "🧭" if context["structure"].get("confirmed") else "⚪",
