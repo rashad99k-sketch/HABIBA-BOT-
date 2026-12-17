@@ -153,12 +153,20 @@ def evaluate_zone_quality(
         "formation_timestamp", "zone_created_timestamp", "created_timestamp",
         "origin_timestamp", "created_at_timestamp", "available_timestamp"
     ) if _num(raw_zone.get(key)) is not None), None)
-    invalidated = _bool(raw_zone.get("invalidated")) or _zone_invalidated(
-        direction, low, high, rows, formation_ts
+    lifecycle_status = str(
+        raw_zone.get("lifecycle_status") or raw_zone.get("status") or ""
+    ).strip().upper()
+    invalidated = (
+        _bool(raw_zone.get("invalidated"))
+        or lifecycle_status in {"INVALIDATED", "EXPIRED", "CONSUMED", "CONSUMED_OR_DAMAGED"}
+        or _zone_invalidated(direction, low, high, rows, formation_ts)
     )
-    # An explicit lifecycle exhaustion flag is a hard rejection, even when
-    # historical evidence would otherwise produce a high numeric score.
-    exhausted = _bool(raw_zone.get("exhausted"))
+    # Explicit exhaustion/fully-filled lifecycle states are hard rejections,
+    # even when other historical evidence would otherwise produce a high score.
+    exhausted = (
+        _bool(raw_zone.get("exhausted"))
+        or lifecycle_status in {"EXHAUSTED", "FULLY_FILLED"}
+    )
 
     # Reject BOS/CHOCH evidence that explicitly conflicts with the trade direction.
     expected_structure = "BULLISH" if direction == "BUY" else "BEARISH"
