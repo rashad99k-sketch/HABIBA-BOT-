@@ -363,7 +363,11 @@ def test_independent_support_retest_uses_exact_zone_source_and_normalizes_touch_
     }
     _patch_analyzer(
         monkeypatch, decision, {"status": "NOT_EVALUATED"},
-        support_resistance={"supports": [\n            {"type": "SUPPORT", "status": "CONFIRMED", "low": 98.0, "high": 98.4,\n             "strength": 9.0, "touches": 1, "formation_timestamp": ts[-12]},\n            support,\n        ], "resistances": []},
+        support_resistance={"supports": [
+            {"type": "SUPPORT", "status": "CONFIRMED", "low": 98.0, "high": 98.4,
+             "strength": 9.0, "touches": 1, "formation_timestamp": ts[-12]},
+            support,
+        ], "resistances": []},
     )
     captured = {}
     real_evaluator = bridge.evaluate_zone_quality
