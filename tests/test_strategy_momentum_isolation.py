@@ -37,8 +37,8 @@ def test_golden_cross_uses_its_dedicated_confirmed_momentum(monkeypatch):
     )
 
     assert result["status"] == "ACCEPT"
-    assert result["momentum_mode"] == "GOLDEN_CROSS_DEDICATED"
-    assert result["reason"] == "GOLDEN_CROSS_NATIVE_CONFIRMATION_ACCEPTED"
+    assert result["momentum_mode"] == "GOLDEN_CROSS_SETUP_PROOF"
+    assert result["reason"] == "GOLDEN_CROSS_SETUP_PROOF_SETUP_PROOF_ACCEPTED"
     assert result["macd"] == "SUPPORTIVE"
     assert result["tsi"] == "SUPPORTIVE"
 
@@ -57,7 +57,7 @@ def test_golden_cross_waits_when_its_own_final_confirmation_is_missing(monkeypat
     )
 
     assert result["status"] == "WAIT"
-    assert result["reason"] == "GOLDEN_CROSS_NATIVE_CONFIRMATION_INCOMPLETE"
+    assert result["reason"] == "GOLDEN_CROSS_SETUP_PROOF_INCOMPLETE"
 
 
 @pytest.mark.parametrize("setup", ["FAILED_AUCTION_REVERSAL", "TREND_CONTINUATION_RETEST"])
