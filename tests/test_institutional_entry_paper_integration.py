@@ -7,6 +7,7 @@ without submitting any CCXT order.
 from __future__ import annotations
 
 import copy
+import hashlib
 import math
 from types import SimpleNamespace
 
@@ -59,11 +60,15 @@ def _closed_frame():
 
 
 def _watchlist_item(frame, side="BUY", *, gate_event_id="paper-event-1",
-                    quality_timestamp=None, price=100.2, zone_id="paper-zone-1"):
+                    quality_timestamp=None, price=100.2, zone_id=None):
     timestamps = [int(value) for value in frame["timestamp"]]
     origin_ts = timestamps[-3]
     formation_ts = timestamps[-10]
     retest_ts = timestamps[-1]
+    if zone_id is None:
+        zone_id = hashlib.sha256(
+            f"{CANONICAL}|ORDER_BLOCK|ORDER_BLOCK|{side}|99.5|100.5|{formation_ts}".encode()
+        ).hexdigest()[:24]
     direction = "BULLISH" if side == "BUY" else "BEARISH"
     stop, tp1, tp2 = (
         (98.0, 102.0, 103.0) if side == "BUY" else (102.0, 98.0, 97.0)
@@ -276,10 +281,10 @@ def test_ready_independent_watchlist_reaches_real_execute_entry_and_opens_paper_
     assert state["native_sl_status"] == "PAPER_SIMULATED"
     # The exact validated causal zone, quality snapshot, and event/retest
     # identity must survive the authorization-to-position handoff unchanged.
-    assert state["entry_zone_id"] == "paper-zone-1"
+    assert state["entry_zone_id"] == item["zone_retest_gate"]["zone_id"]
     assert state["entry_zone_low"] == 99.5
     assert state["entry_zone_high"] == 100.5
-    assert state["entry_zone_identity"]["zone_id"] == "paper-zone-1"
+    assert state["entry_zone_identity"]["zone_id"] == item["zone_retest_gate"]["zone_id"]
     assert state["entry_zone_identity"]["entry_timestamp"] > 0
     assert state["entry_zone_identity"]["event_id"] == "paper-event-1"
     assert state["trade_id"]
