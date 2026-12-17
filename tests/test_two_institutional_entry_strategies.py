@@ -41,6 +41,15 @@ def test_cross_requires_a_closed_ema50_ema100_event():
     assert result["cross_event_id"]
 
 
+def test_newer_opposite_cross_invalidates_older_directional_event():
+    values = np.r_[np.linspace(100, 80, 150), np.linspace(80, 180, 20), np.linspace(180, 20, 40)]
+    frame = _frame(values)
+    result = detect_ema50_100_cross(frame, "BUY")
+    assert result["status"] == "WAIT"
+    assert result["reason"] == "LATEST_EMA50_EMA100_EVENT_IS_OPPOSITE"
+    assert result["latest_event_direction"] == "SELL"
+
+
 def test_forming_last_candle_is_not_used_for_cross_confirmation():
     values = np.r_[np.linspace(100, 80, 110), np.linspace(80, 180, 9)]
     frame = _frame(values)
@@ -98,6 +107,26 @@ def test_golden_cross_outside_strong_zone_is_invalidated(monkeypatch):
     assert result["reason"] == "CROSS_OUTSIDE_STRONG_INSTITUTIONAL_ZONE"
 
 
+def test_golden_cross_compares_all_valid_zones_before_selection(monkeypatch):
+    frame = _frame(np.r_[np.linspace(100, 80, 110), np.linspace(80, 84, 6)])
+    cross_ts = int(frame.timestamp.iloc[110])
+    monkeypatch.setattr(ies, "detect_ema50_100_cross", lambda *args, **kwargs: {
+        "status": "CONFIRMED", "cross_timestamp": cross_ts, "cross_event_id": "cross-rank",
+        "direction": "BUY", "cross_age_bars": 2,
+    })
+    result = evaluate_golden_cross_setup(frame, "BUY", [
+        {"kind": "DEMAND", "zone_id": "weak", "low": 79.5, "high": 80.4,
+         "strength": 9, "fresh": True, "test_count": 0},
+        {"kind": "DEMAND", "zone_id": "strong", "low": 79.6, "high": 80.3,
+         "strength": 9, "fresh": True, "test_count": 0,
+         "displacement_confirmed": True, "bos_confirmed": True,
+         "liquidity_sweep_confirmed": True, "fvg_confirmed": True,
+         "volume_confirmed": True, "volume_direction": "BULLISH",
+         "higher_timeframe_aligned": True, "opposing_room_confirmed": True},
+    ])
+    assert result["zone"]["zone_id"] == "strong"
+
+
 def test_golden_cross_inside_zone_retest_and_momentum_reaches_entry_ready(monkeypatch):
     values = np.r_[np.linspace(100, 80, 110), [81, 82, 84, 86, 88, 90]]
     frame = _frame(values)
@@ -108,13 +137,10 @@ def test_golden_cross_inside_zone_retest_and_momentum_reaches_entry_ready(monkey
         "direction": "BUY", "cross_age_bars": 2,
     })
     monkeypatch.setattr(ies, "_momentum", lambda x: {
-        "macd": 1.0, "macd_histogram": 1.0, "macd_direction": "BULLISH",
-        "tsi": 20.0, "tsi_direction": "BULLISH",
+        "macd": 1.0, "macd_signal": 0.5, "macd_histogram": 1.0, "macd_direction": "BULLISH",
+        "tsi": 20.0, "tsi_signal": 10.0, "tsi_direction": "BULLISH",
     })
     monkeypatch.setattr(ies, "_adx", lambda x: 30.0)
-    monkeypatch.setattr(zone_quality_evaluator, "evaluate_zone_quality", lambda *args, **kwargs: {
-        "status": "VALID", "score": 90, "classification": "STRONG INSTITUTIONAL ZONE",
-    })
     frame.loc[111, "low"] = 81.0
     frame.loc[111, "high"] = 83.5
     frame.loc[111, "close"] = 83.0
@@ -122,11 +148,17 @@ def test_golden_cross_inside_zone_retest_and_momentum_reaches_entry_ready(monkey
     frame.loc[frame.index[-1], "volume"] = 250.0
     result = evaluate_golden_cross_setup(frame, "BUY", [{
         "kind": "DEMAND", "low": zone_low, "high": zone_high,
-        "strength": 9, "fresh": True,
+        "strength": 9, "fresh": True, "test_count": 0,
+        "displacement_confirmed": True, "bos_confirmed": True,
+        "liquidity_sweep_confirmed": True, "fvg_confirmed": True,
+        "volume_confirmed": True, "volume_direction": "BULLISH",
+        "higher_timeframe_aligned": True, "opposing_room_confirmed": True,
     }])
     assert result["state"] == OpportunityState.ENTRY_READY.value
     assert result["cross"]["cross_event_id"] == "cross-ready"
     assert result["zone_event_id"]
+    assert result["zone_quality"]["status"] == "VALID"
+    assert result["zone_quality"]["score"] >= 70
     assert all(result["confirmations"].values())
 
 

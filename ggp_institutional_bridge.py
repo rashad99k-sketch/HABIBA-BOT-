@@ -578,7 +578,8 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
                 structural_stop=float(_gc_stop),
                 score=float(golden_cross.get("zone_quality", {}).get("score", 0) or 0),
                 retest_timestamp=int(golden_cross["retest"]["timestamp"]),
-            )
+                trigger_timestamp=int(golden_cross.get("trigger_timestamp") or (golden_cross.get("trigger") or {}).get("timestamp") or 0),
+                )
             decision = AUTHORITY.decide(_gc_decision, decision, risk_ok=True)
 
     # Early-cross is an existing evidence-gated path: it can promote only a fresh
@@ -723,6 +724,8 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             "zone_event_id": str(_gc.get("zone_event_id") or ""),
             "origin_timestamp": int((_gc.get("cross") or {}).get("cross_timestamp") or 0),
             "retest_timestamp": int((_gc.get("retest") or {}).get("timestamp") or 0),
+            "trigger_timestamp": int((_gc.get("trigger") or {}).get("timestamp") or _gc.get("trigger_timestamp") or 0),
+            "max_retest_trigger_bars": 3,
             "entry_zone_low": float((_gc.get("zone") or {}).get("low") or 0),
             "entry_zone_high": float((_gc.get("zone") or {}).get("high") or 0),
             "zone_quality": _gc_quality,
@@ -827,9 +830,10 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         try:
             _origin_ts = int(decision.origin_timestamp)
             _retest_ts = int(decision.retest_timestamp or 0)
+            _trigger_ts = int(getattr(decision, "trigger_timestamp", 0) or 0)
             _latest_ts = int(closed["timestamp"].iloc[-1])
         except (TypeError, ValueError, OverflowError):
-            _origin_ts = _retest_ts = _latest_ts = 0
+            _origin_ts = _retest_ts = _trigger_ts = _latest_ts = 0
         _engine_evidence = [str(value).strip() for value in (decision.evidence or ())]
         _retest_required = setup_name in {
             "LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL",
@@ -839,9 +843,16 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             (_retest_ts > _origin_ts and _retest_ts in _closed_ts and _latest_ts >= _retest_ts)
             if _retest_ts > 0 else not _retest_required
         )
+        _trigger_valid = (
+            not _retest_required
+            or (_trigger_ts > 0 and _trigger_ts in _closed_ts and _trigger_ts == _latest_ts
+                and _trigger_ts >= _retest_ts
+                and _trigger_ts - _retest_ts <= 3 * TIMEFRAME_SECONDS * 1000)
+        )
         _fresh_event = bool(
             decision.event_id and _origin_ts > 0 and _origin_ts in _closed_ts
             and _retest_valid
+            and _trigger_valid
             and _latest_ts >= _origin_ts
             and _latest_ts - _origin_ts <= 48 * TIMEFRAME_SECONDS * 1000
             and _engine_evidence
@@ -855,6 +866,8 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             "event_id": str(decision.event_id or ""),
             "origin_timestamp": _origin_ts,
             "retest_timestamp": _retest_ts,
+            "trigger_timestamp": int(getattr(decision, "trigger_timestamp", 0) or 0),
+            "max_retest_trigger_bars": 3,
             "max_event_age_bars": 48,
         }
         if setup_name == "TREND_CONTINUATION_RETEST":
@@ -1009,6 +1022,8 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             "entry_zone_low": _zone_low,
             "entry_zone_high": _zone_high,
             "entry_zone_kind": _retest_zone_kind or ("ORDER_BLOCK" if ob_ok else "FVG" if fvg_ok else "SUPPORT" if side == "BUY" else "RESISTANCE"),
+            "trigger_timestamp": int(getattr(decision, "trigger_timestamp", 0) or 0),
+            "max_retest_trigger_bars": 3,
         })
         try:
             _zone_distance = (
@@ -1083,6 +1098,7 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         "early_cross": early_cross, "cross_event_id": early_cross.get("cross_event_id"),
         "golden_cross": golden_cross,
         "golden_cross_event_id": (golden_cross.get("cross") or {}).get("cross_event_id"),
+        "golden_cross_trigger_timestamp": golden_cross.get("trigger_timestamp") or (golden_cross.get("trigger") or {}).get("timestamp"),
         "golden_cross_zone_quality": golden_cross.get("zone_quality"),
         "zone_retest_gate": zone_retest_gate,
         "zone_quality": _cross_zone_quality if setup_name == "EARLY_CROSS_CONTINUATION" else None,

@@ -23,6 +23,7 @@ PRICE_ACTION_SETUPS = frozenset({
     "EXHAUSTION_REVERSAL",
 })
 GOLDEN_CROSS_SETUP = "INSTITUTIONAL_GOLDEN_CROSS"
+GOLDEN_CROSS_MAX_RETEST_TRIGGER_BARS = 3
 
 
 class OpportunityState(str, Enum):
@@ -108,10 +109,13 @@ def _momentum(x: pd.DataFrame) -> dict[str, Any]:
     tsi_num = change.ewm(span=25, adjust=False).mean().ewm(span=13, adjust=False).mean()
     tsi_den = change.abs().ewm(span=25, adjust=False).mean().ewm(span=13, adjust=False).mean()
     tsi = 100 * tsi_num / tsi_den.replace(0, float("nan"))
-    return {"macd": float(macd.iloc[-1]), "macd_histogram": float(hist.iloc[-1]),
-            "macd_direction": "BULLISH" if hist.iloc[-1] > hist.iloc[-2] else "BEARISH",
+    tsi_signal = tsi.ewm(span=9, adjust=False).mean()
+    return {"macd": float(macd.iloc[-1]), "macd_signal": float(signal.iloc[-1]),
+            "macd_histogram": float(hist.iloc[-1]),
+            "macd_direction": "BULLISH" if macd.iloc[-1] > signal.iloc[-1] else "BEARISH",
             "tsi": float(tsi.iloc[-1]) if _finite(tsi.iloc[-1]) else None,
-            "tsi_direction": "BULLISH" if tsi.iloc[-1] > tsi.iloc[-2] else "BEARISH"}
+            "tsi_signal": float(tsi_signal.iloc[-1]) if _finite(tsi_signal.iloc[-1]) else None,
+            "tsi_direction": "BULLISH" if tsi.iloc[-1] > tsi_signal.iloc[-1] else "BEARISH"}
 
 
 def detect_ema50_100_cross(frame: pd.DataFrame, side: str, *, now_ms: Optional[int] = None,
@@ -123,17 +127,25 @@ def detect_ema50_100_cross(frame: pd.DataFrame, side: str, *, now_ms: Optional[i
         return {"status": "WAIT", "reason": "INSUFFICIENT_CLOSED_HISTORY", "strategy": INSTITUTIONAL_ZONE_GOLDEN_CROSS}
     ema50 = x.close.ewm(span=50, adjust=False, min_periods=50).mean()
     ema100 = x.close.ewm(span=100, adjust=False, min_periods=100).mean()
-    cross_idx = None
-    for idx in range(max(1, len(x) - max(1, int(max_age_bars)) - 1), len(x)):
+    scan_start = max(1, len(x) - max(1, int(max_age_bars)) - 1)
+    events = []
+    for idx in range(scan_start, len(x)):
         prev_gap = float(ema50.iloc[idx - 1] - ema100.iloc[idx - 1])
         gap = float(ema50.iloc[idx] - ema100.iloc[idx])
-        crossed = prev_gap <= 0 < gap if direction == "BUY" else prev_gap >= 0 > gap
-        if crossed:
-            cross_idx = idx
-            break
-    if cross_idx is None:
+        if prev_gap <= 0 < gap:
+            events.append((idx, "BUY"))
+        elif prev_gap >= 0 > gap:
+            events.append((idx, "SELL"))
+    if not events:
         return {"status": "WAIT", "reason": "NO_FRESH_EMA50_EMA100_CROSS", "strategy": INSTITUTIONAL_ZONE_GOLDEN_CROSS,
             "ema50": float(ema50.iloc[-1]), "ema100": float(ema100.iloc[-1])}
+    cross_idx, latest_direction = events[-1]
+    if latest_direction != direction:
+        return {"status": "WAIT", "reason": "LATEST_EMA50_EMA100_EVENT_IS_OPPOSITE",
+                "strategy": INSTITUTIONAL_ZONE_GOLDEN_CROSS, "direction": direction,
+                "latest_event_direction": latest_direction,
+                "latest_event_timestamp": int(x.timestamp.iloc[cross_idx]),
+                "ema50": float(ema50.iloc[-1]), "ema100": float(ema100.iloc[-1])}
     ts = int(x.timestamp.iloc[cross_idx])
     event_id = hashlib.sha256(f"{ts}|{direction}|EMA50_100".encode()).hexdigest()[:24]
     return {"status": "CONFIRMED", "reason": "CLOSED_EMA50_EMA100_CROSS", "strategy": INSTITUTIONAL_ZONE_GOLDEN_CROSS,
@@ -171,6 +183,7 @@ def evaluate_golden_cross_setup(
                      "SELL": {"SUPPLY", "ORDER_BLOCK", "RESISTANCE", "BEARISH"}}.get(direction, set())
     selected = None
     quality = None
+    valid_candidates = []
     for raw in zones or ():
         if not isinstance(raw, Mapping):
             continue
@@ -187,15 +200,19 @@ def evaluate_golden_cross_setup(
         candidate.setdefault("zone_id", f"zone:{direction}:{int(cross_ts)}:{low:.12g}:{high:.12g}")
         candidate.setdefault("formation_timestamp", candidate.get("available_timestamp", cross_ts))
         candidate.setdefault("fresh", True)
-        quality = evaluate_zone_quality(
+        candidate_quality = evaluate_zone_quality(
             direction, candidate, x.to_dict("records"),
             crossover={"status": "ACCEPT", "timestamp": cross_ts,
                        "cross_event_id": cross["cross_event_id"]},
             as_of_timestamp=int(x.timestamp.iloc[-1]),
         )
-        if quality.get("status") == "VALID" and int(quality.get("score", 0) or 0) >= 70:
-            selected = candidate
-            break
+        if candidate_quality.get("status") == "VALID" and int(candidate_quality.get("score", 0) or 0) >= 70:
+            distance = abs((float(candidate["low"]) + float(candidate["high"])) / 2.0 - float(cross_candle.close))
+            valid_candidates.append((int(candidate_quality.get("score", 0) or 0),
+                                     bool(candidate.get("fresh", False)), -distance,
+                                     candidate, candidate_quality))
+    if valid_candidates:
+        _, _, _, selected, quality = max(valid_candidates, key=lambda item: item[:3])
     if selected is None:
         base.update({"state": OpportunityState.INVALIDATED.value,
                      "reason": "CROSS_OUTSIDE_STRONG_INSTITUTIONAL_ZONE",
@@ -203,19 +220,65 @@ def evaluate_golden_cross_setup(
         return base
 
     retest = None
+    invalidated = False
     for i in range(cross_idx + 1, len(x)):
         candle = x.iloc[i]
+        if ((direction == "BUY" and float(candle.close) < float(selected["low"])) or
+                (direction == "SELL" and float(candle.close) > float(selected["high"]))):
+            invalidated = True
+            break
         touched = float(candle.low) <= float(selected["high"]) and float(candle.high) >= float(selected["low"])
         rejected = ((direction == "BUY" and candle.close > candle.open and candle.close > selected["high"]) or
                     (direction == "SELL" and candle.close < candle.open and candle.close < selected["low"]))
         if touched:
-            retest = {"timestamp": int(candle.timestamp), "cross_event_id": cross["cross_event_id"],
-                      "confirmed": bool(rejected)}
             if rejected:
+                retest = {"timestamp": int(candle.timestamp), "cross_event_id": cross["cross_event_id"],
+                          "zone_id": str(selected["zone_id"]), "confirmed": True}
                 break
+    if invalidated:
+        base.update({"state": OpportunityState.INVALIDATED.value,
+                     "reason": "SELECTED_ZONE_INVALIDATED_BEFORE_RETEST",
+                     "zone": selected, "zone_quality": quality})
+        return base
     if not retest or not retest.get("confirmed"):
         base.update({"state": OpportunityState.WAITING_FOR_RETEST.value,
                      "reason": "RETEST_FAILED_OR_PENDING", "zone": selected,
+                     "zone_quality": quality, "retest": retest})
+        return base
+    quality = evaluate_zone_quality(
+        direction, selected, x.to_dict("records"),
+        crossover={"status": "ACCEPT", "timestamp": cross_ts,
+                   "cross_event_id": cross["cross_event_id"]},
+        retest=retest,
+        as_of_timestamp=int(x.timestamp.iloc[-1]),
+    )
+    if quality.get("status") != "VALID" or int(quality.get("score", 0) or 0) < 70:
+        base.update({"state": OpportunityState.INVALIDATED.value,
+                     "reason": "RETEST_ZONE_QUALITY_INVALIDATED",
+                     "zone": selected, "zone_quality": quality, "retest": retest})
+        return base
+    trigger = retest
+    retest_idx = next(i for i, ts in enumerate(x.timestamp) if int(ts) == int(retest["timestamp"]))
+    for i in range(retest_idx + 1, min(len(x), retest_idx + 1 + GOLDEN_CROSS_MAX_RETEST_TRIGGER_BARS)):
+        candle = x.iloc[i]
+        if ((direction == "BUY" and float(candle.close) < float(selected["low"])) or
+                (direction == "SELL" and float(candle.close) > float(selected["high"]))):
+            base.update({"state": OpportunityState.INVALIDATED.value,
+                         "reason": "SELECTED_ZONE_INVALIDATED_BEFORE_TRIGGER",
+                         "zone": selected, "zone_quality": quality, "retest": retest})
+            return base
+        triggered = ((direction == "BUY" and candle.close > selected["high"] and candle.close > candle.open) or
+                     (direction == "SELL" and candle.close < selected["low"] and candle.close < candle.open))
+        if triggered:
+            trigger = {"timestamp": int(candle.timestamp), "cross_event_id": cross["cross_event_id"],
+                       "zone_id": str(selected["zone_id"]), "retest_timestamp": int(retest["timestamp"]),
+                       "confirmed": True}
+            break
+    if int(trigger["timestamp"]) != int(retest["timestamp"]) and int(trigger["timestamp"]) - int(retest["timestamp"]) > GOLDEN_CROSS_MAX_RETEST_TRIGGER_BARS * timeframe_ms:
+        trigger = None
+    if trigger is None:
+        base.update({"state": OpportunityState.WAITING_FOR_CONFIRMATION.value,
+                     "reason": "RETEST_TRIGGER_WINDOW_EXPIRED", "zone": selected,
                      "zone_quality": quality, "retest": retest})
         return base
     momentum = _momentum(x)
@@ -224,10 +287,10 @@ def evaluate_golden_cross_setup(
     volume_ratio = float(x.volume.iloc[-1]) / volume_base if volume_base > 0 else 0.0
     expected = "BULLISH" if direction == "BUY" else "BEARISH"
     momentum_ok = ((momentum["macd_direction"] == expected and momentum["tsi_direction"] == expected)
-                   and ((direction == "BUY" and momentum["macd_histogram"] > 0) or
-                        (direction == "SELL" and momentum["macd_histogram"] < 0)))
-    confirmations = {"macd": momentum["macd_direction"] == expected,
-                     "tsi": momentum["tsi_direction"] == expected,
+                   and ((direction == "BUY" and momentum["macd_histogram"] > 0 and momentum["macd"] > momentum["macd_signal"] and momentum["tsi"] > momentum["tsi_signal"]) or
+                        (direction == "SELL" and momentum["macd_histogram"] < 0 and momentum["macd"] < momentum["macd_signal"] and momentum["tsi"] < momentum["tsi_signal"])))
+    confirmations = {"macd": momentum["macd_direction"] == expected and ((direction == "BUY" and momentum["macd"] > momentum["macd_signal"]) or (direction == "SELL" and momentum["macd"] < momentum["macd_signal"])),
+                     "tsi": momentum["tsi_direction"] == expected and ((direction == "BUY" and momentum["tsi"] > momentum["tsi_signal"]) or (direction == "SELL" and momentum["tsi"] < momentum["tsi_signal"])),
                      "adx": _finite(adx) and adx >= 18,
                      "volume": volume_ratio >= 1.0,
                      "momentum": momentum_ok}
@@ -237,9 +300,10 @@ def evaluate_golden_cross_setup(
                      "zone_quality": quality, "retest": retest,
                      "confirmations": confirmations, "adx": adx, "volume_ratio": volume_ratio})
         return base
-    event_id = hashlib.sha256(f"{cross['cross_event_id']}|{selected['zone_id']}|{retest['timestamp']}".encode()).hexdigest()[:24]
+    event_id = hashlib.sha256(f"{cross['cross_event_id']}|{selected['zone_id']}|{retest['timestamp']}|{trigger['timestamp']}".encode()).hexdigest()[:24]
     return {**base, "state": OpportunityState.ENTRY_READY.value, "reason": "GOLDEN_CROSS_ENTRY_READY",
             "zone": selected, "zone_quality": quality, "retest": retest,
+            "trigger": trigger, "trigger_timestamp": int(trigger["timestamp"]),
             "confirmations": confirmations, "adx": adx, "volume_ratio": volume_ratio,
             "event_id": event_id, "zone_event_id": str(selected["zone_id"])}
 

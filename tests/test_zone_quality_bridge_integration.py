@@ -19,6 +19,7 @@ class _Decision:
         self.event_id = "decision-event-1"
         self.origin_timestamp = origin_ts
         self.retest_timestamp = retest_ts
+        self.trigger_timestamp = retest_ts + 900_000 if retest_ts else 0
         self.invalidation_level = 99.0
         self.structural_stop = 98.5
         self.score = 90.0
@@ -30,6 +31,7 @@ class _Decision:
             "rejection_reasons": list(self.rejection_reasons),
             "event_id": self.event_id, "origin_timestamp": self.origin_timestamp,
             "retest_timestamp": self.retest_timestamp,
+            "trigger_timestamp": self.trigger_timestamp,
             "invalidation_level": self.invalidation_level,
             "structural_stop": self.structural_stop, "score": self.score,
         }

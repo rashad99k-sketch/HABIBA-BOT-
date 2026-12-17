@@ -11517,6 +11517,7 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
         try:
             cross_ts = int(cross.get("cross_timestamp"))
             retest_ts = int(retest.get("timestamp"))
+            trigger_ts = int((golden.get("trigger") or {}).get("timestamp") or golden.get("trigger_timestamp"))
             zone_low = float(zone.get("low"))
             zone_high = float(zone.get("high"))
             score = float(quality.get("score"))
@@ -11530,9 +11531,15 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
             or str(context.get("golden_cross_event_id")) != str(cross.get("cross_event_id"))
             or str(gate.get("cross_event_id")) != str(cross.get("cross_event_id"))
             or str(gate.get("zone_event_id")) != str(golden.get("zone_event_id"))
+            or str((golden.get("trigger") or {}).get("cross_event_id")) != str(cross.get("cross_event_id"))
+            or str((golden.get("trigger") or {}).get("zone_id")) != str(golden.get("zone_event_id"))
             or cross_ts not in closed_timestamps
             or retest_ts not in closed_timestamps
-            or not (cross_ts < retest_ts <= latest_ts)
+            or trigger_ts not in closed_timestamps
+            or not (cross_ts < retest_ts <= trigger_ts <= latest_ts)
+            or trigger_ts != latest_ts
+            or trigger_ts - retest_ts > int(gate.get("max_retest_trigger_bars", 3)) * timeframe_ms
+            or int((golden.get("trigger") or {}).get("retest_timestamp") or retest_ts) != retest_ts
             or score < 70
             or not confirmations or not all(confirmations.values())
             or not (0 < zone_low < zone_high)
@@ -11565,6 +11572,8 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
             zone_low = float(independent.get("entry_zone_low", context.get("entry_zone_low")))
             zone_high = float(independent.get("entry_zone_high", context.get("entry_zone_high")))
             max_zone_distance = float(independent.get("max_entry_zone_distance_atr", 1.5))
+            trigger_ts = int(independent.get("trigger_timestamp") or 0)
+            max_retest_trigger_bars = int(independent.get("max_retest_trigger_bars", 3))
         except (TypeError, ValueError, OverflowError):
             return False, "independent_setup_location_or_event_proof_missing"
         if (
@@ -11580,6 +11589,9 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
                 and not (retest_ts > origin_ts and retest_ts in closed_timestamps and latest_ts >= retest_ts)
             )
             or (retest_ts > 0 and (retest_ts not in closed_timestamps or retest_ts <= origin_ts or latest_ts < retest_ts))
+            or (setup_name in {"LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL", "EXHAUSTION_REVERSAL", "TREND_CONTINUATION_RETEST"}
+                and (trigger_ts <= 0 or trigger_ts not in closed_timestamps or trigger_ts != latest_ts
+                     or trigger_ts < retest_ts or trigger_ts - retest_ts > max_retest_trigger_bars * timeframe_ms))
             or not context.get("evidence")
             or not all(math.isfinite(v) for v in (zone_low, zone_high, max_zone_distance))
             or zone_low <= 0 or zone_high <= zone_low or max_zone_distance <= 0

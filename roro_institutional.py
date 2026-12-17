@@ -51,6 +51,7 @@ class InstitutionalDecision:
     structural_stop: Optional[float] = None
     score: float = 0.0
     retest_timestamp: Optional[int] = None
+    trigger_timestamp: Optional[int] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -539,7 +540,8 @@ class ReversalEngine:
         return InstitutionalDecision(DecisionState.ENTRY_READY.value, setup_name, side,
                                      "reversal_sequence_confirmed", evidence, (),
                                      location_event_id, ts, level, stop, min(100.0, score),
-                                     retest_timestamp=int(retest.timestamp))
+                                     retest_timestamp=int(retest.timestamp),
+                                     trigger_timestamp=int(last.timestamp))
 
 
 class ContinuationEngine:
@@ -699,7 +701,8 @@ class ContinuationEngine:
         return InstitutionalDecision(DecisionState.ENTRY_READY.value, "TREND_CONTINUATION_RETEST", side,
                                      "continuation_sequence_confirmed", evidence, (),
                                      location_event_id, ts, broken_level, stop, min(100.0, score),
-                                     retest_timestamp=int(retest.timestamp))
+                                     retest_timestamp=int(retest.timestamp),
+                                     trigger_timestamp=int(last.timestamp))
 
 
 class UnifiedEntryAuthority:

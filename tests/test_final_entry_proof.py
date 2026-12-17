@@ -162,6 +162,7 @@ def _independent_context(setup_type):
         # Reversal/retest setups require a closed-candle retest linked to the event.
         # Acceptance continuation is allowed to authorize without one.
         "retest_timestamp": LATEST,
+        "trigger_timestamp": LATEST,
         "entry_zone_low": 99.5,
         "entry_zone_high": 100.5,
         "max_entry_zone_distance_atr": 1.5,
