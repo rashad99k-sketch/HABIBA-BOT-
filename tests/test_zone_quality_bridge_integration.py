@@ -437,6 +437,8 @@ def test_exact_support_zone_contract_flows_from_bridge_quality_into_final_entry_
     assert gate["zone_quality"]["zone_high"] == gate["entry_zone_high"]
 
     context = {
+        "symbol": result["symbol"],
+        "exchange_symbol": result["exchange_symbol"],
         "setup_type": result["decision_setup_type"],
         "event_id": result["event_id"],
         "side": "BUY",
