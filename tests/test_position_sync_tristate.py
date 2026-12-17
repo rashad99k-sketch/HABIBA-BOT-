@@ -24,6 +24,12 @@ def isolated_live_position_state(monkeypatch):
     memory_before = copy.deepcopy(ggpbot.MEMORY)
     dashboard_before = copy.deepcopy(ggpbot.DASHBOARD_STATE)
     block_before = ggpbot.RECOVERY_BLOCK_ENTRIES
+    manager_before = {
+        "last_management_ts": ggpbot._live_manager.last_management_ts,
+        "last_position_sync_ts": ggpbot._live_manager.last_position_sync_ts,
+        "_last_liquidation_snapshot_ts": ggpbot._live_manager._last_liquidation_snapshot_ts,
+        "lifecycle_state": ggpbot._live_manager.lifecycle_state,
+    }
 
     monkeypatch.setattr(ggpbot, "PAPER_MODE", False)
     monkeypatch.setattr(ggpbot, "MODE_LIVE", True)
@@ -69,6 +75,10 @@ def isolated_live_position_state(monkeypatch):
     ggpbot.DASHBOARD_STATE.clear()
     ggpbot.DASHBOARD_STATE.update(dashboard_before)
     ggpbot.RECOVERY_BLOCK_ENTRIES = block_before
+    ggpbot._live_manager.last_management_ts = manager_before["last_management_ts"]
+    ggpbot._live_manager.last_position_sync_ts = manager_before["last_position_sync_ts"]
+    ggpbot._live_manager._last_liquidation_snapshot_ts = manager_before["_last_liquidation_snapshot_ts"]
+    ggpbot._live_manager.lifecycle_state = manager_before["lifecycle_state"]
 
 
 def test_unknown_position_read_preserves_open_exposure_and_blocks_new_entries(
