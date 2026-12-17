@@ -443,7 +443,7 @@ def test_doge_example_33_35_sell_allocation_binding():
 # proving the 50% allocation reached the order, and BUY/SELL use the same size.
 # --------------------------------------------------------------------------- #
 def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05):
-    """Drive ggpbot.execute_entry in PAPER mode and return captured logs + STATE."""
+    """Drive the real execute_entry sizing path with a valid test-only institutional context."""
     import numpy as np
     import pandas as pd
     import ggpbot
@@ -451,6 +451,11 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
     logs = []
     monkeypatch.setattr(ggpbot, "PAPER_MODE", True)
     monkeypatch.setattr(ggpbot, "MODE_LIVE", False)
+    # This suite validates sizing/execution invariants; momentum behavior has its own tests.
+    monkeypatch.setattr(
+        ggpbot, "evaluate_institutional_momentum_gate",
+        lambda *args, **kwargs: {"valid": True, "allowed": True, "momentum_grade": "STRONG"},
+    )
     ggpbot.paper["balance"] = balance
     ggpbot.paper["position"] = None
     for key in ("open", "in_position"):
@@ -460,7 +465,7 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
     ggpbot.TRADE_STATE["in_position"] = False
     ggpbot._ACTIVE_TRADE = False
 
-    # Realistic OHLCV frame so ADX/DI/structure engines have data.
+    # Supply the completed OHLCV frame required by the production momentum boundary.
     n = 120
     ts = [1_700_000_000_000 + i * 900_000 for i in range(n)]
     base = np.linspace(0.055, price, n)
@@ -499,15 +504,16 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
             "symbol": canonical,
             "side": side,
         },
+        "closed_candle_frame": frame,
     }
     try:
-        ok = ggpbot.execute_entry(side, "DOGE/USDT", price, stop, tp1, tp2, 80,
-                                  "test", 0.001, "TREND", "RORO_INSTITUTIONAL", "TREND")
+        ok = ggpbot.execute_entry(
+            side, "DOGE/USDT", price, stop, tp1, tp2, 80,
+            "test", 0.001, "TREND", "RORO_INSTITUTIONAL", "TREND",
+        )
     finally:
         ggpbot._ENTRY_AUTHORITY_LOCAL.context = None
     return ok, logs, ggpbot.STATE
-
-
 def test_execute_entry_audit_proves_50pct_reached_the_order(monkeypatch):
     ok, logs, state = _run_execute_entry(monkeypatch, side="BUY", balance=100.0)
     audit = [m for m in logs if "POSITION_SIZING_AUDIT" in m]
