@@ -1338,7 +1338,7 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             and np.isfinite(_zone_low) and np.isfinite(_zone_high)
             and 0 < _zone_low < _zone_high):
         _zone_low = _zone_high = None
-    if _zone_low is None:
+    if _zone_low is None and not _retest_zone_kind:
         _sr = context.get("support_resistance") if isinstance(context.get("support_resistance"), dict) else {}
         _sr_key = "supports" if side == "BUY" else "resistances"
         _sr_rows = _sr.get(_sr_key, []) if isinstance(_sr.get(_sr_key, []), list) else []
