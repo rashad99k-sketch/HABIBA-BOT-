@@ -80,3 +80,17 @@ def test_golden_cross_readiness_still_requires_its_own_cross_momentum_and_volume
     assert result["points"]["setup_event"] == 10
     assert result["points"]["momentum"] == 10
     assert result["points"]["volume"] == 10
+
+
+
+def test_independent_strategy_event_freshness_uses_its_own_age_not_cross_age():
+    result = evaluate_entry_readiness(
+        setup_type="FAILED_AUCTION_REVERSAL",
+        cross={},
+        early_cross={"status": "NOT_USED"},
+        cross_age_bars=49,
+        **_base(),
+    )
+
+    assert result["points"]["event_freshness"] == 0
+    assert "Setup freshness unavailable or stale" in result["blockers"]
