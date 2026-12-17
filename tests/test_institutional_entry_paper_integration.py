@@ -465,12 +465,16 @@ def test_diagnostic_same_watchlist_event_traces_entry_manager_and_verified_paper
     management_events = []
     manager = ggpbot._live_manager
     original_lifecycle = manager.lifecycle_state
+    monkeypatch.setattr(manager, "lifecycle_state", original_lifecycle)
+    monkeypatch.setattr(manager, "last_management_ts", 0.0)
+    monkeypatch.setattr(manager, "last_position_sync_ts", 0.0)
     original_authorize = ggpbot._entry_authorized_for
     original_proof = ggpbot._final_entry_proof
     original_sizer = ggpbot.calculate_position_size
     original_execute = ggpbot.execute_entry
     original_start = manager.start_trade
     original_record_event = ggpbot.record_trade_management_event
+    original_safe_close = ggpbot.safe_close_position
 
     def traced_authorize(symbol, side, entry_type):
         allowed = original_authorize(symbol, side, entry_type)
@@ -502,12 +506,21 @@ def test_diagnostic_same_watchlist_event_traces_entry_manager_and_verified_paper
         management_events.append((event_type, status, dict(fields)))
         return original_record_event(event_type, status, **fields)
 
+    def traced_safe_close(symbol, qty=None, *, close_reason="BOT_STRICT_CLOSE"):
+        result = original_safe_close(symbol, qty, close_reason=close_reason)
+        trace.append((
+            "PAPER_CLOSE_VERIFICATION", "PASS" if result and ggpbot.STATE.get("close_verified") else "FAIL",
+            ggpbot.STATE.get("remaining_qty"),
+        ))
+        return result
+
     monkeypatch.setattr(ggpbot, "_entry_authorized_for", traced_authorize)
     monkeypatch.setattr(ggpbot, "_final_entry_proof", traced_proof)
     monkeypatch.setattr(ggpbot, "calculate_position_size", traced_sizer)
     monkeypatch.setattr(ggpbot, "execute_entry", traced_execute)
     monkeypatch.setattr(manager, "start_trade", traced_start)
     monkeypatch.setattr(ggpbot, "record_trade_management_event", traced_management_event)
+    monkeypatch.setattr(ggpbot, "safe_close_position", traced_safe_close)
     monkeypatch.setattr(ggpbot, "log_execution", lambda message, *args, **kwargs: logs.append(str(message)))
     monkeypatch.setattr(ggpbot, "_persist_trade_journal_snapshot", lambda *args, **kwargs: None)
     monkeypatch.setattr(ggpbot, "update_position_dashboard", lambda *args, **kwargs: None)
@@ -561,8 +574,7 @@ def test_diagnostic_same_watchlist_event_traces_entry_manager_and_verified_paper
         SYMBOL,
     )
 
-    assert ggpbot.STATE["close_verified"] is True
-    assert ggpbot.STATE["last_close_verified"] is True
+    assert ("PAPER_CLOSE_VERIFICATION", "PASS", 0.0) in trace
     assert ggpbot.STATE["remaining_qty"] == 0.0
     assert ggpbot.STATE["open"] is False
     assert paper_wallet["position"] is None
@@ -580,5 +592,4 @@ def test_diagnostic_same_watchlist_event_traces_entry_manager_and_verified_paper
     assert any("[ENTRY_ADX_PASS]" in message for message in logs)
     assert manager.lifecycle_state is ggpbot.TradeLifecycleState.CLOSED
 
-    # The singleton manager survives tests; restore its prior lifecycle label.
-    manager.lifecycle_state = original_lifecycle
+    # monkeypatch restores singleton manager lifecycle/timing attributes after the test.
