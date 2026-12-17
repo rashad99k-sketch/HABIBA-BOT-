@@ -258,6 +258,16 @@ def test_ready_independent_watchlist_reaches_real_execute_entry_and_opens_paper_
     assert state["tp1_price"] == (102.0 if side == "BUY" else 98.0)
     assert state["tp2_price"] == (103.0 if side == "BUY" else 97.0)
     assert state["native_sl_status"] == "PAPER_SIMULATED"
+    # The exact validated causal zone, quality snapshot, and event/retest
+    # identity must survive the authorization-to-position handoff unchanged.
+    assert state["entry_zone_id"] == "paper-zone-1"
+    assert state["entry_zone_low"] == 99.5
+    assert state["entry_zone_high"] == 100.5
+    assert state["entry_zone_identity"]["zone_id"] == "paper-zone-1"
+    assert state["entry_zone_identity"]["entry_timestamp"] > 0
+    assert state["entry_zone_identity"]["event_id"] == "paper-event-1"
+    assert state["trade_id"]
+    assert state["position_leverage"] == ggpbot.LEVERAGE
     assert trade_state["in_position"] is True
     assert trade_state["symbol"] == SYMBOL
     assert trade_state["side"] == side
@@ -309,3 +319,77 @@ def test_independent_watchlist_rejects_bad_zone_capability_before_execute_entry(
     assert item["rejection_reason"] == (
         "ENTRY_WINDOW_MISSED_EXECUTION_PRICE_OUTSIDE_CROSS_AND_INSTITUTIONAL_ZONE"
     )
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    ["wrong_side", "wrong_setup", "wrong_zone", "stale_quality", "missing_retest_candle",
+     "retest_before_formation", "weak_zone", "moderate_without_scalp"],
+)
+def test_execute_entry_final_proof_rejects_mismatched_independent_evidence_before_risk_or_sizing(
+    monkeypatch, mutation
+):
+    """Test Final Proof directly so every negative assertion reaches the intended gate."""
+    from ggpbot import _final_entry_proof
+
+    frame = _closed_frame()
+    context_item = _watchlist_item(frame, side="BUY")
+    gate = copy.deepcopy(context_item["zone_retest_gate"])
+    context = {
+        "setup_type": "FAILED_AUCTION_REVERSAL",
+        "event_id": "paper-event-1",
+        "side": "BUY",
+        "independent_setup_gate": gate,
+        "zone_retest_gate": gate,
+        "final_entry_proof_required": True,
+        "evidence": list(context_item["evidence"]),
+        "closed_candle_frame": frame,
+        "timeframe_ms": TIMEFRAME_MS,
+    }
+    if mutation == "wrong_side":
+        context["side"] = "SELL"
+    elif mutation == "wrong_setup":
+        gate["setup_type"] = "LIQUIDITY_SWEEP_REVERSAL"
+    elif mutation == "wrong_zone":
+        gate["zone_quality"]["zone_id"] = "other-zone"
+    elif mutation == "stale_quality":
+        gate["zone_quality_as_of_timestamp"] -= TIMEFRAME_MS
+    elif mutation == "missing_retest_candle":
+        gate["retest_timestamp"] -= TIMEFRAME_MS
+    elif mutation == "retest_before_formation":
+        gate["zone_formation_timestamp"] = gate["retest_timestamp"] + TIMEFRAME_MS
+    elif mutation == "weak_zone":
+        gate["zone_quality"]["score"] = 48.0
+        gate["zone_quality"]["classification"] = "WEAK BULLISH"
+    elif mutation == "moderate_without_scalp":
+        gate["zone_quality"]["score"] = 60.0
+        gate["zone_quality"]["classification"] = "MODERATE BULLISH"
+        gate["zone_trade_mode"] = "TREND"
+
+    ok, reason = _final_entry_proof(
+        context, "BUY", execution_price=100.2, atr_value=1.0
+    )
+    assert ok is False, f"{mutation} unexpectedly passed final proof: {reason}"
+
+
+def test_final_proof_rejects_out_of_zone_price_on_exact_same_event_and_zone():
+    from ggpbot import _final_entry_proof
+
+    frame = _closed_frame()
+    item = _watchlist_item(frame)
+    gate = copy.deepcopy(item["zone_retest_gate"])
+    context = {
+        "setup_type": "FAILED_AUCTION_REVERSAL",
+        "event_id": "paper-event-1",
+        "side": "BUY",
+        "independent_setup_gate": gate,
+        "final_entry_proof_required": True,
+        "evidence": list(item["evidence"]),
+        "closed_candle_frame": frame,
+        "timeframe_ms": TIMEFRAME_MS,
+    }
+    ok, reason = _final_entry_proof(
+        context, "BUY", execution_price=102.2, atr_value=1.0
+    )
+    assert ok is False
+    assert reason.startswith("independent_setup_entry_chased_zone=")
