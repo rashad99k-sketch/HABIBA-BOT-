@@ -88,6 +88,7 @@ from ggp_market_intelligence import (
 )
 from ggp_institutional_bridge import build_liquidity_pools
 from location_authority import validate_location_zone
+from institutional_momentum_gate import evaluate_institutional_momentum_gate
 from ggp_liquidation_guard import liquidation_precedes_stop
 from ggp_momentum_management import (
     macd_tsi_snapshot, classify_entry_quality, adaptive_single_target,
@@ -10605,7 +10606,7 @@ def _entry_authorized_for(symbol, side, entry_type):
     except Exception:
         canonical = normalize_symbol(symbol)
     direction = str(side or "").upper()
-    return bool(context.get("entry_authority") == "UNIFIED_WATCHLIST"
+    identity_ok = bool(context.get("entry_authority") == "UNIFIED_WATCHLIST"
         and context.get("setup_type") in allowed and context.get("event_id")
         and context.get("symbol") == canonical and context.get("side") == direction
         and str(entry_type or "").upper() == "RORO_INSTITUTIONAL"
@@ -10614,6 +10615,38 @@ def _entry_authorized_for(symbol, side, entry_type):
         and authorization.get("event_id") == context.get("event_id")
         and authorization.get("symbol") == canonical
         and authorization.get("side") == direction)
+    if not identity_ok:
+        return False
+
+    # MACD/TSI are a momentum-quality check, not a second strategy engine.
+    # Use the same OHLCV frame already produced by the institutional Watchlist;
+    # do not require a separate source token or duplicate timestamp handshake.
+    closed_frame = context.get("closed_candle_frame")
+    if closed_frame is None:
+        log_execution(f"[ENTRY_MOMENTUM_GATE] {canonical} {direction} blocked: market frame unavailable", "WARN")
+        return False
+
+    momentum = evaluate_institutional_momentum_gate(
+        closed_frame, direction, str(context.get("setup_type") or ""),
+        tsi_signal_period=7,
+    )
+    context["institutional_momentum_gate"] = momentum
+    if not momentum.get("valid") or not momentum.get("allowed"):
+        log_execution(
+            f"[ENTRY_MOMENTUM_GATE] {canonical} {direction} waiting "
+            f"setup={context.get('setup_type')} reason={momentum.get('reason')} "
+            f"MACD_EXPANDING={momentum.get('macd_expanding')} "
+            f"TSI_SUPPORT={momentum.get('tsi_supporting')}",
+            "WARN", debounce_key=f"entry_momentum_block:{canonical}:{direction}:{momentum.get('reason')}", debounce_sec=30,
+        )
+        return False
+    log_execution(
+        f"[ENTRY_MOMENTUM_GATE] {canonical} {direction} passed "
+        f"setup={context.get('setup_type')} MACD_EXPANDING=YES "
+        f"TSI_SUPPORT=YES GRADE={momentum.get('momentum_grade')}",
+        "INFO", debounce_key=f"entry_momentum_pass:{canonical}:{direction}", debounce_sec=30,
+    )
+    return True
 
 
 def smart_opportunity_selection():

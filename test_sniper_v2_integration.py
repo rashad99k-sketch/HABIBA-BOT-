@@ -410,7 +410,10 @@ def test_entry_capability_is_bound_to_thread_event_symbol_side_and_setup(monkeyp
             "symbol": canonical,
             "side": "BUY",
         },
+        "closed_candle_frame": _entry_test_frame(int(__import__("time").time() * 1000)),
     }
+    monkeypatch.setattr(ggpbot, "evaluate_institutional_momentum_gate",
+                        lambda *args, **kwargs: {"valid": True, "allowed": True})
     ggpbot._ENTRY_AUTHORITY_LOCAL.context = context
     try:
         assert ggpbot._entry_authorized_for(symbol, "BUY", "RORO_INSTITUTIONAL")
