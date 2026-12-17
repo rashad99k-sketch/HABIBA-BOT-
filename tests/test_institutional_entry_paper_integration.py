@@ -1,0 +1,311 @@
+"""Full institutional Watchlist -> authorization -> PAPER entry integration.
+
+The exchange spy deliberately fails on every order/balance endpoint: a passing
+test proves the full strategy path reaches the in-process PAPER position state
+without submitting any CCXT order.
+"""
+from __future__ import annotations
+
+import copy
+import math
+from types import SimpleNamespace
+
+import numpy as np
+import pandas as pd
+import pytest
+
+import ggpbot
+
+
+LATEST_TS = 1_800_000_000_000
+TIMEFRAME_MS = 900_000
+SYMBOL = "BTC/USDT:USDT"
+CANONICAL = "BTC"
+
+
+class _NoLiveOrderExchange:
+    def __init__(self):
+        self.create_order_calls = []
+        self.fetch_balance_calls = 0
+
+    def market(self, symbol):
+        return {"contractSize": 1.0}
+
+    def amount_to_precision(self, symbol, amount):
+        # Exchange-style downward amount quantization; never round above sizing.
+        return f"{math.floor(float(amount) * 100_000_000) / 100_000_000:.8f}"
+
+    def fetch_balance(self, *args, **kwargs):
+        self.fetch_balance_calls += 1
+        raise AssertionError("PAPER integration attempted a live balance endpoint")
+
+    def create_order(self, *args, **kwargs):
+        self.create_order_calls.append((args, kwargs))
+        raise AssertionError("PAPER integration attempted a live CCXT order")
+
+
+def _closed_frame():
+    timestamps = np.arange(100, dtype=np.int64) * TIMEFRAME_MS
+    timestamps += LATEST_TS - timestamps[-1]
+    close = np.linspace(99.5, 100.2, 100)
+    return pd.DataFrame({
+        "timestamp": timestamps,
+        "open": close - 0.05,
+        "high": close + 0.25,
+        "low": close - 0.25,
+        "close": close,
+        "volume": np.full(100, 1_000.0),
+    })
+
+
+def _watchlist_item(frame, side="BUY", *, gate_event_id="paper-event-1",
+                    quality_timestamp=None, price=100.2, zone_id="paper-zone-1"):
+    timestamps = [int(value) for value in frame["timestamp"]]
+    origin_ts = timestamps[-3]
+    formation_ts = timestamps[-10]
+    retest_ts = timestamps[-1]
+    direction = "BULLISH" if side == "BUY" else "BEARISH"
+    stop, tp1, tp2 = (
+        (98.0, 102.0, 103.0) if side == "BUY" else (102.0, 98.0, 97.0)
+    )
+    event_id = "paper-event-1"
+    gate = {
+        "allowed": True,
+        "mode": "INDEPENDENT_SETUP",
+        "setup_type": "FAILED_AUCTION_REVERSAL",
+        "event_id": gate_event_id,
+        "origin_timestamp": origin_ts,
+        "retest_timestamp": retest_ts,
+        "max_event_age_bars": 48,
+        "entry_zone_low": 99.5,
+        "entry_zone_high": 100.5,
+        "max_entry_zone_distance_atr": 1.5,
+        "zone_id": zone_id,
+        "zone_retest_event_id": gate_event_id,
+        "zone_trade_mode": "TREND",
+        "zone_formation_timestamp": formation_ts,
+        "zone_quality_as_of_timestamp": (
+            retest_ts if quality_timestamp is None else quality_timestamp
+        ),
+        "zone_quality": {
+            "zone_id": zone_id,
+            "side": side,
+            "status": "VALID",
+            "classification": f"STRONG {direction}",
+            "score": 82.0,
+        },
+    }
+    return {
+        "symbol": SYMBOL,
+        "exchange_symbol": SYMBOL,
+        "side": side,
+        "side_hints": [side],
+        "decision_state": "ENTRY_READY",
+        "decision_setup_type": "FAILED_AUCTION_REVERSAL",
+        "setup_type": "FAILED_AUCTION_REVERSAL",
+        "event_id": event_id,
+        "origin_timestamp": origin_ts,
+        "evidence": [
+            "failed_auction_confirmed",
+            "outside_acceptance_failed",
+            "reclaim_confirmed",
+            "closed_mss_confirmed",
+            "directional_trigger_confirmed",
+            f"post_mss_retest:{retest_ts}",
+        ],
+        "zone_retest_gate": gate,
+        "structural_stop": stop,
+        "entry_zone_low": 99.5,
+        "entry_zone_high": 100.5,
+        "score": 88.0,
+        "market_intelligence": {},
+        "order_block": None,
+        "fvg": None,
+        "support_resistance": {"supports": [], "resistances": []},
+        "capital_allocation_tier": "STANDARD_50_PERCENT",
+        "volume_confirmed": True,
+        "price_for_test_only": price,
+    }
+
+
+def _patch_watchlist_path(monkeypatch, frame, item, *, price=100.2):
+    consumed = []
+    memory = {
+        "_unified_watchlist_refresh_ok": True,
+        "watchlist": {CANONICAL: item},
+        "position_status": "FLAT",
+    }
+    monkeypatch.setattr(ggpbot, "MEMORY", memory)
+    monkeypatch.setattr(ggpbot, "STATE", {
+        "open": False, "recovery_hold": False, "execution_unresolved": False,
+    })
+    monkeypatch.setattr(ggpbot, "TRADE_STATE", {"in_position": False})
+    monkeypatch.setattr(ggpbot, "RECOVERY_BLOCK_ENTRIES", False)
+    monkeypatch.setattr(ggpbot, "daily_loss_cooldown_active", lambda: False)
+    monkeypatch.setattr(ggpbot, "refresh_unified_institutional_watchlist", lambda: None)
+    monkeypatch.setattr(ggpbot, "_integration_fetch_frame", lambda symbol: frame.copy())
+    monkeypatch.setattr(
+        ggpbot, "roro_validate_closed_frame",
+        lambda data, **kwargs: data.copy(),
+    )
+    monkeypatch.setattr(ggpbot, "validate_dataframe", lambda *args, **kwargs: True)
+    monkeypatch.setattr(
+        ggpbot, "roro_analyze_symbol_both",
+        lambda *args, **kwargs: copy.deepcopy(item),
+    )
+    monkeypatch.setattr(ggpbot, "_enrich_with_existing_gpp_engines", lambda *args, **kwargs: {})
+    monkeypatch.setattr(
+        ggpbot, "compute_atr",
+        lambda data: pd.Series(np.full(len(data), 1.0), index=data.index),
+    )
+    monkeypatch.setattr(ggpbot, "get_ticker_safe", lambda symbol: price)
+    monkeypatch.setattr(
+        ggpbot, "compute_sl_tp",
+        lambda _price, side, *_args, **_kwargs: (
+            (98.0, 102.0, 103.0) if side == "BUY" else (102.0, 98.0, 97.0)
+        ),
+    )
+    monkeypatch.setattr(ggpbot, "is_strong_candidate", lambda _item: False)
+    monkeypatch.setattr(ggpbot, "INSTITUTIONAL_TRADE_JOURNAL", None)
+    monkeypatch.setattr(ggpbot, "_persist_trade_journal_start", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        ggpbot, "RORO_ENTRY_AUTHORITY",
+        SimpleNamespace(consume=lambda event_id: consumed.append(event_id)),
+    )
+    return memory, consumed
+
+
+@pytest.mark.parametrize("side,price", [("BUY", 100.2), ("SELL", 99.8)])
+def test_ready_independent_watchlist_reaches_real_execute_entry_and_opens_paper_position(
+    monkeypatch, side, price
+):
+    """Exercise the real authorization, final-proof, sizing and PAPER entry path."""
+    frame = _closed_frame()
+    item = _watchlist_item(frame, side=side, price=price)
+    memory, consumed = _patch_watchlist_path(monkeypatch, frame, item, price=price)
+
+    exchange = _NoLiveOrderExchange()
+    paper_wallet = {"balance": 500.0, "position": None}
+    monkeypatch.setattr(ggpbot, "PAPER_MODE", True)
+    monkeypatch.setattr(ggpbot, "MODE_LIVE", False)
+    monkeypatch.setattr(ggpbot, "paper", paper_wallet)
+    monkeypatch.setattr(ggpbot, "ex", exchange)
+    monkeypatch.setattr(ggpbot, "get_ohlcv_safe", lambda *args, **kwargs: frame.copy())
+    monkeypatch.setattr(
+        ggpbot, "compute_adx",
+        lambda data: pd.Series(np.full(len(data), 25.0), index=data.index),
+    )
+    monkeypatch.setattr(
+        ggpbot, "get_di_components",
+        lambda data: (25.0, 10.0, None, None),
+    )
+    monkeypatch.setattr(
+        ggpbot, "detect_structure_shift",
+        lambda data: "bullish_shift" if side == "BUY" else "bearish_shift",
+    )
+    monkeypatch.setattr(
+        ggpbot, "trend_engine",
+        SimpleNamespace(get_trend_health=lambda data, direction: 5),
+    )
+    monkeypatch.setattr(
+        ggpbot, "_thesis_engine",
+        SimpleNamespace(build_thesis=lambda *args, **kwargs: SimpleNamespace(test_thesis=True)),
+    )
+    monkeypatch.setattr(ggpbot.MarketRegimeClassifier, "classify", lambda *args, **kwargs: "STRONG_TREND")
+    monkeypatch.setattr(
+        ggpbot.ConfidenceEngine, "calculate_initial_confidence",
+        lambda *args, **kwargs: 80.0,
+    )
+    monkeypatch.setattr(
+        ggpbot.ConfidenceEngine, "apply_institutional_modifiers",
+        lambda confidence, *args, **kwargs: confidence,
+    )
+    monkeypatch.setattr(
+        ggpbot.SmartMoneyEngine, "analyze_smart_money",
+        lambda *args, **kwargs: {
+            "smart_money_dominant": True,
+            "distribution_risk": 0.0,
+            "retail_euphoria": False,
+            "banker_pressure": 60.0,
+            "retailer_pressure": 40.0,
+        },
+    )
+    monkeypatch.setattr(
+        ggpbot.MomentumFlowEngine, "analyze_momentum_flow",
+        lambda *args, **kwargs: {
+            "trend_expansion": True,
+            "momentum_decay": False,
+            "continuation_strength": 60.0,
+            "momentum_health": 30.0,
+            "climax_risk": 0.0,
+        },
+    )
+    monkeypatch.setattr(ggpbot._live_manager, "start_trade", lambda *args, **kwargs: None)
+    monkeypatch.setattr(ggpbot, "update_position_dashboard", lambda *args, **kwargs: None)
+    monkeypatch.setattr(ggpbot, "tg_entry", lambda *args, **kwargs: None)
+    monkeypatch.setattr(ggpbot, "log_execution", lambda *args, **kwargs: None)
+
+    assert ggpbot.smart_opportunity_selection() is True
+
+    state = ggpbot.STATE
+    trade_state = ggpbot.TRADE_STATE
+    assert state["open"] is True
+    assert state["side"] == side
+    assert state["current_symbol"] == SYMBOL
+    assert state["qty"] > 0
+    assert state["entry"] == price
+    assert state["sl"] == (98.0 if side == "BUY" else 102.0)
+    assert state["tp1_price"] == (102.0 if side == "BUY" else 98.0)
+    assert state["tp2_price"] == (103.0 if side == "BUY" else 97.0)
+    assert state["native_sl_status"] == "PAPER_SIMULATED"
+    assert trade_state["in_position"] is True
+    assert trade_state["symbol"] == SYMBOL
+    assert trade_state["side"] == side
+    assert paper_wallet["position"]["side"] == side
+    assert paper_wallet["position"]["qty"] == state["qty"]
+    assert item["entry_status"] == "EXECUTED_VIA_GGP_EXECUTE_ENTRY"
+    assert consumed == ["paper-event-1"]
+    assert memory["position_status"] == "FLAT"
+    assert exchange.create_order_calls == []
+    assert exchange.fetch_balance_calls == 0
+    assert ggpbot._get_institutional_entry_context() == {}
+    assert ggpbot._ENTRY_AUTHORITY_LOCAL.context is None
+    assert ggpbot._INSTITUTIONAL_ENTRY_CONTEXT is None
+
+
+@pytest.mark.parametrize(
+    "failure,execution_price",
+    [
+        ("event_mismatch", 100.2),
+        ("stale_quality", 100.2),
+        ("zone_too_far", 102.2),
+        ("zone_identity_mismatch", 100.2),
+    ],
+)
+def test_independent_watchlist_rejects_bad_zone_capability_before_execute_entry(
+    monkeypatch, failure, execution_price
+):
+    frame = _closed_frame()
+    item = _watchlist_item(frame, side="BUY", price=execution_price)
+    gate = item["zone_retest_gate"]
+    if failure == "event_mismatch":
+        gate["event_id"] = "different-event"
+        gate["zone_retest_event_id"] = "different-event"
+    elif failure == "stale_quality":
+        gate["zone_quality_as_of_timestamp"] -= TIMEFRAME_MS
+    elif failure == "zone_identity_mismatch":
+        gate["zone_quality"]["zone_id"] = "another-zone"
+
+    _patch_watchlist_path(monkeypatch, frame, item, price=execution_price)
+    execute_calls = []
+    monkeypatch.setattr(
+        ggpbot, "execute_entry",
+        lambda *args, **kwargs: execute_calls.append((args, kwargs)) or True,
+    )
+
+    assert ggpbot.smart_opportunity_selection() is False
+    assert execute_calls == []
+    assert item["decision_state"] == "NO_CHASE"
+    assert item["rejection_reason"] == (
+        "ENTRY_WINDOW_MISSED_EXECUTION_PRICE_OUTSIDE_CROSS_AND_INSTITUTIONAL_ZONE"
+    )
