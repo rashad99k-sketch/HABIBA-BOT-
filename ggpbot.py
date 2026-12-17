@@ -88,6 +88,7 @@ from ggp_market_intelligence import (
 )
 from ggp_institutional_bridge import build_liquidity_pools
 from location_authority import validate_location_zone
+from ggp_liquidation_guard import liquidation_precedes_stop
 from ggp_momentum_management import (
     macd_tsi_snapshot, classify_entry_quality, adaptive_single_target,
     rejection_candle, profitable_reversal, estimate_net_profit,
@@ -3073,6 +3074,7 @@ class LiveTradeManager:
         self.last_live_debug_ts = 0
         self.last_heavy_calc_ts = 0
         self.last_position_sync_ts = 0
+        self.last_liquidation_guard_ts = 0.0
         self.continuation_pressure_engine = ContinuationPressureEngine()
         self.thesis_failure_engine = ThesisFailureEngine()
         self.confidence_engine = ConfidenceEngine()
@@ -3132,6 +3134,96 @@ class LiveTradeManager:
                                                symbol=STATE.get("current_symbol"), side=STATE.get("side"), reason=reason,
                                                order_id=STATE.get("pending_close_order_id"),
                                                remaining_qty=STATE.get("remaining_qty"))
+
+    def _liquidation_priority_exit_if_needed(self, symbol, now):
+        """Close when BingX liquidation is reached before the immutable entry SL.
+
+        The 0.25% favorable price move is a preferred capture threshold only;
+        it is never a condition for delaying this capital-protection exit.
+        """
+        if PAPER_MODE or not STATE.get("open") or STATE.get("execution_unresolved"):
+            return False
+        if now - self.last_liquidation_guard_ts < 2.0:
+            return False
+        self.last_liquidation_guard_ts = now
+        try:
+            snapshot = self.exchange_sync.fetch_live_snapshot(symbol)
+        except Exception as exc:
+            record_trade_management_event(
+                "LIQUIDATION_GUARD_DATA_UNAVAILABLE", "UNKNOWN", log_level="ERROR",
+                symbol=symbol, reason=f"{type(exc).__name__}:{exc}",
+            )
+            return False
+        if snapshot is None:
+            return False
+        side = str(snapshot.side or STATE.get("side") or "").upper()
+        entry = safe_float(snapshot.entry_price, safe_float(STATE.get("entry")))
+        liquidation = safe_float(snapshot.liquidation_price)
+        stop_price = safe_float(
+            STATE.get("native_sl_original_price"),
+            safe_float(STATE.get("sl"), safe_float(STATE.get("synthetic_sl"))),
+        )
+        mark = safe_float(snapshot.mark_price, safe_float(STATE.get("mark_price")))
+        if liquidation <= 0 or stop_price <= 0 or entry <= 0 or mark <= 0:
+            log_execution(
+                f"[LIQUIDATION_GUARD] {symbol}: missing/invalid exchange liquidation, SL, entry or mark; no inferred close",
+                "WARN", debounce_key=f"liq_guard_invalid_{symbol}", debounce_sec=30,
+            )
+            return False
+        STATE.update({
+            "liquidation_price": liquidation,
+            "mark_price": mark,
+            "unrealized_pnl_usdt": safe_float(snapshot.unrealized_pnl),
+            "margin": safe_float(snapshot.margin),
+            "roe_pct": safe_float(snapshot.roe_pct),
+            "leverage": safe_float(snapshot.leverage, LEVERAGE),
+        })
+        if not liquidation_precedes_stop(side, entry, liquidation, stop_price):
+            return False
+
+        favorable_move_pct = (
+            ((mark - entry) / entry) * 100.0 if side == "BUY"
+            else ((entry - mark) / entry) * 100.0
+        )
+        profit_objective_met = favorable_move_pct >= 0.25
+        reason = "LIQUIDATION_BEFORE_NATIVE_SL"
+        record_trade_management_event(
+            "LIQUIDATION_PRIORITY_EXIT_TRIGGERED", "CLOSE_REQUESTED",
+            log_level="CRITICAL", symbol=symbol, side=side, price=mark,
+            entry_price=entry, liquidation_price=liquidation,
+            native_sl=stop_price, favorable_move_pct=favorable_move_pct,
+            preferred_profit_threshold_pct=0.25,
+            preferred_profit_threshold_met=profit_objective_met,
+            exit_policy="CLOSE_NOW_EVEN_IF_PROFIT_TARGET_NOT_REACHED",
+        )
+        log_execution(
+            f"[LIQUIDATION_GUARD] {symbol} {side}: liquidation={liquidation:.10g} "
+            f"precedes native_SL={stop_price:.10g}; favorable_move={favorable_move_pct:+.3f}% "
+            f"profit_0.25pct={'MET' if profit_objective_met else 'NOT_MET'}; closing immediately",
+            "CRITICAL",
+        )
+        if safe_close_position(symbol, close_reason=reason) and STATE.get("close_verified"):
+            record_trade_management_event(
+                "LIQUIDATION_PRIORITY_EXIT_VERIFIED",
+                "PAPER_SIMULATED" if PAPER_MODE else "EXCHANGE_VERIFIED",
+                log_level="SUCCESS", symbol=symbol, side=side,
+                qty_closed=STATE.get("last_close_filled_qty"),
+                fill_price=STATE.get("last_close_fill_price"),
+                order_id=STATE.get("last_close_order_id"),
+                favorable_move_pct=favorable_move_pct,
+                preferred_profit_threshold_met=profit_objective_met,
+            )
+            finalize_trade_with_reality(symbol, close_reason=reason)
+            self.lifecycle_state = TradeLifecycleState.CLOSED
+            DASHBOARD_STATE["live_trade_mode"] = False
+            return True
+        record_trade_management_event(
+            "LIQUIDATION_PRIORITY_EXIT_UNRESOLVED", "UNRESOLVED",
+            log_level="CRITICAL", symbol=symbol, side=side,
+            reason=reason, order_id=STATE.get("pending_close_order_id"),
+            remaining_qty=STATE.get("remaining_qty"),
+        )
+        return False
 
     def _emergency_exit_if_valid(self, symbol, now):
         """Independent emergency-exit path. NEVER uses board.evaluate or indicators.
@@ -3235,6 +3327,13 @@ class LiveTradeManager:
             log_execution(f"[EXECUTION_UNRESOLVED] {symbol}: management actions paused until exchange order outcome is reconciled", "ERROR",
                           debounce_key=f"execution_unresolved_{symbol}", debounce_sec=30)
             return
+        # A fresh exchange snapshot checks whether liquidation lies ahead of the
+        # immutable native SL. This safety guard runs before routine-management
+        # gates and never changes the entry, sizing, leverage, or native stop.
+        with _TRADE_LOCK:
+            if self._liquidation_priority_exit_if_needed(symbol, now):
+                self._log_live_status()
+                return
         if not PAPER_MODE and (STATE.get("recovery_hold") or not STATE.get("native_sl_verified")):
             log_execution(f"[MANAGEMENT_BLOCKED] {symbol}: Recovery Hold / Native SL verification is not complete; no TP or synthetic close actions", "CRITICAL",
                           debounce_key=f"management_protection_gate_{symbol}", debounce_sec=30)
