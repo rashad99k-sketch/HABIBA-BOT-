@@ -1705,6 +1705,19 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             _readiness_volume_confirmed = decision.reason != "bos_volume_not_confirmed"
         elif decision.reason == "bos_volume_not_confirmed":
             _readiness_volume_confirmed = False
+    _readiness_event_age_bars = (
+        _readiness_cross_data.get("cross_age_bars")
+        if _golden_cross_selected else None
+    )
+    if not _golden_cross_selected:
+        try:
+            _readiness_event_age_bars = max(
+                0,
+                (int(closed["timestamp"].iloc[-1]) - int(decision.origin_timestamp))
+                // int(TIMEFRAME_SECONDS * 1000),
+            )
+        except (TypeError, ValueError, OverflowError, ZeroDivisionError):
+            _readiness_event_age_bars = 999
     _readiness = evaluate_entry_readiness(
         setup_type=decision.setup_type,
         event_id=decision.event_id,
@@ -1717,7 +1730,7 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         adx=_adx_value, volume_ratio=context.get("volume_ratio"),
         volume_confirmed=_readiness_volume_confirmed,
         distance_atr=_readiness_distance,
-        cross_age_bars=_readiness_cross_data.get("cross_age_bars") if _golden_cross_selected else None,
+        cross_age_bars=_readiness_event_age_bars,
         data_quality="VALID_CLOSED_CANDLES" if not closed.empty else "UNKNOWN",
         decision_state=decision_state, entry_authorized=_existing_authority,
     )
