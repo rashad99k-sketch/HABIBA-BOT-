@@ -73,7 +73,8 @@ def test_weak_exhausted_zone_does_not_keep_strong_label():
         [candle(100, 100.5, 101.0, 100.1, 100.7)],
         retest={"timestamp": 100}, as_of_timestamp=100,
     )
-    assert result["classification"] == "WEAK / EXHAUSTED"
+    assert result["classification"] == "EXHAUSTED"
+    assert result["status"] == "EXHAUSTED"
     assert result["trade_quality"] == "LOW_QUALITY"
     assert result["score"] == 0
     assert "zone may be exhausted" in result["warnings"]
@@ -101,6 +102,18 @@ def test_explicitly_exhausted_zone_is_rejected_even_with_otherwise_strong_eviden
     assert result["classification"] == "EXHAUSTED"
     assert result["trade_quality"] == "LOW_QUALITY"
     assert result["zone_exhausted"] is True
+
+
+def test_watchlist_zone_quality_preserves_explicit_exhaustion_as_hard_reject():
+    result = evaluate_watchlist_zone_quality(
+        "BUY", {**zone(), "strength": 10, "exhausted": True},
+        [candle(100, 99.5, 100.4, 99.2, 100.2)],
+        retest={"timestamp": 100}, as_of_timestamp=100,
+    )
+    assert result["score"] >= 70
+    assert result["status"] == "EXHAUSTED"
+    assert result["classification"] == "EXHAUSTED"
+    assert result["exhausted"] is True
 
 
 def test_confirmed_close_through_zone_invalidates_it():
