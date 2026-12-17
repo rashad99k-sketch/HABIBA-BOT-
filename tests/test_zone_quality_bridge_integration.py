@@ -49,7 +49,7 @@ def _market_frame():
     return pd.DataFrame(rows), ts
 
 
-def _patch_analyzer(monkeypatch, decision, cross_result):
+def _patch_analyzer(monkeypatch, decision, cross_result, support_resistance=None, context_overrides=None):
     frame, ts = _market_frame()
     regime = SimpleNamespace(state="TREND", direction="BULLISH")
     liquidity = SimpleNamespace(event="NONE", direction="UNKNOWN", level=None,
@@ -62,7 +62,7 @@ def _patch_analyzer(monkeypatch, decision, cross_result):
             "low": 99.9, "high": 100.2, "strength": 8.0, "distance_atr": 0.1,
             "validation": {"valid": True, "status": "VALID", "fill_pct": 0.0},
         }, "fvg": None,
-        "golden_zone": {}, "support_resistance": {"supports": [], "resistances": []},
+        "golden_zone": {}, "support_resistance": support_resistance or {"supports": [], "resistances": []},
         "support_resistance_aligned": False, "volume_ratio": 1.0,
         "volume_confirmed": False,
     }
@@ -71,6 +71,8 @@ def _patch_analyzer(monkeypatch, decision, cross_result):
     ))
     monkeypatch.setattr(bridge, "validate_closed_frame",
                         lambda data, **kwargs: data.reset_index(drop=True))
+    if context_overrides:
+        context.update(context_overrides)
     monkeypatch.setattr(bridge, "_build_context", lambda *args, **kwargs: context)
     monkeypatch.setattr(bridge, "REVERSAL", fake_engine)
     monkeypatch.setattr(bridge, "CONTINUATION", fake_engine)
@@ -343,3 +345,105 @@ def test_golden_cross_failed_best_zone_does_not_hide_another_valid_zone(monkeypa
     result = ies.evaluate_golden_cross_setup(frame, "BUY", zones)
     assert result["state"] == ies.OpportunityState.ENTRY_READY.value
     assert result["zone_event_id"] == "zone-b"
+
+
+def test_independent_support_retest_uses_exact_zone_source_and_normalizes_touch_count(monkeypatch):
+    frame, ts = _market_frame()
+    decision = _Decision(setup="LIQUIDITY_SWEEP_REVERSAL",
+                         origin_ts=ts[-3], retest_ts=ts[-2])
+    decision.evidence = ("fresh_engine_event", "retest:SUPPORT", "directional_trigger:BUY")
+    support = {
+        "type": "SUPPORT", "status": "CONFIRMED",
+        "low": 99.8, "high": 100.0, "strength": 8.0,
+        "touches": 2, "reaction_atr": 0.5, "age_bars": 2,
+        "formation_timestamp": ts[-10],
+        "displacement_confirmed": True, "bos_confirmed": True,
+        "structure_direction": "BULLISH",
+        "liquidity_sweep_confirmed": True, "fvg_confirmed": True,
+        "volume_confirmed": True, "volume_direction": "BULLISH",
+        "higher_timeframe_aligned": True, "opposing_room_confirmed": True,
+    }
+    _patch_analyzer(
+        monkeypatch, decision, {"status": "NOT_EVALUATED"},
+        support_resistance={"supports": [
+            {"type": "SUPPORT", "status": "CONFIRMED", "low": 98.0, "high": 98.4,
+             "strength": 9.0, "touches": 1, "formation_timestamp": ts[-12]},
+            support,
+        ], "resistances": []},
+    )
+    captured = {}
+    real_evaluator = bridge.evaluate_zone_quality
+
+    def capture_quality(side, zone, candles, **kwargs):
+        captured.update(dict(zone))
+        return real_evaluator(side, zone, candles, **kwargs)
+
+    monkeypatch.setattr(bridge, "evaluate_zone_quality", capture_quality)
+    result = bridge.analyze_symbol("TEST/USDT:USDT", "BUY", frame)
+
+    assert captured["kind"] == "SUPPORT"
+    assert captured["low"] == 99.8
+    assert captured["high"] == 100.0
+    assert captured["strength"] == 8.0
+    assert captured["test_count"] == 2
+    assert captured["fresh"] is False
+    assert captured["formation_timestamp"] == ts[-10]
+    assert result["zone_retest_gate"]["zone_quality"]["status"] == "VALID"
+    assert result["zone_retest_gate"]["zone_quality"]["classification"] == "STRONG BULLISH"
+    assert result["zone_retest_gate"]["zone_quality"]["evidence"]["zone_freshness"]["confirmed"] is False
+    assert result["zone_retest_gate"]["allowed"] is True
+
+
+
+@pytest.mark.parametrize("bad_context", [
+    {"price": float("nan"), "atr": 1.0},
+    {"price": 100.4, "atr": 0.0},
+    {"price": float("inf"), "atr": 1.0},
+])
+def test_explicit_support_retest_fails_closed_for_invalid_market_reference(monkeypatch, bad_context):
+    frame, ts = _market_frame()
+    decision = _Decision(setup="LIQUIDITY_SWEEP_REVERSAL",
+                         origin_ts=ts[-3], retest_ts=ts[-2])
+    decision.evidence = ("fresh_engine_event", "retest:SUPPORT", "directional_trigger:BUY")
+    support = {
+        "type": "SUPPORT", "status": "CONFIRMED", "low": 99.8, "high": 100.0,
+        "strength": 8.0, "touches": 2, "reaction_atr": 0.5, "age_bars": 2,
+        "formation_timestamp": ts[-10], "displacement_confirmed": True,
+        "bos_confirmed": True, "structure_direction": "BULLISH",
+        "liquidity_sweep_confirmed": True, "fvg_confirmed": True,
+        "volume_confirmed": True, "volume_direction": "BULLISH",
+        "higher_timeframe_aligned": True, "opposing_room_confirmed": True,
+    }
+    _patch_analyzer(
+        monkeypatch, decision, {"status": "NOT_EVALUATED"},
+        support_resistance={"supports": [support], "resistances": []},
+        context_overrides=bad_context,
+    )
+    result = bridge.analyze_symbol("TEST/USDT:USDT", "BUY", frame)
+    gate = result["zone_retest_gate"]
+    assert gate["allowed"] is False
+    assert not gate.get("zone_id")
+
+
+def test_explicit_support_retest_fails_closed_when_exact_closed_candle_is_missing(monkeypatch):
+    frame, ts = _market_frame()
+    decision = _Decision(setup="LIQUIDITY_SWEEP_REVERSAL",
+                         origin_ts=ts[-3], retest_ts=ts[-2] + 123_456)
+    decision.evidence = ("fresh_engine_event", "retest:SUPPORT", "directional_trigger:BUY")
+    support = {
+        "type": "SUPPORT", "status": "CONFIRMED", "low": 99.8, "high": 100.0,
+        "strength": 8.0, "touches": 2, "reaction_atr": 0.5, "age_bars": 2,
+        "formation_timestamp": ts[-10], "displacement_confirmed": True,
+        "bos_confirmed": True, "structure_direction": "BULLISH",
+        "liquidity_sweep_confirmed": True, "fvg_confirmed": True,
+        "volume_confirmed": True, "volume_direction": "BULLISH",
+        "higher_timeframe_aligned": True, "opposing_room_confirmed": True,
+    }
+    _patch_analyzer(
+        monkeypatch, decision, {"status": "NOT_EVALUATED"},
+        support_resistance={"supports": [support], "resistances": []},
+    )
+    result = bridge.analyze_symbol("TEST/USDT:USDT", "BUY", frame)
+    gate = result["zone_retest_gate"]
+    assert gate["allowed"] is False
+    assert not gate.get("zone_id")

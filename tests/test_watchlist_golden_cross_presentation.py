@@ -10,10 +10,10 @@ def test_watchlist_renders_canonical_golden_cross_lifecycle():
     assert 'goldenCrossData.cross_event_id' in source
     assert 'GOLDEN CROSS DETECTED · MONITORING ZONE' in source
     assert 'CROSS + ZONE + RETEST CONFIRMED' in source
-    assert '"INSTITUTIONAL_GOLDEN_CROSS": {label:"EMA50 / EMA100 GOLDEN CROSS"' in source
-    assert '"LIQUIDITY_SWEEP_REVERSAL": {label:"LIQUIDITY SWEEP REVERSAL"' in source
-    assert '"FAILED_AUCTION_REVERSAL": {label:"FAILED AUCTION REVERSAL"' in source
-    assert '"TREND_CONTINUATION_RETEST": {label:"TREND CONTINUATION"' in source
+    assert '"INSTITUTIONAL_GOLDEN_CROSS": {{label:"EMA50 / EMA100 GOLDEN CROSS"' in source
+    assert '"LIQUIDITY_SWEEP_REVERSAL": {{label:"LIQUIDITY SWEEP REVERSAL"' in source
+    assert '"FAILED_AUCTION_REVERSAL": {{label:"FAILED AUCTION REVERSAL"' in source
+    assert '"TREND_CONTINUATION_RETEST": {{label:"TREND CONTINUATION"' in source
     assert 'ACTIVE SETUP · ${{activeStrategy.label}}' in source
     assert 'ENTRY STRATEGY: EMA50/EMA100 GOLDEN CROSS' not in source
     assert 'EMA50/EMA100: ranking context only · not an entry gate' not in source

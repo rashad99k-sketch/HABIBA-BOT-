@@ -12041,6 +12041,83 @@ def smart_opportunity_selection():
             ]
             actionable_locations = [check for check in location_checks if check.get("valid")]
             cross_zone_gate = item.get("zone_retest_gate") if isinstance(item.get("zone_retest_gate"), dict) else {}
+            independent_zone_gate = (
+                cross_zone_gate
+                if str(cross_zone_gate.get("mode") or "").upper() == "INDEPENDENT_SETUP"
+                else {}
+            )
+            # Independent Reversal/Continuation setups already carry the exact
+            # zone identity, quality snapshot, retest event and closed-candle proof.
+            # Revalidate that same causal zone at the fresh execution quote instead
+            # of requiring a second, unrelated OB/FVG/SR candidate to pass the
+            # legacy broad location scan.
+            independent_zone_valid = False
+            if independent_zone_gate.get("allowed") is True:
+                try:
+                    independent_low = float(independent_zone_gate.get("entry_zone_low"))
+                    independent_high = float(independent_zone_gate.get("entry_zone_high"))
+                    independent_max_distance = float(
+                        independent_zone_gate.get("max_entry_zone_distance_atr", 1.5)
+                    )
+                    independent_distance = max(
+                        independent_low - price, 0.0, price - independent_high
+                    ) / float(atr_value)
+                    independent_quality = (
+                        independent_zone_gate.get("zone_quality")
+                        if isinstance(independent_zone_gate.get("zone_quality"), dict) else {}
+                    )
+                    independent_quality_score = float(independent_quality.get("score"))
+                    independent_quality_timestamp = int(
+                        independent_zone_gate.get("zone_quality_as_of_timestamp")
+                    )
+                    independent_formation_timestamp = int(
+                        independent_zone_gate.get("zone_formation_timestamp")
+                    )
+                    independent_retest_timestamp = int(
+                        independent_zone_gate.get("retest_timestamp") or 0
+                    )
+                    independent_zone_id = str(independent_zone_gate.get("zone_id") or "")
+                    independent_event_id = str(independent_zone_gate.get("event_id") or "")
+                    independent_setup_name = str(
+                        item.get("decision_setup_type") or item.get("decision_state") or ""
+                    ).upper()
+                    independent_quality_valid = (
+                        independent_quality.get("status") == "VALID"
+                        and math.isfinite(independent_quality_score)
+                        and (
+                            (independent_quality_score >= 70
+                             and str(independent_quality.get("classification") or "").upper().startswith("STRONG"))
+                            or (50 <= independent_quality_score < 70
+                                and str(independent_quality.get("classification") or "").upper().startswith("MODERATE")
+                                and independent_zone_gate.get("zone_trade_mode") == "SCALP")
+                        )
+                    )
+                    independent_zone_valid = bool(
+                        independent_zone_id
+                        and independent_event_id == str(item.get("event_id") or "")
+                        and str(independent_zone_gate.get("setup_type") or "").upper()
+                            == str(item.get("decision_setup_type") or "").upper()
+                        and independent_quality.get("zone_id") == independent_zone_id
+                        and str(independent_quality.get("side") or side).upper() == side
+                        and independent_quality_valid
+                        and independent_quality_timestamp == latest_closed_ts
+                        and 0 < independent_formation_timestamp <= independent_retest_timestamp
+                        and independent_retest_timestamp in set(
+                            int(value) for value in closed_df["timestamp"]
+                        )
+                        and math.isfinite(independent_distance)
+                        and 0 <= independent_max_distance <= 1.5
+                        and independent_distance <= independent_max_distance
+                    )
+                    if independent_zone_valid:
+                        actionable_locations.append({
+                            "valid": True,
+                            "source": "EXACT_INDEPENDENT_SETUP_ZONE",
+                            "zone_id": independent_zone_id,
+                            "distance_atr": independent_distance,
+                        })
+                except (TypeError, ValueError, OverflowError, ZeroDivisionError):
+                    independent_zone_valid = False
             cross_zone_anchor_valid = (
                 cross_zone_gate.get("allowed") is True
                 and cross_zone_gate.get("selected_anchor") in {"CROSS_ANCHOR", "INSTITUTIONAL_ZONE"}
@@ -12094,6 +12171,65 @@ def smart_opportunity_selection():
                 item["decision_state"] = "REJECTED"
                 item["rejection_reason"] = "approved_entry_zone_identity_missing"
                 continue
+
+            # Independent Reversal/Continuation setups own a separate causal
+            # zone identity. Freeze the exact zone already selected and verified
+            # by their gate; never substitute an unrelated OB/FVG/SR candidate.
+            _independent_gate = (
+                item.get("zone_retest_gate")
+                if isinstance(item.get("zone_retest_gate"), dict) else {}
+            )
+            if (
+                _entry_zone_identity is None
+                and str(_independent_gate.get("mode") or "").upper() == "INDEPENDENT_SETUP"
+            ):
+                _independent_quality = (
+                    _independent_gate.get("zone_quality")
+                    if isinstance(_independent_gate.get("zone_quality"), dict) else {}
+                )
+                try:
+                    _independent_zone_id = str(_independent_gate.get("zone_id") or "").strip()
+                    _independent_quality_zone_id = str(_independent_quality.get("zone_id") or "").strip()
+                    _independent_low = float(_independent_gate.get("entry_zone_low"))
+                    _independent_high = float(_independent_gate.get("entry_zone_high"))
+                    _independent_quality_score = float(_independent_quality.get("score"))
+                    _independent_formation_ts = int(_independent_gate.get("zone_formation_timestamp"))
+                    _independent_retest_ts = int(_independent_gate.get("retest_timestamp"))
+                    _independent_zone_side = str(_independent_quality.get("side") or side).upper()
+                except (TypeError, ValueError, OverflowError):
+                    _independent_zone_id = ""
+                    _independent_quality_zone_id = ""
+                    _independent_low = _independent_high = float("nan")
+                    _independent_quality_score = float("nan")
+                    _independent_formation_ts = _independent_retest_ts = 0
+                    _independent_zone_side = ""
+                if (
+                    _independent_zone_id
+                    and _independent_quality_zone_id == _independent_zone_id
+                    and _independent_zone_side == str(side).upper()
+                    and str(_independent_gate.get("event_id") or "") == str(event_id or "")
+                    and str(_independent_gate.get("setup_type") or "").upper() == setup
+                    and np.isfinite(_independent_low) and np.isfinite(_independent_high)
+                    and 0 < _independent_low < _independent_high
+                    and np.isfinite(_independent_quality_score)
+                    and _independent_formation_ts > 0
+                    and _independent_retest_ts >= _independent_formation_ts
+                ):
+                    _entry_zone_identity = {
+                        "zone_id": _independent_zone_id,
+                        "kind": str(_independent_quality.get("kind") or "INDEPENDENT_SETUP").upper(),
+                        "direction": str(_independent_quality.get("direction") or "").upper(),
+                        "side": _independent_zone_side,
+                        "low": _independent_low,
+                        "high": _independent_high,
+                        "quality_score": _independent_quality_score,
+                        "status_at_entry": str(_independent_quality.get("status") or "UNKNOWN").upper(),
+                        "created_timestamp": _independent_formation_ts,
+                        "retest_timestamp": _independent_retest_ts,
+                        "entry_timestamp": 0.0,
+                        "event_id": str(event_id or ""),
+                        "entry_event_id": str(event_id or ""),
+                    }
             _golden_zone = (item.get("golden_cross") or {}).get("zone") if isinstance(item.get("golden_cross"), dict) else {}
             _causal_zone = _entry_zone_identity or (_golden_zone if isinstance(_golden_zone, dict) else {}) or {}
 
