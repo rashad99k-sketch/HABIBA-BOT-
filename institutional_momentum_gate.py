@@ -48,13 +48,7 @@ def evaluate_institutional_momentum_gate(
 
         sign = 1.0 if direction == "BUY" else -1.0
         hist_now = sign * float(snapshot["macd_hist"])
-        # Previous histogram is calculated from the same indicator series.
-        data = frame.sort_values("timestamp").dropna(subset=["close"])
-        close = pd.to_numeric(data["close"], errors="coerce").astype(float)
-        macd = close.ewm(span=12, adjust=False).mean() - close.ewm(span=26, adjust=False).mean()
-        signal = macd.ewm(span=9, adjust=False).mean()
-        hist = (macd - signal) * sign
-        hist_prev = float(hist.iloc[-2])
+        hist_prev = sign * float(snapshot["macd_hist_previous"])
         hist_expanding = hist_now > hist_prev
         # The histogram must have reached the trade side of zero and be expanding.
         # This catches the first meaningful expansion after a fresh crossover,

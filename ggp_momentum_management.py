@@ -73,7 +73,7 @@ def macd_tsi_snapshot(frame: Any, side: str, *, minimum_rows: int = 60, tsi_sign
         tsi_hist = tsi - tsi_signal
         values = [macd_line.iloc[-1], macd_signal.iloc[-1], hist.iloc[-1],
                   tsi.iloc[-1], tsi_signal.iloc[-1], tsi_hist.iloc[-1],
-                  hist.iloc[-2], tsi_hist.iloc[-2]]
+                  hist.iloc[-2], tsi_hist.iloc[-2], hist.iloc[-2]]
         if any(not isfinite(float(x)) for x in values):
             result["reason"] = "nonfinite_indicator_values"
             return result
@@ -119,6 +119,7 @@ def macd_tsi_snapshot(frame: Any, side: str, *, minimum_rows: int = 60, tsi_sign
             "macd": float(macd_line.iloc[-1]), "macd_signal": float(macd_signal.iloc[-1]),
             "macd_hist": float(hist.iloc[-1]), "tsi": float(tsi.iloc[-1]),
             "tsi_signal": float(tsi_signal.iloc[-1]), "tsi_hist": float(tsi_hist.iloc[-1]),
+            "macd_hist_previous": float(hist.iloc[-2]),
             "tsi_previous": float(tsi.iloc[-2]), "tsi_signal_period": int(tsi_signal_period),
             "macd_dominance": ("BULLISH" if macd_dom else "BEARISH") if direction == "BUY" else ("BEARISH" if macd_dom else "BULLISH"),
             "tsi_dominance": "SUPPORTING" if tsi_dom else "WEAKENING",

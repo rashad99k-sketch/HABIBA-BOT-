@@ -20,7 +20,7 @@ def _frame():
 
 def _snapshot(**overrides):
     result = {
-        "valid": True, "macd_hist": 0.8, "tsi": 24.0,
+        "valid": True, "macd_hist": 0.8, "macd_hist_previous": 0.4, "tsi": 24.0,
         "tsi_previous": 22.0, "tsi_signal": 20.0,
     }
     result.update(overrides)
@@ -30,7 +30,7 @@ def _snapshot(**overrides):
 @pytest.mark.parametrize("side,sign", [("BUY", 1.0), ("SELL", -1.0)])
 def test_expanding_macd_and_improving_tsi_authorize_early_momentum(monkeypatch, side, sign):
     monkeypatch.setattr(gate, "macd_tsi_snapshot", lambda *a, **k: _snapshot(
-        macd_hist=0.8 * sign, tsi=24.0 * sign,
+        macd_hist=0.8 * sign, macd_hist_previous=0.4 * sign, tsi=24.0 * sign,
         tsi_previous=22.0 * sign, tsi_signal=20.0 * sign,
     ))
     result = gate.evaluate_institutional_momentum_gate(_frame(), side, "LIQUIDITY_SWEEP_REVERSAL")
@@ -53,7 +53,7 @@ def test_tsi_does_not_need_to_cross_on_the_same_candle(monkeypatch):
 
 def test_opposing_tsi_and_nonexpanding_macd_wait(monkeypatch):
     monkeypatch.setattr(gate, "macd_tsi_snapshot", lambda *a, **k: _snapshot(
-        tsi=10.0, tsi_previous=14.0, tsi_signal=12.0,
+        macd_hist=0.8, macd_hist_previous=0.4, tsi=10.0, tsi_previous=14.0,
     ))
     result = gate.evaluate_institutional_momentum_gate(_frame(), "BUY", "EXHAUSTION_REVERSAL")
     assert not result["allowed"]
@@ -61,7 +61,7 @@ def test_opposing_tsi_and_nonexpanding_macd_wait(monkeypatch):
 
 
 def test_macd_histogram_must_be_on_trade_side_and_expanding(monkeypatch):
-    monkeypatch.setattr(gate, "macd_tsi_snapshot", lambda *a, **k: _snapshot(macd_hist=-0.8))
+    monkeypatch.setattr(gate, "macd_tsi_snapshot", lambda *a, **k: _snapshot(macd_hist=-0.8, macd_hist_previous=-0.4))
     result = gate.evaluate_institutional_momentum_gate(_frame(), "BUY", "ACCEPTANCE_CONTINUATION")
     assert not result["allowed"]
     assert result["reason"] == "MACD_HISTOGRAM_NOT_EXPANDING_IN_TRADE_DIRECTION"
