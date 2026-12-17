@@ -523,7 +523,9 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
     context = _build_context(closed, side)
     rev = REVERSAL.analyze(symbol, side, closed, context=context)
     cont = CONTINUATION.analyze(symbol, side, closed, context=context)
-    decision = AUTHORITY.decide(rev, cont, risk_ok=True)
+    exhaustion = EXHAUSTION.analyze(symbol, side, closed, context=context)
+    acceptance = ACCEPTANCE.analyze(symbol, side, closed, context=context)
+    decision = AUTHORITY.decide(rev, cont, risk_ok=True, additional=(exhaustion, acceptance))
     reg, liq, ob, fvg = context["regime"], context["liquidity"], context["order_block"], context["fvg"]
     ob_state = "UNKNOWN"
     if isinstance(ob, dict):
