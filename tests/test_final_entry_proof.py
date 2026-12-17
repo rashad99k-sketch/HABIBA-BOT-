@@ -1,6 +1,7 @@
 import pandas as pd
 
-from ggpbot import _final_entry_proof
+import ggpbot
+from ggpbot import _final_entry_proof, _entry_authorized_for
 
 LATEST = 1_800_000_000_000
 CROSS_TS = LATEST - 1_800_000
@@ -181,3 +182,93 @@ def test_final_proof_rejects_zone_identity_mismatch():
     ok, reason = _final_entry_proof(context, "BUY", 100.2, 1.0)
     assert not ok
     assert reason == "independent_zone_quality_identity_or_policy_mismatch"
+
+
+
+def _authorization_context(setup, *, side="BUY"):
+    canonical = ggpbot.roro_canonical_symbol("BTC/USDT:USDT")
+    event_id = "independent-event-auth-1"
+    gate = {
+        "allowed": True,
+        "mode": "INDEPENDENT_SETUP",
+        "setup_type": setup,
+        "event_id": event_id,
+        "origin_timestamp": CROSS_TS,
+        "retest_timestamp": LATEST,
+    }
+    return {
+        "entry_authority": "UNIFIED_WATCHLIST",
+        "setup_type": setup,
+        "event_id": event_id,
+        "symbol": canonical,
+        "side": side,
+        "entry_type": "RORO_INSTITUTIONAL",
+        "final_entry_proof_required": True,
+        "authorization": {
+            "authority": "UNIFIED_WATCHLIST",
+            "event_id": event_id,
+            "symbol": canonical,
+            "side": side,
+        },
+        "independent_setup_gate": gate,
+    }
+
+
+def test_entry_authorization_accepts_each_independent_setup_only_with_matching_event_capability():
+    setups = (
+        "LIQUIDITY_SWEEP_REVERSAL",
+        "FAILED_AUCTION_REVERSAL",
+        "EXHAUSTION_REVERSAL",
+        "TREND_CONTINUATION_RETEST",
+        "ACCEPTANCE_CONTINUATION",
+    )
+    for setup in setups:
+        context = _authorization_context(setup)
+        ggpbot._ENTRY_AUTHORITY_LOCAL.context = context
+        assert _entry_authorized_for(
+            "BTC/USDT:USDT", "BUY", "RORO_INSTITUTIONAL"
+        ) is True, setup
+
+
+def test_entry_authorization_rejects_independent_event_side_and_gate_mismatches():
+    context = _authorization_context("FAILED_AUCTION_REVERSAL")
+    ggpbot._ENTRY_AUTHORITY_LOCAL.context = context
+    context["independent_setup_gate"]["event_id"] = "different-event"
+    assert _entry_authorized_for("BTC/USDT:USDT", "BUY", "RORO_INSTITUTIONAL") is False
+
+    context = _authorization_context("FAILED_AUCTION_REVERSAL")
+    ggpbot._ENTRY_AUTHORITY_LOCAL.context = context
+    assert _entry_authorized_for("BTC/USDT:USDT", "SELL", "RORO_INSTITUTIONAL") is False
+
+    context = _authorization_context("FAILED_AUCTION_REVERSAL")
+    context["independent_setup_gate"]["allowed"] = False
+    ggpbot._ENTRY_AUTHORITY_LOCAL.context = context
+    assert _entry_authorized_for("BTC/USDT:USDT", "BUY", "RORO_INSTITUTIONAL") is False
+
+
+def test_final_proof_checks_independent_setup_identity_quality_timestamp_and_distance():
+    for setup in (
+        "LIQUIDITY_SWEEP_REVERSAL",
+        "FAILED_AUCTION_REVERSAL",
+        "EXHAUSTION_REVERSAL",
+        "ACCEPTANCE_CONTINUATION",
+    ):
+        context = _independent_context(setup)
+        ok, reason = _final_entry_proof(context, "BUY", 100.2, 1.0)
+        assert ok, (setup, reason)
+
+        stale_quality = _independent_context(setup)
+        stale_quality["independent_setup_gate"]["zone_quality_as_of_timestamp"] = LATEST - 900_000
+        assert not _final_entry_proof(stale_quality, "BUY", 100.2, 1.0)[0]
+
+        chased = _independent_context(setup)
+        assert not _final_entry_proof(chased, "BUY", 103.0, 1.0)[0]
+
+    continuation = _independent_context("TREND_CONTINUATION_RETEST")
+    continuation["independent_setup_gate"].update({
+        "structure_timestamp": CROSS_TS,
+        "structure_retest_timestamp": LATEST,
+        "structure_event": "BULLISH_BOS",
+    })
+    ok, reason = _final_entry_proof(continuation, "BUY", 100.2, 1.0)
+    assert ok, reason

@@ -1311,27 +1311,45 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         _sr = context.get("support_resistance") if isinstance(context.get("support_resistance"), dict) else {}
         _sr_key = "supports" if _retest_zone_kind == "SUPPORT" else "resistances"
         _sr_rows = _sr.get(_sr_key, []) if isinstance(_sr.get(_sr_key, []), list) else []
-        _retest_candle = closed.loc[pd.to_numeric(closed["timestamp"], errors="coerce") == _retest_ts]
+        _retest_candle = closed.loc[
+            pd.to_numeric(closed["timestamp"], errors="coerce") == _retest_ts
+        ] if _retest_ts > 0 else closed.iloc[0:0]
         _retest_row = _retest_candle.iloc[-1] if not _retest_candle.empty else None
         _matched_sr = []
-        for _sr_row in _sr_rows:
-            if not isinstance(_sr_row, dict):
-                continue
-            if str(_sr_row.get("type") or _retest_zone_kind).upper() != _retest_zone_kind:
-                continue
-            try:
-                _lo, _hi = float(_sr_row.get("low")), float(_sr_row.get("high"))
-            except (TypeError, ValueError, OverflowError):
-                continue
-            if not (np.isfinite(_lo) and np.isfinite(_hi) and 0 < _lo < _hi):
-                continue
-            # Bind the evidence to a zone actually touched by the engine's exact
-            # closed retest candle; never select the first unrelated S/R row.
-            if _retest_row is not None:
-                if float(_retest_row["low"]) > _hi or float(_retest_row["high"]) < _lo:
+        # An explicit retest capability is valid only when its exact closed
+        # candle is present. Missing candle/invalid market references fail closed.
+        try:
+            _match_price = float(context.get("price"))
+            _match_atr = float(context.get("atr"))
+            _retest_low = float(_retest_row["low"]) if _retest_row is not None else float("nan")
+            _retest_high = float(_retest_row["high"]) if _retest_row is not None else float("nan")
+        except (TypeError, ValueError, OverflowError, KeyError):
+            _match_price = _match_atr = _retest_low = _retest_high = float("nan")
+        _match_inputs_valid = bool(
+            np.isfinite(_match_price) and _match_price > 0
+            and np.isfinite(_match_atr) and _match_atr > 0
+            and np.isfinite(_retest_low) and np.isfinite(_retest_high)
+            and _retest_low <= _retest_high
+        )
+        if _match_inputs_valid:
+            for _sr_row in _sr_rows:
+                if not isinstance(_sr_row, dict):
                     continue
-            _dist = max(_lo - float(context["price"]), 0.0, float(context["price"]) - _hi) / max(float(context["atr"]), 1e-12)
-            _matched_sr.append((_dist, _lo, _hi, dict(_sr_row)))
+                if str(_sr_row.get("type") or _retest_zone_kind).upper() != _retest_zone_kind:
+                    continue
+                try:
+                    _lo, _hi = float(_sr_row.get("low")), float(_sr_row.get("high"))
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if not (np.isfinite(_lo) and np.isfinite(_hi) and 0 < _lo < _hi):
+                    continue
+                # Bind the evidence to a zone actually touched by the engine's exact
+                # closed retest candle; never select the first unrelated S/R row.
+                if _retest_low > _hi or _retest_high < _lo:
+                    continue
+                _dist = max(_lo - _match_price, 0.0, _match_price - _hi) / _match_atr
+                if np.isfinite(_dist):
+                    _matched_sr.append((_dist, _lo, _hi, dict(_sr_row)))
         if _matched_sr:
             _, _zone_low, _zone_high, _selected_zone_source = min(_matched_sr, key=lambda row: row[0])
     if not (_zone_low is not None and _zone_high is not None
