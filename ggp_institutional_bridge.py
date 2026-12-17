@@ -1401,11 +1401,15 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             if _candidate_ts > 0:
                 _zone_formation_ts = _candidate_ts
                 break
-        # The selected zone is bound to the engine's exact retest event and
-        # exact bounds. Never substitute a nearby watchlist/Golden-Cross zone.
+        # Zone identity describes the persistent market zone, not one retest
+        # attempt. Event/retest timestamps are bound separately in the contract.
+        _zone_source_name = str(
+            _zone_source.get("source") or _zone_source.get("provider")
+            or _zone_source.get("origin") or _zone_kind
+        ).strip().upper()
         _zone_identity_seed = (
-            f"{symbol}|{side}|{_zone_kind}|{_zone_low_num:.12g}|"
-            f"{_zone_high_num:.12g}|{_zone_formation_ts or _origin_ts}|{_retest_ts}"
+            f"{canonical_symbol(symbol)}|{_zone_source_name}|{_zone_kind}|{side}|"
+            f"{_zone_low_num:.12g}|{_zone_high_num:.12g}|{_zone_formation_ts or _origin_ts}"
         )
         _zone_id = hashlib.sha256(_zone_identity_seed.encode()).hexdigest()[:24] if _zone_bounds_valid else ""
         _source_tests = next((
@@ -1423,6 +1427,7 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             "zone_id": _zone_id, "low": _zone_low_num, "high": _zone_high_num,
             "formation_timestamp": _zone_formation_ts or _origin_ts,
             "kind": _zone_kind,
+            "source": _zone_source_name,
             "strength": _zone_source.get("strength"),
             # The evaluator consumes test_count/interaction_tests; source engines
             # also emit touch_count/touches. Normalize without inventing evidence.
@@ -1453,10 +1458,25 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         )
         _zone_policy_ok = bool(_strong_zone or (_moderate_zone and _trigger_confirmed))
         _zone_trade_mode = "TREND" if _strong_zone and setup_name == "TREND_CONTINUATION_RETEST" else "SCALP" if _moderate_zone and _trigger_confirmed else "TREND"
+        _zone_formation_timestamp = int(_zone_formation_ts or _origin_ts)
+        _zone_identity = {
+            "zone_id": _zone_id,
+            "source": _zone_source_name,
+            "kind": _zone_kind,
+            "side": side,
+            "low": _zone_low_num if _zone_bounds_valid else None,
+            "high": _zone_high_num if _zone_bounds_valid else None,
+            "formation_timestamp": _zone_formation_timestamp,
+            "retest_timestamp": int(_retest_ts),
+            "event_id": str(decision.event_id or ""),
+            "setup_type": setup_name,
+        }
         zone_retest_gate.update({
             "entry_zone_low": _zone_low_num if _zone_bounds_valid else None,
             "entry_zone_high": _zone_high_num if _zone_bounds_valid else None,
             "entry_zone_kind": _zone_kind,
+            "entry_zone_source": _zone_source_name,
+            "zone_identity": _zone_identity,
             "zone_id": _zone_id,
             "zone_quality": _independent_quality,
             "zone_quality_class": _quality_class,
@@ -1468,12 +1488,16 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             "zone_quality_as_of_timestamp": _latest_ts,
         })
         if not _zone_policy_ok:
+            _quality_hard_reject = (
+                _quality_status in {"INVALIDATED", "EXHAUSTED"}
+                or (_quality_status == "VALID" and _quality_score < 50)
+            )
             zone_retest_gate.update({
-                "allowed": False, "status": "REJECT" if _quality_status in {"INVALIDATED", "VALID"} else "WAIT",
-                "reason": "INDEPENDENT_ZONE_QUALITY_REJECTED" if _quality_status in {"INVALIDATED", "VALID"} else "INDEPENDENT_ZONE_QUALITY_UNAVAILABLE",
+                "allowed": False, "status": "REJECT" if _quality_hard_reject else "WAIT",
+                "reason": "INDEPENDENT_ZONE_QUALITY_REJECTED" if _quality_hard_reject else "INDEPENDENT_ZONE_QUALITY_UNAVAILABLE",
             })
             if decision_state == DecisionState.ENTRY_READY.value:
-                decision_state = DecisionState.REJECTED.value if _quality_status in {"INVALIDATED", "VALID"} else DecisionState.WAITING_FOR_RETEST.value
+                decision_state = DecisionState.REJECTED.value if _quality_hard_reject else DecisionState.WAITING_FOR_RETEST.value
                 decision_reason = zone_retest_gate["reason"]
         try:
             _zone_distance = (
