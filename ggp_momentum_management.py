@@ -26,8 +26,8 @@ def _num(value: Any, default: Optional[float] = None) -> Optional[float]:
         return default
 
 
-def macd_tsi_snapshot(frame: Any, side: str, *, minimum_rows: int = 60) -> Dict[str, Any]:
-    """Calculate MACD(12,26,9), TSI(25,13,13) from completed candles only.
+def macd_tsi_snapshot(frame: Any, side: str, *, minimum_rows: int = 60, tsi_signal_period: int = 13) -> Dict[str, Any]:
+    """Calculate MACD(12,26,9), TSI(25,13,signal_period) from completed candles only.
 
     The function requires an explicit timestamp column and finite OHLCV values;
     it intentionally refuses data without timestamps so a forming bar cannot be
@@ -65,11 +65,11 @@ def macd_tsi_snapshot(frame: Any, side: str, *, minimum_rows: int = 60) -> Dict[
         macd_signal = macd_line.ewm(span=9, adjust=False).mean()
         hist = macd_line - macd_signal
         delta = close.diff()
-        # TradingView-style TSI parameters: long=25, short=13, signal=13.
+        # TradingView-style TSI parameters: long=25, short=13; signal is caller-selectable.
         smooth = delta.ewm(span=25, adjust=False).mean().ewm(span=13, adjust=False).mean()
         abs_smooth = delta.abs().ewm(span=25, adjust=False).mean().ewm(span=13, adjust=False).mean()
         tsi = 100.0 * smooth / abs_smooth.replace(0, float("nan"))
-        tsi_signal = tsi.ewm(span=13, adjust=False).mean()
+        tsi_signal = tsi.ewm(span=max(1, int(tsi_signal_period)), adjust=False).mean()
         tsi_hist = tsi - tsi_signal
         values = [macd_line.iloc[-1], macd_signal.iloc[-1], hist.iloc[-1],
                   tsi.iloc[-1], tsi_signal.iloc[-1], tsi_hist.iloc[-1],
@@ -119,6 +119,7 @@ def macd_tsi_snapshot(frame: Any, side: str, *, minimum_rows: int = 60) -> Dict[
             "macd": float(macd_line.iloc[-1]), "macd_signal": float(macd_signal.iloc[-1]),
             "macd_hist": float(hist.iloc[-1]), "tsi": float(tsi.iloc[-1]),
             "tsi_signal": float(tsi_signal.iloc[-1]), "tsi_hist": float(tsi_hist.iloc[-1]),
+            "tsi_previous": float(tsi.iloc[-2]), "tsi_signal_period": int(tsi_signal_period),
             "macd_dominance": ("BULLISH" if macd_dom else "BEARISH") if direction == "BUY" else ("BEARISH" if macd_dom else "BULLISH"),
             "tsi_dominance": "SUPPORTING" if tsi_dom else "WEAKENING",
             "macd_supporting": bool(macd_dom), "tsi_supporting": bool(tsi_dom),
