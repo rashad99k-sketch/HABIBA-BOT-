@@ -6983,7 +6983,7 @@ def _entry_momentum_policy(df, side, setup_type, evidence, context):
             return {
                 "status": "WAIT",
                 "reason": "GOLDEN_CROSS_SETUP_PROOF_INCOMPLETE",
-                "momentum_mode": "GOLDEN_CROSS_DEDICATED",
+                "momentum_mode": "GOLDEN_CROSS_SETUP_PROOF",
                 "trend": "UNKNOWN",
                 "macd": "UNKNOWN",
                 "tsi": "UNKNOWN",
@@ -6995,7 +6995,7 @@ def _entry_momentum_policy(df, side, setup_type, evidence, context):
         return {
             "status": "ACCEPT",
             "reason": "GOLDEN_CROSS_DEDICATED_SETUP_PROOF_ACCEPTED",
-            "momentum_mode": "GOLDEN_CROSS_DEDICATED",
+            "momentum_mode": "GOLDEN_CROSS_SETUP_PROOF",
             "trend": "CONFIRMED_BY_GOLDEN_CROSS_PROOF",
             "macd": str(macd.get("state") or assessment.get("signal") or "CONFIRMED"),
             "tsi": str(tsi.get("state") or assessment.get("signal") or "CONFIRMED"),
