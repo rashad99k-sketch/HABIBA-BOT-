@@ -6946,6 +6946,33 @@ def record_entry_data_rejection(symbol, side, diagnostic, *, stage="INSTITUTIONA
     )
 
 
+def _institutional_entry_structure_valid_after_final_proof(setup_type, evidence):
+    """Validate strategy-owned structure after _final_entry_proof has passed."""
+    setup = str(setup_type or "").strip().upper()
+    evidence = [str(value).lower() for value in (evidence or [])]
+    if setup in {"REVERSAL_ENGINE", "LIQUIDITY_SWEEP_REVERSAL"}:
+        required = ("prior_liquidity_pool", "sweep", "reclaim", "closed_mss", "directional_trigger")
+        return all(any(token in item for item in evidence) for token in required) and any(
+            item.startswith("post_mss_retest:") for item in evidence
+        )
+    if setup == "FAILED_AUCTION_REVERSAL":
+        required = ("failed_auction", "outside_acceptance_failed", "reclaim", "closed_mss", "directional_trigger")
+        return all(any(token in item for item in evidence) for token in required) and any(
+            item.startswith("post_mss_retest:") for item in evidence
+        )
+    if setup in {"TREND_CONTINUATION_ENGINE", "TREND_CONTINUATION_RETEST"}:
+        has_bos = any("bos" in item or "choch" in item for item in evidence)
+        has_displacement = any("displacement" in item for item in evidence)
+        has_retest = any(token in item for item in evidence for token in ("retest:", "pullback:", "micro_pullback:"))
+        has_trigger = any("post_retest_trigger" in item for item in evidence)
+        return has_bos and has_displacement and has_retest and has_trigger
+    if setup == "INSTITUTIONAL_GOLDEN_CROSS":
+        # Its full EMA50/EMA100 cross, zone, retest and confirmation contract
+        # must already have passed _final_entry_proof at execute_entry entry.
+        return True
+    return False
+
+
 def _entry_momentum_policy(df, side, setup_type, evidence, context):
     """Route momentum confirmation to the already-authorized strategy, never a sibling path."""
     setup = str(setup_type or "").strip().upper()
@@ -7277,28 +7304,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             # only after the setup itself has proved its closed-candle evidence.
             setup = str(institutional_ctx.get("setup_type", "")).upper()
             evidence = [str(x).lower() for x in institutional_ctx.get("evidence", [])]
-            if setup in ("REVERSAL_ENGINE", "LIQUIDITY_SWEEP_REVERSAL"):
-                required = ("prior_liquidity_pool", "sweep", "reclaim", "closed_mss", "directional_trigger")
-                valid = all(any(token in ev for ev in evidence) for token in required) and any(
-                    ev.startswith("post_mss_retest:") for ev in evidence
-                )
-            elif setup == "FAILED_AUCTION_REVERSAL":
-                required = ("failed_auction", "outside_acceptance_failed", "reclaim", "closed_mss", "directional_trigger")
-                valid = all(any(token in ev for ev in evidence) for token in required) and any(
-                    ev.startswith("post_mss_retest:") for ev in evidence
-                )
-            elif setup in ("TREND_CONTINUATION_ENGINE", "TREND_CONTINUATION_RETEST"):
-                has_bos = any("bos" in ev or "choch" in ev for ev in evidence)
-                has_displacement = any("displacement" in ev for ev in evidence)
-                has_retest = any(token in ev for ev in evidence for token in ("retest:", "pullback:", "micro_pullback:"))
-                has_trigger = any("post_retest_trigger" in ev for ev in evidence)
-                valid = has_bos and has_displacement and has_retest and has_trigger
-            elif setup == "INSTITUTIONAL_GOLDEN_CROSS":
-                # The complete cross/zone/retest/confirmation contract was
-                # independently revalidated by _final_entry_proof at function entry.
-                valid = True
-            else:
-                valid = False
+            valid = _institutional_entry_structure_valid_after_final_proof(setup, evidence)
             if not valid:
                 log_execution(f"[ENTRY] Institutional authorization incomplete for {setup}; LIVE blocked", "ERROR")
                 return False
