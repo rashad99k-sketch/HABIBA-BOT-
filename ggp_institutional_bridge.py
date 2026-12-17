@@ -14,7 +14,8 @@ import numpy as np
 import pandas as pd
 
 from roro_institutional import (
-    ReversalEngine, ContinuationEngine, UnifiedEntryAuthority, DecisionState,
+    ReversalEngine, ContinuationEngine, ExhaustionReversalEngine,
+    AcceptanceContinuationEngine, UnifiedEntryAuthority, DecisionState,
     StructuralStopLossEngine,
 )
 from roro_opportunity_pipeline import validate_closed_frame, classify_regime, confirmed_swings
@@ -25,6 +26,8 @@ from ggp_market_intelligence import (build_intelligence_decision, classify_price
 
 REVERSAL = ReversalEngine()
 CONTINUATION = ContinuationEngine()
+EXHAUSTION = ExhaustionReversalEngine()
+ACCEPTANCE = AcceptanceContinuationEngine()
 AUTHORITY = UnifiedEntryAuthority()
 
 TIMEFRAME_SECONDS = 900
