@@ -181,9 +181,11 @@ def test_moderate_quality_waits_and_weak_or_invalidated_quality_rejects():
     moderate = apply_crossover_quality_gate(base, {"status": "VALID", "score": 58, "retest_quality": "STRONG"})
     weak = apply_crossover_quality_gate(base, {"status": "VALID", "score": 34, "retest_quality": "NOT_CONFIRMED"})
     invalid = apply_crossover_quality_gate(base, {"status": "INVALIDATED", "score": 90, "retest_quality": "STRONG"})
+    exhausted = apply_crossover_quality_gate(base, {"status": "EXHAUSTED", "score": 95, "retest_quality": "STRONG"})
     assert (moderate["allowed"], moderate["status"]) == (False, "WAIT")
     assert (weak["allowed"], weak["status"]) == (False, "REJECT")
     assert (invalid["allowed"], invalid["status"]) == (False, "REJECT")
+    assert (exhausted["allowed"], exhausted["status"]) == (False, "REJECT")
 
 
 def test_missing_or_unconfirmed_retest_never_authorizes_even_with_strong_score():
