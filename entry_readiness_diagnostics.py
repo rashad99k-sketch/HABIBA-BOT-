@@ -11,8 +11,8 @@ def _finite(value: Any) -> bool:
 
 def evaluate_entry_readiness(*, setup_type=None, event_id=None, cross=None,
     early_cross=None, zone=None, retest_confirmed=None, rejection_confirmed=None,
-    confirmations=None, adx=None, volume_ratio=None, distance_atr=None,
-    cross_age_bars=None, data_quality=None, decision_state=None,
+    confirmations=None, adx=None, volume_ratio=None, volume_confirmed=None,
+    distance_atr=None, cross_age_bars=None, data_quality=None, decision_state=None,
     entry_authorized=False):
     """Score ten evidence groups; never use Zone Quality or grant authorization."""
     cross = cross if isinstance(cross, Mapping) else {}
@@ -45,12 +45,30 @@ def evaluate_entry_readiness(*, setup_type=None, event_id=None, cross=None,
     add("rejection_candle", rejection_confirmed if isinstance(rejection_confirmed, bool) else None,
         "Directional rejection candle is not confirmed")
     macd, tsi = confirmations.get("macd"), confirmations.get("tsi")
-    add("momentum", macd is True and tsi is True, "MACD and TSI confirmation incomplete",
-        5 if macd is True or tsi is True else 0)
+    reversal_setup = setup in {
+        "LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL", "EXHAUSTION_REVERSAL"
+    }
+    trend_setup = setup == "TREND_CONTINUATION_RETEST"
+    if reversal_setup or trend_setup:
+        # These engines have their own closed-candle structural/trigger rules;
+        # MACD/TSI is not a shared prerequisite and must not depress their readiness.
+        points["momentum"], evidence["momentum"] = 10, "NOT_REQUIRED_FOR_SETUP"
+    else:
+        add("momentum", macd is True and tsi is True, "MACD and TSI confirmation incomplete",
+            5 if macd is True or tsi is True else 0)
     adx_value = float(adx) if _finite(adx) else None
     add("adx", adx_value >= 18 if adx_value is not None else None, "ADX unavailable or below 18")
     vol = float(volume_ratio) if _finite(volume_ratio) else None
-    add("volume", vol >= 1.0 if vol is not None else None, "Volume unavailable or below baseline")
+    if reversal_setup:
+        points["volume"], evidence["volume"] = 10, "NOT_REQUIRED_FOR_SETUP"
+    elif trend_setup:
+        add(
+            "volume",
+            volume_confirmed if isinstance(volume_confirmed, bool) else None,
+            "Continuation BOS volume has not been confirmed",
+        )
+    else:
+        add("volume", vol >= 1.0 if vol is not None else None, "Volume unavailable or below baseline")
     dist = float(distance_atr) if _finite(distance_atr) else None
     add("entry_location", dist <= 1.5 if dist is not None else None,
         "Price-to-zone distance unavailable or exceeds 1.5 ATR")
