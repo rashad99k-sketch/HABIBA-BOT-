@@ -90,6 +90,19 @@ def test_touch_or_wick_without_directional_close_is_not_retest_confirmation():
     assert "simple touch or wick is not confirmation" in result["warnings"]
 
 
+def test_explicitly_exhausted_zone_is_rejected_even_with_otherwise_strong_evidence():
+    result = evaluate_zone_quality(
+        "BUY", zone(exhausted=True),
+        [candle(100, 99.5, 100.4, 99.2, 100.2)],
+        retest={"timestamp": 100}, as_of_timestamp=100,
+    )
+    assert result["score"] >= 70
+    assert result["status"] == "EXHAUSTED"
+    assert result["classification"] == "EXHAUSTED"
+    assert result["trade_quality"] == "LOW_QUALITY"
+    assert result["zone_exhausted"] is True
+
+
 def test_confirmed_close_through_zone_invalidates_it():
     result = evaluate_zone_quality(
         "BUY", zone(),
