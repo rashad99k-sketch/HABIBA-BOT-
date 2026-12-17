@@ -11851,7 +11851,6 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
             and str(identity.get("source") or "").strip().upper() == gate_source
             and str(identity.get("kind") or "").strip().upper() == gate_kind
             and str(identity.get("side") or "").strip().upper() == direction
-            and str(identity.get("event_id") or "") == gate_event_id
             and str(identity.get("setup_type") or "").strip().upper() == setup_name
             and identity_retest == retest_ts
             and math.isclose(identity_low, gate_low, rel_tol=0.0, abs_tol=1e-12)
@@ -11883,6 +11882,7 @@ def _final_entry_proof(context: dict, side: str, execution_price=None, atr_value
             or independent.get("mode") != "INDEPENDENT_SETUP"
             or str(independent.get("setup_type") or "").upper() != setup_name
             or not event_id or gate_event_id != event_id
+            or str(identity.get("event_id") or "") != gate_event_id
             or str(independent.get("zone_retest_event_id") or "") != gate_event_id
             or origin_ts <= 0 or origin_ts not in closed_timestamps
             or latest_ts < origin_ts or latest_ts - origin_ts > max_age_bars * timeframe_ms
@@ -12279,19 +12279,24 @@ def smart_opportunity_selection():
                     and _independent_retest_ts >= _independent_formation_ts
                 ):
                     _entry_zone_identity = {
+                        **dict(_independent_gate.get("zone_identity") or {}),
                         "zone_id": _independent_zone_id,
-                        "kind": str(_independent_quality.get("kind") or "INDEPENDENT_SETUP").upper(),
-                        "direction": str(_independent_quality.get("direction") or "").upper(),
+                        "source": str(_independent_gate.get("entry_zone_source") or "").upper(),
+                        "kind": str(_independent_gate.get("entry_zone_kind") or "INDEPENDENT_SETUP").upper(),
+                        "direction": "BULLISH" if _independent_zone_side == "BUY" else "BEARISH",
                         "side": _independent_zone_side,
                         "low": _independent_low,
                         "high": _independent_high,
                         "quality_score": _independent_quality_score,
+                        "quality_classification": str(_independent_quality.get("classification") or "UNKNOWN").upper(),
                         "status_at_entry": str(_independent_quality.get("status") or "UNKNOWN").upper(),
                         "created_timestamp": _independent_formation_ts,
+                        "quality_as_of_timestamp": int(_independent_gate.get("zone_quality_as_of_timestamp") or 0),
                         "retest_timestamp": _independent_retest_ts,
                         "entry_timestamp": 0.0,
                         "event_id": str(event_id or ""),
                         "entry_event_id": str(event_id or ""),
+                        "setup_type": setup,
                     }
             _golden_zone = (item.get("golden_cross") or {}).get("zone") if isinstance(item.get("golden_cross"), dict) else {}
             _causal_zone = _entry_zone_identity or (_golden_zone if isinstance(_golden_zone, dict) else {}) or {}
