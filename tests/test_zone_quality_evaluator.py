@@ -113,6 +113,7 @@ def test_watchlist_zone_quality_preserves_explicit_exhaustion_as_hard_reject():
     assert result["score"] >= 70
     assert result["status"] == "EXHAUSTED"
     assert result["classification"] == "EXHAUSTED"
+    assert result["trade_quality"] == "LOW_QUALITY"
     assert result["exhausted"] is True
 
 
