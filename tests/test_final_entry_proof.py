@@ -200,6 +200,47 @@ def test_final_proof_rejects_zone_identity_mismatch():
     assert reason == "independent_zone_quality_identity_or_policy_mismatch"
 
 
+@pytest.mark.parametrize("field,value", [
+    ("entry_zone_source", "FVG"),
+    ("entry_zone_kind", "FVG"),
+    ("entry_zone_low", 99.6),
+    ("entry_zone_high", 100.6),
+    ("zone_formation_timestamp", CROSS_TS + 900_000),
+])
+def test_final_proof_rejects_source_bounds_or_formation_mismatch(field, value):
+    context = _independent_context("FAILED_AUCTION_REVERSAL")
+    context["independent_setup_gate"][field] = value
+    ok, reason = _final_entry_proof(context, "BUY", 100.2, 1.0)
+    assert not ok
+    assert reason == "independent_zone_quality_identity_or_policy_mismatch"
+
+
+def test_final_proof_rejects_quality_snapshot_from_another_zone_or_future_time():
+    context = _independent_context("FAILED_AUCTION_REVERSAL")
+    context["independent_setup_gate"]["zone_quality"]["zone_source"] = "FVG"
+    ok, reason = _final_entry_proof(context, "BUY", 100.2, 1.0)
+    assert not ok
+    assert reason == "independent_zone_quality_identity_or_policy_mismatch"
+
+    context = _independent_context("FAILED_AUCTION_REVERSAL")
+    context["independent_setup_gate"]["zone_quality_as_of_timestamp"] = LATEST + 900_000
+    ok, reason = _final_entry_proof(context, "BUY", 100.2, 1.0)
+    assert not ok
+    assert reason == "independent_zone_quality_identity_or_policy_mismatch"
+
+
+def test_final_proof_rejects_exhausted_zone_even_if_score_is_strong():
+    context = _independent_context("FAILED_AUCTION_REVERSAL")
+    quality = context["independent_setup_gate"]["zone_quality"]
+    quality["status"] = "EXHAUSTED"
+    quality["classification"] = "EXHAUSTED"
+    quality["score"] = 95
+    quality["zone_exhausted"] = True
+    ok, reason = _final_entry_proof(context, "BUY", 100.2, 1.0)
+    assert not ok
+    assert reason == "independent_zone_quality_identity_or_policy_mismatch"
+
+
 
 def _authorization_context(setup, *, side="BUY"):
     canonical = ggpbot.roro_canonical_symbol("BTC/USDT:USDT")
@@ -314,6 +355,44 @@ def test_execute_entry_runs_authority_then_final_proof_before_existing_risk_gate
     )
     assert result is False
     assert [call[0] for call in calls] == ["authorization", "final_proof"]
+
+
+def test_confirm_trade_entry_rechecks_only_existing_capability_and_current_quote(monkeypatch):
+    context = _independent_context("FAILED_AUCTION_REVERSAL")
+    context.update({
+        "entry_authority": "UNIFIED_WATCHLIST",
+        "symbol": ggpbot.roro_canonical_symbol("BTC/USDT:USDT"),
+        "side": "BUY",
+        "entry_type": "RORO_INSTITUTIONAL",
+        "authorization": {
+            "authority": "UNIFIED_WATCHLIST",
+            "event_id": "independent-event-1",
+            "symbol": ggpbot.roro_canonical_symbol("BTC/USDT:USDT"),
+            "side": "BUY",
+        },
+    })
+    ggpbot._ENTRY_AUTHORITY_LOCAL.context = context
+    calls = []
+    monkeypatch.setattr(ggpbot, "_entry_authorized_for", lambda *args: calls.append(("authority", args)) or True)
+    monkeypatch.setattr(
+        ggpbot, "_final_entry_proof",
+        lambda ctx, side, **kwargs: calls.append(("proof", side, kwargs)) or (True, "snapshot_ok"),
+    )
+    ok, reason = ggpbot._confirm_trade_entry(
+        "BTC/USDT:USDT", "BUY", "RORO_INSTITUTIONAL", 100.25, 1.2
+    )
+    assert ok is True
+    assert reason == "snapshot_ok"
+    assert [call[0] for call in calls] == ["authority", "proof"]
+    assert calls[1][2] == {"execution_price": 100.25, "atr_value": 1.2}
+
+
+def test_open_position_runs_confirm_trade_entry_immediately_before_live_submit():
+    import inspect
+
+    source = inspect.getsource(ggpbot.open_position)
+    assert source.index("_confirm_trade_entry(") < source.index("service.submit_market_entry(")
+    assert "entry_atr_value" in inspect.getsource(ggpbot.execute_entry)
 
 
 def test_execute_entry_stops_before_final_proof_when_authority_rejects(monkeypatch):
