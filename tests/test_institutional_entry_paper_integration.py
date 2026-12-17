@@ -355,7 +355,8 @@ def test_execute_entry_final_proof_rejects_mismatched_independent_evidence_befor
     elif mutation == "stale_quality":
         gate["zone_quality_as_of_timestamp"] -= TIMEFRAME_MS
     elif mutation == "missing_retest_candle":
-        gate["retest_timestamp"] -= TIMEFRAME_MS
+        # Remove it from the frame, rather than shifting to another valid candle.
+        gate["retest_timestamp"] -= TIMEFRAME_MS // 2
     elif mutation == "retest_before_formation":
         gate["zone_formation_timestamp"] = gate["retest_timestamp"] + TIMEFRAME_MS
     elif mutation == "weak_zone":
