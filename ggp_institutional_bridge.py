@@ -1360,9 +1360,9 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
             if (np.isfinite(_lo) and np.isfinite(_hi) and np.isfinite(_dist)
                     and 0 < _lo < _hi and _strength >= 5 and _touches >= 2
                     and _reaction >= 0.35 and 0 <= _age <= 48 and _dist <= 1.5):
-                _sr_valid.append((_dist, _lo, _hi))
+                _sr_valid.append((_dist, _lo, _hi, dict(_sr_row)))
         if _sr_valid:
-            _, _zone_low, _zone_high = min(_sr_valid, key=lambda row: row[0])
+            _, _zone_low, _zone_high, _selected_zone_source = min(_sr_valid, key=lambda row: row[0])
             _zone_low, _zone_high = float(_zone_low), float(_zone_high)
     if zone_retest_gate.get("mode") == "INDEPENDENT_SETUP":
         _zone_kind = _retest_zone_kind or ("ORDER_BLOCK" if ob_ok else "FVG" if fvg_ok else "SUPPORT" if side == "BUY" else "RESISTANCE")
