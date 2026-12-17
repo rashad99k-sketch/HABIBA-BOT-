@@ -243,6 +243,8 @@ def test_ready_independent_watchlist_reaches_real_execute_entry_and_opens_paper_
     monkeypatch.setattr(ggpbot._live_manager, "start_trade", lambda *args, **kwargs: None)
     monkeypatch.setattr(ggpbot, "update_position_dashboard", lambda *args, **kwargs: None)
     monkeypatch.setattr(ggpbot, "tg_entry", lambda *args, **kwargs: None)
+    monkeypatch.setattr(ggpbot, "tg_close", lambda *args, **kwargs: None)
+    monkeypatch.setattr(ggpbot, "update_stats", lambda *args, **kwargs: None)
     monkeypatch.setattr(ggpbot, "log_execution", lambda *args, **kwargs: None)
 
     assert ggpbot.smart_opportunity_selection() is True
@@ -468,6 +470,11 @@ def test_diagnostic_same_watchlist_event_traces_entry_manager_and_verified_paper
     monkeypatch.setattr(manager, "lifecycle_state", original_lifecycle)
     monkeypatch.setattr(manager, "last_management_ts", 0.0)
     monkeypatch.setattr(manager, "last_position_sync_ts", 0.0)
+    monkeypatch.setattr(manager, "_last_liquidation_snapshot_ts", 0.0)
+    monkeypatch.setattr(ggpbot, "PERF", dict(ggpbot.PERF))
+    monkeypatch.setattr(ggpbot, "DASHBOARD_STATE", dict(ggpbot.DASHBOARD_STATE))
+    monkeypatch.setattr(ggpbot, "_ACTIVE_TRADE", ggpbot._ACTIVE_TRADE)
+    monkeypatch.setattr(ggpbot, "TRADE_MANAGEMENT_LOG", type(ggpbot.TRADE_MANAGEMENT_LOG)(max_items=30))
     original_authorize = ggpbot._entry_authorized_for
     original_proof = ggpbot._final_entry_proof
     original_sizer = ggpbot.calculate_position_size
