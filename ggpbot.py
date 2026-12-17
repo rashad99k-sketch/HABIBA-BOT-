@@ -3645,18 +3645,52 @@ class LiveTradeManager:
                 try:
                     snap = self.exchange_sync.fetch_live_snapshot(symbol)
                     self._last_liquidation_snapshot_ts = now
-                    if snap is None:
+                    fetch_status = str(
+                        getattr(self.exchange_sync, "last_fetch_status", "UNKNOWN") or "UNKNOWN"
+                    ).upper()
+                    if fetch_status == "FLAT":
                         _clear_confirmed_flat(symbol, reason="LIQUIDATION_GUARD_CONFIRMED_FLAT")
                         return
+                    if fetch_status != "OPEN" or snap is None:
+                        # None is not synonymous with FLAT: the exchange adapter
+                        # also returns None for UNKNOWN. Preserve the open trade,
+                        # pause this management cycle, and block any new entry.
+                        MEMORY["position_status"] = "UNKNOWN"
+                        MEMORY["recovery_status"] = "EXCHANGE_POSITION_STATE_UNKNOWN"
+                        globals()["RECOVERY_BLOCK_ENTRIES"] = True
+                        log_execution(
+                            f"[LIQUIDATION_GUARD] {symbol} position read UNKNOWN; "
+                            "local trade preserved, management cycle paused",
+                            "ERROR",
+                            debounce_key=f"liquidation_guard_position_unknown_{symbol}",
+                            debounce_sec=10,
+                        )
+                        return
+                    # A fresh positive OPEN read resolves only the entry block
+                    # created by a prior UNKNOWN read; the active trade lock remains.
+                    if (
+                        MEMORY.get("recovery_status") == "EXCHANGE_POSITION_STATE_UNKNOWN"
+                        and not STATE.get("recovery_hold")
+                        and not STATE.get("execution_unresolved")
+                        and not STATE.get("close_reconciliation_required")
+                    ):
+                        MEMORY["position_status"] = "OPEN"
+                        MEMORY["recovery_status"] = ""
+                        globals()["RECOVERY_BLOCK_ENTRIES"] = False
                     if _liquidation_precedes_native_stop(symbol, snap, now):
                         self._log_live_status()
                         return
                 except Exception as exc:
                     self._last_liquidation_snapshot_ts = now
+                    MEMORY["position_status"] = "UNKNOWN"
+                    MEMORY["recovery_status"] = "EXCHANGE_POSITION_STATE_UNKNOWN"
+                    globals()["RECOVERY_BLOCK_ENTRIES"] = True
                     log_execution(
-                        f"[LIQUIDATION_GUARD] fresh BingX read unavailable for {symbol}: {type(exc).__name__}: {exc}",
-                        "WARN", debounce_key=f"liquidation_guard_fetch_{symbol}", debounce_sec=10
+                        f"[LIQUIDATION_GUARD] fresh BingX read unavailable for {symbol}: "
+                        f"{type(exc).__name__}: {exc}; local trade preserved",
+                        "ERROR", debounce_key=f"liquidation_guard_fetch_{symbol}", debounce_sec=10
                     )
+                    return
             if now - self.last_position_sync_ts >= 10:
                 self.exchange_sync.reconcile(symbol, STATE)
                 self.last_position_sync_ts = now
