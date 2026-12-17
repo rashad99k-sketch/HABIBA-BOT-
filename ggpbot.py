@@ -12171,6 +12171,64 @@ def smart_opportunity_selection():
                 item["decision_state"] = "REJECTED"
                 item["rejection_reason"] = "approved_entry_zone_identity_missing"
                 continue
+
+            # Independent Reversal/Continuation setups own a separate causal
+            # zone identity. Freeze the exact zone already selected and verified
+            # by their gate; never substitute an unrelated OB/FVG/SR candidate.
+            _independent_gate = (
+                item.get("zone_retest_gate")
+                if isinstance(item.get("zone_retest_gate"), dict) else {}
+            )
+            if (
+                _entry_zone_identity is None
+                and str(_independent_gate.get("mode") or "").upper() == "INDEPENDENT_SETUP"
+            ):
+                _independent_quality = (
+                    _independent_gate.get("zone_quality")
+                    if isinstance(_independent_gate.get("zone_quality"), dict) else {}
+                )
+                try:
+                    _independent_zone_id = str(_independent_gate.get("zone_id") or "").strip()
+                    _independent_quality_zone_id = str(_independent_quality.get("zone_id") or "").strip()
+                    _independent_low = float(_independent_gate.get("entry_zone_low"))
+                    _independent_high = float(_independent_gate.get("entry_zone_high"))
+                    _independent_quality_score = float(_independent_quality.get("score"))
+                    _independent_formation_ts = int(_independent_gate.get("zone_formation_timestamp"))
+                    _independent_retest_ts = int(_independent_gate.get("retest_timestamp"))
+                    _independent_zone_side = str(_independent_quality.get("side") or side).upper()
+                except (TypeError, ValueError, OverflowError):
+                    _independent_zone_id = ""
+                    _independent_quality_zone_id = ""
+                    _independent_low = _independent_high = float("nan")
+                    _independent_quality_score = float("nan")
+                    _independent_formation_ts = _independent_retest_ts = 0
+                    _independent_zone_side = ""
+                if (
+                    _independent_zone_id
+                    and _independent_quality_zone_id == _independent_zone_id
+                    and _independent_zone_side == str(side).upper()
+                    and str(_independent_gate.get("event_id") or "") == str(event_id or "")
+                    and str(_independent_gate.get("setup_type") or "").upper() == setup
+                    and np.isfinite(_independent_low) and np.isfinite(_independent_high)
+                    and 0 < _independent_low < _independent_high
+                    and np.isfinite(_independent_quality_score)
+                    and _independent_formation_ts > 0
+                    and _independent_retest_ts >= _independent_formation_ts
+                ):
+                    _entry_zone_identity = {
+                        "zone_id": _independent_zone_id,
+                        "kind": str(_independent_quality.get("kind") or "INDEPENDENT_SETUP").upper(),
+                        "direction": str(_independent_quality.get("direction") or "").upper(),
+                        "side": _independent_zone_side,
+                        "low": _independent_low,
+                        "high": _independent_high,
+                        "quality_score": _independent_quality_score,
+                        "status_at_entry": str(_independent_quality.get("status") or "UNKNOWN").upper(),
+                        "created_timestamp": _independent_formation_ts,
+                        "retest_timestamp": _independent_retest_ts,
+                        "entry_timestamp": 0.0,
+                        "entry_event_id": str(event_id or ""),
+                    }
             _golden_zone = (item.get("golden_cross") or {}).get("zone") if isinstance(item.get("golden_cross"), dict) else {}
             _causal_zone = _entry_zone_identity or (_golden_zone if isinstance(_golden_zone, dict) else {}) or {}
 
