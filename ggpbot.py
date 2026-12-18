@@ -6537,6 +6537,20 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             return False
         qty = actual_filled_qty
         price = actual_entry_price
+        # Re-anchor the immutable snapshot to the exchange-confirmed fill price,
+        # not the pre-submit estimate. Candle evidence remains closed-bar only.
+        try:
+            _entry_risk_snapshot = build_entry_risk_snapshot(
+                df, side=side, entry_price=price, atr=atr_val,
+                context=institutional_entry_ctx,
+            )
+            _entry_risk_state["entry_risk_snapshot"] = _entry_risk_snapshot
+        except Exception as _entry_fill_snapshot_error:
+            _entry_risk_state["entry_risk_snapshot"] = {
+                "status": "UNKNOWN", "trade_id": str(trade_id),
+                "captured_at": time.time(), "reasons": ["fill_snapshot_error"],
+                "error": type(_entry_fill_snapshot_error).__name__,
+            }
         margin = (qty * contract_size * price) / LEVERAGE
         notional = qty * contract_size * price
         STATE.update({
