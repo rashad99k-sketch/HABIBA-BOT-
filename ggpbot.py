@@ -10491,6 +10491,35 @@ def smart_opportunity_selection():
                 )
                 continue
 
+            # Entry-time opposing-zone awareness is informational and strategy-neutral.
+            # It detects strong supply directly ahead of BUY / demand directly ahead of SELL.
+            # It does NOT veto the entry or alter existing location authorization.
+            try:
+                from ggp_institutional_bridge import evaluate_opposing_zone_entry_awareness
+                opposing_zone_risk = evaluate_opposing_zone_entry_awareness(
+                    item.get("support_resistance"),
+                    side=side, entry_price=price, atr=float(atr_value),
+                )
+            except Exception as _opposing_risk_error:
+                opposing_zone_risk = {
+                    "status": "UNKNOWN", "risk": "UNKNOWN", "blocking": False,
+                    "reason": f"assessment_error:{type(_opposing_risk_error).__name__}",
+                }
+            item["opposing_zone_risk"] = opposing_zone_risk
+            if opposing_zone_risk.get("status") == "VALID":
+                risk_label = str(opposing_zone_risk.get("risk") or "UNKNOWN").upper()
+                risk_level = safe_float(opposing_zone_risk.get("zone_level"), 0.0)
+                risk_distance = safe_float(opposing_zone_risk.get("distance_atr"), 0.0)
+                log_execution(
+                    f"[ENTRY_OPPOSING_ZONE] {exchange_sym} {side} risk={risk_label} "
+                    f"zone={risk_level:.10g} distance_atr={risk_distance:.3f} "
+                    f"strength={safe_float(opposing_zone_risk.get('zone_strength')):.2f} "
+                    f"action=CAUTION_ONLY",
+                    "WARN" if risk_label in {"HIGH", "ELEVATED"} else "INFO",
+                    debounce_key=f"entry_opposing_zone:{exchange_sym}:{side}:{risk_level:.10g}:{latest_closed_ts}",
+                    debounce_sec=0,
+                )
+
             setup = str(item.get("decision_setup_type") or item.get("setup_type", "")).upper()
             if not ("REVERSAL" in setup or "CONTINUATION" in setup):
                 item["decision_state"] = "REJECTED"
