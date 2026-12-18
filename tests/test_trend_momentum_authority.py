@@ -52,3 +52,45 @@ def test_invalid_side_is_rejected():
     result = evaluate_trend_momentum_gate(_trend_frame("up"), "HOLD")
     assert result["status"] == "REJECT"
     assert result["reason"] == "INVALID_ENTRY_SIDE"
+
+
+
+def test_reversal_can_confirm_macd_tsi_before_lagging_ema50_100_regime_flips():
+    # Long bearish regime followed by an accelerating bullish reversal leg.
+    # MACD/TSI have turned up while EMA50 remains below EMA100.
+    tail = 100.0 + np.cumsum(np.linspace(0.5, 4.0, 14))
+    close = np.concatenate([np.linspace(200.0, 100.0, 130), tail])
+    frame = pd.DataFrame({"close": close})
+    result = evaluate_trend_momentum_gate(
+        frame, "BUY", setup_type="LIQUIDITY_SWEEP_REVERSAL"
+    )
+    assert result["status"] == "ACCEPT"
+    assert result["trend_required"] is False
+    assert result["ema50"] < result["ema100"]
+    assert result["macd"] == "SUPPORTING"
+    assert result["tsi"] == "SUPPORTING"
+    assert result["macd_histogram_expanding"] is True
+
+
+def test_sell_reversal_can_confirm_before_bearish_ema_regime_flips():
+    tail = 100.0 - np.cumsum(np.linspace(0.5, 4.0, 14))
+    close = np.concatenate([np.linspace(100.0, 200.0, 130), tail])
+    frame = pd.DataFrame({"close": close})
+    result = evaluate_trend_momentum_gate(
+        frame, "SELL", setup_type="EXHAUSTION_REVERSAL"
+    )
+    assert result["status"] == "ACCEPT"
+    assert result["trend_required"] is False
+    assert result["ema50"] > result["ema100"]
+    assert result["macd"] == "SUPPORTING"
+    assert result["tsi"] == "SUPPORTING"
+    assert result["macd_histogram_expanding"] is True
+
+
+def test_continuation_still_requires_primary_ema_trend_alignment():
+    result = evaluate_trend_momentum_gate(
+        _trend_frame("down"), "BUY", setup_type="TREND_CONTINUATION_RETEST"
+    )
+    assert result["status"] == "REJECT"
+    assert result["reason"] == "M15_PRIMARY_TREND_OPPOSES_ENTRY"
+    assert result["trend_required"] is True
