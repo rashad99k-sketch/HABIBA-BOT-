@@ -514,7 +514,9 @@ class ReversalEngine:
                 int(x.timestamp.iloc[sweep_idx]), level, None, 60.0,
             )
         retest_idx = None; retest_zone = ""; retest_zone_ts = None; retest_zone_bounds = None
-        for r in range(bos_idx + 1, len(x) - 1):
+        # Re-evaluate the newest valid post-MSS retest on every closed candle.
+        # Choosing the oldest touch would pin the event to an expired retest forever.
+        for r in range(len(x) - 2, bos_idx, -1):
             candle = x.iloc[r]
             candle_ts = int(candle.timestamp)
             for zlow, zhigh, zname, available_ts in zones:
