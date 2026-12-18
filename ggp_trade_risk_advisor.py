@@ -169,8 +169,12 @@ class TradeRiskAdvisor:
             reasons = []
             if zone_strength == "STRONG" and zone_nearby:
                 level = 1; reasons.append("opposing_zone_strong")
-            if rejection:
-                level = max(level, 1); reasons.append("closed_candle_rejection")
+            # A rejection candle is a meaningful warning only when it forms
+            # at/inside the opposing zone. A red candle elsewhere is not evidence
+            # that the identified resistance/support rejected price.
+            if rejection and zone_nearby:
+                level = max(level, 1)
+                reasons.append("closed_candle_rejection_at_opposing_zone")
             if consecutive_rejections >= 2 and zone_nearby and (
                 momentum_weak or vol_weak or bool(mom.get("counter_liquidity_sweep"))
             ):
