@@ -68,10 +68,23 @@ def build_entry_risk_snapshot(
     if result["late_entry"]:
         result["reasons"].append("entry_pipeline_flagged_late")
 
-    if frame is not None and hasattr(frame, "columns") and len(frame) >= 3:
+    if frame is not None and hasattr(frame, "columns") and len(frame) >= 60:
         cols = set(frame.columns)
         if {"open", "high", "low", "close", "volume"}.issubset(cols):
             bars = frame.tail(3)
+            closes = pd.to_numeric(frame["close"], errors="coerce").dropna()
+            if len(closes) >= 35 and closes.map(_finite).all():
+                macd_line = closes.ewm(span=12, adjust=False).mean() - closes.ewm(span=26, adjust=False).mean()
+                macd_signal = macd_line.ewm(span=9, adjust=False).mean()
+                hist = macd_line - macd_signal
+                mom = closes.diff()
+                sm = mom.ewm(span=25, adjust=False).mean().ewm(span=13, adjust=False).mean()
+                sa = mom.abs().ewm(span=25, adjust=False).mean().ewm(span=13, adjust=False).mean()
+                tsi = 100.0 * sm / sa.replace(0.0, float("nan"))
+                tsi_signal = tsi.ewm(span=7, adjust=False).mean()
+                if all(_finite(v) for v in (hist.iloc[-1], hist.iloc[-2], tsi.iloc[-1], tsi_signal.iloc[-1])):
+                    result["macd_entry_state"] = "SUPPORTING" if ((direction == "BUY" and hist.iloc[-1] > 0) or (direction == "SELL" and hist.iloc[-1] < 0)) else "OPPOSING_OR_WEAK"
+                    result["tsi_entry_state"] = "SUPPORTING" if ((direction == "BUY" and tsi.iloc[-1] > tsi_signal.iloc[-1]) or (direction == "SELL" and tsi.iloc[-1] < tsi_signal.iloc[-1])) else "OPPOSING_OR_WEAK"
             closes = frame["close"].astype(float)
             ema9 = _num(closes.ewm(span=9, adjust=False).mean().iloc[-1])
             extension = ((entry - ema9) / atr_value) if direction == "BUY" else ((ema9 - entry) / atr_value)
