@@ -3847,8 +3847,8 @@ class LiveTradeManager:
             "emergency_reason": STATE.get("emergency_reason", ""),
         }
 
-        # Opposing supply/demand protection snapshot. No orderbook dependency:
-        # orderbook is intentionally not fetched during live trade management.
+        # Separate opposing-zone advisor: independent observation that feeds
+        # warning metadata into the unified board without replacing its decisions.
         try:
             context["opposing_zone_protection"] = evaluate_opposing_zone_protection(
                 df_live, ob, atr, side, entry, mark_price
@@ -3856,16 +3856,21 @@ class LiveTradeManager:
             _oz = context["opposing_zone_protection"]
             if _oz.get("status") == "VALID":
                 record_trade_management_event(
-                    "OPPOSING_ZONE_PROTECTION", "OBSERVED",
-                    dedupe_key=f"opposing_zone:{symbol}:{side}:{safe_float(_oz.get('zone_price')):.10f}:{closed_candle_ts}",
+                    "OPPOSING_ZONE_ADVISOR_SNAPSHOT", "OBSERVED",
+                    dedupe_key=f"opposing_zone_snapshot:{symbol}:{side}:{safe_float(_oz.get('zone_price')):.10f}:{closed_candle_ts}",
                     dedupe_seconds=0, symbol=symbol, side=side, price=mark_price,
-                    reference_level=_oz.get("zone_price"), strength=_oz.get("strength"),
+                    reference_level=_oz.get("zone_price"), zone_strength=_oz.get("strength"),
                     distance_atr=_oz.get("distance_atr"),
-                    confirmed_rejection=_oz.get("confirmed_rejection"),
+                    warning_stage=_oz.get("warning_stage"),
+                    warning=_oz.get("warning"),
+                    failure_score=_oz.get("failure_score"),
+                    macd_state=_oz.get("macd_state"), tsi_state=_oz.get("tsi_state"),
+                    volume_state=_oz.get("volume_state"),
+                    rejection_candles=_oz.get("rejection_candles"),
                     reason=_oz.get("reason"),
                 )
         except Exception as _opposing_zone_error:
-            context["opposing_zone_protection"] = {"status": "UNKNOWN", "reason": type(_opposing_zone_error).__name__}
+            context["opposing_zone_protection"] = {"status": "UNKNOWN", "warning_stage": 0, "reason": type(_opposing_zone_error).__name__}
 
         # Closed-candle zone lifecycle; context only, no order side effects.
         try:
