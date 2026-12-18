@@ -68,3 +68,29 @@ def test_invalid_inputs_fail_closed():
     )
     assert score == 0.0
     assert parts == {}
+
+
+def test_opposite_or_untyped_zone_cannot_earn_zone_quality():
+    frame = _frame()
+    _, parts = _reversal_zone_quality_score(
+        frame, "BUY", 55, 57, 98.5, 100.5, "ORDER_BLOCK",
+        {"strength": 10.0, "direction": "BEARISH"},
+        int(frame.timestamp.iloc[-1] - 3 * 900_000), "SWEEP",
+    )
+    assert parts["zone_quality"] == 0.0
+
+
+def test_support_and_resistance_require_matching_side_type():
+    frame = _frame()
+    _, buy_parts = _reversal_zone_quality_score(
+        frame, "BUY", 55, 57, 98.5, 100.5, "SUPPORT",
+        {"strength": 9.0, "type": "SUPPORT"},
+        int(frame.timestamp.iloc[-1] - 3 * 900_000), "SWEEP",
+    )
+    _, sell_parts = _reversal_zone_quality_score(
+        frame, "SELL", 55, 57, 99.5, 101.5, "RESISTANCE",
+        {"strength": 9.0, "type": "RESISTANCE"},
+        int(frame.timestamp.iloc[-1] - 3 * 900_000), "SWEEP",
+    )
+    assert buy_parts["zone_quality"] > 10.0
+    assert sell_parts["zone_quality"] > 10.0
