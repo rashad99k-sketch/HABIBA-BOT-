@@ -88,7 +88,7 @@ from ggp_market_intelligence import (
 )
 from ggp_institutional_bridge import build_liquidity_pools
 from location_authority import validate_location_zone
-from trend_momentum_authority import evaluate_trend_momentum_gate
+from trend_momentum_authority import (evaluate_trend_momentum_gate, evaluate_reversal_momentum_confirmation)
 
 # Observational only: all routine trade-management decisions still come from
 # TradeManagementBoard / LiveTradeManager. This bounded feed never sends orders.
@@ -6155,13 +6155,26 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 if gate_status != "ACCEPT":
                     return False
             else:
+                reversal_momentum = evaluate_reversal_momentum_confirmation(df, side)
+                reversal_status = str(reversal_momentum.get("status", "WAIT")).upper()
                 log_execution(
-                    f"[TREND_MOMENTUM_GATE] {symbol} {side} status=STRUCTURAL_REVERSAL_AUTHORITY "
-                    "reason=REVERSAL_USES_SWEEP_MSS_ZONE_RETEST_SCORE",
-                    "INFO",
-                    debounce_key=f"trend_momentum_gate:{symbol}:{side}:STRUCTURAL_REVERSAL_AUTHORITY",
+                    f"[REVERSAL_MOMENTUM_GATE] {symbol} {side} status={reversal_status} "
+                    f"reason={reversal_momentum.get('reason')} "
+                    f"macd={reversal_momentum.get('macd', 'UNKNOWN')} "
+                    f"tsi={reversal_momentum.get('tsi', 'UNKNOWN')}",
+                    "INFO" if reversal_status == "ACCEPT" else "WARN",
+                    debounce_key=f"reversal_momentum_gate:{symbol}:{side}:{reversal_status}:{reversal_momentum.get('reason')}",
                     debounce_sec=10,
                 )
+                if reversal_status != "ACCEPT":
+                    return False
+            if "REVERSAL" in setup:
+                if safe_float(institutional_ctx.get("zone_quality_score"), 0.0) < 75.0:
+                    log_execution(
+                        f"[ENTRY_BLOCKED_ZONE_QUALITY] {symbol} {side}: missing/weak directional zone score; LIVE blocked",
+                        "WARN",
+                    )
+                    return False
             if setup in ("REVERSAL_ENGINE", "LIQUIDITY_SWEEP_REVERSAL"):
                 required = ("prior_liquidity_pool", "sweep", "reclaim", "closed_mss", "directional_trigger")
                 quality_tokens = [ev for ev in evidence if ev.startswith("zone_quality_score:")]
@@ -6169,10 +6182,16 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                     quality_score = float(quality_tokens[-1].split(":", 1)[1].split("/", 1)[0]) if quality_tokens else 0.0
                 except (TypeError, ValueError, IndexError):
                     quality_score = 0.0
+                zone_tokens = [ev for ev in evidence if ev.startswith("zone_quality:")]
+                try:
+                    zone_strength_score = float(zone_tokens[-1].split(":", 1)[1].split("/", 1)[0]) if zone_tokens else 0.0
+                except (TypeError, ValueError, IndexError):
+                    zone_strength_score = 0.0
                 valid = (
                     all(any(token in ev for ev in evidence) for token in required)
                     and any(ev.startswith("post_mss_retest:") for ev in evidence)
                     and quality_score >= 75.0
+                    and zone_strength_score >= 12.0
                 )
             elif setup == "FAILED_AUCTION_REVERSAL":
                 required = ("failed_auction", "outside_acceptance_failed", "reclaim", "closed_mss", "directional_trigger")
@@ -6181,10 +6200,16 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                     quality_score = float(quality_tokens[-1].split(":", 1)[1].split("/", 1)[0]) if quality_tokens else 0.0
                 except (TypeError, ValueError, IndexError):
                     quality_score = 0.0
+                zone_tokens = [ev for ev in evidence if ev.startswith("zone_quality:")]
+                try:
+                    zone_strength_score = float(zone_tokens[-1].split(":", 1)[1].split("/", 1)[0]) if zone_tokens else 0.0
+                except (TypeError, ValueError, IndexError):
+                    zone_strength_score = 0.0
                 valid = (
                     all(any(token in ev for ev in evidence) for token in required)
                     and any(ev.startswith("post_mss_retest:") for ev in evidence)
                     and quality_score >= 75.0
+                    and zone_strength_score >= 12.0
                 )
             elif setup in ("TREND_CONTINUATION_ENGINE", "TREND_CONTINUATION_RETEST"):
                 has_bos = any("bos" in ev for ev in evidence)
@@ -10549,6 +10574,7 @@ def smart_opportunity_selection():
 
             _INSTITUTIONAL_ENTRY_CONTEXT = {
                 "setup_type": setup,
+                "zone_quality_score": safe_float(item.get("zone_quality_score"), 0.0),
                 "event_id": item.get("event_id"),
                 "evidence": evidence,
                 "structural_stop": float(sl),
