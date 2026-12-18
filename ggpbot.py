@@ -2539,30 +2539,43 @@ class TradeManagementBoard:
         opposing_strength = int(safe_float(opposing.get("strength"), 0))
         opposing_distance = safe_float(opposing.get("distance_atr"), 999.0)
         opposing_rejection = bool(opposing.get("confirmed_rejection"))
+        opposing_failure_score = int(safe_float(opposing.get("failure_score"), 0))
+        opposing_failure_confirmed = bool(opposing.get("failure_confirmed"))
         if (opposing.get("status") == "VALID" and opposing_rejection
+                and opposing_failure_confirmed and opposing_failure_score >= 55
                 and opposing_strength >= 6 and opposing_distance <= 0.75
+                and roe > 0.0
                 and not ctx.get("opposing_zone_exit_consumed")):
             return decision(
                 TradeDecisionType.FULL_CLOSE,
-                "opposing_zone_strong_confirmed_rejection",
+                "opposing_zone_multi_evidence_failed_push_profit_exit",
                 close_reason="OPPOSING_ZONE_PROTECTION",
                 opposing_zone_price=safe_float(opposing.get("zone_price")),
                 opposing_zone_strength=opposing_strength,
                 opposing_zone_distance_atr=opposing_distance,
+                opposing_zone_failure_score=opposing_failure_score,
             )
         if (opposing.get("status") == "VALID" and opposing_distance <= 0.60
                 and opposing_strength >= 4 and roe > 0.0
+                and opposing_failure_score >= 40
                 and not ctx.get("trail_active")):
-            protective_sl = current - atr * 0.80 if side == "BUY" else current + atr * 0.80
+            be_buffer = max(entry * 0.0005, atr * 0.05)
+            protective_sl = (
+                max(entry + be_buffer, current - atr * 0.50)
+                if side == "BUY"
+                else min(entry - be_buffer, current + atr * 0.50)
+            )
             improves = protective_sl > sl_price if side == "BUY" else (sl_price <= 0 or protective_sl < sl_price)
-            if protective_sl > 0 and improves:
+            still_below_market = protective_sl < current if side == "BUY" else protective_sl > current
+            if protective_sl > 0 and improves and still_below_market:
                 return decision(
                     TradeDecisionType.LOCK_PROFITS,
-                    "opposing_zone_nearby_profit_lock",
+                    "opposing_zone_multi_evidence_profit_lock",
                     new_sl=protective_sl,
                     opposing_zone_price=safe_float(opposing.get("zone_price")),
                     opposing_zone_strength=opposing_strength,
                     opposing_zone_distance_atr=opposing_distance,
+                    opposing_zone_failure_score=opposing_failure_score,
                 )
 
         # RANGE_SCALP is enabled only by the multi-evidence policy. It still
@@ -7244,11 +7257,20 @@ def evaluate_opposing_zone_protection(df, ob, atr, side, entry_price, current_pr
             (side == "SELL" and float(last["low"]) <= float(zone_price) + 0.15 * atr
              and float(last["close"]) > float(zone_price) and lower_wick >= max(body * 1.25, 0.10 * atr))
         )
+        from opposing_zone_exit_authority import evaluate_zone_failure_momentum
+        _failure = evaluate_zone_failure_momentum(
+            df, side=side, zone_price=float(zone_price), atr=float(atr)
+        )
         out.update({
             "status": "VALID", "zone_type": zone_type, "zone_price": float(zone_price),
             "distance_atr": round(distance_atr, 3), "strength": strength,
             "confirmed_rejection": bool(rejection),
-            "reason": "strong_zone_rejection" if rejection else "zone_nearby_no_confirmed_rejection",
+            **_failure,
+            "reason": (
+                "multi_evidence_strong_zone_rejection"
+                if rejection and _failure.get("failure_confirmed")
+                else "zone_nearby_monitoring_momentum_and_volume"
+            ),
         })
         return out
     except Exception as exc:
