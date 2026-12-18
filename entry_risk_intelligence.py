@@ -11,7 +11,6 @@ from typing import Any, Dict
 
 import pandas as pd
 
-
 def _finite(value: Any) -> bool:
     try:
         return math.isfinite(float(value))
