@@ -58,3 +58,14 @@ def test_late_entry_extension_is_directional_for_sell():
     snap = build_entry_risk_snapshot(frame, side="SELL", entry_price=77.0, atr=1.0)
     assert snap["late_entry"] is True
     assert snap["extension_atr"] >= 1.20
+
+def test_snapshot_does_not_mark_short_frame_indicators_as_known():
+    frame = pd.DataFrame({
+        "open": [10.0, 10.1, 10.2], "high": [10.2, 10.3, 10.4],
+        "low": [9.8, 9.9, 10.0], "close": [10.1, 10.2, 10.3],
+        "volume": [100.0, 100.0, 100.0],
+    })
+    snap = build_entry_risk_snapshot(frame, side="BUY", entry_price=10.3, atr=0.1)
+    assert snap["status"] == "CAPTURED"
+    assert snap["macd_entry_state"] == "UNKNOWN"
+    assert snap["tsi_entry_state"] == "UNKNOWN"
