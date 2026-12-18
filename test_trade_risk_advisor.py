@@ -181,9 +181,9 @@ def test_buy_stop_risk_classifies_tight_and_well_spaced_stops():
     healthy = assess_stop_risk({"side": "BUY", "entry_price": 100,
                                 "native_sl_original_price": 98.5, "atr_at_entry": 1})
     assert tight["stop_risk"] == "HIGH"
-    assert tight["distance_atr"] == 0.3
+    assert abs(tight["distance_atr"] - 0.3) < 1e-8
     assert healthy["stop_risk"] == "LOW"
-    assert healthy["distance_pct"] == 1.5
+    assert abs(healthy["distance_pct"] - 1.5) < 1e-8
 
 
 def test_sell_stop_risk_is_directionally_mirrored():
@@ -191,7 +191,7 @@ def test_sell_stop_risk_is_directionally_mirrored():
     result = assess_stop_risk({"side": "SELL", "entry_price": 100,
                                "native_sl_original_price": 100.75, "atr_at_entry": 1})
     assert result["stop_risk"] == "MEDIUM"
-    assert result["distance_atr"] == 0.75
+    assert abs(result["distance_atr"] - 0.75) < 1e-8
 
 
 def test_stop_on_wrong_side_is_high_risk():
