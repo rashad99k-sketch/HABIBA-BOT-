@@ -55,7 +55,7 @@ def test_repeated_rejection_plus_weakness_escalates_and_positive_pnl_recommends_
         candle(300, 101, 103, 98, 99),
     ], roe_pct=0.8, momentum={"momentum_directional_score": -1, "volume_ratio": 0.7})
     assert result["warning_level"] == 2
-    assert result["recommendation"] == "PROTECT_PROFIT_OR_EARLY_HARVEST"
+    assert result["recommendation"] == "PROTECT_OR_REASSESS"
 
 
 def test_accepted_breakout_clears_prior_warning_instead_of_blocking_trade():
