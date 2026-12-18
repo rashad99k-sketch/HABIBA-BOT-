@@ -334,6 +334,90 @@ def _find_failed_auction(x: pd.DataFrame, side: str, atr: float, lookback: int =
     return None
 
 
+def _reversal_zone_quality_score(
+    frame: pd.DataFrame,
+    side: str,
+    bos_idx: int,
+    retest_idx: int,
+    zone_low: float,
+    zone_high: float,
+    zone_kind: str,
+    zone_metadata: Optional[Dict[str, Any]],
+    zone_available_ts: Optional[int],
+    liquidity_kind: str,
+) -> Tuple[float, Dict[str, float]]:
+    """Score a completed reversal retest using causal, closed-candle evidence only.
+
+    Weights total 100: MSS 15, displacement 15, liquidity 15, zone quality 20,
+    freshness 10, retest rejection 20, and retest volume 5.
+    """
+    direction = str(side or "").upper()
+    if (direction not in {"BUY", "SELL"} or not isinstance(frame, pd.DataFrame)
+            or not (0 <= int(bos_idx) < len(frame))
+            or not (0 <= int(retest_idx) < len(frame))
+            or not (0 < float(zone_low) < float(zone_high))):
+        return 0.0, {}
+
+    atr = _atr(frame)
+    if not math.isfinite(atr) or atr <= 0:
+        return 0.0, {}
+
+    bos = frame.iloc[int(bos_idx)]
+    retest = frame.iloc[int(retest_idx)]
+    candle_range = max(float(retest.high) - float(retest.low), 1e-12)
+    body_atr = abs(float(bos.close) - float(bos.open)) / atr
+    displacement = min(15.0, max(0.0, body_atr * 15.0))
+
+    liquidity_name = str(liquidity_kind or "").upper()
+    liquidity = 15.0 if liquidity_name in {"SWEEP", "GRAB"} else 12.0 if liquidity_name == "FAILED_AUCTION" else 0.0
+
+    metadata = zone_metadata if isinstance(zone_metadata, dict) else {}
+    kind = str(zone_kind or "").upper()
+    if kind == "FVG":
+        raw_quality = metadata.get("quality_score", metadata.get("size_atr", 0.0))
+        try:
+            raw_quality = float(raw_quality)
+            zone_quality = (min(20.0, max(0.0, raw_quality * 0.2))
+                            if "quality_score" in metadata
+                            else min(20.0, max(0.0, raw_quality * 20.0)))
+        except (TypeError, ValueError, OverflowError):
+            zone_quality = 0.0
+    else:
+        try:
+            strength = float(metadata.get("strength", 0.0) or 0.0)
+            zone_quality = min(20.0, max(0.0, strength * 2.0))
+        except (TypeError, ValueError, OverflowError):
+            zone_quality = 0.0
+
+    freshness = 0.0
+    if zone_available_ts is not None:
+        try:
+            age_bars = max(0.0, (int(frame.timestamp.iloc[-1]) - int(zone_available_ts)) / 900_000.0)
+            freshness = 10.0 if age_bars <= 8 else 8.0 if age_bars <= 16 else 6.0 if age_bars <= 32 else 4.0 if age_bars <= 48 else 0.0
+        except (TypeError, ValueError, OverflowError):
+            freshness = 0.0
+
+    close_location = ((float(retest.close) - float(retest.low)) / candle_range
+                      if direction == "BUY"
+                      else (float(retest.high) - float(retest.close)) / candle_range)
+    rejection_wick = ((min(float(retest.open), float(retest.close)) - float(retest.low)) / candle_range
+                      if direction == "BUY"
+                      else (float(retest.high) - max(float(retest.open), float(retest.close))) / candle_range)
+    retest_quality = min(10.0, max(0.0, (close_location - 0.5) * 20.0))
+    retest_quality += min(10.0, max(0.0, rejection_wick * 20.0))
+
+    prior_volume = pd.to_numeric(frame.volume.iloc[max(0, int(retest_idx) - 20):int(retest_idx)], errors="coerce").dropna()
+    volume_ratio = float(retest.volume) / float(prior_volume.mean()) if len(prior_volume) and float(prior_volume.mean()) > 0 else 0.0
+    volume_score = 5.0 if volume_ratio >= 1.2 else 3.0 if volume_ratio >= 0.8 else 0.0
+
+    parts = {
+        "mss": 15.0, "displacement": displacement, "liquidity": liquidity,
+        "zone_quality": zone_quality, "freshness": freshness,
+        "retest": min(20.0, retest_quality), "volume": volume_score,
+    }
+    return round(min(100.0, sum(parts.values())), 2), parts
+
+
 class ReversalEngine:
     """Sequence-based reversal engine: prior liquidity -> sweep/reclaim -> MSS -> later retest -> trigger.
 
@@ -473,7 +557,30 @@ class ReversalEngine:
         else:
             evidence = ("prior_liquidity_pool", "sweep", "reclaim", "closed_mss", f"post_mss_retest:{retest_zone}", "directional_trigger")
         ts = int(x.timestamp.iloc[sweep_idx])
-        score = 75.0 + (10.0 if context.get("volume_confirmed") else 0.0) + (5.0 if context.get("order_block") else 0.0)
+        zone_metadata = (
+            context.get("order_block") if retest_zone == "ORDER_BLOCK" else
+            context.get("fvg") if retest_zone == "FVG" else None
+        )
+        if zone_metadata is None and retest_zone in {"SUPPORT", "RESISTANCE"}:
+            zone_list = (context.get("support_resistance") or {}).get(
+                "supports" if retest_zone == "SUPPORT" else "resistances", []
+            )
+            zone_metadata = next((z for z in zone_list if isinstance(z, dict)
+                                  and float(z.get("low", 0) or 0) == retest_zone_bounds[0]
+                                  and float(z.get("high", 0) or 0) == retest_zone_bounds[1]), None)
+        score, score_parts = _reversal_zone_quality_score(
+            x, side, bos_idx, retest_idx, retest_zone_bounds[0], retest_zone_bounds[1],
+            retest_zone, zone_metadata, retest_zone_ts, liq_event,
+        )
+        if score < 75.0:
+            return InstitutionalDecision(
+                DecisionState.WAITING_FOR_CONFIRMATION.value, setup_name, side,
+                "reversal_zone_quality_below_entry_threshold",
+                evidence + (f"zone_quality_score:{score:.2f}/100",),
+                ("reversal_zone_quality_below_75",),
+                _event_id(symbol, side, setup_name, ts), ts, level, None, score,
+            )
+        evidence = evidence + (f"zone_quality_score:{score:.2f}/100",)
         location_event_id = (
             _location_event_id(symbol, side, retest_zone, retest_zone_ts, ts)
             if context.get("location_first_required") and retest_zone_ts is not None
