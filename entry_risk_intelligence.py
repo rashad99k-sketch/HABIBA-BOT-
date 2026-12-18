@@ -1,0 +1,99 @@
+"""Immutable entry-risk snapshot helpers for the trade-management advisor.
+
+This module is deliberately advisory: it records what was observable at fill
+time and never authorizes, sizes, protects, or executes a trade.
+"""
+from __future__ import annotations
+
+import math
+import time
+from typing import Any, Dict
+
+
+def _num(value: Any, default: float = 0.0) -> float:
+    try:
+        value = float(value)
+        return value if math.isfinite(value) else default
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def build_entry_risk_snapshot(
+    frame: Any, *, side: str, entry_price: float, atr: float,
+    context: Dict[str, Any] | None = None,
+) -> Dict[str, Any]:
+    """Capture immutable entry-time facts using only the supplied closed bars."""
+    ctx = context if isinstance(context, dict) else {}
+    direction = str(side or "").upper()
+    entry = _num(entry_price)
+    atr_value = _num(atr)
+    result: Dict[str, Any] = {
+        "status": "UNKNOWN", "captured_at": time.time(),
+        "side": direction, "entry_price": entry, "atr": atr_value,
+        "late_entry": False, "extension_atr": None,
+        "opposing_zone_price": 0.0, "opposing_zone_distance_atr": None,
+        "opposing_zone_strength": 0.0, "reverse_liquidity_sweep": False,
+        "rejection_at_entry": False, "macd_entry_state": "UNKNOWN",
+        "tsi_entry_state": "UNKNOWN", "volume_entry_state": "UNKNOWN",
+        "entry_zone_low": _num(ctx.get("entry_zone_low")),
+        "entry_zone_high": _num(ctx.get("entry_zone_high")),
+        "entry_behavior": str(ctx.get("entry_behavior") or "UNKNOWN"),
+        "entry_behavior_confidence": _num(ctx.get("entry_behavior_confidence")),
+        "reasons": [],
+    }
+    if direction not in {"BUY", "SELL"} or entry <= 0 or atr_value <= 0:
+        result["reasons"] = ["invalid_entry_context"]
+        return result
+
+    # Freeze support/resistance levels exactly as supplied by the entry pipeline.
+    sr = ctx.get("support_resistance") if isinstance(ctx.get("support_resistance"), dict) else {}
+    levels = sr.get("resistances" if direction == "BUY" else "supports", [])
+    candidates = []
+    if isinstance(levels, (list, tuple)):
+        for item in levels:
+            level = _num(item.get("price") if isinstance(item, dict) else item)
+            if level > 0 and ((direction == "BUY" and level > entry) or
+                              (direction == "SELL" and level < entry)):
+                candidates.append(level)
+    if candidates:
+        zone = min(candidates, key=lambda x: abs(x-entry))
+        result["opposing_zone_price"] = zone
+        result["opposing_zone_distance_atr"] = round(abs(zone-entry)/atr_value, 4)
+        result["reasons"].append("near_opposing_structure" if abs(zone-entry) <= atr_value else "opposing_structure_recorded")
+
+    # Entry behavior labels are retained as facts; do not infer late entry from
+    # a post-fill candle or rewrite the strategy's original classification.
+    behavior = result["entry_behavior"].upper()
+    result["late_entry"] = any(token in behavior for token in ("LATE_ENTRY", "EXTENDED_ENTRY"))
+    if result["late_entry"]:
+        result["reasons"].append("entry_pipeline_flagged_late")
+
+    if frame is not None and hasattr(frame, "columns") and len(frame) >= 3:
+        cols = set(frame.columns)
+        if {"open", "high", "low", "close", "volume"}.issubset(cols):
+            bars = frame.tail(3)
+            last = bars.iloc[-1]
+            op, hi, lo, cl, vol = (_num(last[k]) for k in ("open","high","low","close","volume"))
+            body = abs(cl-op)
+            upper, lower = hi-max(op,cl), min(op,cl)-lo
+            result["rejection_at_entry"] = bool(
+                (direction == "BUY" and upper >= max(body*0.8, atr_value*0.08) and cl < hi-atr_value*0.15) or
+                (direction == "SELL" and lower >= max(body*0.8, atr_value*0.08) and cl > lo+atr_value*0.15)
+            )
+            prior = bars.iloc[:-1]["volume"].astype(float).mean()
+            result["volume_entry_state"] = "HIGH_PARTICIPATION" if prior > 0 and vol/prior >= 1.5 else "NORMAL_OR_UNKNOWN"
+            # Sweep is recorded only when the latest closed bar takes a prior
+            # local extreme and closes back inside; no intrabar assumptions.
+            prior_high = _num(bars.iloc[:-1]["high"].max())
+            prior_low = _num(bars.iloc[:-1]["low"].min())
+            result["reverse_liquidity_sweep"] = bool(
+                (direction == "BUY" and hi > prior_high and cl < prior_high) or
+                (direction == "SELL" and lo < prior_low and cl > prior_low)
+            )
+            if result["rejection_at_entry"]:
+                result["reasons"].append("closed_candle_rejection_at_entry")
+            if result["reverse_liquidity_sweep"]:
+                result["reasons"].append("reverse_liquidity_sweep_at_entry")
+
+    result["status"] = "CAPTURED"
+    return result
