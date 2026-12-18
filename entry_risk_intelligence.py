@@ -72,6 +72,13 @@ def build_entry_risk_snapshot(
         cols = set(frame.columns)
         if {"open", "high", "low", "close", "volume"}.issubset(cols):
             bars = frame.tail(3)
+            closes = frame["close"].astype(float)
+            ema9 = _num(closes.ewm(span=9, adjust=False).mean().iloc[-1])
+            extension = ((entry - ema9) / atr_value) if direction == "BUY" else ((ema9 - entry) / atr_value)
+            result["extension_atr"] = round(extension, 4)
+            if extension >= 1.20:
+                result["late_entry"] = True
+                result["reasons"].append("entry_extended_from_ema9")
             last = bars.iloc[-1]
             op, hi, lo, cl, vol = (_num(last[k]) for k in ("open","high","low","close","volume"))
             body = abs(cl-op)
