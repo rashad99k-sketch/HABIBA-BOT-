@@ -271,7 +271,13 @@ class TradeRiskAdvisor:
             else:
                 break
         breakout_accepted = bool(mom.get("breakout_accepted"))
-        if breakout_accepted:
+        strong_reversal_evidence = (
+            indicator.get("ema9_adverse_closes", 0) >= 2
+            and bool(indicator.get("macd_opposed"))
+            and bool(indicator.get("tsi_opposed"))
+            and bool(indicator.get("structure_break"))
+        )
+        if breakout_accepted and not strong_reversal_evidence:
             level = max(0, previous_level - 1)
             reasons = ["accepted_breakout_deescalates_one_warning_level",
                        "closed_candle_breakout_acceptance_momentum_continuation"]
