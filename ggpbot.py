@@ -11558,6 +11558,11 @@ def _initialize_trade_risk_advisor(trade_id, frame=None):
     quality = str(STATE.get("liquidity_quality") or "UNKNOWN").upper()
     if quality not in {"", "UNKNOWN", "INSUFFICIENT_DATA", "INVALID"}:
         momentum["liquidity_supportive"] = quality in {"HIGH", "GOOD", "EXCELLENT", "VALID", "DEEP"}
+    _advisor_stop_price = safe_float(STATE.get("native_sl_original_price"), 0.0)
+    if _advisor_stop_price <= 0:
+        _advisor_stop_price = safe_float(STATE.get("synthetic_sl"), 0.0)
+    if _advisor_stop_price <= 0:
+        _advisor_stop_price = safe_float(STATE.get("sl"), 0.0)
     fixed = {"trade_id": str(trade_id), "symbol": symbol, "side": side,
              "entry_price": entry, "captured_at": safe_float(STATE.get("entry_time"), time.time()),
              "entry_zone": dict(entry_zone), "opposing_zone": dict(opposing) if opposing else None,
@@ -11566,8 +11571,9 @@ def _initialize_trade_risk_advisor(trade_id, frame=None):
                                if STATE.get("current_confidence") is not None else None),
              # Capture the actual entry stop as evidence only; never modify it.
              "native_sl_original_price": safe_float(STATE.get("native_sl_original_price"), 0.0),
-             "stop_loss_price": safe_float(STATE.get("native_sl_original_price"),
-                                           safe_float(STATE.get("synthetic_sl"), safe_float(STATE.get("sl"), 0.0))),
+             "stop_loss_price": _advisor_stop_price,
+             "stop_loss_source": ("EXCHANGE_NATIVE" if safe_float(STATE.get("native_sl_original_price"), 0.0) > 0
+                                  else "EXISTING_SYNTHETIC_FALLBACK" if _advisor_stop_price > 0 else "UNKNOWN"),
              "atr_at_entry": safe_float(STATE.get("atr"), 0.0),
              "momentum": momentum}
     assessment = _TRADE_RISK_ADVISOR.start_trade(str(trade_id), fixed)
