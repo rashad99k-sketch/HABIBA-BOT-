@@ -1,0 +1,109 @@
+from ggp_trade_risk_advisor import TradeRiskAdvisor, assess_entry
+
+
+def candle(ts, o, h, l, c):
+    return {"timestamp": ts, "open": o, "high": h, "low": l, "close": c}
+
+
+def test_entry_strength_classifies_confirmed_and_weak_zones():
+    strong = {"status": "CONFIRMED", "strength": 7, "touches": 3}
+    weak = {"status": "DEVELOPING", "strength": 3, "touches": 1}
+    result = assess_entry({"entry_zone": strong, "opposing_zone": weak, "entry_quality": 0.9,
+                           "momentum": {"macd_aligned": True, "tsi_aligned": True,
+                                        "volume_confirmed": True, "rejection_confirmed": False,
+                                        "liquidity_supportive": True}})
+    assert result["entry_zone_strength"] == "STRONG"
+    assert result["opposing_zone_strength"] == "WEAK"
+    assert result["risk"] == "LOW"
+
+
+def test_missing_entry_evidence_is_unknown():
+    assert assess_entry({})["risk"] == "UNKNOWN"
+
+
+def test_first_rejection_or_strong_opposing_zone_is_caution():
+    advisor = TradeRiskAdvisor()
+    advisor.start_trade("trade-1", {"side": "BUY", "opposing_zone":
+                                     {"status": "CONFIRMED", "strength": 7, "touches": 2}})
+    result = advisor.monitor("trade-1", [candle(100, 101, 103, 99, 100)],
+                             roe_pct=1, momentum={"volume_ratio": 1.0})
+    assert result["warning_level"] == 1
+    assert result["warning_transition"] == "RAISED"
+
+
+def test_repeated_rejection_plus_weakness_escalates_and_positive_pnl_recommends_protection():
+    advisor = TradeRiskAdvisor()
+    advisor.start_trade("trade-2", {"side": "BUY"})
+    advisor.monitor("trade-2", [candle(100, 101, 102, 100, 101)], momentum={})
+    result = advisor.monitor("trade-2", [
+        candle(100, 101, 102, 100, 101),
+        candle(200, 102, 104, 99, 100),
+        candle(300, 101, 103, 98, 99),
+    ], roe_pct=0.8, momentum={"momentum_directional_score": -1, "volume_ratio": 0.7})
+    assert result["warning_level"] == 2
+    assert result["recommendation"] == "PROTECT_PROFIT_OR_EARLY_HARVEST"
+
+
+def test_accepted_breakout_clears_prior_warning_instead_of_blocking_trade():
+    advisor = TradeRiskAdvisor()
+    advisor.start_trade("trade-3", {"side": "BUY", "opposing_zone":
+                                     {"status": "CONFIRMED", "strength": 8, "touches": 4,
+                                      "low": 99, "high": 101}})
+    advisor.monitor("trade-3", [candle(100, 101, 103, 99, 100)], momentum={})
+    result = advisor.monitor("trade-3", [candle(200, 101, 106, 100, 105)],
+                             momentum={"breakout_accepted": True})
+    assert result["warning_level"] == 0
+    assert result["warning_transition"] == "CLEARED"
+    assert result["breakout_accepted"] is True
+
+
+def test_strong_but_distant_opposing_zone_does_not_raise_warning():
+    advisor = TradeRiskAdvisor()
+    advisor.start_trade("trade-far", {"side": "BUY", "opposing_zone":
+                                       {"status": "CONFIRMED", "strength": 8, "touches": 4,
+                                        "low": 109, "high": 111}})
+    result = advisor.monitor("trade-far", [candle(100, 101, 102, 100, 101)],
+                             momentum={}, atr=1)
+    assert result["warning_level"] == 0
+    assert result["opposing_zone_nearby"] is False
+
+
+def test_duplicate_candle_does_not_repeat_warning():
+    advisor = TradeRiskAdvisor()
+    advisor.start_trade("trade-4", {"side": "BUY"})
+    row = candle(100, 101, 103, 99, 100)
+    advisor.monitor("trade-4", [row], momentum={})
+    duplicate = advisor.monitor("trade-4", [row], momentum={})
+    assert duplicate["status"] == "DUPLICATE"
+    assert duplicate["reasons"] == ["candle_already_processed"]
+
+
+def test_unknown_for_missing_invalid_and_stale_closed_data():
+    advisor = TradeRiskAdvisor()
+    advisor.start_trade("trade-5", {"side": "BUY"})
+    assert advisor.monitor("trade-5", [], momentum={})["status"] == "UNKNOWN"
+    bad = advisor.monitor("trade-5", [candle(100, 5, 4, 3, 4)], momentum={})
+    assert bad["status"] == "UNKNOWN"
+    stale = advisor.monitor("trade-5", [candle(100, 101, 102, 100, 101)],
+                            now=10000, timeframe_seconds=60, momentum={})
+    assert stale["status"] == "UNKNOWN"
+
+
+def test_state_is_isolated_by_trade_id():
+    advisor = TradeRiskAdvisor()
+    advisor.start_trade("long", {"side": "BUY"})
+    advisor.start_trade("short", {"side": "SELL"})
+    long_result = advisor.monitor("long", [candle(100, 101, 103, 99, 100)], momentum={})
+    short_result = advisor.monitor("short", [candle(100, 101, 103, 99, 100)], momentum={})
+    assert long_result["trade_id"] == "long"
+    assert short_result["trade_id"] == "short"
+    assert advisor.monitor("unregistered", [], momentum={})["status"] == "UNKNOWN"
+
+
+def test_no_trade_action_or_execution_api_is_provided():
+    advisor = TradeRiskAdvisor()
+    advisor.start_trade("trade-6", {"side": "BUY"})
+    result = advisor.monitor("trade-6", [candle(100, 101, 102, 100, 101)], momentum={})
+    assert "action" not in result
+    assert "order" not in result
+    assert "execute" not in dir(advisor)

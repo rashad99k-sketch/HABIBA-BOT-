@@ -89,6 +89,8 @@ from ggp_market_intelligence import (
 from ggp_institutional_bridge import build_liquidity_pools
 from location_authority import validate_location_zone
 from trend_momentum_authority import evaluate_trend_momentum_gate
+from ggp_trade_risk_advisor import TradeRiskAdvisor
+_TRADE_RISK_ADVISOR = TradeRiskAdvisor()
 
 # Observational only: all routine trade-management decisions still come from
 # TradeManagementBoard / LiveTradeManager. This bounded feed never sends orders.
@@ -2441,6 +2443,43 @@ class TradeManagementBoard:
         self._decision_history = deque(maxlen=200)
         self._last_visible_signature = None
         self._last_visible_ts = 0.0
+        self._risk_advice_by_trade = {}
+
+    def receive_risk_advice(self, advice, *, symbol="", side="", price=0.0, roe_pct=0.0):
+        """Publish evidence to this board; never translate it into an order."""
+        if not isinstance(advice, dict) or not advice.get("trade_id"):
+            return False
+        trade_id = str(advice["trade_id"])
+        self._risk_advice_by_trade[trade_id] = dict(advice)
+        level = int(safe_float(advice.get("warning_level"), 0))
+        status = "CAUTION" if level == 1 else "HIGH_REVERSAL_RISK" if level >= 2 else "CLEARED"
+        ts = advice.get("candle_ts", "UNKNOWN")
+        record_trade_management_event(
+            "TRADE_RISK_ADVISOR", status,
+            dedupe_key=f"risk_advisor:{trade_id}:{ts}:{level}", dedupe_seconds=0,
+            trade_id=trade_id, symbol=symbol, side=side, price=price, roe_pct=roe_pct,
+            warning_level=level, recommendation=advice.get("recommendation", "NONE"),
+            reasons=list(advice.get("reasons") or []),
+            breakout_accepted=bool(advice.get("breakout_accepted", False)),
+            authority="TradeManagementBoard", execution_action="NONE",
+        )
+        return True
+
+    def receive_entry_risk_assessment(self, assessment, *, trade_id="", symbol="", side="", price=0.0):
+        """Record the immutable entry assessment without changing board policy."""
+        if not trade_id or not isinstance(assessment, dict):
+            return False
+        record_trade_management_event(
+            "TRADE_RISK_ENTRY_ASSESSMENT", str(assessment.get("risk") or "UNKNOWN"),
+            dedupe_key=f"risk_entry:{trade_id}", dedupe_seconds=0,
+            trade_id=str(trade_id), symbol=symbol, side=side, price=price,
+            risk=assessment.get("risk", "UNKNOWN"),
+            entry_zone_strength=assessment.get("entry_zone_strength", "UNKNOWN"),
+            opposing_zone_strength=assessment.get("opposing_zone_strength", "UNKNOWN"),
+            reasons=list(assessment.get("reasons") or []),
+            authority="TradeManagementBoard", execution_action="NONE",
+        )
+        return True
 
     def evaluate(self, context: Dict) -> TradeDecision:
         ctx = context if isinstance(context, dict) else {}
@@ -3911,6 +3950,56 @@ class LiveTradeManager:
                 f"[MARKET_INTELLIGENCE_CONTEXT] {symbol}: "
                 f"{type(_mi_context_error).__name__}: {_mi_context_error}",
                 "WARN", debounce_key=f"mi_context_{symbol}", debounce_sec=60
+            )
+
+        # Independent, observational risk advice; only closed candles are passed.
+        # The board receives the assessment as evidence, while its existing policy
+        # remains solely responsible for every management action.
+        try:
+            _risk_trade_id = str(STATE.get("trade_id") or "")
+            if _risk_trade_id and last_closed_ts is not None and df_live is not None and len(df_live) >= 3:
+                _risk_candles = df_live.tail(3).copy()
+                if "timestamp" not in _risk_candles.columns:
+                    _risk_candles["timestamp"] = _risk_candles.index
+                _risk_rows = []
+                for _risk_row in _risk_candles[[c for c in ("timestamp", "open", "high", "low", "close")
+                                                 if c in _risk_candles.columns]].to_dict("records"):
+                    _risk_rows.append({k: safe_float(v, 0.0) for k, v in _risk_row.items()})
+                _risk_side = str(STATE.get("side") or "").upper()
+                _flow_bias = str((STATE.get("momentum_flow") or {}).get("flow_bias") or "UNKNOWN").upper()
+                _risk_weakness = bool(
+                    ((STATE.get("momentum_flow") or {}).get("momentum_decay"))
+                    or safe_float(STATE.get("continuation_probability"), 1.0) < 0.45
+                )
+                _gate = evaluate_trend_momentum_gate(df_live, _risk_side)
+                _risk_momentum = {
+                    "momentum_directional_score": -1 if _risk_weakness or (_flow_bias not in {"UNKNOWN", "NEUTRAL", _risk_side}) else 1,
+                    "volume_ratio": STATE.get("volume_ratio"),
+                    "macd_opposed": _gate.get("macd") == "OPPOSING",
+                    "tsi_opposed": _gate.get("tsi") == "OPPOSING",
+                    "counter_liquidity_sweep": bool(STATE.get("counter_liquidity_sweep", False)),
+                    "breakout_accepted": (
+                        str(STATE.get("zone_event") or "").upper() in {"BREAKOUT_CONFIRMED", "BREAKOUT_RETEST"}
+                        and _flow_bias == _risk_side
+                        and safe_float(STATE.get("continuation_probability"), 0.0) >= 0.60
+                    ),
+                }
+                _risk_advice = _TRADE_RISK_ADVISOR.monitor(
+                    _risk_trade_id, _risk_rows, now=time.time(),
+                    timeframe_seconds=_timeframe_seconds(INTERVAL),
+                    roe_pct=STATE.get("roe_pct"), momentum=_risk_momentum,
+                    opposing_zone=(STATE.get("risk_advisor_entry_snapshot") or {}).get("opposing_zone"),
+                    atr=STATE.get("atr"),
+                )
+                if _risk_advice.get("status") == "ASSESSED":
+                    self.board.receive_risk_advice(
+                        _risk_advice, symbol=symbol, side=_risk_side,
+                        price=mark_price, roe_pct=STATE.get("roe_pct", 0.0),
+                    )
+        except Exception as _risk_advisor_error:
+            log_execution(
+                f"[TRADE_RISK_ADVISOR] {symbol}: {type(_risk_advisor_error).__name__}: {_risk_advisor_error}",
+                "WARN", debounce_key=f"risk_advisor_{symbol}", debounce_sec=60
             )
 
         # ========== GET DECISION FROM BOARD ==========
@@ -6345,6 +6434,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "tp1_hit": False, "trail_on": False, "last_update_ts": time.time()
         })
         _live_manager.start_trade(symbol, side, price, qty, sl, tp1, tp2)
+        _initialize_trade_risk_advisor(trade_id, df)
         update_position_dashboard(symbol, side, price, qty)
         log_execution(f"PAPER {entry_type} {side} {qty:.6f} @ {price} | {trade_type_label} | {reason}", "SUCCESS")
         tg_entry(side, symbol, price, sl, tp1, score, reason, entry_type)
@@ -6479,6 +6569,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "tp1_hit": False, "trail_on": False, "last_update_ts": time.time()
         })
         _live_manager.start_trade(symbol, side, price, qty, sl, tp1, tp2)
+        _initialize_trade_risk_advisor(trade_id, df)
         # TradeExecutionService already placed and read back the stop. Do not
         # perform a second API verification that can turn a verified stop into a
         # transient false-negative. Re-query only when that service did not prove it.
@@ -7791,6 +7882,10 @@ def finalize_trade_with_reality(symbol, close_reason=None):
     close_reconciliation_required = bool(STATE.get("close_reconciliation_required"))
     recovery_hold_active = bool(STATE.get("recovery_hold"))
     recovery_block_entries = bool(globals().get("RECOVERY_BLOCK_ENTRIES", False))
+    if trade_id:
+        _TRADE_RISK_ADVISOR.close_trade(str(trade_id))
+    STATE.pop("risk_advisor_entry_snapshot", None)
+    STATE.pop("risk_advisor_entry_assessment", None)
 
     preserved = {"last_close_diagnostic": STATE.get("last_close_diagnostic"),
                  "last_close_reason": reason, "last_close_fill_price": close_price,
@@ -11320,6 +11415,60 @@ def _journal_snapshot_state():
     return {k: v for k, v in STATE.items() if k not in {"dataframe", "df", "raw_response"}}
 
 
+def _initialize_trade_risk_advisor(trade_id, frame=None):
+    """Freeze entry-only evidence and initialize this trade's advisor state."""
+    if not trade_id or isinstance(STATE.get("risk_advisor_entry_snapshot"), dict):
+        return STATE.get("risk_advisor_entry_assessment", {"status": "UNKNOWN", "risk": "UNKNOWN"})
+    symbol, side, entry = (STATE.get("current_symbol"), str(STATE.get("side") or "").upper(),
+                           safe_float(STATE.get("entry"), 0.0))
+    zones = STATE.get("support_resistance") if isinstance(STATE.get("support_resistance"), dict) else {}
+    opposite_key = "resistances" if side == "BUY" else "supports"
+    same_key = "supports" if side == "BUY" else "resistances"
+    candidates = [z for z in zones.get(opposite_key, []) if isinstance(z, dict)]
+    opposing = min(candidates, key=lambda z: abs(safe_float(z.get("level"), entry) - entry)) if candidates else None
+    entry_candidates = [z for z in zones.get(same_key, []) if isinstance(z, dict)]
+    entry_zone = min(entry_candidates, key=lambda z: abs(safe_float(z.get("level"), entry) - entry)) if entry_candidates else {
+        "low": STATE.get("entry_zone_low"), "high": STATE.get("entry_zone_high"), "status": "UNKNOWN"}
+    momentum = {"macd_aligned": None, "tsi_aligned": None, "volume_confirmed": None,
+                "rejection_confirmed": None, "liquidity_supportive": None}
+    try:
+        closed = _closed_candle_frame(frame, INTERVAL) if frame is not None else None
+        if closed is not None and not closed.empty and len(closed) >= 30:
+            gate = evaluate_trend_momentum_gate(closed, side)
+            momentum["macd_aligned"] = True if gate.get("macd") == "SUPPORTING" else False if gate.get("macd") == "OPPOSING" else None
+            momentum["tsi_aligned"] = True if gate.get("tsi") == "SUPPORTING" else False if gate.get("tsi") == "OPPOSING" else None
+            row = closed.iloc[-1]
+            prior_volume = safe_float(closed["volume"].tail(21).iloc[:-1].mean(), 0.0) if "volume" in closed.columns else 0.0
+            volume = safe_float(row.get("volume"), 0.0) if "volume" in closed.columns else 0.0
+            momentum["volume_confirmed"] = (volume / prior_volume >= 1.2) if prior_volume > 0 else None
+            o, h, low, close = [safe_float(row.get(k), 0.0) for k in ("open", "high", "low", "close")]
+            span = h - low
+            if span > 0:
+                adverse = close < o if side == "BUY" else close > o
+                wick = (h - max(o, close)) / span if side == "BUY" else (min(o, close) - low) / span
+                momentum["rejection_confirmed"] = bool(adverse and wick >= 0.35)
+    except Exception:
+        # Preserve UNKNOWN for any evidence that could not be reliably derived.
+        pass
+    quality = str(STATE.get("liquidity_quality") or "UNKNOWN").upper()
+    if quality not in {"", "UNKNOWN", "INSUFFICIENT_DATA", "INVALID"}:
+        momentum["liquidity_supportive"] = quality in {"HIGH", "GOOD", "EXCELLENT", "VALID", "DEEP"}
+    fixed = {"trade_id": str(trade_id), "symbol": symbol, "side": side,
+             "entry_price": entry, "captured_at": safe_float(STATE.get("entry_time"), time.time()),
+             "entry_zone": dict(entry_zone), "opposing_zone": dict(opposing) if opposing else None,
+             "entry_quality": (safe_float(STATE.get("current_confidence"), 0) / 100.0
+                               if STATE.get("current_confidence") is not None else None),
+             "momentum": momentum}
+    assessment = _TRADE_RISK_ADVISOR.start_trade(str(trade_id), fixed)
+    STATE["risk_advisor_entry_snapshot"] = fixed
+    STATE["risk_advisor_entry_assessment"] = assessment
+    board = getattr(globals().get("_live_manager"), "board", None)
+    if board is not None:
+        board.receive_entry_risk_assessment(assessment, trade_id=str(trade_id),
+                                            symbol=symbol or "", side=side, price=entry)
+    return assessment
+
+
 def _persist_trade_journal_start(setup_type=None, item=None):
     if not INSTITUTIONAL_TRADE_JOURNAL or not STATE.get("open"):
         return False
@@ -11332,6 +11481,7 @@ def _persist_trade_journal_start(setup_type=None, item=None):
     sl = safe_float(STATE.get("synthetic_sl", STATE.get("sl")))
     if not (symbol and side and qty > 0 and entry > 0):
         return False
+    _initialize_trade_risk_advisor(trade_id)
     setup = setup_type or (item or {}).get("setup_type") or STATE.get("trade_type", "UNKNOWN")
     try:
         INSTITUTIONAL_TRADE_JOURNAL.start_trade(trade_id, symbol, side, str(setup), qty, entry, sl or None)
