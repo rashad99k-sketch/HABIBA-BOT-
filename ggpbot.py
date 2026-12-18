@@ -2483,6 +2483,8 @@ class TradeManagementBoard:
             entry_zone_strength=assessment.get("entry_zone_strength", "UNKNOWN"),
             opposing_zone_strength=assessment.get("opposing_zone_strength", "UNKNOWN"),
             reasons=list(assessment.get("reasons") or []),
+            stop_risk=assessment.get("stop_risk", "UNKNOWN"),
+            stop_risk_details=dict(assessment.get("stop_risk_details") or {}),
             authority="TradeManagementBoard", execution_action="NONE",
         )
         return True
@@ -2536,6 +2538,8 @@ class TradeManagementBoard:
                 "risk_advisor_risk": str((ctx.get("risk_advisor") or {}).get("risk") or "UNKNOWN"),
                 "risk_advisor_recommendation": str((ctx.get("risk_advisor") or {}).get("recommendation") or "NONE"),
                 "risk_advisor_reasons": list((ctx.get("risk_advisor") or {}).get("reasons") or []),
+                "risk_advisor_stop_risk": str((ctx.get("risk_advisor") or {}).get("stop_risk") or "UNKNOWN"),
+                "risk_advisor_stop_risk_details": dict((ctx.get("risk_advisor") or {}).get("stop_risk_details") or {}),
             }
             self._decision_history.append(meta)
             signature = (action.value, str(reason), symbol)
@@ -11560,6 +11564,11 @@ def _initialize_trade_risk_advisor(trade_id, frame=None):
              "entry_order_block": dict(STATE.get("entry_order_block") or {}) or None,
              "entry_quality": (safe_float(STATE.get("current_confidence"), 0) / 100.0
                                if STATE.get("current_confidence") is not None else None),
+             # Capture the actual entry stop as evidence only; never modify it.
+             "native_sl_original_price": safe_float(STATE.get("native_sl_original_price"), 0.0),
+             "stop_loss_price": safe_float(STATE.get("native_sl_original_price"),
+                                           safe_float(STATE.get("synthetic_sl"), safe_float(STATE.get("sl"), 0.0))),
+             "atr_at_entry": safe_float(STATE.get("atr"), 0.0),
              "momentum": momentum}
     assessment = _TRADE_RISK_ADVISOR.start_trade(str(trade_id), fixed)
     STATE["risk_advisor_entry_snapshot"] = fixed
