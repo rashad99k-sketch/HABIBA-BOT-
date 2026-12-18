@@ -35,7 +35,8 @@ def test_missing_entry_evidence_is_unknown():
 def test_first_rejection_or_strong_opposing_zone_is_caution():
     advisor = TradeRiskAdvisor()
     advisor.start_trade("trade-1", {"side": "BUY", "opposing_zone":
-                                     {"status": "CONFIRMED", "strength": 7, "touches": 2}})
+                                     {"status": "CONFIRMED", "strength": 7, "touches": 2,
+                                      "low": 99, "high": 101}})
     result = advisor.monitor("trade-1", [candle(100, 101, 103, 99, 100)],
                              roe_pct=1, momentum={"volume_ratio": 1.0})
     assert result["warning_level"] == 1
@@ -164,3 +165,48 @@ def test_single_rejection_far_from_opposing_zone_does_not_raise_caution():
                              momentum={}, atr=1)
     assert result["warning_level"] == 0
     assert result["recommendation"] == "NONE"
+
+
+def test_stop_risk_unknown_when_actual_stop_or_atr_is_missing():
+    from ggp_trade_risk_advisor import assess_stop_risk
+    result = assess_stop_risk({"side": "BUY", "entry_price": 100})
+    assert result["status"] == "UNKNOWN"
+    assert result["stop_risk"] == "UNKNOWN"
+
+
+def test_buy_stop_risk_classifies_tight_and_well_spaced_stops():
+    from ggp_trade_risk_advisor import assess_stop_risk
+    tight = assess_stop_risk({"side": "BUY", "entry_price": 100,
+                              "native_sl_original_price": 99.7, "atr_at_entry": 1})
+    healthy = assess_stop_risk({"side": "BUY", "entry_price": 100,
+                                "native_sl_original_price": 98.5, "atr_at_entry": 1})
+    assert tight["stop_risk"] == "HIGH"
+    assert tight["distance_atr"] == 0.3
+    assert healthy["stop_risk"] == "LOW"
+    assert healthy["distance_pct"] == 1.5
+
+
+def test_sell_stop_risk_is_directionally_mirrored():
+    from ggp_trade_risk_advisor import assess_stop_risk
+    result = assess_stop_risk({"side": "SELL", "entry_price": 100,
+                               "native_sl_original_price": 100.4, "atr_at_entry": 1})
+    assert result["stop_risk"] == "MEDIUM"
+    assert result["distance_atr"] == 0.4
+
+
+def test_stop_on_wrong_side_is_high_risk():
+    from ggp_trade_risk_advisor import assess_stop_risk
+    result = assess_stop_risk({"side": "BUY", "entry_price": 100,
+                               "native_sl_original_price": 101, "atr_at_entry": 1})
+    assert result["stop_risk"] == "HIGH"
+    assert "stop_not_on_protective_side_of_entry" in result["reasons"]
+
+
+def test_monitor_exposes_stop_risk_without_execution_actions():
+    advisor = TradeRiskAdvisor()
+    advisor.start_trade("stop-risk-trade", {"side": "BUY", "entry_price": 100,
+                       "native_sl_original_price": 99.5, "atr_at_entry": 1})
+    result = advisor.monitor("stop-risk-trade", [candle(100, 100, 101, 99.8, 100.5)], momentum={})
+    assert result["stop_risk"] == "MEDIUM"
+    assert result["stop_risk_details"]["stop_price"] == 99.5
+    assert "action" not in result and "order" not in result
