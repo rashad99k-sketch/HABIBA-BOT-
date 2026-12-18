@@ -3860,7 +3860,7 @@ class LiveTradeManager:
         try:
             _advisor_candle_ts = last_closed_ts if last_closed_ts is not None else 0.0
             _advisor_last_ts = safe_float(STATE.get("entry_risk_last_closed_candle_ts"), 0.0)
-            if _advisor_candle_ts > _advisor_last_ts:
+            if _advisor_candle_ts > 0 and _advisor_candle_ts > _advisor_last_ts:
                 context["opposing_zone_protection"] = evaluate_opposing_zone_protection(
                     df_live, ob, atr, side, entry, mark_price
                 )
