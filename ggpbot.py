@@ -6376,6 +6376,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "entry_zone_low": safe_float(institutional_entry_ctx.get("entry_zone_low"), 0.0),
             "entry_zone_high": safe_float(institutional_entry_ctx.get("entry_zone_high"), 0.0),
             "support_resistance": dict(institutional_entry_ctx.get("support_resistance") or {"status": "UNKNOWN", "supports": [], "resistances": []}),
+            "entry_order_block": dict(institutional_entry_ctx.get("order_block") or {}),
             "entry_behavior_confidence": safe_float(institutional_entry_ctx.get("entry_behavior_confidence"), 0.0),
             "entry_behavior_reasons": list(institutional_entry_ctx.get("entry_behavior_reasons") or []),
             "trading_mode": str(institutional_entry_ctx.get("trading_mode") or (institutional_entry_ctx.get("market_intelligence") or {}).get("mode") or "UNCLASSIFIED"),
@@ -6501,6 +6502,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "entry_zone_low": safe_float(institutional_entry_ctx.get("entry_zone_low"), 0.0),
             "entry_zone_high": safe_float(institutional_entry_ctx.get("entry_zone_high"), 0.0),
             "support_resistance": dict(institutional_entry_ctx.get("support_resistance") or {"status": "UNKNOWN", "supports": [], "resistances": []}),
+            "entry_order_block": dict(institutional_entry_ctx.get("order_block") or {}),
             "entry_behavior_confidence": safe_float(institutional_entry_ctx.get("entry_behavior_confidence"), 0.0),
             "entry_behavior_reasons": list(institutional_entry_ctx.get("entry_behavior_reasons") or []),
             "trading_mode": str(institutional_entry_ctx.get("trading_mode") or (institutional_entry_ctx.get("market_intelligence") or {}).get("mode") or "UNCLASSIFIED"),
@@ -11458,6 +11460,7 @@ def _initialize_trade_risk_advisor(trade_id, frame=None):
     fixed = {"trade_id": str(trade_id), "symbol": symbol, "side": side,
              "entry_price": entry, "captured_at": safe_float(STATE.get("entry_time"), time.time()),
              "entry_zone": dict(entry_zone), "opposing_zone": dict(opposing) if opposing else None,
+             "entry_order_block": dict(STATE.get("entry_order_block") or {}) or None,
              "entry_quality": (safe_float(STATE.get("current_confidence"), 0) / 100.0
                                if STATE.get("current_confidence") is not None else None),
              "momentum": momentum}

@@ -17,6 +17,17 @@ def test_entry_strength_classifies_confirmed_and_weak_zones():
     assert result["risk"] == "LOW"
 
 
+def test_entry_order_block_uses_validated_strength_and_marks_unvalidated_as_weak():
+    valid = {"type": "ORDER_BLOCK", "status": "VALID", "valid": True,
+             "strength": 6.0, "validation": {"valid": True}}
+    invalid = {"type": "ORDER_BLOCK", "status": "INVALID", "valid": False,
+               "strength": 8.0, "validation": {"valid": False}}
+    result = assess_entry({"entry_order_block": valid, "opposing_zone": invalid})
+    assert result["entry_order_block_strength"] == "STRONG"
+    assert result["opposing_zone_strength"] == "WEAK"
+    assert result["risk"] == "MEDIUM"
+
+
 def test_missing_entry_evidence_is_unknown():
     assert assess_entry({})["risk"] == "UNKNOWN"
 

@@ -19,6 +19,16 @@ def _zone_strength(zone: Any) -> str:
         return "UNKNOWN"
     status = str(zone.get("status") or "UNKNOWN").upper()
     strength, touches = _num(zone.get("strength")), _num(zone.get("touches"))
+    validation = zone.get("validation") if isinstance(zone.get("validation"), dict) else {}
+    if str(zone.get("type") or "").upper() == "ORDER_BLOCK" or validation:
+        valid = bool(zone.get("valid", validation.get("valid", False)))
+        if not valid:
+            return "WEAK" if status not in {"UNKNOWN", "INSUFFICIENT_DATA"} else "UNKNOWN"
+        if strength is None:
+            strength = _num(validation.get("strength"))
+        if strength is None:
+            strength = _num(zone.get("strength"))
+        return "STRONG" if strength is not None and strength >= 5 else "WEAK" if strength is not None else "UNKNOWN"
     if status in {"BROKEN", "INVALID", "UNKNOWN"}:
         return "WEAK" if status == "BROKEN" else "UNKNOWN"
     if strength is None or touches is None:
@@ -36,7 +46,9 @@ def assess_entry(snapshot: Dict[str, Any]) -> Dict[str, Any]:
     opposing_zone = snap.get("opposing_zone")
     entry_strength = _zone_strength(entry_zone)
     opposing_strength = _zone_strength(opposing_zone)
-    for label, strength in (("entry_zone", entry_strength), ("opposing_zone", opposing_strength)):
+    entry_ob_strength = _zone_strength(snap.get("entry_order_block"))
+    for label, strength in (("entry_zone", entry_strength), ("opposing_zone", opposing_strength),
+                            ("entry_order_block", entry_ob_strength)):
         if strength != "UNKNOWN":
             known += 1
             if strength == "STRONG":
@@ -59,10 +71,12 @@ def assess_entry(snapshot: Dict[str, Any]) -> Dict[str, Any]:
                 reasons.append(f"{name}_adverse")
     if known == 0:
         return {"status": "UNKNOWN", "risk": "UNKNOWN", "reasons": ["insufficient_entry_evidence"],
-                "entry_zone_strength": entry_strength, "opposing_zone_strength": opposing_strength}
+                "entry_zone_strength": entry_strength, "opposing_zone_strength": opposing_strength,
+                "entry_order_block_strength": entry_ob_strength}
     risk = "LOW" if score >= 2 else "HIGH" if score <= -2 else "MEDIUM"
     return {"status": "ASSESSED", "risk": risk, "score": score,
             "entry_zone_strength": entry_strength, "opposing_zone_strength": opposing_strength,
+            "entry_order_block_strength": entry_ob_strength,
             "reasons": reasons or ["mixed_or_neutral_evidence"]}
 
 
