@@ -3976,7 +3976,19 @@ class LiveTradeManager:
                 _risk_rows = []
                 for _risk_row in _risk_candles[[c for c in ("timestamp", "open", "high", "low", "close")
                                                  if c in _risk_candles.columns]].to_dict("records"):
-                    _risk_rows.append({k: safe_float(v, 0.0) for k, v in _risk_row.items()})
+                    _risk_payload = {}
+                    for _risk_key, _risk_value in _risk_row.items():
+                        if _risk_key == "timestamp":
+                            _risk_stamp = safe_float(_risk_value, 0.0)
+                            if _risk_stamp <= 0:
+                                try:
+                                    _risk_stamp = pd.Timestamp(_risk_value).timestamp()
+                                except Exception:
+                                    _risk_stamp = 0.0
+                            _risk_payload[_risk_key] = _risk_stamp
+                        else:
+                            _risk_payload[_risk_key] = safe_float(_risk_value, 0.0)
+                    _risk_rows.append(_risk_payload)
                 _risk_side = str(STATE.get("side") or "").upper()
                 _flow_bias = str((STATE.get("momentum_flow") or {}).get("flow_bias") or "UNKNOWN").upper()
                 _flow_direction = (
