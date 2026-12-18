@@ -76,51 +76,48 @@ def build_entry_risk_snapshot(
     if result["late_entry"]:
         result["reasons"].append("entry_pipeline_flagged_late")
 
-    if frame is not None and hasattr(frame, "columns") and len(frame) >= 60:
-        cols = set(frame.columns)
-        if {"open", "high", "low", "close", "volume"}.issubset(cols):
-            bars = frame.tail(3)
-            closes = pd.to_numeric(frame["close"], errors="coerce").dropna()
-            if len(closes) >= 35 and closes.map(_finite).all():
-                macd_line = closes.ewm(span=12, adjust=False).mean() - closes.ewm(span=26, adjust=False).mean()
-                macd_signal = macd_line.ewm(span=9, adjust=False).mean()
-                hist = macd_line - macd_signal
-                mom = closes.diff()
-                sm = mom.ewm(span=25, adjust=False).mean().ewm(span=13, adjust=False).mean()
-                sa = mom.abs().ewm(span=25, adjust=False).mean().ewm(span=13, adjust=False).mean()
-                tsi = 100.0 * sm / sa.replace(0.0, float("nan"))
-                tsi_signal = tsi.ewm(span=7, adjust=False).mean()
-                if all(_finite(v) for v in (hist.iloc[-1], hist.iloc[-2], tsi.iloc[-1], tsi.iloc[-2], tsi_signal.iloc[-1])):
-                    result["macd_entry_state"] = "SUPPORTING" if ((direction == "BUY" and hist.iloc[-1] > 0 and hist.iloc[-1] > hist.iloc[-2]) or (direction == "SELL" and hist.iloc[-1] < 0 and hist.iloc[-1] < hist.iloc[-2])) else "OPPOSING_OR_WEAK"
-                    result["tsi_entry_state"] = "SUPPORTING" if ((direction == "BUY" and tsi.iloc[-1] > tsi_signal.iloc[-1] and tsi.iloc[-1] > tsi.iloc[-2]) or (direction == "SELL" and tsi.iloc[-1] < tsi_signal.iloc[-1] and tsi.iloc[-1] < tsi.iloc[-2])) else "OPPOSING_OR_WEAK"
-            closes_all = pd.to_numeric(frame["close"], errors="coerce").dropna()
-            if len(closes_all) >= 9 and closes_all.map(_finite).all():
-                ema9 = _num(closes_all.ewm(span=9, adjust=False).mean().iloc[-1])
-                extension = ((entry - ema9) / atr_value) if direction == "BUY" else ((ema9 - entry) / atr_value)
-                result["extension_atr"] = round(extension, 4)
-                if extension >= 1.20:
-                    result["late_entry"] = True
-                    result["reasons"].append("entry_extended_from_ema9")
-            last = bars.iloc[-1]
-            op, hi, lo, cl, vol = (_num(last[k]) for k in ("open","high","low","close","volume"))
-            body = abs(cl-op)
-            upper, lower = hi-max(op,cl), min(op,cl)-lo
-            result["rejection_at_entry"] = bool(
-                (direction == "BUY" and upper >= max(body*0.8, atr_value*0.08) and cl < hi-atr_value*0.15) or
-                (direction == "SELL" and lower >= max(body*0.8, atr_value*0.08) and cl > lo+atr_value*0.15)
-            )
-            prior = bars.iloc[:-1]["volume"].astype(float).mean()
-            result["volume_entry_state"] = "HIGH_PARTICIPATION" if prior > 0 and vol/prior >= 1.5 else "NORMAL_OR_UNKNOWN"
-            prior_high = _num(bars.iloc[:-1]["high"].max())
-            prior_low = _num(bars.iloc[:-1]["low"].min())
-            result["reverse_liquidity_sweep"] = bool(
-                (direction == "BUY" and hi > prior_high and cl < prior_high) or
-                (direction == "SELL" and lo < prior_low and cl > prior_low)
-            )
-            if result["rejection_at_entry"]:
-                result["reasons"].append("closed_candle_rejection_at_entry")
-            if result["reverse_liquidity_sweep"]:
-                result["reasons"].append("reverse_liquidity_sweep_at_entry")
-
+    if isinstance(frame, pd.DataFrame) and len(frame) >= 3:
+        required = {"open", "high", "low", "close", "volume"}
+        if required.issubset(frame.columns):
+            candles = frame.tail(80).copy()
+            for column in required:
+                candles[column] = pd.to_numeric(candles[column], errors="coerce")
+            if candles[list(required)].notna().all().all():
+                closes = candles["close"]
+                if len(closes) >= 9:
+                    ema9 = _num(closes.ewm(span=9, adjust=False).mean().iloc[-1])
+                    extension = ((entry - ema9) / atr_value) if direction == "BUY" else ((ema9 - entry) / atr_value)
+                    result["extension_atr"] = round(extension, 4)
+                    if extension >= 1.20:
+                        result["late_entry"] = True
+                        result["reasons"].append("entry_extended_from_ema9")
+                if len(closes) >= 35:
+                    macd_line = closes.ewm(span=12, adjust=False).mean() - closes.ewm(span=26, adjust=False).mean()
+                    macd_signal = macd_line.ewm(span=9, adjust=False).mean()
+                    hist = macd_line - macd_signal
+                    momentum = closes.diff()
+                    smooth = momentum.ewm(span=25, adjust=False).mean().ewm(span=13, adjust=False).mean()
+                    smooth_abs = momentum.abs().ewm(span=25, adjust=False).mean().ewm(span=13, adjust=False).mean()
+                    tsi = 100.0 * smooth / smooth_abs.replace(0.0, float("nan"))
+                    tsi_signal = tsi.ewm(span=7, adjust=False).mean()
+                    values = (hist.iloc[-1], hist.iloc[-2], tsi.iloc[-1], tsi.iloc[-2], tsi_signal.iloc[-1])
+                    if all(_finite(value) for value in values):
+                        result["macd_entry_state"] = "SUPPORTING" if ((direction == "BUY" and hist.iloc[-1] > 0 and hist.iloc[-1] > hist.iloc[-2]) or (direction == "SELL" and hist.iloc[-1] < 0 and hist.iloc[-1] < hist.iloc[-2])) else "OPPOSING_OR_WEAK"
+                        result["tsi_entry_state"] = "SUPPORTING" if ((direction == "BUY" and tsi.iloc[-1] > tsi_signal.iloc[-1] and tsi.iloc[-1] > tsi.iloc[-2]) or (direction == "SELL" and tsi.iloc[-1] < tsi_signal.iloc[-1] and tsi.iloc[-1] < tsi.iloc[-2])) else "OPPOSING_OR_WEAK"
+                bars = candles.tail(3)
+                last = bars.iloc[-1]
+                op, hi, lo, cl, vol = (_num(last[k]) for k in ("open", "high", "low", "close", "volume"))
+                body = abs(cl - op)
+                upper, lower = hi - max(op, cl), min(op, cl) - lo
+                result["rejection_at_entry"] = bool((direction == "BUY" and upper >= max(body * 0.8, atr_value * 0.08) and cl < hi - atr_value * 0.15) or (direction == "SELL" and lower >= max(body * 0.8, atr_value * 0.08) and cl > lo + atr_value * 0.15))
+                prior_volume = bars.iloc[:-1]["volume"].mean()
+                result["volume_entry_state"] = "HIGH_PARTICIPATION" if prior_volume > 0 and vol / prior_volume >= 1.5 else "NORMAL_OR_UNKNOWN"
+                prior_high = _num(bars.iloc[:-1]["high"].max())
+                prior_low = _num(bars.iloc[:-1]["low"].min())
+                result["reverse_liquidity_sweep"] = bool((direction == "BUY" and hi > prior_high and cl < prior_high) or (direction == "SELL" and lo < prior_low and cl > prior_low))
+                if result["rejection_at_entry"]:
+                    result["reasons"].append("closed_candle_rejection_at_entry")
+                if result["reverse_liquidity_sweep"]:
+                    result["reasons"].append("reverse_liquidity_sweep_at_entry")
     result["status"] = "CAPTURED"
     return result
