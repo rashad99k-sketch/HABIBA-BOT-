@@ -6285,6 +6285,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "entry_zone_low": safe_float(institutional_entry_ctx.get("entry_zone_low"), 0.0),
             "entry_zone_high": safe_float(institutional_entry_ctx.get("entry_zone_high"), 0.0),
             "support_resistance": dict(institutional_entry_ctx.get("support_resistance") or {"status": "UNKNOWN", "supports": [], "resistances": []}),
+            "entry_opposing_zone_risk": dict(institutional_entry_ctx.get("opposing_zone_risk") or {}),
             "entry_behavior_confidence": safe_float(institutional_entry_ctx.get("entry_behavior_confidence"), 0.0),
             "entry_behavior_reasons": list(institutional_entry_ctx.get("entry_behavior_reasons") or []),
             "trading_mode": str(institutional_entry_ctx.get("trading_mode") or (institutional_entry_ctx.get("market_intelligence") or {}).get("mode") or "UNCLASSIFIED"),
@@ -6409,6 +6410,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "entry_zone_low": safe_float(institutional_entry_ctx.get("entry_zone_low"), 0.0),
             "entry_zone_high": safe_float(institutional_entry_ctx.get("entry_zone_high"), 0.0),
             "support_resistance": dict(institutional_entry_ctx.get("support_resistance") or {"status": "UNKNOWN", "supports": [], "resistances": []}),
+            "entry_opposing_zone_risk": dict(institutional_entry_ctx.get("opposing_zone_risk") or {}),
             "entry_behavior_confidence": safe_float(institutional_entry_ctx.get("entry_behavior_confidence"), 0.0),
             "entry_behavior_reasons": list(institutional_entry_ctx.get("entry_behavior_reasons") or []),
             "trading_mode": str(institutional_entry_ctx.get("trading_mode") or (institutional_entry_ctx.get("market_intelligence") or {}).get("mode") or "UNCLASSIFIED"),
@@ -10513,12 +10515,42 @@ def smart_opportunity_selection():
                 log_execution(
                     f"[ENTRY_OPPOSING_ZONE] {exchange_sym} {side} risk={risk_label} "
                     f"zone={risk_level:.10g} distance_atr={risk_distance:.3f} "
-                    f"strength={safe_float(opposing_zone_risk.get('zone_strength')):.2f} "
-                    f"action=CAUTION_ONLY",
+                    f"strength={safe_float(opposing_zone_risk.get('zone_strength')):.2f}",
                     "WARN" if risk_label in {"HIGH", "ELEVATED"} else "INFO",
                     debounce_key=f"entry_opposing_zone:{exchange_sym}:{side}:{risk_level:.10g}:{latest_closed_ts}",
                     debounce_sec=0,
                 )
+                # Only a strong confirmed opposing zone adds a narrow entry hold.
+                # Accepted breakout/retest evidence releases the hold.
+                if risk_label == "HIGH":
+                    _risk_low = safe_float(opposing_zone_risk.get("zone_low"), 0.0)
+                    _risk_high = safe_float(opposing_zone_risk.get("zone_high"), 0.0)
+                    _risk_rows = []
+                    for _row in closed_df.tail(12)[["timestamp", "open", "high", "low", "close"]].to_dict("records"):
+                        _row["timestamp"] = safe_float(_row.get("timestamp"), 0.0)
+                        _risk_rows.append(_row)
+                    _risk_event = classify_zone_event(
+                        _risk_rows, side=side, zone_low=_risk_low,
+                        zone_high=_risk_high, atr=float(atr_value),
+                    ) if _risk_low > 0 and _risk_high > _risk_low else {"event": "INSUFFICIENT_DATA"}
+                    opposing_zone_risk["breakout_event"] = str(_risk_event.get("event") or "INSUFFICIENT_DATA")
+                    opposing_zone_risk["breakout_confirmed"] = opposing_zone_risk["breakout_event"] in {
+                        "BREAKOUT_CONFIRMED", "BREAKOUT_RETEST"
+                    }
+                    if not opposing_zone_risk["breakout_confirmed"]:
+                        item["opposing_zone_risk"] = dict(opposing_zone_risk)
+                        item["decision_state"] = "WAITING_FOR_CONFIRMATION"
+                        item["entry_status"] = "WAITING_FOR_CONFIRMATION"
+                        item["rejection_reason"] = "STRONG_OPPOSING_ZONE_REQUIRES_ACCEPTED_BREAKOUT"
+                        log_execution(
+                            f"[ENTRY_OPPOSING_ZONE_HOLD] {exchange_sym} {side} "
+                            f"strong opposing {opposing_zone_risk.get('zone_type')} at {risk_level:.10g}; "
+                            f"distance={risk_distance:.3f} ATR; breakout={opposing_zone_risk['breakout_event']}; waiting",
+                            "WARN",
+                            debounce_key=f"entry_opposing_zone_hold:{exchange_sym}:{side}:{risk_level:.10g}:{latest_closed_ts}",
+                            debounce_sec=0,
+                        )
+                        continue
 
             setup = str(item.get("decision_setup_type") or item.get("setup_type", "")).upper()
             if not ("REVERSAL" in setup or "CONTINUATION" in setup):
