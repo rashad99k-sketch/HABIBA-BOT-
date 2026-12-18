@@ -3858,9 +3858,7 @@ class LiveTradeManager:
         # Separate opposing-zone advisor: independent observation that feeds
         # warning metadata into the unified board without replacing its decisions.
         try:
-            _advisor_candle_ts = safe_float(df_live["timestamp"].iloc[-1]) if "timestamp" in df_live.columns else safe_float(df_live.index[-1])
-            if _advisor_candle_ts > 1e12:
-                _advisor_candle_ts /= 1000.0
+            _advisor_candle_ts = last_closed_ts if last_closed_ts is not None else 0.0
             _advisor_last_ts = safe_float(STATE.get("entry_risk_last_closed_candle_ts"), 0.0)
             if _advisor_candle_ts > _advisor_last_ts:
                 context["opposing_zone_protection"] = evaluate_opposing_zone_protection(
