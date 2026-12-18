@@ -53,6 +53,8 @@ def build_entry_risk_snapshot(
         result["reasons"] = ["invalid_entry_context"]
         return result
 
+    # A missing/ambiguous side or entry must not be reinterpreted. The market
+    # frame is explicitly revalidated by caller as closed bars before use.
     # Freeze support/resistance levels exactly as supplied by the entry pipeline.
     sr = ctx.get("support_resistance") if isinstance(ctx.get("support_resistance"), dict) else {}
     levels = sr.get("resistances" if direction == "BUY" else "supports", [])
