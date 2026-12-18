@@ -90,6 +90,18 @@ def test_old_or_unconfirmed_zone_is_ignored():
     assert result["status"] == "CLEAR"
 
 
+def test_old_confirmed_zone_is_not_high_risk():
+    old_zone = _zone("RESISTANCE", 101.0, strength=8.5)
+    old_zone["age_bars"] = 60
+    result = evaluate_opposing_zone_entry_awareness(
+        _zones(resistances=[old_zone]),
+        side="BUY", entry_price=100.0, atr=1.0,
+    )
+    assert result["status"] == "VALID"
+    assert result["risk"] == "ELEVATED"
+    assert result["fresh_zone"] is False
+
+
 def test_far_zone_is_ignored():
     result = evaluate_opposing_zone_entry_awareness(
         _zones(resistances=[_zone("RESISTANCE", 104.0)]),
