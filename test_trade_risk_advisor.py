@@ -153,3 +153,14 @@ def test_repeated_rejections_away_from_opposing_zone_do_not_escalate_to_high():
     ], momentum={"momentum_directional_score": -1, "volume_ratio": 0.7}, atr=1)
     assert result["warning_level"] == 0
     assert result["recommendation"] == "NONE"
+
+
+def test_single_rejection_far_from_opposing_zone_does_not_raise_caution():
+    advisor = TradeRiskAdvisor()
+    advisor.start_trade("trade-far-rejection", {"side": "BUY", "opposing_zone":
+                                                {"status": "CONFIRMED", "strength": 8, "touches": 3,
+                                                 "low": 109, "high": 111}})
+    result = advisor.monitor("trade-far-rejection", [candle(100, 102, 104, 99, 100)],
+                             momentum={}, atr=1)
+    assert result["warning_level"] == 0
+    assert result["recommendation"] == "NONE"
