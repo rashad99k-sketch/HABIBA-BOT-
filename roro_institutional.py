@@ -378,21 +378,34 @@ def _reversal_zone_quality_score(
 
     metadata = zone_metadata if isinstance(zone_metadata, dict) else {}
     kind = str(zone_kind or "").upper()
+    expected_zone_direction = "BULLISH" if direction == "BUY" else "BEARISH"
+    # A nearby zone from the opposite side cannot score as an institutional entry zone.
     if kind == "FVG":
-        raw_quality = metadata.get("quality_score", metadata.get("size_atr", 0.0))
+        raw_direction = str(metadata.get("direction") or "").upper()
+        status = str(metadata.get("status") or "").upper()
         try:
-            raw_quality = float(raw_quality)
+            raw_quality = float(metadata.get("quality_score", 0.0) or 0.0)
             zone_quality = (min(20.0, max(0.0, raw_quality * 0.2))
-                            if "quality_score" in metadata
-                            else min(20.0, max(0.0, raw_quality * 20.0)))
+                            if raw_direction == expected_zone_direction
+                            and status in {"UNFILLED", "PARTIALLY_FILLED"} else 0.0)
         except (TypeError, ValueError, OverflowError):
             zone_quality = 0.0
-    else:
+    elif kind in {"ORDER_BLOCK", "SUPPORT", "RESISTANCE"}:
+        raw_direction = str(metadata.get("direction") or "").upper()
+        zone_type = str(metadata.get("type") or "").upper()
         try:
             strength = float(metadata.get("strength", 0.0) or 0.0)
-            zone_quality = min(20.0, max(0.0, strength * 2.0))
         except (TypeError, ValueError, OverflowError):
-            zone_quality = 0.0
+            strength = 0.0
+        direction_valid = (
+            raw_direction == expected_zone_direction
+            or (kind == "SUPPORT" and direction == "BUY" and zone_type == "SUPPORT")
+            or (kind == "RESISTANCE" and direction == "SELL" and zone_type == "RESISTANCE")
+        )
+        # Existing zone source accepts >=5/10; the entry gate demands >=7/10 for strong zones.
+        zone_quality = min(20.0, max(0.0, (strength - 7.0) * (20.0 / 3.0))) if direction_valid and strength >= 7.0 else 0.0
+    else:
+        zone_quality = 0.0
 
     freshness = 0.0
     if zone_available_ts is not None:
@@ -620,7 +633,10 @@ class ReversalEngine:
                 (rejection,),
                 _event_id(symbol, side, setup_name, ts), ts, level, None, score,
             )
-        evidence = evidence + (f"zone_quality_score:{score:.2f}/100",)
+        evidence = evidence + (
+            f"zone_quality:{score_parts.get('zone_quality', 0.0):.2f}/20",
+            f"zone_quality_score:{score:.2f}/100",
+        )
         location_event_id = (
             _location_event_id(symbol, side, retest_zone, retest_zone_ts, ts)
             if context.get("location_first_required") and retest_zone_ts is not None
