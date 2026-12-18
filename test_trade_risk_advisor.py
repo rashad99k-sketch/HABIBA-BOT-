@@ -210,3 +210,40 @@ def test_monitor_exposes_stop_risk_without_execution_actions():
     assert result["stop_risk"] == "MEDIUM"
     assert result["stop_risk_details"]["stop_price"] == 99.5
     assert "action" not in result and "order" not in result
+
+
+
+def test_stop_exposure_is_separate_from_stop_noise_risk():
+    from ggp_trade_risk_advisor import assess_stop_risk
+    result = assess_stop_risk({
+        "side": "BUY", "entry_price": 100.0, "stop_loss_price": 96.0,
+        "atr_at_entry": 1.0,
+    })
+    assert result["stop_exposure_risk"] == "HIGH"
+    assert result["stop_noise_risk"] == "LOW"
+    assert result["distance_pct"] == 4.0
+
+
+def test_indicator_evidence_requires_sufficient_closed_candle_history():
+    from ggp_trade_risk_advisor import _indicator_evidence
+    result = _indicator_evidence(
+        [candle(i * 900, 100, 101, 99, 100 + i * 0.1) for i in range(10)],
+        "BUY", 1.0,
+    )
+    assert result["status"] == "UNKNOWN"
+    assert "indicator_history_insufficient" in result["reasons"]
+
+
+def test_indicator_evidence_reports_ema9_macd_and_tsi():
+    from ggp_trade_risk_advisor import _indicator_evidence
+    rows = []
+    price = 100.0
+    for i in range(80):
+        price += 0.35 if i < 65 else -0.8
+        rows.append(candle(i * 900, price - 0.1, price + 0.2, price - 0.3, price))
+    result = _indicator_evidence(rows, "BUY", 1.0)
+    assert result["status"] == "ASSESSED"
+    assert result["ema9_state"] in {"EMA9_HOLD", "EMA9_TEST_OR_SINGLE_CLOSE", "EMA9_BREAKDOWN"}
+    assert "macd_opposed" in result
+    assert "tsi_opposed" in result
+    assert "structure_break" in result
