@@ -3978,6 +3978,58 @@ class LiveTradeManager:
                 "WARN", debounce_key=f"mi_context_{symbol}", debounce_sec=60
             )
 
+        # Opposing-zone advisor is a separate observer. It annotates the board
+        # context and emits staged warnings; the existing board remains the
+        # sole authority for profit protection and verified close execution.
+        try:
+            _oz = context.get("opposing_zone_protection") if isinstance(context.get("opposing_zone_protection"), dict) else {}
+            _oz_stage = int(safe_float(_oz.get("warning_stage"), 0))
+            _oz_signature = (
+                str(symbol), str(side), safe_float(_oz.get("zone_price"), 0.0),
+                int(safe_float(_oz.get("zone_strength"), _oz.get("strength", 0))),
+            )
+            _oz_previous_stage = int(safe_float(STATE.get("opposing_zone_warning_stage"), 0))
+            if _oz_stage > 0 and (_oz_signature != STATE.get("opposing_zone_warning_signature") or _oz_stage > _oz_previous_stage):
+                _oz_label = "WARNING_1_CAUTION" if _oz_stage == 1 else "WARNING_2_EXIT_RISK"
+                _oz_message = (
+                    f"[OPPOSING_ZONE_ADVISOR][{_oz_label}] {symbol} {side}: "
+                    f"zone={safe_float(_oz.get('zone_price')):.10g} "
+                    f"strength={safe_float(_oz.get('zone_strength'), _oz.get('strength', 0)):.1f}/10 "
+                    f"distance={safe_float(_oz.get('distance_atr'), 999):.2f}ATR "
+                    f"MACD={_oz.get('macd_state')} TSI={_oz.get('tsi_state')} "
+                    f"VOLUME={_oz.get('volume_state')} "
+                    f"candles_rejected={_oz.get('rejection_candles')} "
+                    f"reasons={','.join(_oz.get('warning_reasons') or [])}"
+                )
+                log_execution(_oz_message, "WARN")
+                record_trade_management_event(
+                    "OPPOSING_ZONE_ADVISOR",
+                    _oz_label,
+                    log_level="WARN",
+                    symbol=symbol, side=side, price=mark_price,
+                    zone_price=_oz.get("zone_price"),
+                    zone_strength=_oz.get("zone_strength", _oz.get("strength")),
+                    distance_atr=_oz.get("distance_atr"),
+                    warning_stage=_oz_stage,
+                    failure_score=_oz.get("failure_score"),
+                    macd_state=_oz.get("macd_state"),
+                    tsi_state=_oz.get("tsi_state"),
+                    volume_state=_oz.get("volume_state"),
+                    rejection_candles=_oz.get("rejection_candles"),
+                    warning_reasons=_oz.get("warning_reasons"),
+                )
+            STATE["opposing_zone_warning_stage"] = _oz_stage
+            STATE["opposing_zone_warning_signature"] = _oz_signature if _oz_stage else None
+            context["opposing_zone_warning_stage"] = _oz_stage
+            context["opposing_zone_warning"] = str(_oz.get("warning") or "NONE")
+        except Exception as _oz_warn_exc:
+            context["opposing_zone_warning_stage"] = 0
+            context["opposing_zone_warning"] = "UNKNOWN"
+            log_execution(
+                f"[OPPOSING_ZONE_ADVISOR] {symbol}: {type(_oz_warn_exc).__name__}",
+                "WARN", debounce_key=f"opposing_zone_advisor_{symbol}", debounce_sec=60,
+            )
+
         # ========== GET DECISION FROM BOARD ==========
         decision = self.board.evaluate(context)
         self._last_decision = decision
