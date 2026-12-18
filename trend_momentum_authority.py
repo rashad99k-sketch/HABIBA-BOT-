@@ -46,7 +46,7 @@ def _tsi(close: pd.Series) -> tuple[pd.Series, pd.Series]:
     return tsi, signal
 
 
-def evaluate_trend_momentum_gate(frame: Any, side: str) -> Dict[str, Any]:
+def evaluate_trend_momentum_gate(frame: Any, side: str, setup_type: str = "") -> Dict[str, Any]:
     """Authorize only when M15 trend, MACD and TSI all support the requested side.
 
     The caller must pass the already validated, closed M15 frame. Ambiguous or
@@ -55,6 +55,14 @@ def evaluate_trend_momentum_gate(frame: Any, side: str) -> Dict[str, Any]:
     transitioned, so lower-timeframe noise cannot overrule the primary regime.
     """
     direction = str(side or "").strip().upper()
+    setup = str(setup_type or "").strip().upper()
+    reversal_setup = setup in {
+        "REVERSAL_ENGINE", "LIQUIDITY_SWEEP_REVERSAL",
+        "FAILED_AUCTION_REVERSAL", "EXHAUSTION_REVERSAL",
+    }
+    # Reversals need MACD/TSI to confirm the new direction, but must not wait
+    # for the lagging M15 EMA50/EMA100 regime to flip. Continuations still do.
+    trend_required = not reversal_setup
     if direction not in {"BUY", "SELL"}:
         return _result("REJECT", "INVALID_ENTRY_SIDE")
 
@@ -98,6 +106,7 @@ def evaluate_trend_momentum_gate(frame: Any, side: str) -> Dict[str, Any]:
         macd_support = (
             float(macd_line.iloc[-1]) > float(macd_signal.iloc[-1])
             and float(histogram.iloc[-1]) > 0
+            and float(histogram.iloc[-1]) > float(histogram.iloc[-2])
         )
         macd_opposed = (
             float(macd_line.iloc[-1]) < float(macd_signal.iloc[-1])
@@ -118,6 +127,7 @@ def evaluate_trend_momentum_gate(frame: Any, side: str) -> Dict[str, Any]:
         macd_support = (
             float(macd_line.iloc[-1]) < float(macd_signal.iloc[-1])
             and float(histogram.iloc[-1]) < 0
+            and float(histogram.iloc[-1]) < float(histogram.iloc[-2])
         )
         macd_opposed = (
             float(macd_line.iloc[-1]) > float(macd_signal.iloc[-1])
@@ -136,6 +146,12 @@ def evaluate_trend_momentum_gate(frame: Any, side: str) -> Dict[str, Any]:
     diagnostics = {
         "side": direction,
         "trend": "ALIGNED" if trend_aligned else "OPPOSED" if trend_opposed else "UNCONFIRMED",
+        "trend_required": bool(trend_required),
+        "setup_type": setup or "UNSPECIFIED",
+        "macd_histogram_expanding": bool(
+            float(histogram.iloc[-1]) > float(histogram.iloc[-2]) if direction == "BUY"
+            else float(histogram.iloc[-1]) < float(histogram.iloc[-2])
+        ),
         "ema50": round(fast_now, 10),
         "ema100": round(slow_now, 10),
         "macd": "SUPPORTING" if macd_support else "OPPOSING" if macd_opposed else "WAITING",
@@ -145,13 +161,17 @@ def evaluate_trend_momentum_gate(frame: Any, side: str) -> Dict[str, Any]:
         "bars": int(len(close)),
     }
 
-    if trend_opposed:
+    if trend_required and trend_opposed:
         return _result("REJECT", "M15_PRIMARY_TREND_OPPOSES_ENTRY", **diagnostics)
-    if not trend_aligned:
+    if trend_required and not trend_aligned:
         return _result("WAIT", "M15_PRIMARY_TREND_NOT_CONFIRMED", **diagnostics)
     if macd_opposed or tsi_opposed:
         return _result("REJECT", "MACD_OR_TSI_OPPOSES_ENTRY", **diagnostics)
     if not macd_support or not tsi_support:
         return _result("WAIT", "MACD_AND_TSI_NOT_BOTH_SUPPORTING", **diagnostics)
 
-    return _result("ACCEPT", "M15_TREND_MACD_TSI_ALIGNED", **diagnostics)
+    return _result(
+        "ACCEPT",
+        "M15_MACD_TSI_EXPANSION_ALIGNED" if trend_required else "REVERSAL_MACD_TSI_EXPANSION_ALIGNED",
+        **diagnostics,
+    )
