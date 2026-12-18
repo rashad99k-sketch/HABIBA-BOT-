@@ -108,8 +108,8 @@ def assess_stop_risk(snapshot: Dict[str, Any]) -> Dict[str, Any]:
         level = "HIGH"
         reasons.append("stop_inside_half_atr_noise_buffer")
     elif distance_atr < 1.0:
-        level = "HIGH"
-        reasons.append("stop_inside_one_atr_noise_buffer")
+        level = "MEDIUM"
+        reasons.append("stop_within_one_atr")
     else:
         level = "LOW"
         reasons.append("stop_distance_at_least_one_atr")
