@@ -11,6 +11,8 @@ from typing import Any, Dict
 
 import pandas as pd
 
+import pandas as pd
+
 
 def _finite(value: Any) -> bool:
     try:
@@ -91,16 +93,17 @@ def build_entry_risk_snapshot(
                 sa = mom.abs().ewm(span=25, adjust=False).mean().ewm(span=13, adjust=False).mean()
                 tsi = 100.0 * sm / sa.replace(0.0, float("nan"))
                 tsi_signal = tsi.ewm(span=7, adjust=False).mean()
-                if all(_finite(v) for v in (hist.iloc[-1], hist.iloc[-2], tsi.iloc[-1], tsi_signal.iloc[-1])):
-                    result["macd_entry_state"] = "SUPPORTING" if ((direction == "BUY" and hist.iloc[-1] > 0) or (direction == "SELL" and hist.iloc[-1] < 0)) else "OPPOSING_OR_WEAK"
-                    result["tsi_entry_state"] = "SUPPORTING" if ((direction == "BUY" and tsi.iloc[-1] > tsi_signal.iloc[-1]) or (direction == "SELL" and tsi.iloc[-1] < tsi_signal.iloc[-1])) else "OPPOSING_OR_WEAK"
-            closes = frame["close"].astype(float)
-            ema9 = _num(closes.ewm(span=9, adjust=False).mean().iloc[-1])
-            extension = ((entry - ema9) / atr_value) if direction == "BUY" else ((ema9 - entry) / atr_value)
-            result["extension_atr"] = round(extension, 4)
-            if extension >= 1.20:
-                result["late_entry"] = True
-                result["reasons"].append("entry_extended_from_ema9")
+                if all(_finite(v) for v in (hist.iloc[-1], hist.iloc[-2], tsi.iloc[-1], tsi.iloc[-2], tsi_signal.iloc[-1])):
+                    result["macd_entry_state"] = "SUPPORTING" if ((direction == "BUY" and hist.iloc[-1] > 0 and hist.iloc[-1] > hist.iloc[-2]) or (direction == "SELL" and hist.iloc[-1] < 0 and hist.iloc[-1] < hist.iloc[-2])) else "OPPOSING_OR_WEAK"
+                    result["tsi_entry_state"] = "SUPPORTING" if ((direction == "BUY" and tsi.iloc[-1] > tsi_signal.iloc[-1] and tsi.iloc[-1] > tsi.iloc[-2]) or (direction == "SELL" and tsi.iloc[-1] < tsi_signal.iloc[-1] and tsi.iloc[-1] < tsi.iloc[-2])) else "OPPOSING_OR_WEAK"
+            closes_all = pd.to_numeric(frame["close"], errors="coerce").dropna()
+            if len(closes_all) >= 9 and closes_all.map(_finite).all():
+                ema9 = _num(closes_all.ewm(span=9, adjust=False).mean().iloc[-1])
+                extension = ((entry - ema9) / atr_value) if direction == "BUY" else ((ema9 - entry) / atr_value)
+                result["extension_atr"] = round(extension, 4)
+                if extension >= 1.20:
+                    result["late_entry"] = True
+                    result["reasons"].append("entry_extended_from_ema9")
             last = bars.iloc[-1]
             op, hi, lo, cl, vol = (_num(last[k]) for k in ("open","high","low","close","volume"))
             body = abs(cl-op)
@@ -111,8 +114,6 @@ def build_entry_risk_snapshot(
             )
             prior = bars.iloc[:-1]["volume"].astype(float).mean()
             result["volume_entry_state"] = "HIGH_PARTICIPATION" if prior > 0 and vol/prior >= 1.5 else "NORMAL_OR_UNKNOWN"
-            # Sweep is recorded only when the latest closed bar takes a prior
-            # local extreme and closes back inside; no intrabar assumptions.
             prior_high = _num(bars.iloc[:-1]["high"].max())
             prior_low = _num(bars.iloc[:-1]["low"].min())
             result["reverse_liquidity_sweep"] = bool(
