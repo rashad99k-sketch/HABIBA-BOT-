@@ -2541,23 +2541,28 @@ class TradeManagementBoard:
         opposing_rejection = bool(opposing.get("confirmed_rejection"))
         opposing_failure_score = int(safe_float(opposing.get("failure_score"), 0))
         opposing_failure_confirmed = bool(opposing.get("failure_confirmed"))
+        # Warning 2 is an explicit exit-risk state, but it does not bypass the
+        # existing execution authority: only profitable positions can use it.
         if (opposing.get("status") == "VALID" and opposing_rejection
-                and opposing_failure_confirmed and opposing_failure_score >= 55
+                and opposing_failure_confirmed and opposing_failure_score >= 65
                 and opposing_strength >= 6 and opposing_distance <= 0.75
                 and roe > 0.0
                 and not ctx.get("opposing_zone_exit_consumed")):
             return decision(
                 TradeDecisionType.FULL_CLOSE,
-                "opposing_zone_multi_evidence_failed_push_profit_exit",
+                "opposing_zone_warning_2_confirmed_failed_push_profit_exit",
                 close_reason="OPPOSING_ZONE_PROTECTION",
                 opposing_zone_price=safe_float(opposing.get("zone_price")),
                 opposing_zone_strength=opposing_strength,
                 opposing_zone_distance_atr=opposing_distance,
                 opposing_zone_failure_score=opposing_failure_score,
             )
-        if (opposing.get("status") == "VALID" and opposing_distance <= 0.60
+        # Warning 1 is protection, not an exit: tighten only the synthetic
+        # profit floor after an actual positive ROE and meaningful early weakness.
+        if (opposing.get("status") == "VALID" and opposing_distance <= 0.90
                 and opposing_strength >= 4 and roe > 0.0
-                and opposing_failure_score >= 40
+                and int(safe_float(opposing.get("warning_stage"), 0)) >= 1
+                and opposing_failure_score >= 25
                 and not ctx.get("trail_active")):
             be_buffer = max(entry * 0.0005, atr * 0.05)
             protective_sl = (
@@ -2566,11 +2571,12 @@ class TradeManagementBoard:
                 else min(entry - be_buffer, current + atr * 0.50)
             )
             improves = protective_sl > sl_price if side == "BUY" else (sl_price <= 0 or protective_sl < sl_price)
-            still_below_market = protective_sl < current if side == "BUY" else protective_sl > current
-            if protective_sl > 0 and improves and still_below_market:
+            still_beyond_entry = protective_sl > entry if side == "BUY" else protective_sl < entry
+            still_beyond_market = protective_sl < current if side == "BUY" else protective_sl > current
+            if protective_sl > 0 and improves and still_beyond_entry and still_beyond_market:
                 return decision(
                     TradeDecisionType.LOCK_PROFITS,
-                    "opposing_zone_multi_evidence_profit_lock",
+                    "opposing_zone_warning_1_early_profit_floor",
                     new_sl=protective_sl,
                     opposing_zone_price=safe_float(opposing.get("zone_price")),
                     opposing_zone_strength=opposing_strength,
