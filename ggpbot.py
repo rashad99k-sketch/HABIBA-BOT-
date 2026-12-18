@@ -6254,6 +6254,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
     if not PAPER_MODE and MODE_LIVE:
         institutional_ctx = _get_institutional_entry_context()
         if institutional_ctx:
+            setup = str(institutional_ctx.get("setup_type", "")).upper()
             # The authorized institutional frame is the validated, closed M15 frame.
             # Do not let a lower-timeframe setup or reversal label override the
             # primary trend; MACD and TSI must independently support the same side.
@@ -6271,7 +6272,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                     "tsi": "UNKNOWN",
                 }
             else:
-                momentum_gate = evaluate_trend_momentum_gate(df, side)
+                momentum_gate = evaluate_trend_momentum_gate(df, side, setup_type=setup)
             gate_status = str(momentum_gate.get("status", "WAIT")).upper()
             log_execution(
                 f"[TREND_MOMENTUM_GATE] {symbol} {side} status={gate_status} "
@@ -6285,7 +6286,6 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             )
             if gate_status != "ACCEPT":
                 return False
-            setup = str(institutional_ctx.get("setup_type", "")).upper()
             evidence = [str(x).lower() for x in institutional_ctx.get("evidence", [])]
             if setup in ("REVERSAL_ENGINE", "LIQUIDITY_SWEEP_REVERSAL"):
                 required = ("prior_liquidity_pool", "sweep", "reclaim", "closed_mss", "directional_trigger")
@@ -6299,6 +6299,14 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 has_retest = any(token in ev for ev in evidence for token in ("retest:", "pullback:", "micro_pullback:"))
                 has_trigger = any("post_retest_trigger" in ev for ev in evidence)
                 valid = has_bos and has_displacement and has_retest and has_trigger
+            elif setup == "EXHAUSTION_REVERSAL":
+                required = ("regular_rsi_divergence", "atr_extension", "closed_mss",
+                            "post_mss_retest", "directional_trigger")
+                valid = all(any(token in ev for ev in evidence) for token in required)
+            elif setup == "ACCEPTANCE_CONTINUATION":
+                required = ("closed_breakout", "displacement", "volume_confirmed",
+                            "acceptance_hold", "post_breakout_retest", "continuation_trigger")
+                valid = all(any(token in ev for ev in evidence) for token in required)
             else:
                 valid = False
             if not valid:
