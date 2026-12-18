@@ -17,7 +17,7 @@ def _frame():
     open_[55], close[55], high[55], low[55] = 100.0, 102.0, 102.5, 99.8
     open_[57], close[57], high[57], low[57], volume[57] = 99.5, 100.3, 100.5, 98.5, 150.0
     return pd.DataFrame({
-        "timestamp": ts, "open": open_, "high": high_, "low": low_,
+        "timestamp": ts, "open": open_, "high": high, "low": low,
         "close": close, "volume": volume,
     })
 
