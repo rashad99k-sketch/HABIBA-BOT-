@@ -68,6 +68,23 @@ def test_strong_but_distant_opposing_zone_does_not_raise_warning():
     assert result["opposing_zone_nearby"] is False
 
 
+def test_accepted_breakout_clears_high_warning_gradually():
+    advisor = TradeRiskAdvisor()
+    advisor.start_trade("trade-gradual", {"side": "BUY"})
+    result = advisor.monitor("trade-gradual", [
+        candle(100, 101, 102, 100, 101),
+        candle(200, 102, 104, 99, 100),
+        candle(300, 101, 103, 98, 99),
+    ], momentum={"momentum_directional_score": -1})
+    assert result["warning_level"] == 2
+    first_acceptance = advisor.monitor("trade-gradual", [candle(400, 100, 106, 99, 105)],
+                                        momentum={"breakout_accepted": True})
+    assert first_acceptance["warning_level"] == 1
+    second_acceptance = advisor.monitor("trade-gradual", [candle(500, 105, 107, 104, 106)],
+                                         momentum={"breakout_accepted": True})
+    assert second_acceptance["warning_level"] == 0
+
+
 def test_duplicate_candle_does_not_repeat_warning():
     advisor = TradeRiskAdvisor()
     advisor.start_trade("trade-4", {"side": "BUY"})

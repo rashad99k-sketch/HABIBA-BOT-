@@ -147,8 +147,9 @@ class TradeRiskAdvisor:
                 break
         breakout_accepted = bool(mom.get("breakout_accepted"))
         if breakout_accepted:
-            level = 0
-            reasons = ["closed_candle_breakout_acceptance_momentum_continuation"]
+            level = max(0, previous_level - 1)
+            reasons = ["accepted_breakout_deescalates_one_warning_level",
+                       "closed_candle_breakout_acceptance_momentum_continuation"]
         else:
             level = 0
             reasons = []
