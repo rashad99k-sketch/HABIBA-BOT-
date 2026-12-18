@@ -11464,6 +11464,7 @@ def _initialize_trade_risk_advisor(trade_id, frame=None):
     raw_entry = zones.get(same_key, []) if isinstance(zones.get(same_key, []), (list, tuple)) else []
     momentum = {"macd_aligned": None, "tsi_aligned": None, "volume_confirmed": None,
                 "rejection_confirmed": None, "liquidity_supportive": None}
+    closed = None
     try:
         closed = _closed_candle_frame(frame, INTERVAL) if frame is not None else None
         if closed is not None and not closed.empty and len(closed) >= 30:
