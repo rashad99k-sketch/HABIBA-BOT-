@@ -108,15 +108,18 @@ def assess_stop_risk(snapshot: Dict[str, Any]) -> Dict[str, Any]:
         level = "HIGH"
         reasons.append("stop_inside_half_atr_noise_buffer")
     elif distance_atr < 1.0:
-        level = "MEDIUM"
-        reasons.append("stop_within_one_atr")
+        level = "HIGH"
+        reasons.append("stop_inside_one_atr_noise_buffer")
     else:
         level = "LOW"
         reasons.append("stop_distance_at_least_one_atr")
+    exposure = "HIGH" if distance_atr >= 2.5 or distance_pct >= 2.5 else "MEDIUM" if distance_atr >= 1.5 or distance_pct >= 1.5 else "LOW"
     return {"status": "ASSESSED", "stop_risk": level,
             "distance_price": round(distance, 12), "distance_pct": round(distance_pct, 8),
             "distance_atr": round(distance_atr, 8), "stop_price": stop,
-            "entry_price": entry, "atr_at_entry": atr, "reasons": reasons}
+            "entry_price": entry, "atr_at_entry": atr,
+            "stop_noise_risk": level, "stop_exposure_risk": exposure,
+            "reasons": reasons + ["stop_exposure_" + exposure.lower()]}
 
 
 def _ema(values, period):
