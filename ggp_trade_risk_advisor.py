@@ -245,8 +245,11 @@ class TradeRiskAdvisor:
         previous_level = state["warning_level"]
         mom = momentum if isinstance(momentum, dict) else {}
         vals = {k: _num(v) for k, v in mom.items()}
+        indicator = _indicator_evidence(rows, side, atr_v)
         momentum_weak = (any(v is not None and v < 0 for k, v in vals.items() if k.endswith("_directional_score"))
-                         or bool(mom.get("macd_opposed")) or bool(mom.get("tsi_opposed")))
+                         or bool(mom.get("macd_opposed")) or bool(mom.get("tsi_opposed"))
+                         or bool(indicator.get("macd_opposed")) or bool(indicator.get("tsi_opposed"))
+                         or bool(indicator.get("macd_histogram_fading")) or bool(indicator.get("tsi_slope_adverse")))
         vol_weak = vals.get("volume_ratio") is not None and vals["volume_ratio"] < 0.8
         adverse_body = c < o if side == "BUY" else c > o
         upper, lower = h - max(o, c), min(o, c) - l
@@ -291,20 +294,27 @@ class TradeRiskAdvisor:
                 reasons.append("macd_opposes_trade")
             if mom.get("tsi_opposed"):
                 reasons.append("tsi_opposes_trade")
+            exposure = state["stop_assessment"].get("stop_exposure_risk", "UNKNOWN")
+            votes = sum((indicator.get("ema9_adverse_closes", 0) >= 2, bool(indicator.get("macd_opposed")), bool(indicator.get("tsi_opposed")), bool(indicator.get("structure_break"))))
+            if exposure == "HIGH" and votes >= 2:
+                level = max(level, 2); reasons.append("wide_stop_plus_multiple_independent_reversal_signals")
+            if votes >= 4 and (zone_nearby or indicator.get("structure_break")):
+                level = 3; reasons.append("confirmed_thesis_failure_multi_factor")
             if vol_weak:
                 reasons.append("volume_weak")
             if mom.get("counter_liquidity_sweep"):
                 reasons.append("counter_liquidity_sweep")
         state["warning_level"] = level
         pnl = _num(roe_pct)
-        recommend = "PROTECT_PROFIT_OR_EARLY_HARVEST" if level >= 2 and pnl is not None and pnl > 0 else "NONE"
+        recommend = "THESIS_FAILURE_EXIT" if level >= 3 else "PROTECT_OR_REASSESS" if level >= 2 else "CAUTION" if level == 1 else "NONE"
         advice = {"status": "ASSESSED", "trade_id": key, "candle_ts": ts,
                   "warning_level": level, "risk": "HIGH" if level >= 2 else "MEDIUM" if level == 1 else "LOW",
                   "recommendation": recommend, "breakout_accepted": breakout_accepted,
                   "opposing_zone_strength": zone_strength, "opposing_zone_nearby": zone_nearby,
                   "stop_risk": state["stop_assessment"].get("stop_risk", "UNKNOWN"),
                   "stop_risk_details": deepcopy(state["stop_assessment"]),
-                  "rejection_count": consecutive_rejections,
+                  "rejection_count": consecutive_rejections, "indicator_evidence": indicator,
+                  "dominance": "OPPOSING_DOMINANT" if indicator.get("macd_opposed") and indicator.get("tsi_opposed") else "TRADE_SIDE_WEAKENING" if momentum_weak else "TRADE_SIDE_DOMINANT",
                   "reasons": reasons or (["no_confirmed_reversal_evidence"] if not breakout_accepted else reasons)}
         state["last_advice"] = advice
         advice["warning_transition"] = "RAISED" if level > previous_level else "CLEARED" if level < previous_level else "UNCHANGED"
