@@ -6408,7 +6408,8 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
     # never changes authorization, sizing, native protection, or execution.
     try:
         _entry_risk_snapshot = build_entry_risk_snapshot(
-            df, side=side, entry_price=price, atr=atr_val,
+            _closed_candle_frame(df, INTERVAL) if isinstance(df, pd.DataFrame) else df,
+            side=side, entry_price=price, atr=atr_val,
             context=institutional_entry_ctx,
         )
     except Exception as _entry_risk_error:
@@ -6422,7 +6423,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         "entry_risk_snapshot_trade_id": str(trade_id),
         "entry_risk_warning_stage": 0,
         "entry_risk_warning_signature": None,
-        "entry_risk_last_closed_candle_ts": safe_float(df["timestamp"].iloc[-1]) if isinstance(df, pd.DataFrame) and "timestamp" in df.columns and len(df) else 0.0,
+        "entry_risk_last_closed_candle_ts": safe_float(_closed_candle_frame(df, INTERVAL)["timestamp"].iloc[-1]) if isinstance(df, pd.DataFrame) and "timestamp" in df.columns and len(df) and _closed_candle_frame(df, INTERVAL) is not None and len(_closed_candle_frame(df, INTERVAL)) else 0.0,
     }
 
     if PAPER_MODE:
@@ -6554,7 +6555,8 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         # not the pre-submit estimate. Candle evidence remains closed-bar only.
         try:
             _entry_risk_snapshot = build_entry_risk_snapshot(
-                df, side=side, entry_price=price, atr=atr_val,
+                _closed_candle_frame(df, INTERVAL) if isinstance(df, pd.DataFrame) else df,
+                side=side, entry_price=price, atr=atr_val,
                 context=institutional_entry_ctx,
             )
             _entry_risk_state["entry_risk_snapshot"] = _entry_risk_snapshot
