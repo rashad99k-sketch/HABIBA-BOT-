@@ -545,11 +545,17 @@ def evaluate_opposing_zone_entry_awareness(
             result.update({"status": "CLEAR", "risk": "LOW", "reason": "no_confirmed_opposing_zone_within_window"})
             return result
         distance, strength, level, low, high, zone = min(candidates, key=lambda row: row[0])
+        age_bars = int(zone.get("age_bars", 0) or 0)
+        fresh_zone = 0 <= age_bars <= 48
         very_strong = strength >= min_strength
         exceptional_zone = strength >= 8.0
         elevated_zone = strength >= 5.5
+        high_risk_evidence = fresh_zone and (
+            (very_strong and distance <= 0.75)
+            or (exceptional_zone and distance <= 1.25)
+        )
         risk = (
-            "HIGH" if (very_strong and distance <= 0.75) or (exceptional_zone and distance <= 1.25)
+            "HIGH" if high_risk_evidence
             else "ELEVATED" if elevated_zone or distance <= 0.75
             else "MODERATE"
         )
@@ -561,7 +567,7 @@ def evaluate_opposing_zone_entry_awareness(
             "blocking": False, "source": "CONFIRMED_SUPPORT_RESISTANCE_CLOSED_CANDLES",
             "touches": int(zone.get("touches", 0) or 0),
             "reaction_atr": float(zone.get("reaction_atr", 0.0) or 0.0),
-            "age_bars": int(zone.get("age_bars", 0) or 0),
+            "age_bars": age_bars,\n            "fresh_zone": fresh_zone,
             "confirmed_at_timestamp": zone.get("confirmed_at_timestamp"),
         })
         return result
