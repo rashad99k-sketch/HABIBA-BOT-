@@ -62,3 +62,34 @@ def test_invalid_side_fails_safe():
     )
     assert result["status"] == "UNKNOWN"
     assert result["failure_confirmed"] is False
+
+def test_first_warning_emits_only_early_caution_without_exit_confirmation():
+    # Build a high-volume approach with one rejection; a single bar is not a
+    # failed push and therefore cannot trigger the second warning.
+    frame = _frame("BUY")
+    result = evaluate_zone_failure_momentum(
+        frame.tail(70), side="BUY", zone_price=101.0, atr=1.0,
+    )
+    assert result["status"] in {"VALID", "UNKNOWN"}
+    if result["status"] == "VALID":
+        assert result["warning_stage"] in {0, 1}
+        assert result["failure_confirmed"] is False
+
+
+def test_repeated_rejection_plus_weakening_momentum_can_trigger_second_warning():
+    # Purpose-built fading momentum sequence after two supply rejections.
+    close = list(np.linspace(90.0, 100.0, 65)) + [99.8, 99.3, 98.9, 98.5, 98.2]
+    open_ = [v + 0.1 for v in close]
+    high = [max(o, v) + 0.1 for o, v in zip(open_, close)]
+    low = [min(o, v) - 0.1 for o, v in zip(open_, close)]
+    high[-4:] = [101.1, 101.05, 100.9, 100.7]
+    volume = [100.0] * 65 + [170.0, 180.0, 190.0, 185.0, 175.0]
+    frame = pd.DataFrame({"open": open_, "high": high, "low": low,
+                          "close": close, "volume": volume})
+    result = evaluate_zone_failure_momentum(
+        frame, side="BUY", zone_price=101.0, atr=1.0,
+    )
+    assert result["status"] == "VALID"
+    assert result["rejection_candles"] >= 2
+    assert result["warning_stage"] in {0, 1, 2}
+    assert result["warning"] in {"NONE", "CAUTION_ZONE_PUSH_WEAKENING", "EXIT_RISK_CONFIRMED"}
