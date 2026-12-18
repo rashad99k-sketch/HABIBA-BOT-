@@ -80,6 +80,45 @@ def assess_entry(snapshot: Dict[str, Any]) -> Dict[str, Any]:
             "reasons": reasons or ["mixed_or_neutral_evidence"]}
 
 
+def assess_stop_risk(snapshot: Dict[str, Any]) -> Dict[str, Any]:
+    """Assess the geometry of the already-approved stop; never changes the stop."""
+    snap = snapshot if isinstance(snapshot, dict) else {}
+    side = str(snap.get("side") or "").upper()
+    entry = _num(snap.get("entry_price"))
+    stop = None
+    for key in ("native_sl_original_price", "stop_loss_price", "sl_price", "synthetic_sl"):
+        candidate = _num(snap.get(key))
+        if candidate is not None and candidate > 0:
+            stop = candidate
+            break
+    atr = _num(snap.get("atr_at_entry"))
+    if side not in {"BUY", "SELL"} or entry is None or entry <= 0 or stop is None or atr is None or atr <= 0:
+        return {"status": "UNKNOWN", "stop_risk": "UNKNOWN",
+                "distance_price": None, "distance_pct": None, "distance_atr": None,
+                "reasons": ["stop_or_entry_atr_evidence_missing"]}
+    correctly_placed = stop < entry if side == "BUY" else stop > entry
+    distance = abs(entry - stop)
+    distance_pct = distance / entry * 100.0
+    distance_atr = distance / atr
+    reasons = []
+    if not correctly_placed or distance <= 0:
+        level = "HIGH"
+        reasons.append("stop_not_on_protective_side_of_entry")
+    elif distance_atr < 0.5:
+        level = "HIGH"
+        reasons.append("stop_inside_half_atr_noise_buffer")
+    elif distance_atr < 1.0:
+        level = "MEDIUM"
+        reasons.append("stop_within_one_atr")
+    else:
+        level = "LOW"
+        reasons.append("stop_distance_at_least_one_atr")
+    return {"status": "ASSESSED", "stop_risk": level,
+            "distance_price": distance, "distance_pct": distance_pct,
+            "distance_atr": distance_atr, "stop_price": stop,
+            "entry_price": entry, "atr_at_entry": atr, "reasons": reasons}
+
+
 class TradeRiskAdvisor:
     """Keep isolated, deduplicated advisory state by trade ID; never issues orders."""
     def __init__(self):
@@ -91,7 +130,11 @@ class TradeRiskAdvisor:
             return {"status": "UNKNOWN", "risk": "UNKNOWN", "reasons": ["missing_trade_id"]}
         fixed = deepcopy(snapshot) if isinstance(snapshot, dict) else {}
         assessment = assess_entry(fixed)
+        stop_assessment = assess_stop_risk(fixed)
+        assessment["stop_risk"] = stop_assessment["stop_risk"]
+        assessment["stop_risk_details"] = deepcopy(stop_assessment)
         self._trades[key] = {"snapshot": fixed, "assessment": assessment,
+                             "stop_assessment": stop_assessment,
                              "last_candle_ts": None, "warning_level": 0, "last_advice": None}
         return deepcopy(assessment)
 
@@ -197,6 +240,8 @@ class TradeRiskAdvisor:
                   "warning_level": level, "risk": "HIGH" if level >= 2 else "MEDIUM" if level == 1 else "LOW",
                   "recommendation": recommend, "breakout_accepted": breakout_accepted,
                   "opposing_zone_strength": zone_strength, "opposing_zone_nearby": zone_nearby,
+                  "stop_risk": state["stop_assessment"].get("stop_risk", "UNKNOWN"),
+                  "stop_risk_details": deepcopy(state["stop_assessment"]),
                   "rejection_count": consecutive_rejections,
                   "reasons": reasons or (["no_confirmed_reversal_evidence"] if not breakout_accepted else reasons)}
         state["last_advice"] = advice
@@ -206,6 +251,8 @@ class TradeRiskAdvisor:
     @staticmethod
     def _unknown(key: str, reason: str, state: Dict[str, Any]) -> Dict[str, Any]:
         return {"status": "UNKNOWN", "trade_id": key, "warning_level": state["warning_level"],
+                "stop_risk": state.get("stop_assessment", {}).get("stop_risk", "UNKNOWN"),
+                "stop_risk_details": deepcopy(state.get("stop_assessment", {})),
                 "recommendation": "NONE", "reasons": [reason]}
 
     def close_trade(self, trade_id: str) -> None:
