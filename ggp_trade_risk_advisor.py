@@ -171,8 +171,11 @@ class TradeRiskAdvisor:
                 level = 1; reasons.append("opposing_zone_strong")
             if rejection:
                 level = max(level, 1); reasons.append("closed_candle_rejection")
-            if consecutive_rejections >= 2 and (momentum_weak or vol_weak or bool(mom.get("counter_liquidity_sweep"))):
-                level = 2; reasons.append("repeated_rejections_with_confirmed_weakness")
+            if consecutive_rejections >= 2 and zone_nearby and (
+                momentum_weak or vol_weak or bool(mom.get("counter_liquidity_sweep"))
+            ):
+                level = 2
+                reasons.append("repeated_rejections_at_opposing_zone_with_confirmed_weakness")
             if momentum_weak:
                 reasons.append("momentum_weak")
             if mom.get("macd_opposed"):
