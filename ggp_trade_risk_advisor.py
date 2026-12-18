@@ -114,8 +114,8 @@ def assess_stop_risk(snapshot: Dict[str, Any]) -> Dict[str, Any]:
         level = "LOW"
         reasons.append("stop_distance_at_least_one_atr")
     return {"status": "ASSESSED", "stop_risk": level,
-            "distance_price": distance, "distance_pct": distance_pct,
-            "distance_atr": distance_atr, "stop_price": stop,
+            "distance_price": round(distance, 12), "distance_pct": round(distance_pct, 8),
+            "distance_atr": round(distance_atr, 8), "stop_price": stop,
             "entry_price": entry, "atr_at_entry": atr, "reasons": reasons}
 
 
