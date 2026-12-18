@@ -547,9 +547,10 @@ def evaluate_opposing_zone_entry_awareness(
         distance, strength, level, low, high, zone = min(candidates, key=lambda row: row[0])
         very_strong = strength >= min_strength
         exceptional_zone = strength >= 8.0
+        elevated_zone = strength >= 5.5
         risk = (
             "HIGH" if (very_strong and distance <= 0.75) or (exceptional_zone and distance <= 1.25)
-            else "ELEVATED" if very_strong or distance <= 0.75
+            else "ELEVATED" if elevated_zone or distance <= 0.75
             else "MODERATE"
         )
         result.update({
