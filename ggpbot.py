@@ -6390,9 +6390,31 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
     STATE["current_confidence"] = initial_conf
     STATE["market_regime"] = regime_class
 
+    # Immutable entry-time risk context. This is advisory metadata only; it
+    # never changes authorization, sizing, native protection, or execution.
+    try:
+        _entry_risk_snapshot = build_entry_risk_snapshot(
+            df, side=side, entry_price=price, atr=atr_val,
+            context=institutional_entry_ctx,
+        )
+    except Exception as _entry_risk_error:
+        _entry_risk_snapshot = {
+            "status": "UNKNOWN", "trade_id": str(trade_id),
+            "captured_at": time.time(), "reasons": ["snapshot_error"],
+            "error": type(_entry_risk_error).__name__,
+        }
+    _entry_risk_state = {
+        "entry_risk_snapshot": _entry_risk_snapshot,
+        "entry_risk_snapshot_trade_id": str(trade_id),
+        "entry_risk_warning_stage": 0,
+        "entry_risk_warning_signature": None,
+        "entry_risk_last_closed_candle_ts": 0.0,
+    }
+
     if PAPER_MODE:
         paper["position"] = {"side": side, "entry": price, "qty": qty, "remaining_qty": qty}
         STATE.update({
+            **_entry_risk_state,
             "open": True, "side": side, "entry": price, "qty": qty, "initial_qty": qty,
             "exchange_qty": qty, "remaining_qty": qty,
             "sl": sl, "current_symbol": symbol, "tp1_done": False, "trail_activated": False,
@@ -6517,6 +6539,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         margin = (qty * contract_size * price) / LEVERAGE
         notional = qty * contract_size * price
         STATE.update({
+            **_entry_risk_state,
             "open": True, "side": side, "entry": price, "qty": qty, "initial_qty": qty,
             "exchange_qty": qty, "remaining_qty": qty,
             "sl": sl, "current_symbol": symbol, "tp1_done": False, "trail_activated": False,
@@ -7321,6 +7344,7 @@ def evaluate_opposing_zone_protection(df, ob, atr, side, entry_price, current_pr
              and float(last["close"]) > float(zone_price) and lower_wick >= max(body * 1.25, 0.10 * atr))
         )
         from opposing_zone_exit_authority import evaluate_zone_failure_momentum
+from entry_risk_intelligence import build_entry_risk_snapshot
         _failure = evaluate_zone_failure_momentum(
             df, side=side, zone_price=float(zone_price), atr=float(atr)
         )
