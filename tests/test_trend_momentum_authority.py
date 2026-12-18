@@ -5,12 +5,16 @@ from trend_momentum_authority import evaluate_trend_momentum_gate
 
 
 def _trend_frame(direction: str, bars: int = 160) -> pd.DataFrame:
-    x = np.arange(bars, dtype=float)
-    drift = 0.0015 if direction == "up" else -0.0015
-    # Small deterministic oscillation preserves a realistic non-flat series
-    # while keeping the terminal trend and momentum unambiguous.
-    phase = 0.0 if direction == "up" else np.pi
-    close = 100.0 * np.exp(drift * x + 0.005 * np.sin(x / 2.7 + phase))
+    # Build a directional regime with a late, accelerating impulse so the
+    # final closed bars have aligned MACD/TSI and an expanding histogram.
+    n_tail = min(14, max(8, bars // 12))
+    base = np.linspace(100.0, 120.0, bars - n_tail)
+    increments = np.linspace(0.1, 1.0, n_tail)
+    if direction == "up":
+        close = np.concatenate([base, base[-1] + np.cumsum(increments)])
+    else:
+        down_base = np.linspace(120.0, 100.0, bars - n_tail)
+        close = np.concatenate([down_base, down_base[-1] - np.cumsum(increments)])
     return pd.DataFrame({"close": close})
 
 
