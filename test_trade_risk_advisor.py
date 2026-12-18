@@ -189,9 +189,9 @@ def test_buy_stop_risk_classifies_tight_and_well_spaced_stops():
 def test_sell_stop_risk_is_directionally_mirrored():
     from ggp_trade_risk_advisor import assess_stop_risk
     result = assess_stop_risk({"side": "SELL", "entry_price": 100,
-                               "native_sl_original_price": 100.4, "atr_at_entry": 1})
+                               "native_sl_original_price": 100.75, "atr_at_entry": 1})
     assert result["stop_risk"] == "MEDIUM"
-    assert result["distance_atr"] == 0.4
+    assert result["distance_atr"] == 0.75
 
 
 def test_stop_on_wrong_side_is_high_risk():
