@@ -31,3 +31,18 @@ def test_snapshot_fails_safe_on_missing_or_invalid_entry_data():
     assert snapshot["status"] == "UNKNOWN"
     assert snapshot["late_entry"] is False
     assert snapshot["reverse_liquidity_sweep"] is False
+
+def test_snapshot_records_macd_and_tsi_context_when_warm():
+    import numpy as np
+    close = list(np.linspace(80.0, 100.0, 80))
+    frame = pd.DataFrame({
+        "open": close,
+        "high": [x + 0.5 for x in close],
+        "low": [x - 0.5 for x in close],
+        "close": close,
+        "volume": [100.0 + i for i in range(len(close))],
+    })
+    snap = build_entry_risk_snapshot(frame, side="BUY", entry_price=100.0, atr=1.0)
+    assert snap["status"] == "CAPTURED"
+    assert snap["macd_entry_state"] in {"SUPPORTING", "OPPOSING_OR_WEAK"}
+    assert snap["tsi_entry_state"] in {"SUPPORTING", "OPPOSING_OR_WEAK"}
