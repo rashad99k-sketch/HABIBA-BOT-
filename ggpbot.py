@@ -2533,6 +2533,51 @@ class TradeManagementBoard:
             if (side == "BUY" and current <= trail_stop) or (side == "SELL" and current >= trail_stop):
                 return decision(TradeDecisionType.FULL_CLOSE, "profit_trailing_stop_triggered")
 
+        # Opposing-zone protection is evaluated from completed candles and
+        # can only inform this unified board; it never submits orders itself.
+        opposing = ctx.get("opposing_zone_protection") if isinstance(ctx.get("opposing_zone_protection"), dict) else {}
+        opposing_strength = int(safe_float(opposing.get("strength"), 0))
+        opposing_distance = safe_float(opposing.get("distance_atr"), 999.0)
+        opposing_rejection = bool(opposing.get("confirmed_rejection"))
+        opposing_failure_score = int(safe_float(opposing.get("failure_score"), 0))
+        opposing_failure_confirmed = bool(opposing.get("failure_confirmed"))
+        if (opposing.get("status") == "VALID" and opposing_rejection
+                and opposing_failure_confirmed and opposing_failure_score >= 55
+                and opposing_strength >= 6 and opposing_distance <= 0.75
+                and roe > 0.0
+                and not ctx.get("opposing_zone_exit_consumed")):
+            return decision(
+                TradeDecisionType.FULL_CLOSE,
+                "opposing_zone_multi_evidence_failed_push_profit_exit",
+                close_reason="OPPOSING_ZONE_PROTECTION",
+                opposing_zone_price=safe_float(opposing.get("zone_price")),
+                opposing_zone_strength=opposing_strength,
+                opposing_zone_distance_atr=opposing_distance,
+                opposing_zone_failure_score=opposing_failure_score,
+            )
+        if (opposing.get("status") == "VALID" and opposing_distance <= 0.60
+                and opposing_strength >= 4 and roe > 0.0
+                and opposing_failure_score >= 40
+                and not ctx.get("trail_active")):
+            be_buffer = max(entry * 0.0005, atr * 0.05)
+            protective_sl = (
+                max(entry + be_buffer, current - atr * 0.50)
+                if side == "BUY"
+                else min(entry - be_buffer, current + atr * 0.50)
+            )
+            improves = protective_sl > sl_price if side == "BUY" else (sl_price <= 0 or protective_sl < sl_price)
+            still_below_market = protective_sl < current if side == "BUY" else protective_sl > current
+            if protective_sl > 0 and improves and still_below_market:
+                return decision(
+                    TradeDecisionType.LOCK_PROFITS,
+                    "opposing_zone_multi_evidence_profit_lock",
+                    new_sl=protective_sl,
+                    opposing_zone_price=safe_float(opposing.get("zone_price")),
+                    opposing_zone_strength=opposing_strength,
+                    opposing_zone_distance_atr=opposing_distance,
+                    opposing_zone_failure_score=opposing_failure_score,
+                )
+
         # RANGE_SCALP is enabled only by the multi-evidence policy. It still
         # follows the canonical two-stage 50/50 model: TP1 is a verified partial
         # close; TP2 strictly closes the verified remaining runner.
@@ -3801,6 +3846,26 @@ class LiveTradeManager:
             "emergency_exit": bool(STATE.get("emergency_exit", False)),
             "emergency_reason": STATE.get("emergency_reason", ""),
         }
+
+        # Opposing supply/demand protection snapshot. No orderbook dependency:
+        # orderbook is intentionally not fetched during live trade management.
+        try:
+            context["opposing_zone_protection"] = evaluate_opposing_zone_protection(
+                df_live, ob, atr, side, entry, mark_price
+            )
+            _oz = context["opposing_zone_protection"]
+            if _oz.get("status") == "VALID":
+                record_trade_management_event(
+                    "OPPOSING_ZONE_PROTECTION", "OBSERVED",
+                    dedupe_key=f"opposing_zone:{symbol}:{side}:{safe_float(_oz.get('zone_price')):.10f}:{closed_candle_ts}",
+                    dedupe_seconds=0, symbol=symbol, side=side, price=mark_price,
+                    reference_level=_oz.get("zone_price"), strength=_oz.get("strength"),
+                    distance_atr=_oz.get("distance_atr"),
+                    confirmed_rejection=_oz.get("confirmed_rejection"),
+                    reason=_oz.get("reason"),
+                )
+        except Exception as _opposing_zone_error:
+            context["opposing_zone_protection"] = {"status": "UNKNOWN", "reason": type(_opposing_zone_error).__name__}
 
         # Closed-candle zone lifecycle; context only, no order side effects.
         try:
@@ -7160,6 +7225,58 @@ def opposing_zone_smart_exit(df, ob, atr, side, entry_price, current_price, stat
         if not state.get("smart_tightened"):
             return "TIGHTEN", 0.8
     return "HOLD", None
+
+# ========== OPPOSING ZONE PROFIT PROTECTION ==========
+def evaluate_opposing_zone_protection(df, ob, atr, side, entry_price, current_price):
+    """Return closed-candle evidence for a strong opposing S/R rejection.
+
+    Discovery is advisory; the unified TradeManagementBoard remains the sole
+    authority for any resulting close/protection action.
+    """
+    out = {"status": "UNKNOWN", "zone_type": None, "zone_price": 0.0,
+           "distance_atr": None, "strength": 0, "confirmed_rejection": False,
+           "reason": "insufficient_evidence"}
+    if not isinstance(df, pd.DataFrame) or len(df) < 35 or atr <= 0 or current_price <= 0:
+        return out
+    try:
+        zone_price, zone_type = find_nearest_opposing_zone(df, side)
+        if zone_price is None:
+            out["status"] = "NO_OPPOSING_ZONE"
+            out["reason"] = "no_confirmed_opposing_sr_zone"
+            return out
+        distance_atr = abs(float(zone_price) - float(current_price)) / float(atr)
+        strength = int(compute_opposing_zone_strength(df, ob, atr, side, zone_price, zone_type))
+        last = df.iloc[-1]
+        body = abs(float(last["close"]) - float(last["open"]))
+        upper_wick = float(last["high"]) - max(float(last["open"]), float(last["close"]))
+        lower_wick = min(float(last["open"]), float(last["close"])) - float(last["low"])
+        rejection = (
+            (side == "BUY" and float(last["high"]) >= float(zone_price) - 0.15 * atr
+             and float(last["close"]) < float(zone_price) and upper_wick >= max(body * 1.25, 0.10 * atr))
+            or
+            (side == "SELL" and float(last["low"]) <= float(zone_price) + 0.15 * atr
+             and float(last["close"]) > float(zone_price) and lower_wick >= max(body * 1.25, 0.10 * atr))
+        )
+        from opposing_zone_exit_authority import evaluate_zone_failure_momentum
+        _failure = evaluate_zone_failure_momentum(
+            df, side=side, zone_price=float(zone_price), atr=float(atr)
+        )
+        out.update({
+            "status": "VALID", "zone_type": zone_type, "zone_price": float(zone_price),
+            "distance_atr": round(distance_atr, 3), "strength": strength,
+            "confirmed_rejection": bool(rejection),
+            **_failure,
+            "reason": (
+                "multi_evidence_strong_zone_rejection"
+                if rejection and _failure.get("failure_confirmed")
+                else "zone_nearby_monitoring_momentum_and_volume"
+            ),
+        })
+        return out
+    except Exception as exc:
+        out["reason"] = f"evaluation_error:{type(exc).__name__}"
+        return out
+
 
 # ========== NARRATIVE + CONTEXT ENGINE v1 ==========
 def get_di_components(df, period=14):
