@@ -9,6 +9,15 @@ import math
 import time
 from typing import Any, Dict
 
+import pandas as pd
+
+
+def _finite(value: Any) -> bool:
+    try:
+        return math.isfinite(float(value))
+    except (TypeError, ValueError, OverflowError):
+        return False
+
 
 def _num(value: Any, default: float = 0.0) -> float:
     try:
