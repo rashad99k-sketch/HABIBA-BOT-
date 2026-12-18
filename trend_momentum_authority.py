@@ -50,9 +50,9 @@ def evaluate_trend_momentum_gate(frame: Any, side: str, setup_type: str = "") ->
     """Authorize only when M15 trend, MACD and TSI all support the requested side.
 
     The caller must pass the already validated, closed M15 frame. Ambiguous or
-    incomplete data returns WAIT; a clearly opposing trend/momentum returns
-    REJECT. A BUY/SELL reversal is not permitted until the M15 trend itself has
-    transitioned, so lower-timeframe noise cannot overrule the primary regime.
+    incomplete data returns WAIT; a clearly opposing momentum returns REJECT.
+    Continuations require the M15 EMA50/EMA100 regime. Reversals may lead that
+    lagging regime, but MACD and TSI must already confirm the new direction.
     """
     direction = str(side or "").strip().upper()
     setup = str(setup_type or "").strip().upper()
