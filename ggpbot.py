@@ -89,6 +89,7 @@ from ggp_market_intelligence import (
 from ggp_institutional_bridge import build_liquidity_pools
 from location_authority import validate_location_zone
 from trend_momentum_authority import evaluate_trend_momentum_gate
+from entry_risk_intelligence import build_entry_risk_snapshot
 
 # Observational only: all routine trade-management decisions still come from
 # TradeManagementBoard / LiveTradeManager. This bounded feed never sends orders.
@@ -7344,7 +7345,6 @@ def evaluate_opposing_zone_protection(df, ob, atr, side, entry_price, current_pr
              and float(last["close"]) > float(zone_price) and lower_wick >= max(body * 1.25, 0.10 * atr))
         )
         from opposing_zone_exit_authority import evaluate_zone_failure_momentum
-from entry_risk_intelligence import build_entry_risk_snapshot
         _failure = evaluate_zone_failure_momentum(
             df, side=side, zone_price=float(zone_price), atr=float(atr)
         )
