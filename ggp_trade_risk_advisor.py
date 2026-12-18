@@ -314,7 +314,6 @@ class TradeRiskAdvisor:
             if mom.get("counter_liquidity_sweep"):
                 reasons.append("counter_liquidity_sweep")
         state["warning_level"] = level
-        pnl = _num(roe_pct)
         recommend = "THESIS_FAILURE_EXIT" if level >= 3 else "PROTECT_OR_REASSESS" if level >= 2 else "CAUTION" if level == 1 else "NONE"
         advice = {"status": "ASSESSED", "trade_id": key, "candle_ts": ts,
                   "warning_level": level, "risk": "HIGH" if level >= 2 else "MEDIUM" if level == 1 else "LOW",
