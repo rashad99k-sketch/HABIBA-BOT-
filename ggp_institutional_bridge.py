@@ -567,7 +567,8 @@ def evaluate_opposing_zone_entry_awareness(
             "blocking": False, "source": "CONFIRMED_SUPPORT_RESISTANCE_CLOSED_CANDLES",
             "touches": int(zone.get("touches", 0) or 0),
             "reaction_atr": float(zone.get("reaction_atr", 0.0) or 0.0),
-            "age_bars": age_bars,\n            "fresh_zone": fresh_zone,
+            "age_bars": age_bars,
+            "fresh_zone": fresh_zone,
             "confirmed_at_timestamp": zone.get("confirmed_at_timestamp"),
         })
         return result
