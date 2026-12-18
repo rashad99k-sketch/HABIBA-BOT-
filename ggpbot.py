@@ -2485,6 +2485,12 @@ class TradeManagementBoard:
 
     def evaluate(self, context: Dict) -> TradeDecision:
         ctx = context if isinstance(context, dict) else {}
+        # Attach the latest per-trade advisor evidence to the board context.
+        # This is advisory context only; all action decisions remain in this board.
+        _advisor_trade_id = str(ctx.get("trade_id") or STATE.get("trade_id") or "")
+        _advisor_evidence = self._risk_advice_by_trade.get(_advisor_trade_id)
+        if _advisor_evidence:
+            ctx["risk_advisor"] = dict(_advisor_evidence)
         side = str(ctx.get("side") or "").upper()
         entry = safe_float(ctx.get("entry"), 0.0)
         current = safe_float(ctx.get("current_price"), 0.0)
@@ -2522,6 +2528,10 @@ class TradeManagementBoard:
                 "scalp_target_price": safe_float(ctx.get("scalp_target_price"), 0.0),
                 "scalp_target_tp1_price": safe_float(ctx.get("scalp_target_tp1_price"), 0.0),
                 "scalp_target_selected_pct": safe_float(ctx.get("scalp_target_selected_pct"), 0.0),
+                "risk_advisor_warning_level": safe_float((ctx.get("risk_advisor") or {}).get("warning_level"), 0.0),
+                "risk_advisor_risk": str((ctx.get("risk_advisor") or {}).get("risk") or "UNKNOWN"),
+                "risk_advisor_recommendation": str((ctx.get("risk_advisor") or {}).get("recommendation") or "NONE"),
+                "risk_advisor_reasons": list((ctx.get("risk_advisor") or {}).get("reasons") or []),
             }
             self._decision_history.append(meta)
             signature = (action.value, str(reason), symbol)
@@ -3969,20 +3979,30 @@ class LiveTradeManager:
                     _risk_rows.append({k: safe_float(v, 0.0) for k, v in _risk_row.items()})
                 _risk_side = str(STATE.get("side") or "").upper()
                 _flow_bias = str((STATE.get("momentum_flow") or {}).get("flow_bias") or "UNKNOWN").upper()
+                _flow_direction = (
+                    "BUY" if _flow_bias in {"BUY", "BULLISH", "LONG", "UP"}
+                    else "SELL" if _flow_bias in {"SELL", "BEARISH", "SHORT", "DOWN"}
+                    else "UNKNOWN"
+                )
                 _risk_weakness = bool(
                     ((STATE.get("momentum_flow") or {}).get("momentum_decay"))
                     or safe_float(STATE.get("continuation_probability"), 1.0) < 0.45
                 )
                 _gate = evaluate_trend_momentum_gate(df_live, _risk_side)
                 _risk_momentum = {
-                    "momentum_directional_score": -1 if _risk_weakness or (_flow_bias not in {"UNKNOWN", "NEUTRAL", _risk_side}) else 1,
+                    "momentum_directional_score": (
+                        -1 if _risk_weakness or (_flow_direction not in {"UNKNOWN", _risk_side})
+                        else 1 if _flow_direction == _risk_side else 0
+                    ),
                     "volume_ratio": STATE.get("volume_ratio"),
                     "macd_opposed": _gate.get("macd") == "OPPOSING",
                     "tsi_opposed": _gate.get("tsi") == "OPPOSING",
                     "counter_liquidity_sweep": bool(STATE.get("counter_liquidity_sweep", False)),
                     "breakout_accepted": (
-                        str(STATE.get("zone_event") or "").upper() in {"BREAKOUT_CONFIRMED", "BREAKOUT_RETEST"}
-                        and _flow_bias == _risk_side
+                        bool((STATE.get("market_intelligence") or {}).get("zone_event_fresh"))
+                        and str(STATE.get("zone_event") or "").upper() in {"BREAKOUT_CONFIRMED", "BREAKOUT_RETEST"}
+                        and str((STATE.get("market_intelligence") or {}).get("zone_side") or "").upper() == _risk_side
+                        and _flow_direction == _risk_side
                         and safe_float(STATE.get("continuation_probability"), 0.0) >= 0.60
                     ),
                 }
@@ -11428,11 +11448,8 @@ def _initialize_trade_risk_advisor(trade_id, frame=None):
     zones = STATE.get("support_resistance") if isinstance(STATE.get("support_resistance"), dict) else {}
     opposite_key = "resistances" if side == "BUY" else "supports"
     same_key = "supports" if side == "BUY" else "resistances"
-    candidates = [z for z in zones.get(opposite_key, []) if isinstance(z, dict)]
-    opposing = min(candidates, key=lambda z: abs(safe_float(z.get("level"), entry) - entry)) if candidates else None
-    entry_candidates = [z for z in zones.get(same_key, []) if isinstance(z, dict)]
-    entry_zone = min(entry_candidates, key=lambda z: abs(safe_float(z.get("level"), entry) - entry)) if entry_candidates else {
-        "low": STATE.get("entry_zone_low"), "high": STATE.get("entry_zone_high"), "status": "UNKNOWN"}
+    raw_opposing = zones.get(opposite_key, []) if isinstance(zones.get(opposite_key, []), (list, tuple)) else []
+    raw_entry = zones.get(same_key, []) if isinstance(zones.get(same_key, []), (list, tuple)) else []
     momentum = {"macd_aligned": None, "tsi_aligned": None, "volume_confirmed": None,
                 "rejection_confirmed": None, "liquidity_supportive": None}
     try:
@@ -11454,6 +11471,60 @@ def _initialize_trade_risk_advisor(trade_id, frame=None):
     except Exception:
         # Preserve UNKNOWN for any evidence that could not be reliably derived.
         pass
+    # Normalize both dict-based zones and the numeric levels returned by
+    # get_clustered_zones(). Numeric levels are scored only from closed candles.
+    def _normalize_advisor_zones(items, zone_type):
+        normalized = []
+        for item in items:
+            if isinstance(item, dict):
+                candidate = dict(item)
+                level = safe_float(candidate.get("level", candidate.get("price")), 0.0)
+                if level > 0:
+                    candidate.setdefault("level", level)
+                    normalized.append(candidate)
+                continue
+            level = safe_float(item, 0.0)
+            if level <= 0:
+                continue
+            candidate = {"level": level, "status": "UNKNOWN"}
+            if closed is not None and not closed.empty and len(closed) >= 20:
+                try:
+                    atr_for_zone = safe_float(STATE.get("atr"), 0.0)
+                    if atr_for_zone > 0:
+                        strength = compute_enhanced_zone_strength(
+                            closed, level, zone_type, atr_for_zone,
+                            STATE.get("entry_order_block") or {}, False
+                        )
+                        lookback = closed.tail(60)
+                        edge = "low" if zone_type == "support" else "high"
+                        touches = sum(
+                            1 for value in lookback[edge]
+                            if abs(safe_float(value, 0.0) - level) < atr_for_zone * 0.5
+                        )
+                        candidate.update({
+                            "status": "CONFIRMED" if touches >= 2 else "DEVELOPING",
+                            "strength": safe_float(strength, 0.0),
+                            "touches": touches,
+                        })
+                except Exception:
+                    pass
+            normalized.append(candidate)
+        return normalized
+
+    opposing_candidates = _normalize_advisor_zones(
+        raw_opposing, "resistance" if side == "BUY" else "support"
+    )
+    entry_candidates = _normalize_advisor_zones(
+        raw_entry, "support" if side == "BUY" else "resistance"
+    )
+    opposing = min(
+        opposing_candidates, key=lambda z: abs(safe_float(z.get("level"), entry) - entry)
+    ) if opposing_candidates else None
+    entry_zone = min(
+        entry_candidates, key=lambda z: abs(safe_float(z.get("level"), entry) - entry)
+    ) if entry_candidates else {
+        "low": STATE.get("entry_zone_low"), "high": STATE.get("entry_zone_high"), "status": "UNKNOWN"
+    }
     quality = str(STATE.get("liquidity_quality") or "UNKNOWN").upper()
     if quality not in {"", "UNKNOWN", "INSUFFICIENT_DATA", "INVALID"}:
         momentum["liquidity_supportive"] = quality in {"HIGH", "GOOD", "EXCELLENT", "VALID", "DEEP"}
