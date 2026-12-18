@@ -533,6 +533,34 @@ class ReversalEngine:
                                          _event_id(symbol, side, setup_name, int(x.timestamp.iloc[sweep_idx])),
                                          int(x.timestamp.iloc[sweep_idx]), level, None, 65.0)
         last = x.iloc[-1]; retest = x.iloc[retest_idx]
+        # A retest is actionable only while it is fresh. Do not reuse an old touch
+        # after several unrelated candles; wait for a new retest instead.
+        if len(x) - 1 - retest_idx > 3:
+            return InstitutionalDecision(
+                DecisionState.WAITING_FOR_RETEST.value, setup_name, side,
+                "retest_confirmation_window_expired",
+                ("sweep_or_failed_auction", "closed_mss", f"retest:{retest_zone}"),
+                ("fresh_retest_required",),
+                _event_id(symbol, side, setup_name, int(x.timestamp.iloc[sweep_idx])),
+                int(x.timestamp.iloc[sweep_idx]), level, None, 65.0,
+            )
+        # If any completed candle after the retest accepts beyond the far edge of
+        # the zone, that zone has failed. A later bounce must not resurrect it.
+        post_retest = x.iloc[retest_idx + 1:]
+        zone_broken = (
+            bool((post_retest.close < retest_zone_bounds[0]).any())
+            if side == "BUY"
+            else bool((post_retest.close > retest_zone_bounds[1]).any())
+        )
+        if zone_broken:
+            return InstitutionalDecision(
+                DecisionState.INVALIDATED.value, setup_name, side,
+                "retest_zone_invalidated_before_trigger",
+                ("sweep_or_failed_auction", "closed_mss", f"retest:{retest_zone}"),
+                ("retest_zone_close_through",),
+                _event_id(symbol, side, setup_name, int(x.timestamp.iloc[sweep_idx])),
+                int(x.timestamp.iloc[sweep_idx]), level, None, 0.0,
+            )
         if side == "BUY":
             trigger = float(last.close) > float(retest.high) and float(last.close) > float(last.open)
             extreme = min(sweep_extreme, float(retest.low))
