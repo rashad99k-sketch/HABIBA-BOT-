@@ -66,9 +66,15 @@ def test_invalid_side_fails_safe():
 def test_first_warning_emits_only_early_caution_without_exit_confirmation():
     # Build a high-volume approach with one rejection; a single bar is not a
     # failed push and therefore cannot trigger the second warning.
-    frame = _frame("BUY")
+    frame = _frame("BUY").tail(70).copy()
+    # Keep exactly one rejection in the evaluated 70-bar window. The previous
+    # fixture accidentally retained three rejection bars and correctly
+    # qualified for the repeated-rejection path.
+    for idx in (len(frame) - 3, len(frame) - 2):
+        frame.iloc[idx, frame.columns.get_loc("high")] = frame.iloc[idx]["close"] + 0.10
+        frame.iloc[idx, frame.columns.get_loc("open")] = frame.iloc[idx]["close"] - 0.10
     result = evaluate_zone_failure_momentum(
-        frame.tail(70), side="BUY", zone_price=101.0, atr=1.0,
+        frame, side="BUY", zone_price=101.0, atr=1.0,
     )
     assert result["status"] in {"VALID", "UNKNOWN"}
     if result["status"] == "VALID":

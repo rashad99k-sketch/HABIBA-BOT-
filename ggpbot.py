@@ -89,6 +89,8 @@ from ggp_market_intelligence import (
 from ggp_institutional_bridge import build_liquidity_pools
 from location_authority import validate_location_zone
 from trend_momentum_authority import evaluate_trend_momentum_gate
+from entry_risk_intelligence import build_entry_risk_snapshot
+from opposing_zone_exit_authority import evaluate_zone_failure_momentum
 
 # Observational only: all routine trade-management decisions still come from
 # TradeManagementBoard / LiveTradeManager. This bounded feed never sends orders.
@@ -3856,9 +3858,20 @@ class LiveTradeManager:
         # Separate opposing-zone advisor: independent observation that feeds
         # warning metadata into the unified board without replacing its decisions.
         try:
-            context["opposing_zone_protection"] = evaluate_opposing_zone_protection(
-                df_live, ob, atr, side, entry, mark_price
-            )
+            _advisor_candle_ts = last_closed_ts if last_closed_ts is not None else 0.0
+            _advisor_last_ts = safe_float(STATE.get("entry_risk_last_closed_candle_ts"), 0.0)
+            _advisor_new_closed_bar = _advisor_candle_ts > 0 and _advisor_candle_ts > _advisor_last_ts
+            if _advisor_new_closed_bar:
+                context["opposing_zone_protection"] = evaluate_opposing_zone_protection(
+                    df_live, ob, atr, side, entry, mark_price
+                )
+                STATE["entry_risk_last_closed_candle_ts"] = _advisor_candle_ts
+            else:
+                context["opposing_zone_protection"] = {
+                    "status": "UNCHANGED_CLOSED_CANDLE",
+                    "warning_stage": int(safe_float(STATE.get("opposing_zone_warning_stage"), 0)),
+                    "warning": "NONE",
+                }
             _oz = context["opposing_zone_protection"]
             if _oz.get("status") == "VALID":
                 record_trade_management_event(
@@ -3996,6 +4009,7 @@ class LiveTradeManager:
             _oz = context.get("opposing_zone_protection") if isinstance(context.get("opposing_zone_protection"), dict) else {}
             _oz_stage = int(safe_float(_oz.get("warning_stage"), 0))
             _oz_signature = (
+                str(STATE.get("trade_id") or ""),
                 str(symbol), str(side), safe_float(_oz.get("zone_price"), 0.0),
                 int(safe_float(_oz.get("zone_strength"), _oz.get("strength", 0))),
             )
@@ -6390,9 +6404,32 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
     STATE["current_confidence"] = initial_conf
     STATE["market_regime"] = regime_class
 
+    # Immutable entry-time risk context. This is advisory metadata only; it
+    # never changes authorization, sizing, native protection, or execution.
+    try:
+        _entry_risk_snapshot = build_entry_risk_snapshot(
+            _closed_candle_frame(df, INTERVAL) if isinstance(df, pd.DataFrame) else df,
+            side=side, entry_price=price, atr=atr_val,
+            context=institutional_entry_ctx,
+        )
+    except Exception as _entry_risk_error:
+        _entry_risk_snapshot = {
+            "status": "UNKNOWN", "trade_id": str(trade_id),
+            "captured_at": time.time(), "reasons": ["snapshot_error"],
+            "error": type(_entry_risk_error).__name__,
+        }
+    _entry_risk_state = {
+        "entry_risk_snapshot": _entry_risk_snapshot,
+        "entry_risk_snapshot_trade_id": str(trade_id),
+        "entry_risk_warning_stage": 0,
+        "entry_risk_warning_signature": None,
+        "entry_risk_last_closed_candle_ts": 0.0,
+    }
+
     if PAPER_MODE:
         paper["position"] = {"side": side, "entry": price, "qty": qty, "remaining_qty": qty}
         STATE.update({
+            **_entry_risk_state,
             "open": True, "side": side, "entry": price, "qty": qty, "initial_qty": qty,
             "exchange_qty": qty, "remaining_qty": qty,
             "sl": sl, "current_symbol": symbol, "tp1_done": False, "trail_activated": False,
@@ -6514,9 +6551,25 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             return False
         qty = actual_filled_qty
         price = actual_entry_price
+        # Re-anchor the immutable snapshot to the exchange-confirmed fill price,
+        # not the pre-submit estimate. Candle evidence remains closed-bar only.
+        try:
+            _entry_risk_snapshot = build_entry_risk_snapshot(
+                _closed_candle_frame(df, INTERVAL) if isinstance(df, pd.DataFrame) else df,
+                side=side, entry_price=price, atr=atr_val,
+                context=institutional_entry_ctx,
+            )
+            _entry_risk_state["entry_risk_snapshot"] = _entry_risk_snapshot
+        except Exception as _entry_fill_snapshot_error:
+            _entry_risk_state["entry_risk_snapshot"] = {
+                "status": "UNKNOWN", "trade_id": str(trade_id),
+                "captured_at": time.time(), "reasons": ["fill_snapshot_error"],
+                "error": type(_entry_fill_snapshot_error).__name__,
+            }
         margin = (qty * contract_size * price) / LEVERAGE
         notional = qty * contract_size * price
         STATE.update({
+            **_entry_risk_state,
             "open": True, "side": side, "entry": price, "qty": qty, "initial_qty": qty,
             "exchange_qty": qty, "remaining_qty": qty,
             "sl": sl, "current_symbol": symbol, "tp1_done": False, "trail_activated": False,
@@ -7324,10 +7377,33 @@ def evaluate_opposing_zone_protection(df, ob, atr, side, entry_price, current_pr
         _failure = evaluate_zone_failure_momentum(
             df, side=side, zone_price=float(zone_price), atr=float(atr)
         )
+        _entry_snapshot = STATE.get("entry_risk_snapshot")
+        if not isinstance(_entry_snapshot, dict) or str(STATE.get("entry_risk_snapshot_trade_id") or "") != str(STATE.get("trade_id") or ""):
+            _entry_snapshot = {"status": "MISSING", "reasons": ["entry_snapshot_unavailable"]}
+        _entry_flags = []
+        if _entry_snapshot.get("late_entry"):
+            _entry_flags.append("entry_was_flagged_late")
+        if _entry_snapshot.get("reverse_liquidity_sweep"):
+            _entry_flags.append("reverse_liquidity_sweep_at_entry")
+        if _entry_snapshot.get("rejection_at_entry"):
+            _entry_flags.append("rejection_candle_at_entry")
+        _entry_zone_distance = _entry_snapshot.get("opposing_zone_distance_atr")
+        _entry_near_opposing_zone = (
+            isinstance(_entry_zone_distance, (int, float))
+            and float(_entry_zone_distance) <= 1.0
+        )
+        if _entry_flags and _entry_near_opposing_zone and int(_failure.get("warning_stage", 0)) == 0:
+            _failure["warning_stage"] = 1
+            _failure["warning"] = "CAUTION_ENTRY_RISK_NEAR_OPPOSING_ZONE"
+            _failure["warning_reasons"] = list(_failure.get("warning_reasons") or []) + _entry_flags
         out.update({
             "status": "VALID", "zone_type": zone_type, "zone_price": float(zone_price),
             "distance_atr": round(distance_atr, 3), "strength": strength,
             "confirmed_rejection": bool(rejection),
+            "entry_risk_snapshot_status": _entry_snapshot.get("status", "UNKNOWN"),
+            "entry_risk_snapshot": _entry_snapshot,
+            "entry_risk_flags": _entry_flags,
+            "entry_near_opposing_zone_at_entry": bool(_entry_near_opposing_zone),
             **_failure,
             "reason": (
                 "multi_evidence_strong_zone_rejection"
