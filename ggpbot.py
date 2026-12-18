@@ -7348,10 +7348,33 @@ from entry_risk_intelligence import build_entry_risk_snapshot
         _failure = evaluate_zone_failure_momentum(
             df, side=side, zone_price=float(zone_price), atr=float(atr)
         )
+        _entry_snapshot = STATE.get("entry_risk_snapshot")
+        if not isinstance(_entry_snapshot, dict) or str(STATE.get("entry_risk_snapshot_trade_id") or "") != str(STATE.get("trade_id") or ""):
+            _entry_snapshot = {"status": "MISSING", "reasons": ["entry_snapshot_unavailable"]}
+        _entry_flags = []
+        if _entry_snapshot.get("late_entry"):
+            _entry_flags.append("entry_was_flagged_late")
+        if _entry_snapshot.get("reverse_liquidity_sweep"):
+            _entry_flags.append("reverse_liquidity_sweep_at_entry")
+        if _entry_snapshot.get("rejection_at_entry"):
+            _entry_flags.append("rejection_candle_at_entry")
+        _entry_zone_distance = _entry_snapshot.get("opposing_zone_distance_atr")
+        _entry_near_opposing_zone = (
+            isinstance(_entry_zone_distance, (int, float))
+            and float(_entry_zone_distance) <= 1.0
+        )
+        if _entry_flags and _entry_near_opposing_zone and int(_failure.get("warning_stage", 0)) == 0:
+            _failure["warning_stage"] = 1
+            _failure["warning"] = "CAUTION_ENTRY_RISK_NEAR_OPPOSING_ZONE"
+            _failure["warning_reasons"] = list(_failure.get("warning_reasons") or []) + _entry_flags
         out.update({
             "status": "VALID", "zone_type": zone_type, "zone_price": float(zone_price),
             "distance_atr": round(distance_atr, 3), "strength": strength,
             "confirmed_rejection": bool(rejection),
+            "entry_risk_snapshot_status": _entry_snapshot.get("status", "UNKNOWN"),
+            "entry_risk_snapshot": _entry_snapshot,
+            "entry_risk_flags": _entry_flags,
+            "entry_near_opposing_zone_at_entry": bool(_entry_near_opposing_zone),
             **_failure,
             "reason": (
                 "multi_evidence_strong_zone_rejection"
