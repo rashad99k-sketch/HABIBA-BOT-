@@ -365,7 +365,12 @@ def _reversal_zone_quality_score(
     bos = frame.iloc[int(bos_idx)]
     retest = frame.iloc[int(retest_idx)]
     candle_range = max(float(retest.high) - float(retest.low), 1e-12)
-    body_atr = abs(float(bos.close) - float(bos.open)) / atr
+    directional_body = (
+        float(bos.close) - float(bos.open)
+        if direction == "BUY"
+        else float(bos.open) - float(bos.close)
+    )
+    body_atr = max(0.0, directional_body) / atr
     displacement = min(15.0, max(0.0, body_atr * 15.0))
 
     liquidity_name = str(liquidity_kind or "").upper()
@@ -600,12 +605,17 @@ class ReversalEngine:
             x, side, bos_idx, retest_idx, retest_zone_bounds[0], retest_zone_bounds[1],
             retest_zone, zone_metadata, retest_zone_ts, liq_event,
         )
-        if score < 75.0:
+        if score < 75.0 or score_parts.get("zone_quality", 0.0) < 12.0 or score_parts.get("retest", 0.0) < 10.0:
+            rejection = (
+                "reversal_zone_strength_below_minimum" if score_parts.get("zone_quality", 0.0) < 12.0
+                else "retest_rejection_quality_below_minimum" if score_parts.get("retest", 0.0) < 10.0
+                else "reversal_zone_quality_below_entry_threshold"
+            )
             return InstitutionalDecision(
                 DecisionState.WAITING_FOR_CONFIRMATION.value, setup_name, side,
-                "reversal_zone_quality_below_entry_threshold",
+                rejection,
                 evidence + (f"zone_quality_score:{score:.2f}/100",),
-                ("reversal_zone_quality_below_75",),
+                (rejection,),
                 _event_id(symbol, side, setup_name, ts), ts, level, None, score,
             )
         evidence = evidence + (f"zone_quality_score:{score:.2f}/100",)
