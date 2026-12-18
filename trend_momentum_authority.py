@@ -155,3 +155,43 @@ def evaluate_trend_momentum_gate(frame: Any, side: str) -> Dict[str, Any]:
         return _result("WAIT", "MACD_AND_TSI_NOT_BOTH_SUPPORTING", **diagnostics)
 
     return _result("ACCEPT", "M15_TREND_MACD_TSI_ALIGNED", **diagnostics)
+
+
+def evaluate_reversal_momentum_confirmation(frame: Any, side: str) -> Dict[str, Any]:
+    """Closed-candle MACD/TSI confirmation for reversal entries, without EMA50/100 trend veto."""
+    direction = str(side or "").strip().upper()
+    if direction not in {"BUY", "SELL"}:
+        return _result("REJECT", "INVALID_ENTRY_SIDE")
+    if not isinstance(frame, pd.DataFrame) or "close" not in frame.columns:
+        return _result("WAIT", "CLOSED_DATA_UNAVAILABLE")
+    close = pd.to_numeric(frame["close"], errors="coerce").dropna()
+    if len(close) < MIN_CLOSED_BARS or not close.map(_finite).all() or (close <= 0).any():
+        return _result("WAIT", "INSUFFICIENT_CLOSED_HISTORY", bars=int(len(close)), required=MIN_CLOSED_BARS)
+    macd_line = close.ewm(span=MACD_FAST, adjust=False).mean() - close.ewm(span=MACD_SLOW, adjust=False).mean()
+    macd_signal = macd_line.ewm(span=MACD_SIGNAL, adjust=False).mean()
+    histogram = macd_line - macd_signal
+    tsi, tsi_signal = _tsi(close)
+    vals = (macd_line.iloc[-1], macd_signal.iloc[-1], histogram.iloc[-1],
+            tsi.iloc[-1], tsi_signal.iloc[-1], tsi.iloc[-2])
+    if not all(_finite(value) for value in vals):
+        return _result("WAIT", "MOMENTUM_INDICATOR_WARMUP")
+    macd, macd_sig, hist, tsi_now, tsi_sig, tsi_prev = map(float, vals)
+    if direction == "BUY":
+        macd_support, macd_opposed = macd > macd_sig and hist > 0, macd < macd_sig and hist < 0
+        tsi_support, tsi_opposed = tsi_now > tsi_sig and tsi_now > 0 and tsi_now > tsi_prev, tsi_now < tsi_sig and tsi_now < 0
+    else:
+        macd_support, macd_opposed = macd < macd_sig and hist < 0, macd > macd_sig and hist > 0
+        tsi_support, tsi_opposed = tsi_now < tsi_sig and tsi_now < 0 and tsi_now < tsi_prev, tsi_now > tsi_sig and tsi_now > 0
+    diagnostics = {
+        "side": direction,
+        "macd": "SUPPORTING" if macd_support else "OPPOSING" if macd_opposed else "WAITING",
+        "macd_histogram": round(hist, 10),
+        "tsi": "SUPPORTING" if tsi_support else "OPPOSING" if tsi_opposed else "WAITING",
+        "tsi_value": round(tsi_now, 6),
+    }
+    if macd_opposed or tsi_opposed:
+        return _result("REJECT", "MACD_OR_TSI_OPPOSES_REVERSAL", **diagnostics)
+    if not macd_support or not tsi_support:
+        return _result("WAIT", "MACD_AND_TSI_REVERSAL_CONFIRMATION_PENDING", **diagnostics)
+    return _result("ACCEPT", "MACD_TSI_CONFIRM_REVERSAL", **diagnostics)
+

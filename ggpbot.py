@@ -88,7 +88,7 @@ from ggp_market_intelligence import (
 )
 from ggp_institutional_bridge import build_liquidity_pools
 from location_authority import validate_location_zone
-from trend_momentum_authority import evaluate_trend_momentum_gate
+from trend_momentum_authority import (evaluate_trend_momentum_gate, evaluate_reversal_momentum_confirmation)
 
 # Observational only: all routine trade-management decisions still come from
 # TradeManagementBoard / LiveTradeManager. This bounded feed never sends orders.
@@ -6123,45 +6123,94 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
     if not PAPER_MODE and MODE_LIVE:
         institutional_ctx = _get_institutional_entry_context()
         if institutional_ctx:
-            # The authorized institutional frame is the validated, closed M15 frame.
-            # Do not let a lower-timeframe setup or reversal label override the
-            # primary trend; MACD and TSI must independently support the same side.
-            # The authoritative strategy candle interval is the configured exchange
-            # interval; scanner refresh cadence is a separate setting and must never
-            # be treated as evidence that the underlying candles are M15.
-            primary_timeframe = str(INTERVAL).strip().lower()
-            is_primary_m15 = primary_timeframe in {"15m", "15min", "15"}
-            if not is_primary_m15:
-                momentum_gate = {
-                    "status": "WAIT",
-                    "reason": "PRIMARY_TIMEFRAME_NOT_M15",
-                    "trend": "UNKNOWN",
-                    "macd": "UNKNOWN",
-                    "tsi": "UNKNOWN",
-                }
-            else:
-                momentum_gate = evaluate_trend_momentum_gate(df, side)
-            gate_status = str(momentum_gate.get("status", "WAIT")).upper()
-            log_execution(
-                f"[TREND_MOMENTUM_GATE] {symbol} {side} status={gate_status} "
-                f"reason={momentum_gate.get('reason')} "
-                f"trend={momentum_gate.get('trend', 'UNKNOWN')} "
-                f"macd={momentum_gate.get('macd', 'UNKNOWN')} "
-                f"tsi={momentum_gate.get('tsi', 'UNKNOWN')}",
-                "INFO" if gate_status == "ACCEPT" else "WARN",
-                debounce_key=f"trend_momentum_gate:{symbol}:{side}:{gate_status}:{momentum_gate.get('reason')}",
-                debounce_sec=10,
-            )
-            if gate_status != "ACCEPT":
-                return False
             setup = str(institutional_ctx.get("setup_type", "")).upper()
             evidence = [str(x).lower() for x in institutional_ctx.get("evidence", [])]
+            if _requires_primary_trend_momentum_gate(setup):
+                # Trend/continuation entries remain subject to the existing closed-M15
+                # EMA50/EMA100 + MACD + TSI authority. Reversal entries are authorized
+                # by their independent sweep/MSS/strong-zone/retest sequence below.
+                primary_timeframe = str(INTERVAL).strip().lower()
+                is_primary_m15 = primary_timeframe in {"15m", "15min", "15"}
+                if not is_primary_m15:
+                    momentum_gate = {
+                        "status": "WAIT",
+                        "reason": "PRIMARY_TIMEFRAME_NOT_M15",
+                        "trend": "UNKNOWN",
+                        "macd": "UNKNOWN",
+                        "tsi": "UNKNOWN",
+                    }
+                else:
+                    momentum_gate = evaluate_trend_momentum_gate(df, side)
+                gate_status = str(momentum_gate.get("status", "WAIT")).upper()
+                log_execution(
+                    f"[TREND_MOMENTUM_GATE] {symbol} {side} status={gate_status} "
+                    f"reason={momentum_gate.get('reason')} "
+                    f"trend={momentum_gate.get('trend', 'UNKNOWN')} "
+                    f"macd={momentum_gate.get('macd', 'UNKNOWN')} "
+                    f"tsi={momentum_gate.get('tsi', 'UNKNOWN')}",
+                    "INFO" if gate_status == "ACCEPT" else "WARN",
+                    debounce_key=f"trend_momentum_gate:{symbol}:{side}:{gate_status}:{momentum_gate.get('reason')}",
+                    debounce_sec=10,
+                )
+                if gate_status != "ACCEPT":
+                    return False
+            else:
+                reversal_momentum = evaluate_reversal_momentum_confirmation(df, side)
+                reversal_status = str(reversal_momentum.get("status", "WAIT")).upper()
+                log_execution(
+                    f"[REVERSAL_MOMENTUM_GATE] {symbol} {side} status={reversal_status} "
+                    f"reason={reversal_momentum.get('reason')} "
+                    f"macd={reversal_momentum.get('macd', 'UNKNOWN')} "
+                    f"tsi={reversal_momentum.get('tsi', 'UNKNOWN')}",
+                    "INFO" if reversal_status == "ACCEPT" else "WARN",
+                    debounce_key=f"reversal_momentum_gate:{symbol}:{side}:{reversal_status}:{reversal_momentum.get('reason')}",
+                    debounce_sec=10,
+                )
+                if reversal_status != "ACCEPT":
+                    return False
+            if "REVERSAL" in setup:
+                if safe_float(institutional_ctx.get("zone_quality_score"), 0.0) < 75.0:
+                    log_execution(
+                        f"[ENTRY_BLOCKED_ZONE_QUALITY] {symbol} {side}: missing/weak directional zone score; LIVE blocked",
+                        "WARN",
+                    )
+                    return False
             if setup in ("REVERSAL_ENGINE", "LIQUIDITY_SWEEP_REVERSAL"):
                 required = ("prior_liquidity_pool", "sweep", "reclaim", "closed_mss", "directional_trigger")
-                valid = all(any(token in ev for ev in evidence) for token in required) and any(ev.startswith("post_mss_retest:") for ev in evidence)
+                quality_tokens = [ev for ev in evidence if ev.startswith("zone_quality_score:")]
+                try:
+                    quality_score = float(quality_tokens[-1].split(":", 1)[1].split("/", 1)[0]) if quality_tokens else 0.0
+                except (TypeError, ValueError, IndexError):
+                    quality_score = 0.0
+                zone_tokens = [ev for ev in evidence if ev.startswith("zone_quality:")]
+                try:
+                    zone_strength_score = float(zone_tokens[-1].split(":", 1)[1].split("/", 1)[0]) if zone_tokens else 0.0
+                except (TypeError, ValueError, IndexError):
+                    zone_strength_score = 0.0
+                valid = (
+                    all(any(token in ev for ev in evidence) for token in required)
+                    and any(ev.startswith("post_mss_retest:") for ev in evidence)
+                    and quality_score >= 75.0
+                    and zone_strength_score >= 12.0
+                )
             elif setup == "FAILED_AUCTION_REVERSAL":
                 required = ("failed_auction", "outside_acceptance_failed", "reclaim", "closed_mss", "directional_trigger")
-                valid = all(any(token in ev for ev in evidence) for token in required) and any(ev.startswith("post_mss_retest:") for ev in evidence)
+                quality_tokens = [ev for ev in evidence if ev.startswith("zone_quality_score:")]
+                try:
+                    quality_score = float(quality_tokens[-1].split(":", 1)[1].split("/", 1)[0]) if quality_tokens else 0.0
+                except (TypeError, ValueError, IndexError):
+                    quality_score = 0.0
+                zone_tokens = [ev for ev in evidence if ev.startswith("zone_quality:")]
+                try:
+                    zone_strength_score = float(zone_tokens[-1].split(":", 1)[1].split("/", 1)[0]) if zone_tokens else 0.0
+                except (TypeError, ValueError, IndexError):
+                    zone_strength_score = 0.0
+                valid = (
+                    all(any(token in ev for ev in evidence) for token in required)
+                    and any(ev.startswith("post_mss_retest:") for ev in evidence)
+                    and quality_score >= 75.0
+                    and zone_strength_score >= 12.0
+                )
             elif setup in ("TREND_CONTINUATION_ENGINE", "TREND_CONTINUATION_RETEST"):
                 has_bos = any("bos" in ev for ev in evidence)
                 has_displacement = any("displacement" in ev for ev in evidence)
@@ -10296,6 +10345,17 @@ def _get_institutional_entry_context():
     return context if isinstance(context, dict) else {}
 
 
+def _requires_primary_trend_momentum_gate(setup_type):
+    """Trend continuation uses the M15 momentum gate; structural reversals use their own proof."""
+    setup = str(setup_type or "").strip().upper()
+    reversal_setups = {
+        "REVERSAL_ENGINE",
+        "LIQUIDITY_SWEEP_REVERSAL",
+        "FAILED_AUCTION_REVERSAL",
+    }
+    return setup not in reversal_setups
+
+
 def _entry_authorized_for(symbol, side, entry_type):
     context = _get_institutional_entry_context()
     authorization = context.get("authorization")
@@ -10514,6 +10574,7 @@ def smart_opportunity_selection():
 
             _INSTITUTIONAL_ENTRY_CONTEXT = {
                 "setup_type": setup,
+                "zone_quality_score": safe_float(item.get("zone_quality_score"), 0.0),
                 "event_id": item.get("event_id"),
                 "evidence": evidence,
                 "structural_stop": float(sl),

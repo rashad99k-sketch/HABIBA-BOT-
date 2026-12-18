@@ -334,6 +334,108 @@ def _find_failed_auction(x: pd.DataFrame, side: str, atr: float, lookback: int =
     return None
 
 
+def _reversal_zone_quality_score(
+    frame: pd.DataFrame,
+    side: str,
+    bos_idx: int,
+    retest_idx: int,
+    zone_low: float,
+    zone_high: float,
+    zone_kind: str,
+    zone_metadata: Optional[Dict[str, Any]],
+    zone_available_ts: Optional[int],
+    liquidity_kind: str,
+) -> Tuple[float, Dict[str, float]]:
+    """Score a completed reversal retest using causal, closed-candle evidence only.
+
+    Weights total 100: MSS 15, displacement 15, liquidity 15, zone quality 20,
+    freshness 10, retest rejection 20, and retest volume 5.
+    """
+    direction = str(side or "").upper()
+    if (direction not in {"BUY", "SELL"} or not isinstance(frame, pd.DataFrame)
+            or not (0 <= int(bos_idx) < len(frame))
+            or not (0 <= int(retest_idx) < len(frame))
+            or not (0 < float(zone_low) < float(zone_high))):
+        return 0.0, {}
+
+    atr = _atr(frame)
+    if not math.isfinite(atr) or atr <= 0:
+        return 0.0, {}
+
+    bos = frame.iloc[int(bos_idx)]
+    retest = frame.iloc[int(retest_idx)]
+    candle_range = max(float(retest.high) - float(retest.low), 1e-12)
+    directional_body = (
+        float(bos.close) - float(bos.open)
+        if direction == "BUY"
+        else float(bos.open) - float(bos.close)
+    )
+    body_atr = max(0.0, directional_body) / atr
+    displacement = min(15.0, max(0.0, body_atr * 15.0))
+
+    liquidity_name = str(liquidity_kind or "").upper()
+    liquidity = 15.0 if liquidity_name in {"SWEEP", "GRAB"} else 12.0 if liquidity_name == "FAILED_AUCTION" else 0.0
+
+    metadata = zone_metadata if isinstance(zone_metadata, dict) else {}
+    kind = str(zone_kind or "").upper()
+    expected_zone_direction = "BULLISH" if direction == "BUY" else "BEARISH"
+    # A nearby zone from the opposite side cannot score as an institutional entry zone.
+    if kind == "FVG":
+        raw_direction = str(metadata.get("direction") or "").upper()
+        status = str(metadata.get("status") or "").upper()
+        try:
+            raw_quality = float(metadata.get("quality_score", 0.0) or 0.0)
+            zone_quality = (min(20.0, max(0.0, raw_quality * 0.2))
+                            if raw_direction == expected_zone_direction
+                            and status in {"UNFILLED", "PARTIALLY_FILLED"} else 0.0)
+        except (TypeError, ValueError, OverflowError):
+            zone_quality = 0.0
+    elif kind in {"ORDER_BLOCK", "SUPPORT", "RESISTANCE"}:
+        raw_direction = str(metadata.get("direction") or "").upper()
+        zone_type = str(metadata.get("type") or "").upper()
+        try:
+            strength = float(metadata.get("strength", 0.0) or 0.0)
+        except (TypeError, ValueError, OverflowError):
+            strength = 0.0
+        direction_valid = (
+            raw_direction == expected_zone_direction
+            or (kind == "SUPPORT" and direction == "BUY" and zone_type == "SUPPORT")
+            or (kind == "RESISTANCE" and direction == "SELL" and zone_type == "RESISTANCE")
+        )
+        # Existing zone source accepts >=5/10; the entry gate demands >=7/10 for strong zones.
+        zone_quality = min(20.0, max(0.0, (strength - 7.0) * (20.0 / 3.0))) if direction_valid and strength >= 7.0 else 0.0
+    else:
+        zone_quality = 0.0
+
+    freshness = 0.0
+    if zone_available_ts is not None:
+        try:
+            age_bars = max(0.0, (int(frame.timestamp.iloc[-1]) - int(zone_available_ts)) / 900_000.0)
+            freshness = 10.0 if age_bars <= 8 else 8.0 if age_bars <= 16 else 6.0 if age_bars <= 32 else 4.0 if age_bars <= 48 else 0.0
+        except (TypeError, ValueError, OverflowError):
+            freshness = 0.0
+
+    close_location = ((float(retest.close) - float(retest.low)) / candle_range
+                      if direction == "BUY"
+                      else (float(retest.high) - float(retest.close)) / candle_range)
+    rejection_wick = ((min(float(retest.open), float(retest.close)) - float(retest.low)) / candle_range
+                      if direction == "BUY"
+                      else (float(retest.high) - max(float(retest.open), float(retest.close))) / candle_range)
+    retest_quality = min(10.0, max(0.0, (close_location - 0.5) * 20.0))
+    retest_quality += min(10.0, max(0.0, rejection_wick * 20.0))
+
+    prior_volume = pd.to_numeric(frame.volume.iloc[max(0, int(retest_idx) - 20):int(retest_idx)], errors="coerce").dropna()
+    volume_ratio = float(retest.volume) / float(prior_volume.mean()) if len(prior_volume) and float(prior_volume.mean()) > 0 else 0.0
+    volume_score = 5.0 if volume_ratio >= 1.2 else 3.0 if volume_ratio >= 0.8 else 0.0
+
+    parts = {
+        "mss": 15.0, "displacement": displacement, "liquidity": liquidity,
+        "zone_quality": zone_quality, "freshness": freshness,
+        "retest": min(20.0, retest_quality), "volume": volume_score,
+    }
+    return round(min(100.0, sum(parts.values())), 2), parts
+
+
 class ReversalEngine:
     """Sequence-based reversal engine: prior liquidity -> sweep/reclaim -> MSS -> later retest -> trigger.
 
@@ -425,7 +527,9 @@ class ReversalEngine:
                 int(x.timestamp.iloc[sweep_idx]), level, None, 60.0,
             )
         retest_idx = None; retest_zone = ""; retest_zone_ts = None; retest_zone_bounds = None
-        for r in range(bos_idx + 1, len(x) - 1):
+        # Re-evaluate the newest valid post-MSS retest on every closed candle.
+        # Choosing the oldest touch would pin the event to an expired retest forever.
+        for r in range(len(x) - 2, bos_idx, -1):
             candle = x.iloc[r]
             candle_ts = int(candle.timestamp)
             for zlow, zhigh, zname, available_ts in zones:
@@ -449,6 +553,34 @@ class ReversalEngine:
                                          _event_id(symbol, side, setup_name, int(x.timestamp.iloc[sweep_idx])),
                                          int(x.timestamp.iloc[sweep_idx]), level, None, 65.0)
         last = x.iloc[-1]; retest = x.iloc[retest_idx]
+        # A retest is actionable only while it is fresh. Do not reuse an old touch
+        # after several unrelated candles; wait for a new retest instead.
+        if len(x) - 1 - retest_idx > 3:
+            return InstitutionalDecision(
+                DecisionState.WAITING_FOR_RETEST.value, setup_name, side,
+                "retest_confirmation_window_expired",
+                ("sweep_or_failed_auction", "closed_mss", f"retest:{retest_zone}"),
+                ("fresh_retest_required",),
+                _event_id(symbol, side, setup_name, int(x.timestamp.iloc[sweep_idx])),
+                int(x.timestamp.iloc[sweep_idx]), level, None, 65.0,
+            )
+        # If any completed candle after the retest accepts beyond the far edge of
+        # the zone, that zone has failed. A later bounce must not resurrect it.
+        post_retest = x.iloc[retest_idx + 1:]
+        zone_broken = (
+            bool((post_retest.close < retest_zone_bounds[0]).any())
+            if side == "BUY"
+            else bool((post_retest.close > retest_zone_bounds[1]).any())
+        )
+        if zone_broken:
+            return InstitutionalDecision(
+                DecisionState.INVALIDATED.value, setup_name, side,
+                "retest_zone_invalidated_before_trigger",
+                ("sweep_or_failed_auction", "closed_mss", f"retest:{retest_zone}"),
+                ("retest_zone_close_through",),
+                _event_id(symbol, side, setup_name, int(x.timestamp.iloc[sweep_idx])),
+                int(x.timestamp.iloc[sweep_idx]), level, None, 0.0,
+            )
         if side == "BUY":
             trigger = float(last.close) > float(retest.high) and float(last.close) > float(last.open)
             extreme = min(sweep_extreme, float(retest.low))
@@ -473,7 +605,38 @@ class ReversalEngine:
         else:
             evidence = ("prior_liquidity_pool", "sweep", "reclaim", "closed_mss", f"post_mss_retest:{retest_zone}", "directional_trigger")
         ts = int(x.timestamp.iloc[sweep_idx])
-        score = 75.0 + (10.0 if context.get("volume_confirmed") else 0.0) + (5.0 if context.get("order_block") else 0.0)
+        zone_metadata = (
+            context.get("order_block") if retest_zone == "ORDER_BLOCK" else
+            context.get("fvg") if retest_zone == "FVG" else None
+        )
+        if zone_metadata is None and retest_zone in {"SUPPORT", "RESISTANCE"}:
+            zone_list = (context.get("support_resistance") or {}).get(
+                "supports" if retest_zone == "SUPPORT" else "resistances", []
+            )
+            zone_metadata = next((z for z in zone_list if isinstance(z, dict)
+                                  and float(z.get("low", 0) or 0) == retest_zone_bounds[0]
+                                  and float(z.get("high", 0) or 0) == retest_zone_bounds[1]), None)
+        score, score_parts = _reversal_zone_quality_score(
+            x, side, bos_idx, retest_idx, retest_zone_bounds[0], retest_zone_bounds[1],
+            retest_zone, zone_metadata, retest_zone_ts, liq_event,
+        )
+        if score < 75.0 or score_parts.get("zone_quality", 0.0) < 12.0 or score_parts.get("retest", 0.0) < 10.0:
+            rejection = (
+                "reversal_zone_strength_below_minimum" if score_parts.get("zone_quality", 0.0) < 12.0
+                else "retest_rejection_quality_below_minimum" if score_parts.get("retest", 0.0) < 10.0
+                else "reversal_zone_quality_below_entry_threshold"
+            )
+            return InstitutionalDecision(
+                DecisionState.WAITING_FOR_CONFIRMATION.value, setup_name, side,
+                rejection,
+                evidence + (f"zone_quality_score:{score:.2f}/100",),
+                (rejection,),
+                _event_id(symbol, side, setup_name, ts), ts, level, None, score,
+            )
+        evidence = evidence + (
+            f"zone_quality:{score_parts.get('zone_quality', 0.0):.2f}/20",
+            f"zone_quality_score:{score:.2f}/100",
+        )
         location_event_id = (
             _location_event_id(symbol, side, retest_zone, retest_zone_ts, ts)
             if context.get("location_first_required") and retest_zone_ts is not None

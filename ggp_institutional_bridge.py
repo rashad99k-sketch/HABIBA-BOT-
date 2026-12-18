@@ -606,6 +606,9 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         "regime_direction": reg.direction, "market_structure": context["structure"],
         "setup_type": "REVERSAL_ENGINE" if "REVERSAL" in decision.setup_type or decision.setup_type == "FAILED_AUCTION_REVERSAL" else "TREND_CONTINUATION_ENGINE" if "CONTINUATION" in decision.setup_type else "NONE",
         "decision_setup_type": decision.setup_type, "decision_state": decision.state,
+        "zone_quality_score": next((float(str(ev).split(":", 1)[1].split("/", 1)[0])
+                                    for ev in d.get("evidence", [])
+                                    if str(ev).startswith("zone_quality_score:")), 0.0),
         "decision_reason": decision.reason, "evidence": d.get("evidence", []),
         "rejection_reasons": d.get("rejection_reasons", []), "event_id": decision.event_id,
         "origin_timestamp": decision.origin_timestamp, "structural_stop": decision.structural_stop,
