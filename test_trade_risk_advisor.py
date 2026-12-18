@@ -44,7 +44,9 @@ def test_first_rejection_or_strong_opposing_zone_is_caution():
 
 def test_repeated_rejection_plus_weakness_escalates_and_positive_pnl_recommends_protection():
     advisor = TradeRiskAdvisor()
-    advisor.start_trade("trade-2", {"side": "BUY"})
+    advisor.start_trade("trade-2", {"side": "BUY", "opposing_zone":
+                                     {"status": "CONFIRMED", "strength": 8, "touches": 3,
+                                      "low": 98, "high": 100}})
     advisor.monitor("trade-2", [candle(100, 101, 102, 100, 101)], momentum={})
     result = advisor.monitor("trade-2", [
         candle(100, 101, 102, 100, 101),
@@ -81,7 +83,9 @@ def test_strong_but_distant_opposing_zone_does_not_raise_warning():
 
 def test_accepted_breakout_clears_high_warning_gradually():
     advisor = TradeRiskAdvisor()
-    advisor.start_trade("trade-gradual", {"side": "BUY"})
+    advisor.start_trade("trade-gradual", {"side": "BUY", "opposing_zone":
+                                          {"status": "CONFIRMED", "strength": 8, "touches": 3,
+                                           "low": 98, "high": 100}})
     result = advisor.monitor("trade-gradual", [
         candle(100, 101, 102, 100, 101),
         candle(200, 102, 104, 99, 100),
@@ -135,3 +139,17 @@ def test_no_trade_action_or_execution_api_is_provided():
     assert "action" not in result
     assert "order" not in result
     assert "execute" not in dir(advisor)
+
+
+def test_repeated_rejections_away_from_opposing_zone_do_not_escalate_to_high():
+    advisor = TradeRiskAdvisor()
+    advisor.start_trade("trade-away", {"side": "BUY", "opposing_zone":
+                                       {"status": "CONFIRMED", "strength": 8, "touches": 3,
+                                        "low": 109, "high": 111}})
+    result = advisor.monitor("trade-away", [
+        candle(100, 101, 102, 100, 101),
+        candle(200, 102, 104, 99, 100),
+        candle(300, 101, 103, 98, 99),
+    ], momentum={"momentum_directional_score": -1, "volume_ratio": 0.7}, atr=1)
+    assert result["warning_level"] == 0
+    assert result["recommendation"] == "NONE"
