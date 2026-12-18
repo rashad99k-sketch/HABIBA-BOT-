@@ -2451,6 +2451,8 @@ class TradeManagementBoard:
             return False
         trade_id = str(advice["trade_id"])
         self._risk_advice_by_trade[trade_id] = dict(advice)
+        if str(advice.get("warning_transition") or "").upper() == "UNCHANGED":
+            return True
         level = int(safe_float(advice.get("warning_level"), 0))
         status = "CAUTION" if level == 1 else "HIGH_REVERSAL_RISK" if level >= 2 else "CLEARED"
         ts = advice.get("candle_ts", "UNKNOWN")
