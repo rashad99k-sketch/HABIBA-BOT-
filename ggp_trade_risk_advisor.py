@@ -169,11 +169,26 @@ def _indicator_evidence(rows, side, atr_value):
     structure_break = last_close is not None and boundary is not None and (last_close < boundary if buy else last_close > boundary)
     distance = abs(closes[-1] - e9[-1]) / atr_value if atr_value and atr_value > 0 else None
     ema_state = "EMA9_BREAKDOWN" if ema_streak >= 2 else "EMA9_TEST_OR_SINGLE_CLOSE" if ema_bad[-1] else "EMA9_HOLD"
+    # Volume must confirm the adverse candle, not merely be elevated.
+    volume_values = [_num(row.get("volume")) for row in rows if isinstance(row, dict)]
+    volume_ratio = None
+    volume_confirms_opposing = False
+    volume_status = "UNKNOWN"
+    if len(volume_values) >= 21 and all(v is not None and v >= 0 for v in volume_values[-21:]):
+        baseline = sum(volume_values[-21:-1]) / 20.0
+        if baseline > 0:
+            volume_ratio = volume_values[-1] / baseline
+            last_row = rows[-1]
+            ro, rh, rl, rc = (_num(last_row.get(k)) for k in ("open", "high", "low", "close"))
+            adverse_close = (rc < ro and (rc - rl) / max(rh - rl, 1e-12) <= 0.40) if buy else (rc > ro and (rh - rc) / max(rh - rl, 1e-12) <= 0.40)
+            volume_confirms_opposing = bool(volume_ratio >= 1.20 and adverse_close)
+            volume_status = "OPPOSING_PRESSURE_CONFIRMED" if volume_confirms_opposing else "LOW_PARTICIPATION" if volume_ratio < 0.80 else "NOT_CONFIRMING"
     flags = {
         "ema9_two_close_break": ema_streak >= 2, "macd_opposed": macd_opp,
         "macd_cross_opposed": macd_cross, "macd_histogram_fading": hist_fading,
         "tsi_opposed": tsi_opp, "tsi_cross_opposed": tsi_cross,
         "tsi_slope_adverse": tsi_fading, "closed_structure_break": structure_break,
+        "volume_confirms_opposing": volume_confirms_opposing,
     }
     return {"status":"ASSESSED","ema9":e9[-1],"ema9_distance_atr":distance,
             "ema9_state":ema_state,"ema9_adverse_closes":ema_streak,
@@ -181,7 +196,9 @@ def _indicator_evidence(rows, side, atr_value):
             "macd_opposed":macd_opp,"macd_cross_opposed":macd_cross,
             "macd_histogram_fading":hist_fading,"tsi":tsi[-1],"tsi_signal":tsi_sig[-1],
             "tsi_opposed":tsi_opp,"tsi_cross_opposed":tsi_cross,"tsi_slope_adverse":tsi_fading,
-            "structure_break":structure_break,"reasons":[k for k,v in flags.items() if v]}
+            "structure_break":structure_break,"volume_ratio":volume_ratio,
+            "volume_status":volume_status,"volume_confirms_opposing":volume_confirms_opposing,
+            "reasons":[k for k,v in flags.items() if v]}
 
 
 class TradeRiskAdvisor:
@@ -304,10 +321,15 @@ class TradeRiskAdvisor:
             if mom.get("tsi_opposed"):
                 reasons.append("tsi_opposes_trade")
             exposure = state["stop_assessment"].get("stop_exposure_risk", "UNKNOWN")
-            votes = sum((indicator.get("ema9_adverse_closes", 0) >= 2, bool(indicator.get("macd_opposed")), bool(indicator.get("tsi_opposed")), bool(indicator.get("structure_break"))))
+            votes = sum((indicator.get("ema9_adverse_closes", 0) >= 2,
+                         bool(indicator.get("macd_opposed")), bool(indicator.get("tsi_opposed")),
+                         bool(indicator.get("structure_break")), bool(indicator.get("volume_confirms_opposing"))))
             if exposure == "HIGH" and votes >= 2:
                 level = max(level, 2); reasons.append("wide_stop_plus_multiple_independent_reversal_signals")
-            if votes >= 4 and (zone_nearby or indicator.get("structure_break")):
+            # Exit advice needs a confirmed structure break plus at least four
+            # independent votes; volume is a confirming vote, never a standalone trigger.
+            if (indicator.get("structure_break") and votes >= 4
+                    and (zone_nearby or indicator.get("volume_confirms_opposing"))):
                 level = 3; reasons.append("confirmed_thesis_failure_multi_factor")
             if vol_weak:
                 reasons.append("volume_weak")
@@ -322,7 +344,9 @@ class TradeRiskAdvisor:
                   "stop_risk": state["stop_assessment"].get("stop_risk", "UNKNOWN"),
                   "stop_risk_details": deepcopy(state["stop_assessment"]),
                   "rejection_count": consecutive_rejections, "indicator_evidence": indicator,
-                  "dominance": "OPPOSING_DOMINANT" if indicator.get("macd_opposed") and indicator.get("tsi_opposed") else "TRADE_SIDE_WEAKENING" if momentum_weak else "TRADE_SIDE_DOMINANT",
+                  "dominance": "OPPOSING_DOMINANT" if indicator.get("macd_opposed") and indicator.get("tsi_opposed") and indicator.get("structure_break") else "OPPOSING_PRESSURE_BUILDING" if momentum_weak or indicator.get("volume_confirms_opposing") else "TRADE_SIDE_DOMINANT",
+                  "ema9_retest_state": "FAILED_RETEST" if indicator.get("ema9_adverse_closes", 0) >= 2 else "RETEST_IN_PROGRESS" if indicator.get("ema9_adverse_closes", 0) == 1 else "EMA9_HELD",
+                  "suggested_action": "RECOMMEND_CLOSE" if level >= 3 else "REASSESS_AND_PROTECT" if level >= 2 else "MONITOR" if level == 1 else "NO_ACTION",
                   "reasons": reasons or (["no_confirmed_reversal_evidence"] if not breakout_accepted else reasons)}
         state["last_advice"] = advice
         advice["warning_transition"] = "RAISED" if level > previous_level else "CLEARED" if level < previous_level else "UNCHANGED"
