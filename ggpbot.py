@@ -3990,7 +3990,7 @@ class LiveTradeManager:
                 if "timestamp" not in _risk_candles.columns:
                     _risk_candles["timestamp"] = _risk_candles.index
                 _risk_rows = []
-                for _risk_row in _risk_candles[[c for c in ("timestamp", "open", "high", "low", "close")
+                for _risk_row in _risk_candles[[c for c in ("timestamp", "open", "high", "low", "close", "volume")
                                                  if c in _risk_candles.columns]].to_dict("records"):
                     _risk_payload = {}
                     for _risk_key, _risk_value in _risk_row.items():

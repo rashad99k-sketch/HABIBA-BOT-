@@ -247,3 +247,35 @@ def test_indicator_evidence_reports_ema9_macd_and_tsi():
     assert "macd_opposed" in result
     assert "tsi_opposed" in result
     assert "structure_break" in result
+
+
+
+def test_volume_confirms_only_high_participation_adverse_close():
+    from ggp_trade_risk_advisor import _indicator_evidence
+    rows = []
+    price = 100.0
+    for i in range(40):
+        price += 0.15
+        rows.append({**candle(i * 900, price - 0.05, price + 0.10, price - 0.10, price),
+                     "volume": 100.0})
+    rows.append({**candle(40 * 900, price + 0.1, price + 0.2, price - 1.5, price - 1.2),
+                 "volume": 250.0})
+    result = _indicator_evidence(rows, "BUY", 1.0)
+    assert result["volume_ratio"] == 2.5
+    assert result["volume_confirms_opposing"] is True
+    assert result["volume_status"] == "OPPOSING_PRESSURE_CONFIRMED"
+
+
+def test_low_volume_adverse_candle_is_not_confirmed_reversal_pressure():
+    from ggp_trade_risk_advisor import _indicator_evidence
+    rows = []
+    price = 100.0
+    for i in range(40):
+        price += 0.15
+        rows.append({**candle(i * 900, price - 0.05, price + 0.10, price - 0.10, price),
+                     "volume": 100.0})
+    rows.append({**candle(40 * 900, price + 0.1, price + 0.2, price - 1.5, price - 1.2),
+                 "volume": 50.0})
+    result = _indicator_evidence(rows, "BUY", 1.0)
+    assert result["volume_confirms_opposing"] is False
+    assert result["volume_status"] == "LOW_PARTICIPATION"
