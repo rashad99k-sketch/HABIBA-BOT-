@@ -26,7 +26,7 @@ def test_strong_fresh_sweep_zone_with_rejection_scores_high():
     frame = _frame()
     score, parts = _reversal_zone_quality_score(
         frame, "BUY", 55, 57, 98.5, 100.5, "ORDER_BLOCK",
-        {"strength": 10.0}, int(frame.timestamp.iloc[-1] - 3 * 900_000), "SWEEP",
+        {"strength": 10.0, "direction": "BULLISH"}, int(frame.timestamp.iloc[-1] - 3 * 900_000), "SWEEP",
     )
     assert score >= 90.0
     assert parts["mss"] == 15.0
@@ -40,10 +40,10 @@ def test_weak_stale_zone_without_sweep_or_volume_scores_low():
     frame.loc[57, "volume"] = 20.0
     score, parts = _reversal_zone_quality_score(
         frame, "BUY", 55, 57, 98.5, 100.5, "ORDER_BLOCK",
-        {"strength": 5.0}, int(frame.timestamp.iloc[0]), "FAILED_AUCTION",
+        {"strength": 5.0, "direction": "BULLISH"}, int(frame.timestamp.iloc[0]), "FAILED_AUCTION",
     )
     assert score < 75.0
-    assert parts["zone_quality"] == 10.0
+    assert parts["zone_quality"] == 0.0
     assert parts["freshness"] == 0.0
     assert parts["volume"] == 0.0
 
@@ -54,7 +54,7 @@ def test_bearish_retest_is_scored_directionally():
     frame.loc[57, ["open", "close", "high", "low", "volume"]] = [100.5, 99.7, 101.5, 99.5, 150.0]
     score, parts = _reversal_zone_quality_score(
         frame, "SELL", 55, 57, 99.5, 101.5, "ORDER_BLOCK",
-        {"strength": 10.0}, int(frame.timestamp.iloc[-1] - 3 * 900_000), "SWEEP",
+        {"strength": 10.0, "direction": "BEARISH"}, int(frame.timestamp.iloc[-1] - 3 * 900_000), "SWEEP",
     )
     assert score >= 90.0
     assert parts["retest"] > 15.0
