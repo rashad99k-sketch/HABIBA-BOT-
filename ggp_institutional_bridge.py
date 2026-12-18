@@ -494,6 +494,90 @@ def _build_context(df: pd.DataFrame, side: str) -> Dict[str, Any]:
     }
 
 
+
+def evaluate_opposing_zone_entry_awareness(
+    support_resistance: Any,
+    *,
+    side: str,
+    entry_price: float,
+    atr: float,
+    min_strength: float = 7.0,
+    max_distance_atr: float = 2.0,
+) -> Dict[str, Any]:
+    """Describe strong opposing S/R risk at the proposed entry, without authorizing it."""
+    direction = str(side or "").upper()
+    result: Dict[str, Any] = {
+        "status": "UNKNOWN", "side": direction, "zone_type": None,
+        "zone_level": None, "zone_strength": 0.0, "distance_atr": None,
+        "risk": "UNKNOWN", "reason": "opposing_zone_data_unavailable",
+        "blocking": False,
+    }
+    try:
+        price, atr_value = float(entry_price), float(atr)
+        if direction not in {"BUY", "SELL"} or not np.isfinite(price) or price <= 0 or not np.isfinite(atr_value) or atr_value <= 0:
+            result["reason"] = "invalid_entry_geometry"
+            return result
+        if not isinstance(support_resistance, dict) or str(support_resistance.get("status") or "").upper() != "VALID":
+            result["reason"] = "support_resistance_not_valid"
+            return result
+        zones = support_resistance.get("resistances" if direction == "BUY" else "supports", [])
+        candidates = []
+        for zone in zones if isinstance(zones, list) else []:
+            if not isinstance(zone, dict) or str(zone.get("status") or "").upper() != "CONFIRMED":
+                continue
+            try:
+                level = float(zone.get("level"))
+                strength = float(zone.get("strength", 0.0))
+                low = float(zone.get("low", level))
+                high = float(zone.get("high", level))
+                if not all(np.isfinite(v) for v in (level, strength, low, high)) or level <= 0 or low <= 0 or high < low:
+                    continue
+                if direction == "BUY" and high <= price:
+                    continue
+                if direction == "SELL" and low >= price:
+                    continue
+                distance = (max(0.0, low - price) if direction == "BUY" else max(0.0, price - high)) / atr_value
+                if distance <= max_distance_atr:
+                    candidates.append((distance, strength, level, low, high, zone))
+            except (TypeError, ValueError, OverflowError):
+                continue
+        if not candidates:
+            result.update({"status": "CLEAR", "risk": "LOW", "reason": "no_confirmed_opposing_zone_within_window"})
+            return result
+        distance, strength, level, low, high, zone = min(candidates, key=lambda row: row[0])
+        age_bars = int(zone.get("age_bars", 0) or 0)
+        fresh_zone = 0 <= age_bars <= 48
+        very_strong = strength >= min_strength
+        exceptional_zone = strength >= 8.0
+        elevated_zone = strength >= 5.5
+        high_risk_evidence = fresh_zone and (
+            (very_strong and distance <= 0.75)
+            or (exceptional_zone and distance <= 1.25)
+        )
+        risk = (
+            "HIGH" if high_risk_evidence
+            else "ELEVATED" if elevated_zone or distance <= 0.75
+            else "MODERATE"
+        )
+        result.update({
+            "status": "VALID", "zone_type": "RESISTANCE" if direction == "BUY" else "SUPPORT",
+            "zone_level": level, "zone_low": low, "zone_high": high,
+            "zone_strength": strength, "distance_atr": round(distance, 4),
+            "risk": risk, "reason": "strong_opposing_zone_near_entry" if risk == "HIGH" else "opposing_zone_ahead",
+            "blocking": False, "source": "CONFIRMED_SUPPORT_RESISTANCE_CLOSED_CANDLES",
+            "touches": int(zone.get("touches", 0) or 0),
+            "reaction_atr": float(zone.get("reaction_atr", 0.0) or 0.0),
+            "age_bars": age_bars,
+            "fresh_zone": fresh_zone,
+            "confirmed_at_timestamp": zone.get("confirmed_at_timestamp"),
+        })
+        return result
+    except Exception as exc:
+        result["reason"] = f"opposing_zone_evaluation_error:{type(exc).__name__}"
+        return result
+
+
+
 def _fvg_matches_side(fvg: Any, side: str) -> bool:
     """Fail-closed FVG direction gate used by the institutional analyzer."""
     direction = str(side or "").upper()
@@ -600,6 +684,10 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
     _intelligence["price_pattern"] = classify_price_pattern(
         closed.to_dict("records"), atr=_atr(closed)
     )
+    opposing_zone_risk = evaluate_opposing_zone_entry_awareness(
+        context.get("support_resistance"), side=side,
+        entry_price=float(context.get("price") or 0.0), atr=_atr(closed),
+    )
     return {
         "symbol": canonical_symbol(symbol), "exchange_symbol": exchange_symbol(symbol),
         "side": side, "price": context["price"], "market_regime": reg.state,
@@ -616,6 +704,7 @@ def analyze_symbol(symbol: str, side: str, df: pd.DataFrame,
         "order_block": ob, "order_block_state": ob_state, "fvg": fvg, "golden_zone": golden,
         "support_resistance": context.get("support_resistance", {"status": "UNKNOWN", "supports": [], "resistances": []}),
         "support_resistance_aligned": bool(context.get("support_resistance_aligned", False)),
+        "opposing_zone_risk": opposing_zone_risk,
         "volume_ratio": context["volume_ratio"], "volume_confirmed": context["volume_confirmed"],
         "market_intelligence": _intelligence,
         "trading_mode": _intelligence.get("mode", "UNCLASSIFIED"),
