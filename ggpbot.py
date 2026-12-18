@@ -2467,6 +2467,10 @@ class TradeManagementBoard:
         )
         return True
 
+    def clear_risk_advice(self, trade_id):
+        """Release completed-trade advisory state to keep the long-running bot bounded."""
+        self._risk_advice_by_trade.pop(str(trade_id or ""), None)
+
     def receive_entry_risk_assessment(self, assessment, *, trade_id="", symbol="", side="", price=0.0):
         """Record the immutable entry assessment without changing board policy."""
         if not trade_id or not isinstance(assessment, dict):
@@ -7920,6 +7924,15 @@ def finalize_trade_with_reality(symbol, close_reason=None):
     recovery_block_entries = bool(globals().get("RECOVERY_BLOCK_ENTRIES", False))
     if trade_id:
         _TRADE_RISK_ADVISOR.close_trade(str(trade_id))
+        try:
+            _risk_board = getattr(globals().get("_live_manager"), "board", None)
+            if _risk_board is not None:
+                _risk_board.clear_risk_advice(str(trade_id))
+        except Exception as _risk_cleanup_error:
+            log_execution(
+                f"[TRADE_RISK_ADVISOR] cleanup failed for {trade_id}: {_risk_cleanup_error}",
+                "WARN", debounce_key="risk_advisor_cleanup", debounce_sec=60
+            )
     STATE.pop("risk_advisor_entry_snapshot", None)
     STATE.pop("risk_advisor_entry_assessment", None)
 
