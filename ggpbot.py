@@ -90,6 +90,7 @@ from ggp_institutional_bridge import build_liquidity_pools
 from location_authority import validate_location_zone
 from trend_momentum_authority import evaluate_trend_momentum_gate
 from entry_risk_intelligence import build_entry_risk_snapshot
+from opposing_zone_exit_authority import evaluate_zone_failure_momentum
 
 # Observational only: all routine trade-management decisions still come from
 # TradeManagementBoard / LiveTradeManager. This bounded feed never sends orders.
@@ -3857,9 +3858,21 @@ class LiveTradeManager:
         # Separate opposing-zone advisor: independent observation that feeds
         # warning metadata into the unified board without replacing its decisions.
         try:
-            context["opposing_zone_protection"] = evaluate_opposing_zone_protection(
-                df_live, ob, atr, side, entry, mark_price
-            )
+            _advisor_candle_ts = safe_float(df_live["timestamp"].iloc[-1]) if "timestamp" in df_live.columns else safe_float(df_live.index[-1])
+            if _advisor_candle_ts > 1e12:
+                _advisor_candle_ts /= 1000.0
+            _advisor_last_ts = safe_float(STATE.get("entry_risk_last_closed_candle_ts"), 0.0)
+            if _advisor_candle_ts > _advisor_last_ts:
+                context["opposing_zone_protection"] = evaluate_opposing_zone_protection(
+                    df_live, ob, atr, side, entry, mark_price
+                )
+                STATE["entry_risk_last_closed_candle_ts"] = _advisor_candle_ts
+            else:
+                context["opposing_zone_protection"] = {
+                    "status": "UNCHANGED_CLOSED_CANDLE",
+                    "warning_stage": int(safe_float(STATE.get("opposing_zone_warning_stage"), 0)),
+                    "warning": "NONE",
+                }
             _oz = context["opposing_zone_protection"]
             if _oz.get("status") == "VALID":
                 record_trade_management_event(
@@ -3997,6 +4010,7 @@ class LiveTradeManager:
             _oz = context.get("opposing_zone_protection") if isinstance(context.get("opposing_zone_protection"), dict) else {}
             _oz_stage = int(safe_float(_oz.get("warning_stage"), 0))
             _oz_signature = (
+                str(STATE.get("trade_id") or ""),
                 str(symbol), str(side), safe_float(_oz.get("zone_price"), 0.0),
                 int(safe_float(_oz.get("zone_strength"), _oz.get("strength", 0))),
             )
@@ -6409,7 +6423,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         "entry_risk_snapshot_trade_id": str(trade_id),
         "entry_risk_warning_stage": 0,
         "entry_risk_warning_signature": None,
-        "entry_risk_last_closed_candle_ts": 0.0,
+        "entry_risk_last_closed_candle_ts": safe_float(df["timestamp"].iloc[-1]) if isinstance(df, pd.DataFrame) and "timestamp" in df.columns and len(df) else 0.0,
     }
 
     if PAPER_MODE:
