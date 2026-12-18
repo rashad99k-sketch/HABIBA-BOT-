@@ -46,3 +46,15 @@ def test_snapshot_records_macd_and_tsi_context_when_warm():
     assert snap["status"] == "CAPTURED"
     assert snap["macd_entry_state"] in {"SUPPORTING", "OPPOSING_OR_WEAK"}
     assert snap["tsi_entry_state"] in {"SUPPORTING", "OPPOSING_OR_WEAK"}
+
+def test_late_entry_extension_is_directional_for_sell():
+    import numpy as np
+    close = list(np.linspace(100.0, 80.0, 80))
+    frame = pd.DataFrame({
+        "open": close, "high": [x + 0.1 for x in close],
+        "low": [x - 0.1 for x in close], "close": close,
+        "volume": [100.0] * len(close),
+    })
+    snap = build_entry_risk_snapshot(frame, side="SELL", entry_price=77.0, atr=1.0)
+    assert snap["late_entry"] is True
+    assert snap["extension_atr"] >= 1.20
