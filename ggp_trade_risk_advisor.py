@@ -185,7 +185,7 @@ def _indicator_evidence(rows, side, atr_value):
 
 
 def early_loss_protection_action(side, roe_pct, advice):
-    """Bounded exit only after wide-stop risk and a confirmed multi-signal breakdown."""
+    """Exit only while losing, with wide-stop exposure and a confirmed multi-signal breakdown."""
     direction = str(side or "").upper()
     if direction not in {"BUY", "SELL"} or not isinstance(advice, dict):
         return "HOLD", "early_loss_protection_unavailable"
