@@ -89,7 +89,7 @@ from ggp_market_intelligence import (
 from ggp_institutional_bridge import build_liquidity_pools
 from location_authority import validate_location_zone
 from trend_momentum_authority import evaluate_trend_momentum_gate
-from ggp_trade_risk_advisor import TradeRiskAdvisor
+from ggp_trade_risk_advisor import TradeRiskAdvisor, _indicator_evidence
 _TRADE_RISK_ADVISOR = TradeRiskAdvisor()
 
 # Observational only: all routine trade-management decisions still come from
@@ -11496,6 +11496,16 @@ def _initialize_trade_risk_advisor(trade_id, frame=None):
             gate = evaluate_trend_momentum_gate(closed, side)
             momentum["macd_aligned"] = True if gate.get("macd") == "SUPPORTING" else False if gate.get("macd") == "OPPOSING" else None
             momentum["tsi_aligned"] = True if gate.get("tsi") == "SUPPORTING" else False if gate.get("tsi") == "OPPOSING" else None
+            # Freeze MACD/Signal and TSI/Signal convergence at actual entry.
+            # Uses the same closed-candle evidence engine as in-trade monitoring.
+            entry_indicator = _indicator_evidence(
+                closed.to_dict("records"), side, safe_float(STATE.get("atr"), 0.0)
+            )
+            if entry_indicator.get("status") == "ASSESSED":
+                for key in ("macd_converging", "tsi_converging", "macd_opposed",
+                            "tsi_opposed", "macd_cross_opposed", "tsi_cross_opposed"):
+                    momentum[key] = bool(entry_indicator.get(key))
+                momentum["entry_ema9_state"] = entry_indicator.get("ema9_state")
             row = closed.iloc[-1]
             prior_volume = safe_float(closed["volume"].tail(21).iloc[:-1].mean(), 0.0) if "volume" in closed.columns else 0.0
             volume = safe_float(row.get("volume"), 0.0) if "volume" in closed.columns else 0.0
