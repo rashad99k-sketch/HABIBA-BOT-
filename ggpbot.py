@@ -2567,12 +2567,6 @@ class TradeManagementBoard:
         early_action, early_reason = early_loss_protection_action(side, roe, advisor)
         if early_action == "EXIT":
             return decision(TradeDecisionType.THESIS_FAILURE_EXIT, early_reason)
-        # Existing multi-factor advisor exit remains the fallback authority.
-        if (str(advisor.get("recommendation") or "").upper() == "THESIS_FAILURE_EXIT"
-                and int(safe_float(advisor.get("warning_level"), 0)) >= 3):
-            return decision(TradeDecisionType.THESIS_FAILURE_EXIT,
-                            "risk_advisor_confirmed_multi_factor_thesis_failure")
-
         # A failed breakout is supporting thesis evidence, not an independent
         # exit signal. Require a fresh same-side event and two adjacent closed
         # candles confirming price remained back inside the causal zone.
@@ -3985,12 +3979,12 @@ class LiveTradeManager:
                 "WARN", debounce_key=f"mi_context_{symbol}", debounce_sec=60
             )
 
-        # Independent, observational risk advice; only closed candles are passed.
-        # The board receives the assessment as evidence, while its existing policy
-        # remains solely responsible for every management action.
+        # The advisor is an emergency overlay only while the position is losing.
+        # Normal profitable-trade management (TP1/TP2/BE/trailing) remains untouched.
         try:
             _risk_trade_id = str(STATE.get("trade_id") or "")
-            if _risk_trade_id and last_closed_ts is not None and df_live is not None and len(df_live) >= 3:
+            _risk_roe = safe_float(STATE.get("roe_pct"), 0.0)
+            if _risk_trade_id and _risk_roe < 0.0 and last_closed_ts is not None and df_live is not None and len(df_live) >= 3:
                 _risk_candles = df_live.tail(100).copy()
                 if "timestamp" not in _risk_candles.columns:
                     _risk_candles["timestamp"] = _risk_candles.index
@@ -4051,6 +4045,9 @@ class LiveTradeManager:
                         _risk_advice, symbol=symbol, side=_risk_side,
                         price=mark_price, roe_pct=STATE.get("roe_pct", 0.0),
                     )
+            elif _risk_trade_id:
+                # A recovery to breakeven/profit disables the emergency overlay immediately.
+                self.board.clear_risk_advice(_risk_trade_id)
         except Exception as _risk_advisor_error:
             log_execution(
                 f"[TRADE_RISK_ADVISOR] {symbol}: {type(_risk_advisor_error).__name__}: {_risk_advisor_error}",
