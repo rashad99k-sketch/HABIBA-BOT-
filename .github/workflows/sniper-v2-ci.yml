@@ -3,10 +3,10 @@ name: Sniper V2 integration CI
 on:
   push:
     branches:
-      - feature/sniper-v2-safe-integration
+      - '**'
   pull_request:
     branches:
-      - main
+      - '**'
 
 permissions:
   contents: read

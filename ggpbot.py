@@ -2563,8 +2563,31 @@ class TradeManagementBoard:
         # Only a closed-candle, multi-factor thesis failure can request an advisor exit.
         # Stop width or a single weakening indicator never triggers an order.
         advisor = ctx.get("risk_advisor") if isinstance(ctx.get("risk_advisor"), dict) else {}
-        if (str(advisor.get("recommendation") or "").upper() == "THESIS_FAILURE_EXIT"
-                and int(safe_float(advisor.get("warning_level"), 0)) >= 3):
+        advisor_level = int(safe_float(advisor.get("warning_level"), 0))
+        advisor_recommendation = str(advisor.get("recommendation") or "").upper()
+        # Level 1 remains an explicit caution/monitoring state, never an exit.
+        if advisor_level == 1 and advisor_recommendation == "CAUTION":
+            ctx["risk_advisor_caution_active"] = True
+        # Level 2 has a real voice in the board: apply existing local protection
+        # policy, but never send an independent order or modify the exchange SL.
+        if advisor_level >= 2 and advisor_recommendation == "PROTECT_OR_REASSESS":
+            advisor_reasons = list(advisor.get("reasons") or [])
+            if not ctx.get("be_done"):
+                return decision(
+                    TradeDecisionType.BREAKEVEN,
+                    "risk_advisor_level2_confirmed_momentum_weakening",
+                    advisor_warning_level=advisor_level,
+                    advisor_reasons=advisor_reasons,
+                    protection_layer="LOCAL_SYNTHETIC_ONLY",
+                )
+            if roe > 0 and not ctx.get("tp1_hit"):
+                return decision(
+                    TradeDecisionType.LOCK_PROFITS,
+                    "risk_advisor_level2_protect_open_profit",
+                    advisor_warning_level=advisor_level,
+                    advisor_reasons=advisor_reasons,
+                )
+        if (advisor_recommendation == "THESIS_FAILURE_EXIT" and advisor_level >= 3):
             return decision(TradeDecisionType.THESIS_FAILURE_EXIT,
                             "risk_advisor_confirmed_multi_factor_thesis_failure")
 

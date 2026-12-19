@@ -164,6 +164,9 @@ def _indicator_evidence(rows, side, atr_value):
         if not flag:
             break
         ema_streak += 1
+    # A single closed candle beyond EMA9 is a test/breach warning, not a
+    # confirmed breakdown. Two consecutive closed candles are required.
+    ema9_single_close_adverse = ema_streak == 1
     macd_gap = macd[-1] - signal[-1]
     prior_macd_gap = macd[-2] - signal[-2]
     macd_opp = macd_gap < 0 if buy else macd_gap > 0
@@ -173,11 +176,23 @@ def _indicator_evidence(rows, side, atr_value):
     # ATR normalization makes the threshold portable across symbols and prices.
     macd_gap_atr = abs(macd_gap) / atr_value if atr_value and atr_value > 0 else None
     hist_atr = abs(hist[-1]) / atr_value if atr_value and atr_value > 0 else None
-    macd_converging = (
-        abs(hist[-1]) < abs(hist[-2]) < abs(hist[-3])
-        or (macd_gap_atr is not None and macd_gap_atr <= 0.08)
+    hist_contracting = abs(hist[-1]) < abs(hist[-2]) < abs(hist[-3])
+    prior_hist_atr = abs(hist[-2]) / atr_value if atr_value and atr_value > 0 else None
+    # Require either an actually narrow line gap, a small histogram, or
+    # sustained contraction from an already small prior histogram. A single
+    # fading candle is not enough to call convergence.
+    macd_converging = bool(
+        (macd_gap_atr is not None and macd_gap_atr <= 0.08)
         or (hist_atr is not None and hist_atr <= 0.10)
+        or (hist_contracting and prior_hist_atr is not None and prior_hist_atr <= 0.20)
     )
+    macd_decelerating = False
+    if hist_contracting and len(hist) >= 4:
+        # Three successive histogram contractions are an early momentum
+        # deceleration watch even before the MACD/Signal lines cross.
+        macd_decelerating = (
+            abs(hist[-1]) < abs(hist[-2]) < abs(hist[-3]) < abs(hist[-4])
+        )
     tsi_gap = tsi[-1] - tsi_sig[-1]
     tsi_opp = tsi_gap < 0 if buy else tsi_gap > 0
     tsi_cross = (tsi_gap < 0 <= (tsi[-2] - tsi_sig[-2]) if buy else tsi_gap > 0 >= (tsi[-2] - tsi_sig[-2]))
@@ -198,11 +213,13 @@ def _indicator_evidence(rows, side, atr_value):
     )
     ema_state = ("EMA9_BREAKDOWN" if ema_streak >= 2 else
                  "EMA9_RETEST_RECLAIMED" if ema_retest_reclaimed else
-                 "EMA9_TEST_PENDING" if ema_touch or ema_bad[-1] else "EMA9_HOLD")
+                 "EMA9_TEST_PENDING" if ema_touch or ema9_single_close_adverse else "EMA9_HOLD")
     flags = {
         "ema9_two_close_break": ema_streak >= 2, "ema9_retest_reclaimed": ema_retest_reclaimed,
+        "ema9_single_close_adverse": ema9_single_close_adverse,
         "macd_opposed": macd_opp, "macd_cross_opposed": macd_cross,
         "macd_histogram_fading": hist_fading, "macd_converging_early_warning": macd_converging,
+        "macd_sustained_deceleration": macd_decelerating,
         "tsi_opposed": tsi_opp, "tsi_cross_opposed": tsi_cross,
         "tsi_slope_adverse": tsi_fading, "tsi_converging": tsi_converging,
         "closed_structure_break": structure_break,
@@ -210,10 +227,12 @@ def _indicator_evidence(rows, side, atr_value):
     return {"status":"ASSESSED","ema9":e9[-1],"ema9_distance_atr":distance,
             "ema9_state":ema_state,"ema9_adverse_closes":ema_streak,
             "ema9_touch":ema_touch,"ema9_retest_reclaimed":ema_retest_reclaimed,
+            "ema9_single_close_adverse":ema9_single_close_adverse,
             "macd_line":macd[-1],"macd_signal":signal[-1],"macd_histogram":hist[-1],
             "macd_gap_atr":macd_gap_atr,"macd_histogram_atr":hist_atr,
             "macd_opposed":macd_opp,"macd_cross_opposed":macd_cross,
-            "macd_converging":macd_converging,"macd_histogram_fading":hist_fading,
+            "macd_converging":macd_converging,"macd_decelerating":macd_decelerating,
+            "macd_histogram_fading":hist_fading,
             "tsi":tsi[-1],"tsi_signal":tsi_sig[-1],"tsi_gap":tsi_gap,
             "tsi_opposed":tsi_opp,"tsi_cross_opposed":tsi_cross,
             "tsi_converging":tsi_converging,"tsi_slope_adverse":tsi_fading,
@@ -322,7 +341,7 @@ class TradeRiskAdvisor:
             reasons = []
             # Early momentum convergence is a caution, not an exit signal.
             # It asks the board to watch the next closed candle for recovery or cross.
-            if indicator.get("macd_converging"):
+            if indicator.get("macd_converging") or indicator.get("macd_decelerating"):
                 level = 1
                 reasons.append("macd_signal_convergence_early_warning")
             if indicator.get("tsi_converging") and indicator.get("macd_converging"):
