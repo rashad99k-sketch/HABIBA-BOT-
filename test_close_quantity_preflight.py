@@ -4,6 +4,7 @@ import ggpbot
 
 
 class _MarketExchange:
+    # DECIMAL_PLACES fixture; dedicated BingX tests below use TICK_SIZE.
     precisionMode = 2
 
     def __init__(self, *, minimum=0.1, min_cost=0.0, contract_size=1.0, precision_step=0.1):
@@ -12,17 +13,23 @@ class _MarketExchange:
         self.contract_size = contract_size
         self.precision_step = precision_step
         self.precision = {"amount": 1}
+        self._markets = {}
 
     def market(self, symbol):
-        market = {
-            "contract": True,
-            "swap": True,
-            "info": {},
-            "limits": {"amount": {"min": self.minimum}, "cost": {"min": self.min_cost}},
-        }
-        if self.contract_size is not None:
-            market["contractSize"] = self.contract_size
-        return market
+        # CCXT returns a stable loaded-market record. Tests must mutate the same
+        # metadata object that the preflight subsequently reads.
+        if symbol not in self._markets:
+            market = {
+                "contract": True,
+                "swap": True,
+                "info": {},
+                "precision": dict(self.precision),
+                "limits": {"amount": {"min": self.minimum}, "cost": {"min": self.min_cost}},
+            }
+            if self.contract_size is not None:
+                market["contractSize"] = self.contract_size
+            self._markets[symbol] = market
+        return self._markets[symbol]
 
     def amount_to_precision(self, symbol, amount):
         import math
@@ -119,3 +126,19 @@ def test_local_preflight_rejection_does_not_release_global_entry_block(monkeypat
         assert ggpbot.RECOVERY_BLOCK_ENTRIES is True
     finally:
         ggpbot.RECOVERY_BLOCK_ENTRIES = original
+
+
+
+def test_bingx_tick_size_metadata_floors_upward_ccxt_formatting(monkeypatch):
+    exchange = _MarketExchange(minimum=0.01, precision_step=0.1)
+    exchange.precisionMode = ggpbot.ccxt.TICK_SIZE
+    exchange.precision = {"amount": 0.1}
+    exchange.market("LTC/USDT:USDT")
+    exchange.amount_to_precision = lambda symbol, amount: "0.3"
+    monkeypatch.setattr(ggpbot, "ex", exchange)
+
+    normalized, error = ggpbot._close_quantity_preflight("LTC/USDT:USDT", 0.26)
+
+    assert error is None
+    assert normalized == pytest.approx(0.2)
+    assert normalized <= 0.26

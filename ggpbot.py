@@ -2717,6 +2717,11 @@ def _close_quantity_preflight(symbol, requested, *, full_close=False):
         except Exception as exc:
             return None, f"close quantity precision validation failed: {type(exc).__name__}: {exc}"
         if not math.isfinite(precision_result) or precision_result <= 0:
+            if min_amount > 0 and requested_value + max(min_amount * 1e-10, 1e-12) < min_amount:
+                return None, (
+                    f"requested close quantity {requested_value:.12g} is below exchange minimum "
+                    f"{min_amount:.12g}; amount precision rounds it to zero"
+                )
             return None, "close quantity rounds to zero at exchange precision"
 
         normalized = precision_result
