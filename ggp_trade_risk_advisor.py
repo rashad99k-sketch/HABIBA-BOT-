@@ -185,7 +185,7 @@ def _indicator_evidence(rows, side, atr_value):
 
 
 def early_loss_protection_action(side, roe_pct, advice):
-    """Bounded early exit for a confirmed breakdown of a wide-stop trade."""
+    """Bounded exit only after wide-stop risk and a confirmed multi-signal breakdown."""
     direction = str(side or "").upper()
     if direction not in {"BUY", "SELL"} or not isinstance(advice, dict):
         return "HOLD", "early_loss_protection_unavailable"
@@ -203,13 +203,16 @@ def early_loss_protection_action(side, roe_pct, advice):
     max_loss = abs(_num(advice.get("early_exit_max_loss_roe")) or 8.0)
     if roe < -max_loss:
         return "HOLD", "early_loss_window_expired"
+
+    # EMA9 breach alone is a pullback warning, not a liquidation signal.
+    # Require two adverse closes, both momentum lines against the trade,
+    # and a closed-candle break of the recent local structure.
     ema_break = bool(indicator.get("ema9_two_close_break"))
     macd_opposed = bool(indicator.get("macd_opposed"))
     tsi_opposed = bool(indicator.get("tsi_opposed"))
     structure_break = bool(indicator.get("closed_structure_break"))
-    votes = sum((ema_break, macd_opposed, tsi_opposed, structure_break))
-    if ema_break and macd_opposed and tsi_opposed and votes >= 3:
-        return "EXIT", "wide_stop_ema9_break_macd_tsi_thesis_failure"
+    if ema_break and macd_opposed and tsi_opposed and structure_break:
+        return "EXIT", "wide_stop_ema9_macd_tsi_and_structure_break"
     return "HOLD", "early_loss_reversal_not_confirmed"
 
 
