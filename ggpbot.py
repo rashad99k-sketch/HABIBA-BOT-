@@ -89,6 +89,7 @@ from ggp_market_intelligence import (
 from ggp_institutional_bridge import build_liquidity_pools
 from location_authority import validate_location_zone
 from trend_momentum_authority import evaluate_trend_momentum_gate
+from macd_tsi_early_expansion_gate import evaluate_early_expansion_gate
 from ggp_trade_risk_advisor import TradeRiskAdvisor
 _TRADE_RISK_ADVISOR = TradeRiskAdvisor()
 
@@ -6259,41 +6260,65 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         debounce_sec=10,
     )
 
+    # Shared BUY/SELL timing gate: require fresh synchronized MACD + TSI crosses
+    # and expanding directional momentum on completed candles for every strategy.
+    momentum_frame = _closed_candle_frame(df, INTERVAL) if df is not None else None
+    expansion_gate = evaluate_early_expansion_gate(momentum_frame, side)
+    expansion_status = str(expansion_gate.get("status", "WAIT")).upper()
+    log_execution(
+        f"[EARLY_MOMENTUM_GATE] {symbol} {side} status={expansion_status} "
+        f"reason={expansion_gate.get('reason')} "
+        f"macd_age={expansion_gate.get('macd_cross_age')} "
+        f"tsi_age={expansion_gate.get('tsi_cross_age')}",
+        "INFO" if expansion_status == "ACCEPT" else "WARN",
+        debounce_key=f"early_momentum_gate:{symbol}:{side}:{expansion_status}:{expansion_gate.get('reason')}",
+        debounce_sec=10,
+    )
+    if expansion_status != "ACCEPT":
+        return False
+
     if not PAPER_MODE and MODE_LIVE:
         institutional_ctx = _get_institutional_entry_context()
         if institutional_ctx:
-            # The authorized institutional frame is the validated, closed M15 frame.
-            # Do not let a lower-timeframe setup or reversal label override the
-            # primary trend; MACD and TSI must independently support the same side.
-            # The authoritative strategy candle interval is the configured exchange
-            # interval; scanner refresh cadence is a separate setting and must never
-            # be treated as evidence that the underlying candles are M15.
-            primary_timeframe = str(INTERVAL).strip().lower()
-            is_primary_m15 = primary_timeframe in {"15m", "15min", "15"}
-            if not is_primary_m15:
-                momentum_gate = {
-                    "status": "WAIT",
-                    "reason": "PRIMARY_TIMEFRAME_NOT_M15",
-                    "trend": "UNKNOWN",
-                    "macd": "UNKNOWN",
-                    "tsi": "UNKNOWN",
-                }
-            else:
-                momentum_gate = evaluate_trend_momentum_gate(df, side)
-            gate_status = str(momentum_gate.get("status", "WAIT")).upper()
-            log_execution(
-                f"[TREND_MOMENTUM_GATE] {symbol} {side} status={gate_status} "
-                f"reason={momentum_gate.get('reason')} "
-                f"trend={momentum_gate.get('trend', 'UNKNOWN')} "
-                f"macd={momentum_gate.get('macd', 'UNKNOWN')} "
-                f"tsi={momentum_gate.get('tsi', 'UNKNOWN')}",
-                "INFO" if gate_status == "ACCEPT" else "WARN",
-                debounce_key=f"trend_momentum_gate:{symbol}:{side}:{gate_status}:{momentum_gate.get('reason')}",
-                debounce_sec=10,
-            )
-            if gate_status != "ACCEPT":
-                return False
             setup = str(institutional_ctx.get("setup_type", "")).upper()
+            # EMA50/EMA100 primary-regime confirmation belongs to continuation
+            # strategies. Reversal paths retain their independent structural proof
+            # and use the shared fresh MACD/TSI expansion gate above for timing.
+            continuation_setups = {
+                "TREND_CONTINUATION_ENGINE", "TREND_CONTINUATION_RETEST",
+                "ACCEPTANCE_CONTINUATION",
+            }
+            if setup in continuation_setups:
+                primary_timeframe = str(INTERVAL).strip().lower()
+                is_primary_m15 = primary_timeframe in {"15m", "15min", "15"}
+                if not is_primary_m15:
+                    momentum_gate = {
+                        "status": "WAIT", "reason": "PRIMARY_TIMEFRAME_NOT_M15",
+                        "trend": "UNKNOWN", "macd": "UNKNOWN", "tsi": "UNKNOWN",
+                    }
+                else:
+                    momentum_gate = evaluate_trend_momentum_gate(df, side)
+                gate_status = str(momentum_gate.get("status", "WAIT")).upper()
+                log_execution(
+                    f"[TREND_MOMENTUM_GATE] {symbol} {side} status={gate_status} "
+                    f"reason={momentum_gate.get('reason')} "
+                    f"trend={momentum_gate.get('trend', 'UNKNOWN')} "
+                    f"macd={momentum_gate.get('macd', 'UNKNOWN')} "
+                    f"tsi={momentum_gate.get('tsi', 'UNKNOWN')}",
+                    "INFO" if gate_status == "ACCEPT" else "WARN",
+                    debounce_key=f"trend_momentum_gate:{symbol}:{side}:{gate_status}:{momentum_gate.get('reason')}",
+                    debounce_sec=10,
+                )
+                if gate_status != "ACCEPT":
+                    return False
+            else:
+                log_execution(
+                    f"[TREND_MOMENTUM_GATE] {symbol} {side}: continuation regime gate "
+                    f"not applied to independent setup={setup}; shared early-expansion gate passed",
+                    "INFO",
+                    debounce_key=f"reversal_regime_gate_bypass:{symbol}:{side}:{setup}",
+                    debounce_sec=10,
+                )
             evidence = [str(x).lower() for x in institutional_ctx.get("evidence", [])]
             if setup in ("REVERSAL_ENGINE", "LIQUIDITY_SWEEP_REVERSAL"):
                 required = ("prior_liquidity_pool", "sweep", "reclaim", "closed_mss", "directional_trigger")
