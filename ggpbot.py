@@ -89,7 +89,7 @@ from ggp_market_intelligence import (
 from ggp_institutional_bridge import build_liquidity_pools
 from location_authority import validate_location_zone
 from trend_momentum_authority import evaluate_trend_momentum_gate
-from ggp_trade_risk_advisor import TradeRiskAdvisor
+from ggp_trade_risk_advisor import TradeRiskAdvisor, early_loss_protection_action
 _TRADE_RISK_ADVISOR = TradeRiskAdvisor()
 
 # Observational only: all routine trade-management decisions still come from
@@ -2521,6 +2521,8 @@ class TradeManagementBoard:
                 "initial_qty": initial, "remaining_qty": remaining,
                 "profit_mode": profit_mode,
                 "entry_mode": str(ctx.get("entry_mode") or "UNCLASSIFIED"),
+                "strategy_setup_type": str(ctx.get("strategy_setup_type") or "UNKNOWN"),
+                "management_authority": str(ctx.get("management_authority") or "UNIFIED_LIVE_TRADE_MANAGER"),
                 "entry_behavior": str(ctx.get("entry_behavior") or "WAIT_FOR_STRUCTURE"),
                 "entry_mode_confidence": safe_float(ctx.get("entry_mode_confidence"), 0.0),
                 "market_regime": str(ctx.get("regime") or "UNKNOWN"),
@@ -2559,14 +2561,6 @@ class TradeManagementBoard:
             return decision(TradeDecisionType.HOLD, "exchange_execution_or_recovery_unresolved")
         if ctx.get("emergency_exit"):
             return decision(TradeDecisionType.EMERGENCY_EXIT, str(ctx.get("emergency_reason") or "emergency_exit"))
-
-        # Only a closed-candle, multi-factor thesis failure can request an advisor exit.
-        # Stop width or a single weakening indicator never triggers an order.
-        advisor = ctx.get("risk_advisor") if isinstance(ctx.get("risk_advisor"), dict) else {}
-        if (str(advisor.get("recommendation") or "").upper() == "THESIS_FAILURE_EXIT"
-                and int(safe_float(advisor.get("warning_level"), 0)) >= 3):
-            return decision(TradeDecisionType.THESIS_FAILURE_EXIT,
-                            "risk_advisor_confirmed_multi_factor_thesis_failure")
 
         # A failed breakout is supporting thesis evidence, not an independent
         # exit signal. Require a fresh same-side event and two adjacent closed
@@ -2668,6 +2662,13 @@ class TradeManagementBoard:
             if tp2_price > 0 and target_reached(side, current, tp2_price):
                 return decision(TradeDecisionType.FULL_CLOSE, "TP2_FINAL_50_PERCENT_RUNNER_TARGET",
                                 close_reason="TP2")
+
+        # The risk advisor is a loss-only overlay, never a profit manager.
+        # Evaluate it only after the common TP1/TP2 targets have had priority.
+        advisor = ctx.get("risk_advisor") if isinstance(ctx.get("risk_advisor"), dict) else {}
+        early_action, early_reason = early_loss_protection_action(side, roe, advisor)
+        if early_action == "EXIT":
+            return decision(TradeDecisionType.THESIS_FAILURE_EXIT, early_reason)
 
         # BE+ and trailing apply to the verified remaining runner only.
         if tp1_hit and not ctx.get("be_done"):
@@ -3853,7 +3854,10 @@ class LiveTradeManager:
             "entry_behavior": str(STATE.get("entry_behavior") or "WAIT_FOR_STRUCTURE"),
             "entry_mode_confidence": safe_float(STATE.get("entry_behavior_confidence"), 0.0),
             "tp2_decision": tp2_action, "tp2_decision_reason": tp2_reason,
-            "entry_type": STATE.get("entry_type", ""), "trade_state": trade_state,
+            "entry_type": STATE.get("entry_type", ""),
+            "strategy_setup_type": STATE.get("strategy_setup_type", STATE.get("trade_type", "UNKNOWN")),
+            "management_authority": STATE.get("management_authority", "UNIFIED_LIVE_TRADE_MANAGER"),
+            "trade_state": trade_state,
             "be_done": STATE.get("be_done", False), "breakeven_done": STATE.get("be_done", False),
             "partial_done": STATE.get("partial_closed", False),
             "execution_unresolved": STATE.get("execution_unresolved", False),
@@ -3980,12 +3984,12 @@ class LiveTradeManager:
                 "WARN", debounce_key=f"mi_context_{symbol}", debounce_sec=60
             )
 
-        # Independent, observational risk advice; only closed candles are passed.
-        # The board receives the assessment as evidence, while its existing policy
-        # remains solely responsible for every management action.
+        # The advisor is an emergency overlay only while the position is losing.
+        # Normal profitable-trade management (TP1/TP2/BE/trailing) remains untouched.
         try:
             _risk_trade_id = str(STATE.get("trade_id") or "")
-            if _risk_trade_id and last_closed_ts is not None and df_live is not None and len(df_live) >= 3:
+            _risk_roe = safe_float(STATE.get("roe_pct"), 0.0)
+            if _risk_trade_id and _risk_roe < 0.0 and last_closed_ts is not None and df_live is not None and len(df_live) >= 3:
                 _risk_candles = df_live.tail(100).copy()
                 if "timestamp" not in _risk_candles.columns:
                     _risk_candles["timestamp"] = _risk_candles.index
@@ -4046,6 +4050,9 @@ class LiveTradeManager:
                         _risk_advice, symbol=symbol, side=_risk_side,
                         price=mark_price, roe_pct=STATE.get("roe_pct", 0.0),
                     )
+            elif _risk_trade_id:
+                # A recovery to breakeven/profit disables the emergency overlay immediately.
+                self.board.clear_risk_advice(_risk_trade_id)
         except Exception as _risk_advisor_error:
             log_execution(
                 f"[TRADE_RISK_ADVISOR] {symbol}: {type(_risk_advisor_error).__name__}: {_risk_advisor_error}",
@@ -6415,7 +6422,9 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "estimated_stop_loss_pct_of_margin": (
                 estimated_stop_loss / margin * 100.0 if margin > 0 else 0.0
             ),
-            "trade_type": trade_type, "entry_type": entry_type, "be_done": False,
+            "trade_type": trade_type, "entry_type": entry_type,
+            "strategy_setup_type": str(institutional_entry_ctx.get("setup_type") or trade_type or "UNKNOWN").upper(),
+            "management_authority": "UNIFIED_LIVE_TRADE_MANAGER", "be_done": False,
             "zone_event": "INSIDE_ZONE" if safe_float(institutional_entry_ctx.get("entry_zone_low"), 0.0) > 0 else "INSUFFICIENT_DATA",
             "zone_event_last_candle_ts": 0.0,
             "failed_breakout_streak": 0,
@@ -6501,6 +6510,8 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         "tp1_price": tp1, "tp2_price": tp2, "synthetic_tp1": tp1,
         "initial_qty": qty, "qty": qty, "remaining_qty": qty,
         "trade_type": trade_type, "entry_type": entry_type,
+        "strategy_setup_type": str(institutional_entry_ctx.get("setup_type") or trade_type or "UNKNOWN").upper(),
+        "management_authority": "UNIFIED_LIVE_TRADE_MANAGER",
         "margin_allocation_pct": margin_percent, "position_leverage": LEVERAGE,
         "estimated_stop_loss_usdt": sizing.estimated_loss_at_stop,
         "estimated_stop_loss_pct_of_margin": sizing.estimated_risk_pct,
@@ -6541,7 +6552,9 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "estimated_stop_loss_pct_of_margin": (
                 estimated_stop_loss / margin * 100.0 if margin > 0 else 0.0
             ),
-            "trade_type": trade_type, "entry_type": entry_type, "be_done": False,
+            "trade_type": trade_type, "entry_type": entry_type,
+            "strategy_setup_type": str(institutional_entry_ctx.get("setup_type") or trade_type or "UNKNOWN").upper(),
+            "management_authority": "UNIFIED_LIVE_TRADE_MANAGER", "be_done": False,
             "zone_event": "INSIDE_ZONE" if safe_float(institutional_entry_ctx.get("entry_zone_low"), 0.0) > 0 else "INSUFFICIENT_DATA",
             "zone_event_last_candle_ts": 0.0,
             "failed_breakout_streak": 0,

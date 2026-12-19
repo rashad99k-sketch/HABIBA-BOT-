@@ -167,3 +167,215 @@ def test_trend_mode_returns_to_scalp_after_two_closed_candle_confirmations():
         current, RANGE_MODE, pending, count
     )
     assert (current, pending, count, changed) == (RANGE_MODE, RANGE_MODE, 0, True)
+
+
+def test_trade_board_exits_only_after_structure_break_and_keeps_pullback():
+    import ggpbot
+    board = ggpbot.TradeManagementBoard()
+    common = {
+        "trade_id": "wide-stop-breakdown",
+        "side": "BUY", "entry": 100.0, "current_price": 99.0, "atr": 1.0,
+        "roe": -3.0, "remaining_qty": 1.0, "initial_qty": 1.0,
+        "risk_advisor": {
+            "recommendation": "PROTECT_OR_REASSESS",
+            "warning_level": 2,
+            "stop_risk_details": {"stop_exposure_risk": "HIGH"},
+            "indicator_evidence": {
+                "ema9_two_close_break": True,
+                "macd_opposed": True,
+                "tsi_opposed": True,
+                "closed_structure_break": False,
+            },
+        },
+    }
+    pullback = board.evaluate(dict(common))
+    assert pullback.action not in (
+        ggpbot.TradeDecisionType.THESIS_FAILURE_EXIT,
+        ggpbot.TradeDecisionType.FULL_CLOSE,
+    )
+
+    breakdown = dict(common)
+    breakdown["risk_advisor"] = dict(common["risk_advisor"])
+    breakdown["risk_advisor"]["indicator_evidence"] = {
+        "ema9_two_close_break": True,
+        "macd_opposed": True,
+        "tsi_opposed": True,
+        "closed_structure_break": True,
+    }
+    decision = board.evaluate(breakdown)
+    assert decision.action == ggpbot.TradeDecisionType.THESIS_FAILURE_EXIT
+
+
+
+def test_advisor_warning_never_overrides_profitable_trade_management_or_tp1():
+    import ggpbot
+    board = ggpbot.TradeManagementBoard()
+    context = {
+        "trade_id": "profitable-tp1",
+        "side": "BUY",
+        "entry": 100.0,
+        "current_price": 102.0,
+        "atr": 1.0,
+        "roe": 2.0,
+        "remaining_qty": 1.0,
+        "initial_qty": 1.0,
+        "tp1_price": 101.0,
+        "tp1_hit": False,
+        "tp2_hit": False,
+        "risk_advisor": {
+            "recommendation": "THESIS_FAILURE_EXIT",
+            "warning_level": 3,
+            "stop_risk_details": {"stop_exposure_risk": "HIGH"},
+            "indicator_evidence": {
+                "ema9_two_close_break": True,
+                "macd_opposed": True,
+                "tsi_opposed": True,
+                "structure_break": True,
+            },
+        },
+    }
+    decision = board.evaluate(context)
+    assert decision.action == ggpbot.TradeDecisionType.PARTIAL_CLOSE
+    assert decision.params["ratio"] == 0.5
+    assert decision.reason == "TP1_FIXED_50_PERCENT_OF_ORIGINAL_FILLED_QTY"
+
+
+def test_advisor_requires_exact_structure_evidence_field_from_indicator_engine():
+    from ggp_trade_risk_advisor import early_loss_protection_action
+    advice = {
+        "stop_risk_details": {"stop_exposure_risk": "HIGH"},
+        "indicator_evidence": {
+            "ema9_two_close_break": True,
+            "macd_opposed": True,
+            "tsi_opposed": True,
+            "structure_break": True,
+        },
+    }
+    action, reason = early_loss_protection_action("BUY", -2.0, advice)
+    assert action == "EXIT"
+    assert reason == "wide_stop_ema9_macd_tsi_and_structure_break"
+
+
+def test_advisor_never_overrides_profitable_trade_management_or_tp2_runner_exit():
+    import ggpbot
+    board = ggpbot.TradeManagementBoard()
+    context = {
+        "trade_id": "profitable-tp2",
+        "side": "BUY",
+        "entry": 100.0,
+        "current_price": 103.0,
+        "atr": 1.0,
+        "roe": 6.0,
+        "remaining_qty": 0.5,
+        "initial_qty": 1.0,
+        "tp1_hit": True,
+        "tp2_hit": False,
+        "tp2_price": 102.5,
+        "risk_advisor": {
+            "recommendation": "THESIS_FAILURE_EXIT",
+            "warning_level": 3,
+            "stop_risk_details": {"stop_exposure_risk": "HIGH"},
+            "indicator_evidence": {
+                "ema9_two_close_break": True,
+                "macd_opposed": True,
+                "tsi_opposed": True,
+                "structure_break": True,
+            },
+        },
+    }
+    decision = board.evaluate(context)
+    assert decision.action == ggpbot.TradeDecisionType.FULL_CLOSE
+    assert decision.reason == "TP2_FINAL_50_PERCENT_RUNNER_TARGET"
+    assert decision.params["close_reason"] == "TP2"
+
+
+def test_all_authorized_strategy_setups_share_the_same_tp1_tp2_manager_policy():
+    import ggpbot
+
+    setups = (
+        "LIQUIDITY_SWEEP_REVERSAL",
+        "FAILED_AUCTION_REVERSAL",
+        "EXHAUSTION_REVERSAL",
+        "TREND_CONTINUATION_RETEST",
+        "ACCEPTANCE_CONTINUATION",
+    )
+    board = ggpbot.TradeManagementBoard()
+    warning = {
+        "recommendation": "THESIS_FAILURE_EXIT",
+        "warning_level": 3,
+        "stop_risk_details": {"stop_exposure_risk": "HIGH"},
+        "indicator_evidence": {
+            "ema9_two_close_break": True,
+            "macd_opposed": True,
+            "tsi_opposed": True,
+            "structure_break": True,
+        },
+    }
+
+    for setup in setups:
+        tp1 = board.evaluate({
+            "trade_id": f"tp1-{setup}",
+            "side": "BUY", "entry": 100.0, "current_price": 102.0,
+            "atr": 1.0, "roe": 2.0,
+            "remaining_qty": 1.0, "initial_qty": 1.0,
+            "tp1_price": 101.0, "tp2_price": 103.0,
+            "tp1_hit": False, "tp2_hit": False,
+            "strategy_setup_type": setup,
+            "management_authority": "UNIFIED_LIVE_TRADE_MANAGER",
+            "risk_advisor": warning,
+        })
+        assert tp1.action == ggpbot.TradeDecisionType.PARTIAL_CLOSE, setup
+        assert tp1.reason == "TP1_FIXED_50_PERCENT_OF_ORIGINAL_FILLED_QTY", setup
+        assert tp1.params["ratio"] == 0.5
+
+        tp2 = board.evaluate({
+            "trade_id": f"tp2-{setup}",
+            "side": "BUY", "entry": 100.0, "current_price": 104.0,
+            "atr": 1.0, "roe": 4.0,
+            "remaining_qty": 0.5, "initial_qty": 1.0,
+            "tp1_price": 101.0, "tp2_price": 103.0,
+            "tp1_hit": True, "tp2_hit": False,
+            "strategy_setup_type": setup,
+            "management_authority": "UNIFIED_LIVE_TRADE_MANAGER",
+            "risk_advisor": warning,
+        })
+        assert tp2.action == ggpbot.TradeDecisionType.FULL_CLOSE, setup
+        assert tp2.reason == "TP2_FINAL_50_PERCENT_RUNNER_TARGET", setup
+
+
+def test_all_authorized_strategy_setups_share_loss_only_advisor_overlay():
+    import ggpbot
+
+    setups = (
+        "LIQUIDITY_SWEEP_REVERSAL",
+        "FAILED_AUCTION_REVERSAL",
+        "EXHAUSTION_REVERSAL",
+        "TREND_CONTINUATION_RETEST",
+        "ACCEPTANCE_CONTINUATION",
+    )
+    board = ggpbot.TradeManagementBoard()
+    risk_advice = {
+        "recommendation": "PROTECT_OR_REASSESS",
+        "warning_level": 2,
+        "stop_risk_details": {"stop_exposure_risk": "HIGH"},
+        "indicator_evidence": {
+            "ema9_two_close_break": True,
+            "macd_opposed": True,
+            "tsi_opposed": True,
+            "structure_break": True,
+        },
+    }
+    for setup in setups:
+        decision = board.evaluate({
+            "trade_id": f"risk-{setup}",
+            "side": "BUY", "entry": 100.0, "current_price": 98.0,
+            "atr": 1.0, "roe": -2.0,
+            "remaining_qty": 1.0, "initial_qty": 1.0,
+            "tp1_price": 101.0, "tp2_price": 103.0,
+            "tp1_hit": False, "tp2_hit": False,
+            "strategy_setup_type": setup,
+            "management_authority": "UNIFIED_LIVE_TRADE_MANAGER",
+            "risk_advisor": risk_advice,
+        })
+        assert decision.action == ggpbot.TradeDecisionType.THESIS_FAILURE_EXIT, setup
+        assert decision.reason == "wide_stop_ema9_macd_tsi_and_structure_break", setup

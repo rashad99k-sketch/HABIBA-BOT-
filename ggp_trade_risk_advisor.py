@@ -176,12 +176,40 @@ def _indicator_evidence(rows, side, atr_value):
         "tsi_slope_adverse": tsi_fading, "closed_structure_break": structure_break,
     }
     return {"status":"ASSESSED","ema9":e9[-1],"ema9_distance_atr":distance,
-            "ema9_state":ema_state,"ema9_adverse_closes":ema_streak,
+            "ema9_state":ema_state,"ema9_adverse_closes":ema_streak,"ema9_two_close_break":ema_streak >= 2,
             "macd_line":macd[-1],"macd_signal":signal[-1],"macd_histogram":hist[-1],
             "macd_opposed":macd_opp,"macd_cross_opposed":macd_cross,
             "macd_histogram_fading":hist_fading,"tsi":tsi[-1],"tsi_signal":tsi_sig[-1],
             "tsi_opposed":tsi_opp,"tsi_cross_opposed":tsi_cross,"tsi_slope_adverse":tsi_fading,
             "structure_break":structure_break,"reasons":[k for k,v in flags.items() if v]}
+
+
+def early_loss_protection_action(side, roe_pct, advice):
+    """Exit only while losing, with wide-stop exposure and a confirmed multi-signal breakdown."""
+    direction = str(side or "").upper()
+    if direction not in {"BUY", "SELL"} or not isinstance(advice, dict):
+        return "HOLD", "early_loss_protection_unavailable"
+    roe = _num(roe_pct)
+    if roe is None:
+        return "HOLD", "early_loss_protection_roe_unavailable"
+    stop_details = advice.get("stop_risk_details")
+    stop_details = stop_details if isinstance(stop_details, dict) else {}
+    indicator = advice.get("indicator_evidence")
+    indicator = indicator if isinstance(indicator, dict) else {}
+    if str(stop_details.get("stop_exposure_risk") or "").upper() != "HIGH":
+        return "HOLD", "stop_exposure_not_wide"
+    if roe > 0.0:
+        return "HOLD", "positive_trade_uses_existing_profit_protection"
+    # EMA9 breach alone is a pullback warning, not a liquidation signal.
+    # Require two adverse closes, both momentum lines against the trade,
+    # and a closed-candle break of the recent local structure.
+    ema_break = bool(indicator.get("ema9_two_close_break"))
+    macd_opposed = bool(indicator.get("macd_opposed"))
+    tsi_opposed = bool(indicator.get("tsi_opposed"))
+    structure_break = bool(indicator.get("structure_break", indicator.get("closed_structure_break", False)))
+    if ema_break and macd_opposed and tsi_opposed and structure_break:
+        return "EXIT", "wide_stop_ema9_macd_tsi_and_structure_break"
+    return "HOLD", "early_loss_reversal_not_confirmed"
 
 
 class TradeRiskAdvisor:
