@@ -173,10 +173,15 @@ def _indicator_evidence(rows, side, atr_value):
     # ATR normalization makes the threshold portable across symbols and prices.
     macd_gap_atr = abs(macd_gap) / atr_value if atr_value and atr_value > 0 else None
     hist_atr = abs(hist[-1]) / atr_value if atr_value and atr_value > 0 else None
-    macd_converging = (
-        abs(hist[-1]) < abs(hist[-2]) < abs(hist[-3])
-        or (macd_gap_atr is not None and macd_gap_atr <= 0.08)
+    hist_contracting = abs(hist[-1]) < abs(hist[-2]) < abs(hist[-3])
+    prior_hist_atr = abs(hist[-2]) / atr_value if atr_value and atr_value > 0 else None
+    # Require either an actually narrow line gap, a small histogram, or
+    # sustained contraction from an already small prior histogram. A single
+    # fading candle is not enough to call convergence.
+    macd_converging = bool(
+        (macd_gap_atr is not None and macd_gap_atr <= 0.08)
         or (hist_atr is not None and hist_atr <= 0.10)
+        or (hist_contracting and prior_hist_atr is not None and prior_hist_atr <= 0.20)
     )
     tsi_gap = tsi[-1] - tsi_sig[-1]
     tsi_opp = tsi_gap < 0 if buy else tsi_gap > 0
