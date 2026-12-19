@@ -89,6 +89,7 @@ from ggp_market_intelligence import (
 from ggp_institutional_bridge import build_liquidity_pools
 from location_authority import validate_location_zone
 from trend_momentum_authority import evaluate_trend_momentum_gate
+from macd_tsi_confluence import score_macd_tsi_confluence
 from ggp_trade_risk_advisor import TradeRiskAdvisor
 _TRADE_RISK_ADVISOR = TradeRiskAdvisor()
 
@@ -6262,37 +6263,25 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
     if not PAPER_MODE and MODE_LIVE:
         institutional_ctx = _get_institutional_entry_context()
         if institutional_ctx:
-            # The authorized institutional frame is the validated, closed M15 frame.
-            # Do not let a lower-timeframe setup or reversal label override the
-            # primary trend; MACD and TSI must independently support the same side.
-            # The authoritative strategy candle interval is the configured exchange
-            # interval; scanner refresh cadence is a separate setting and must never
-            # be treated as evidence that the underlying candles are M15.
+            # MACD + TSI are graded confluence for every institutional setup.
+            # They inform candidate quality; they do not veto a structurally valid
+            # reversal or continuation setup. Structural authorization remains below.
             primary_timeframe = str(INTERVAL).strip().lower()
-            is_primary_m15 = primary_timeframe in {"15m", "15min", "15"}
-            if not is_primary_m15:
-                momentum_gate = {
-                    "status": "WAIT",
-                    "reason": "PRIMARY_TIMEFRAME_NOT_M15",
-                    "trend": "UNKNOWN",
-                    "macd": "UNKNOWN",
-                    "tsi": "UNKNOWN",
-                }
+            if primary_timeframe in {"15m", "15min", "15"}:
+                momentum_gate = score_macd_tsi_confluence(df, side)
             else:
-                momentum_gate = evaluate_trend_momentum_gate(df, side)
-            gate_status = str(momentum_gate.get("status", "WAIT")).upper()
+                momentum_gate = {"score": 0.0, "max_score": 18.0, "state": "UNAVAILABLE",
+                                 "reason": "PRIMARY_TIMEFRAME_NOT_M15", "macd": "UNKNOWN", "tsi": "UNKNOWN",
+                                 "fresh_cross": False, "expansion": False, "reasons": []}
+            institutional_ctx["macd_tsi_confluence"] = dict(momentum_gate)
             log_execution(
-                f"[TREND_MOMENTUM_GATE] {symbol} {side} status={gate_status} "
-                f"reason={momentum_gate.get('reason')} "
-                f"trend={momentum_gate.get('trend', 'UNKNOWN')} "
-                f"macd={momentum_gate.get('macd', 'UNKNOWN')} "
-                f"tsi={momentum_gate.get('tsi', 'UNKNOWN')}",
-                "INFO" if gate_status == "ACCEPT" else "WARN",
-                debounce_key=f"trend_momentum_gate:{symbol}:{side}:{gate_status}:{momentum_gate.get('reason')}",
+                f"[MACD_TSI_CONFLUENCE] {symbol} {side} score={momentum_gate.get('score', 0)}/"
+                f"{momentum_gate.get('max_score', 18)} state={momentum_gate.get('state')} "
+                f"MACD={momentum_gate.get('macd')} TSI={momentum_gate.get('tsi')} "
+                f"fresh_cross={bool(momentum_gate.get('fresh_cross'))}",
+                "INFO", debounce_key=f"macd_tsi_confluence:{symbol}:{side}:{momentum_gate.get('state')}",
                 debounce_sec=10,
             )
-            if gate_status != "ACCEPT":
-                return False
             setup = str(institutional_ctx.get("setup_type", "")).upper()
             evidence = [str(x).lower() for x in institutional_ctx.get("evidence", [])]
             if setup in ("REVERSAL_ENGINE", "LIQUIDITY_SWEEP_REVERSAL"):
