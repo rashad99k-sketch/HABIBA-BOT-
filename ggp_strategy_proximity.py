@@ -14,7 +14,6 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
-from macd_tsi_confluence import score_macd_tsi_confluence
 
 _REQUIRED = ("timestamp", "open", "high", "low", "close", "volume")
 _UNIVERSE_LOCK = threading.RLock()
@@ -217,13 +216,6 @@ def score_strategy_proximity(frame: Any, timeframe_seconds: int = 900,
     else:
         failed.append("price_extended_from_session_vwap")
 
-    momentum = score_macd_tsi_confluence(x, trend if trend in ("BUY", "SELL") else "BUY")
-    momentum_side = "BUY" if macd_h > 0 and tsi > 0 else "SELL" if macd_h < 0 and tsi < 0 else "NEUTRAL"
-    # Momentum contributes graded confluence points; it is not a standalone veto.
-    score += float(momentum.get("score", 0.0))
-    reasons.extend(f"momentum:{item}" for item in momentum.get("reasons", []))
-    if momentum_side not in ("NEUTRAL", trend):
-        failed.append("momentum_opposes_m15_trend")
     if vol_ratio >= 0.8:
         score += 10; reasons.append("volume_not_thin")
     else:
