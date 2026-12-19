@@ -14,7 +14,7 @@ import pandas as pd
 def score_macd_tsi_confluence(frame: Any, side: str) -> Dict[str, Any]:
     direction = str(side or "").strip().upper()
     result: Dict[str, Any] = {
-        "score": 0.0, "max_score": 20.0, "state": "UNAVAILABLE",
+        "score": 0.0, "max_score": 18.0, "state": "UNAVAILABLE",
         "reasons": [], "macd": "UNKNOWN", "tsi": "UNKNOWN",
         "fresh_cross": False, "expansion": False,
     }
