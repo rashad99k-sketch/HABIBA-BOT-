@@ -247,3 +247,48 @@ def test_indicator_evidence_reports_ema9_macd_and_tsi():
     assert "macd_opposed" in result
     assert "tsi_opposed" in result
     assert "structure_break" in result
+
+
+def test_wide_stop_early_exit_requires_ema9_break_and_both_momentum_indicators():
+    from ggp_trade_risk_advisor import early_loss_protection_action
+    advice = {
+        "stop_risk_details": {"stop_exposure_risk": "HIGH"},
+        "indicator_evidence": {
+            "ema9_two_close_break": True,
+            "macd_opposed": True,
+            "tsi_opposed": True,
+            "closed_structure_break": False,
+        },
+    }
+    action, reason = early_loss_protection_action("BUY", -3.0, advice)
+    assert action == "EXIT"
+    assert reason == "wide_stop_ema9_break_macd_tsi_thesis_failure"
+
+
+def test_single_ema9_close_or_healthy_pullback_does_not_trigger_early_exit():
+    from ggp_trade_risk_advisor import early_loss_protection_action
+    advice = {
+        "stop_risk_details": {"stop_exposure_risk": "HIGH"},
+        "indicator_evidence": {
+            "ema9_two_close_break": False,
+            "macd_opposed": False,
+            "tsi_opposed": False,
+            "closed_structure_break": False,
+        },
+    }
+    assert early_loss_protection_action("BUY", -1.5, advice)[0] == "HOLD"
+
+
+def test_early_loss_exit_is_bounded_and_does_not_exit_positive_trade():
+    from ggp_trade_risk_advisor import early_loss_protection_action
+    advice = {
+        "stop_risk_details": {"stop_exposure_risk": "HIGH"},
+        "indicator_evidence": {
+            "ema9_two_close_break": True,
+            "macd_opposed": True,
+            "tsi_opposed": True,
+            "closed_structure_break": True,
+        },
+    }
+    assert early_loss_protection_action("BUY", -9.0, advice)[0] == "HOLD"
+    assert early_loss_protection_action("BUY", 0.5, advice)[0] == "HOLD"
