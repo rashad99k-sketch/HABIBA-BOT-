@@ -6423,8 +6423,6 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 estimated_stop_loss / margin * 100.0 if margin > 0 else 0.0
             ),
             "trade_type": trade_type, "entry_type": entry_type,
-        "strategy_setup_type": str(institutional_entry_ctx.get("setup_type") or trade_type or "UNKNOWN").upper(),
-        "management_authority": "UNIFIED_LIVE_TRADE_MANAGER",
             "strategy_setup_type": str(institutional_entry_ctx.get("setup_type") or trade_type or "UNKNOWN").upper(),
             "management_authority": "UNIFIED_LIVE_TRADE_MANAGER", "be_done": False,
             "zone_event": "INSIDE_ZONE" if safe_float(institutional_entry_ctx.get("entry_zone_low"), 0.0) > 0 else "INSUFFICIENT_DATA",
@@ -6512,6 +6510,8 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         "tp1_price": tp1, "tp2_price": tp2, "synthetic_tp1": tp1,
         "initial_qty": qty, "qty": qty, "remaining_qty": qty,
         "trade_type": trade_type, "entry_type": entry_type,
+        "strategy_setup_type": str(institutional_entry_ctx.get("setup_type") or trade_type or "UNKNOWN").upper(),
+        "management_authority": "UNIFIED_LIVE_TRADE_MANAGER",
         "margin_allocation_pct": margin_percent, "position_leverage": LEVERAGE,
         "estimated_stop_loss_usdt": sizing.estimated_loss_at_stop,
         "estimated_stop_loss_pct_of_margin": sizing.estimated_risk_pct,
