@@ -220,6 +220,22 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
     })
     monkeypatch.setattr(ggpbot, "get_ohlcv_safe", lambda *a, **k: frame)
     monkeypatch.setattr(ggpbot, "get_ticker_safe", lambda *a, **k: price)
+    # This file verifies sizing and order-quantity propagation, not the
+    # independent M15 trend/MACD/TSI authorization policy. Supply an explicit
+    # accepted authority result so the test reaches sizing for both directions
+    # without weakening production entry checks.
+    monkeypatch.setattr(
+        ggpbot,
+        "_evaluate_unified_entry_authority",
+        lambda _symbol, _side, _context: {
+            "status": "ACCEPT",
+            "reason": "TEST_SIZING_AUTHORITY_ACCEPTED",
+            "trend": "ALIGNED",
+            "macd": "SUPPORTING",
+            "tsi": "SUPPORTING",
+            "bars": len(frame),
+        },
+    )
     monkeypatch.setattr(ggpbot, "update_position_dashboard", lambda *a, **k: None)
     monkeypatch.setattr(ggpbot, "tg_entry", lambda *a, **k: None)
     monkeypatch.setattr(ggpbot, "_live_manager", type("M", (), {"start_trade": lambda *a, **k: None})())
