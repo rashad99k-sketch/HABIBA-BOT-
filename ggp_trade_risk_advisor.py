@@ -186,7 +186,6 @@ def _indicator_evidence(rows, side, atr_value):
     ema_touch = last_low is not None and last_high is not None and last_low <= e9[-1] <= last_high
     ema_retest_reclaimed = bool(
         ema_touch and (closes[-1] >= e9[-1] if buy else closes[-1] <= e9[-1])
-        and (closes[-2] < e9[-2] if buy else closes[-2] > e9[-2])
     )
     ema_state = ("EMA9_BREAKDOWN" if ema_streak >= 2 else
                  "EMA9_RETEST_RECLAIMED" if ema_retest_reclaimed else
