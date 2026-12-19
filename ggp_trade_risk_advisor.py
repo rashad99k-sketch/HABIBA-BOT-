@@ -200,10 +200,6 @@ def early_loss_protection_action(side, roe_pct, advice):
         return "HOLD", "stop_exposure_not_wide"
     if roe > 0.0:
         return "HOLD", "positive_trade_uses_existing_profit_protection"
-    max_loss = abs(_num(advice.get("early_exit_max_loss_roe")) or 8.0)
-    if roe < -max_loss:
-        return "HOLD", "early_loss_window_expired"
-
     # EMA9 breach alone is a pullback warning, not a liquidation signal.
     # Require two adverse closes, both momentum lines against the trade,
     # and a closed-candle break of the recent local structure.
