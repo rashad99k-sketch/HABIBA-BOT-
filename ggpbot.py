@@ -2668,6 +2668,59 @@ def _close_failure(message, *, unresolved=True):
     return False
 
 
+def _close_quantity_preflight(symbol, requested, *, full_close=False):
+    """Return a safely representable reduce quantity without ever rounding up.
+
+    Uses BingX/CCXT market metadata. Missing metadata needed to validate a
+    minimum is treated as a local block, not as an ambiguous exchange write.
+    """
+    try:
+        sym = normalize_symbol(symbol)
+        market = ex.market(sym)
+        requested = float(requested)
+        if not math.isfinite(requested) or requested <= 0:
+            return None, "requested close quantity is not positive and finite"
+        normalized = float(ex.amount_to_precision(sym, requested))
+        tolerance = max(abs(requested) * 1e-10, 1e-12)
+        if not math.isfinite(normalized) or normalized <= 0:
+            return None, "close quantity rounds to zero at exchange precision"
+        if normalized > requested + tolerance:
+            return None, (
+                f"precision normalization would increase close quantity "
+                f"({requested:.12g} -> {normalized:.12g})"
+            )
+        limits = market.get("limits") if isinstance(market.get("limits"), dict) else {}
+        amount_limits = limits.get("amount") if isinstance(limits.get("amount"), dict) else {}
+        cost_limits = limits.get("cost") if isinstance(limits.get("cost"), dict) else {}
+        min_amount = safe_float(amount_limits.get("min"), 0.0)
+        min_cost = safe_float(cost_limits.get("min"), 0.0)
+        if min_amount > 0 and normalized + tolerance < min_amount:
+            return None, f"normalized quantity {normalized:.12g} is below exchange minimum {min_amount:.12g}"
+        if min_cost > 0:
+            contract_size = market.get("contractSize")
+            if contract_size in (None, ""):
+                return None, "market contractSize unavailable; cannot validate exchange minimum notional"
+            mark_price = safe_float(STATE.get("mark_price"), 0.0)
+            if mark_price <= 0:
+                mark_price = safe_float(get_ticker_safe(sym), 0.0)
+            if mark_price <= 0:
+                return None, "mark price unavailable; cannot validate exchange minimum notional"
+            estimated_cost = normalized * float(contract_size) * mark_price
+            if estimated_cost + max(min_cost * 1e-10, 1e-12) < min_cost:
+                return None, (
+                    f"normalized close notional {estimated_cost:.12g} is below "
+                    f"exchange minimum {min_cost:.12g}"
+                )
+        if full_close and requested - normalized > max(requested * 0.002, 1e-10):
+            return None, (
+                f"full-close quantity cannot be represented without leaving dust "
+                f"(requested={requested:.12g}, normalized={normalized:.12g})"
+            )
+        return normalized, None
+    except Exception as exc:
+        return None, f"close quantity preflight failed: {type(exc).__name__}: {exc}"
+
+
 def _verified_market_reduce_impl(symbol, qty=None, *, ratio=None, target_remaining_qty=None,
                             close_reason="BOT_STRICT_CLOSE"):
     """Submit one reduce-only MARKET order and verify the actual BingX position delta.
@@ -2756,10 +2809,18 @@ def _verified_market_reduce_impl(symbol, qty=None, *, ratio=None, target_remaini
         return False
 
     sym = normalize_symbol(symbol)
+    requested, preflight_error = _close_quantity_preflight(
+        sym, requested,
+        full_close=(qty is None and ratio is None and target_remaining_qty is None),
+    )
+    if preflight_error:
+        log_execution(f"[CLOSE_PREFLIGHT] {symbol}: {preflight_error}; no MARKET order submitted", "WARN")
+        # A local validation failure is not an exchange submission and must not
+        # set/clear the global recovery-entry gate owned by other subsystems.
+        STATE.update({"execution_unresolved": False, "close_reconciliation_required": False,
+                      "last_close_rejection_kind": "LOCAL_PRECHECK"})
+        return False
     try:
-        requested = float(ex.amount_to_precision(sym, requested))
-        if requested <= 0:
-            return _close_failure("close quantity rounded to zero", unresolved=False)
         close_side = "sell" if side == "BUY" else "buy"
         mode_result = BingXPositionModeAdapter(ex).read(sym)
         if mode_result.mode is PositionMode.UNKNOWN:
@@ -2807,6 +2868,37 @@ def _verified_market_reduce_impl(symbol, qty=None, *, ratio=None, target_remaini
             if len(bot_ids) > 50:
                 del bot_ids[:-50]
         _persist_trade_journal_snapshot(force=True) if "_persist_trade_journal_snapshot" in globals() else None
+    except ccxt.InvalidOrder as exc:
+        # CCXT InvalidOrder is a definitive validation rejection. Reconcile the
+        # live position before releasing this close attempt; never retry MARKET.
+        reject_status, reject_position = fetch_position_tri_state(symbol)
+        if reject_status == "OPEN":
+            exchange_qty = _position_contracts(reject_position)
+            if exchange_qty > 0 and abs(exchange_qty - before) <= max(before * 0.002, 1e-10):
+                STATE.update({
+                    "remaining_qty": exchange_qty, "exchange_qty": exchange_qty,
+                    "execution_unresolved": False, "close_reconciliation_required": False,
+                    "pending_close_order_id": None, "pending_close_client_order_id": None,
+                    "pending_close_reason": None, "pending_close_before_qty": 0.0,
+                    "pending_close_requested_qty": 0.0, "pending_close_target_remaining_qty": None,
+                    "pending_close_started_at": 0.0, "last_close_rejection_kind": "EXCHANGE_REJECTED",
+                })
+                TRADE_STATE["qty"] = exchange_qty
+                if "_persist_trade_journal_snapshot" in globals():
+                    _persist_trade_journal_snapshot(force=True)
+                log_execution(
+                    f"[CLOSE_REJECTED] BingX rejected close before fill; position remains OPEN "
+                    f"qty={exchange_qty:.10f}; reason={type(exc).__name__}: {exc}",
+                    "WARN",
+                )
+                return False
+        elif reject_status == "FLAT":
+            _clear_confirmed_flat(symbol, reason="EXCHANGE_FLAT_AFTER_REJECTED_CLOSE")
+            return False
+        return _close_failure(
+            f"InvalidOrder received but position reconciliation is {reject_status}; "
+            f"manual/periodic reconciliation required: {exc}"
+        )
     except Exception as exc:
         return _close_failure(f"market close submission ambiguous: {type(exc).__name__}: {exc}")
 
