@@ -186,6 +186,12 @@ def _indicator_evidence(rows, side, atr_value):
         or (hist_atr is not None and hist_atr <= 0.10)
         or (hist_contracting and prior_hist_atr is not None and prior_hist_atr <= 0.20)
     )
+    if not macd_converging and hist_contracting and len(hist) >= 4:
+        # A decelerating MACD histogram is meaningful when contraction persists
+        # across three closed bars and the last bar is not re-expanding.
+        macd_converging = (
+            abs(hist[-1]) < abs(hist[-2]) < abs(hist[-3]) < abs(hist[-4])
+        )
     tsi_gap = tsi[-1] - tsi_sig[-1]
     tsi_opp = tsi_gap < 0 if buy else tsi_gap > 0
     tsi_cross = (tsi_gap < 0 <= (tsi[-2] - tsi_sig[-2]) if buy else tsi_gap > 0 >= (tsi[-2] - tsi_sig[-2]))
