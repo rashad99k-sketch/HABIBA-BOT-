@@ -2562,13 +2562,6 @@ class TradeManagementBoard:
         if ctx.get("emergency_exit"):
             return decision(TradeDecisionType.EMERGENCY_EXIT, str(ctx.get("emergency_reason") or "emergency_exit"))
 
-        # Loss-only emergency overlay: normal TP1/TP2/BE/trailing policy below is unchanged.
-        # Require wide-stop exposure, two closed-candle EMA9 closes against the trade,
-        # opposing MACD and TSI, and a closed-candle structure break.
-        advisor = ctx.get("risk_advisor") if isinstance(ctx.get("risk_advisor"), dict) else {}
-        early_action, early_reason = early_loss_protection_action(side, roe, advisor)
-        if early_action == "EXIT":
-            return decision(TradeDecisionType.THESIS_FAILURE_EXIT, early_reason)
         # A failed breakout is supporting thesis evidence, not an independent
         # exit signal. Require a fresh same-side event and two adjacent closed
         # candles confirming price remained back inside the causal zone.
@@ -2669,6 +2662,13 @@ class TradeManagementBoard:
             if tp2_price > 0 and target_reached(side, current, tp2_price):
                 return decision(TradeDecisionType.FULL_CLOSE, "TP2_FINAL_50_PERCENT_RUNNER_TARGET",
                                 close_reason="TP2")
+
+        # The risk advisor is a loss-only overlay, never a profit manager.
+        # Evaluate it only after the common TP1/TP2 targets have had priority.
+        advisor = ctx.get("risk_advisor") if isinstance(ctx.get("risk_advisor"), dict) else {}
+        early_action, early_reason = early_loss_protection_action(side, roe, advisor)
+        if early_action == "EXIT":
+            return decision(TradeDecisionType.THESIS_FAILURE_EXIT, early_reason)
 
         # BE+ and trailing apply to the verified remaining runner only.
         if tp1_hit and not ctx.get("be_done"):
