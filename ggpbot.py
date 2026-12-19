@@ -2682,8 +2682,8 @@ def _close_quantity_preflight(symbol, requested, *, full_close=False):
             return None, "requested close quantity is not positive and finite"
         normalized = float(ex.amount_to_precision(sym, requested))
         tolerance = max(abs(requested) * 1e-10, 1e-12)
-        if not math.isfinite(normalized) or normalized <= 0:
-            return None, "close quantity rounds to zero at exchange precision"
+        if not math.isfinite(normalized) or normalized < 0:
+            return None, "exchange precision returned an invalid close quantity"
         if normalized > requested + tolerance:
             return None, (
                 f"precision normalization would increase close quantity "
@@ -2694,6 +2694,8 @@ def _close_quantity_preflight(symbol, requested, *, full_close=False):
         cost_limits = limits.get("cost") if isinstance(limits.get("cost"), dict) else {}
         min_amount = safe_float(amount_limits.get("min"), 0.0)
         min_cost = safe_float(cost_limits.get("min"), 0.0)
+        if normalized <= 0:
+            return None, "close quantity rounds to zero at exchange precision"
         if min_amount > 0 and normalized + tolerance < min_amount:
             return None, f"normalized quantity {normalized:.12g} is below exchange minimum {min_amount:.12g}"
         if min_cost > 0:
