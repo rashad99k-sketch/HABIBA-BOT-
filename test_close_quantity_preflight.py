@@ -50,9 +50,8 @@ def test_close_preflight_blocks_full_close_that_would_leave_dust(monkeypatch):
 
 def test_close_preflight_validates_minimum_notional_using_contract_size(monkeypatch):
     monkeypatch.setattr(ggpbot, "ex", _MarketExchange(min_cost=10.0, contract_size=1.0))
-    monkeypatch.setattr(ggpbot, "get_ticker_safe", lambda symbol: 20.0)
-    monkeypatch.setattr(ggpbot.STATE, "get", ggpbot.STATE.get)
-    ggpbot.STATE["mark_price"] = 20.0
+    monkeypatch.setattr(ggpbot, "get_ticker_safe", lambda symbol: 30.0)
+    monkeypatch.setitem(ggpbot.STATE, "mark_price", 30.0)
     normalized, error = ggpbot._close_quantity_preflight("LTC/USDT:USDT", 0.4)
     assert normalized == pytest.approx(0.4)
     assert error is None
