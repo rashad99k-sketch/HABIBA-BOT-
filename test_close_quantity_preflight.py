@@ -36,7 +36,7 @@ def test_close_preflight_blocks_quantity_below_exchange_minimum(monkeypatch):
     monkeypatch.setattr(ggpbot, "ex", _MarketExchange(minimum=0.1))
     normalized, error = ggpbot._close_quantity_preflight("LTC/USDT:USDT", 0.09)
     assert normalized is None
-    assert "below exchange minimum" in error
+    assert "rounds to zero" in error
 
 
 def test_close_preflight_blocks_full_close_that_would_leave_dust(monkeypatch):
@@ -45,7 +45,7 @@ def test_close_preflight_blocks_full_close_that_would_leave_dust(monkeypatch):
         "LTC/USDT:USDT", 0.26, full_close=True
     )
     assert normalized is None
-    assert "leave dust" in error
+    assert "leaving dust" in error
 
 
 def test_close_preflight_validates_minimum_notional_using_contract_size(monkeypatch):
