@@ -10585,7 +10585,16 @@ def smart_opportunity_selection():
             item["macd_tsi_confluence_state"] = momentum_confluence.get("state", "UNAVAILABLE")
             item["macd_tsi_fresh_cross"] = bool(momentum_confluence.get("fresh_cross", False))
             item["macd_tsi_expansion"] = bool(momentum_confluence.get("expansion", False))
-            item["score"] = float(item.get("score", item.get("discovery_score", 0.0)) or 0.0) + item["macd_tsi_confluence_score"]
+            existing_score = float(item.get("score", item.get("discovery_score", 0.0)) or 0.0)
+            # RORO decisions already include these points in their engine score;
+            # other legacy strategy paths receive the shared score here once.
+            roro_scored_setups = {
+                "LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL",
+                "EXHAUSTION_REVERSAL", "TREND_CONTINUATION_RETEST",
+                "ACCEPTANCE_CONTINUATION",
+            }
+            if str(item.get("setup_type", "")).upper() not in roro_scored_setups:
+                item["score"] = min(100.0, existing_score + item["macd_tsi_confluence_score"])
             existing_evidence = item.get("evidence")
             if isinstance(existing_evidence, list):
                 existing_evidence.extend(
