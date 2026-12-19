@@ -89,7 +89,7 @@ from ggp_market_intelligence import (
 from ggp_institutional_bridge import build_liquidity_pools
 from location_authority import validate_location_zone
 from trend_momentum_authority import evaluate_trend_momentum_gate
-from ggp_trade_risk_advisor import TradeRiskAdvisor
+from ggp_trade_risk_advisor import TradeRiskAdvisor, early_loss_protection_action
 _TRADE_RISK_ADVISOR = TradeRiskAdvisor()
 
 # Observational only: all routine trade-management decisions still come from
@@ -2560,9 +2560,14 @@ class TradeManagementBoard:
         if ctx.get("emergency_exit"):
             return decision(TradeDecisionType.EMERGENCY_EXIT, str(ctx.get("emergency_reason") or "emergency_exit"))
 
-        # Only a closed-candle, multi-factor thesis failure can request an advisor exit.
-        # Stop width or a single weakening indicator never triggers an order.
+        # Bounded early-loss protection: a wide original stop alone is not enough.
+        # Require two closed-candle EMA9 closes against the position, opposing
+        # MACD and TSI, and a still-manageable loss. Single pullbacks remain HOLD.
         advisor = ctx.get("risk_advisor") if isinstance(ctx.get("risk_advisor"), dict) else {}
+        early_action, early_reason = early_loss_protection_action(side, roe, advisor)
+        if early_action == "EXIT":
+            return decision(TradeDecisionType.THESIS_FAILURE_EXIT, early_reason)
+        # Existing multi-factor advisor exit remains the fallback authority.
         if (str(advisor.get("recommendation") or "").upper() == "THESIS_FAILURE_EXIT"
                 and int(safe_float(advisor.get("warning_level"), 0)) >= 3):
             return decision(TradeDecisionType.THESIS_FAILURE_EXIT,
