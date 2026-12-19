@@ -2957,7 +2957,36 @@ def _verified_market_reduce_impl(symbol, qty=None, *, ratio=None, target_remaini
             f"manual/periodic reconciliation required: {exc}"
         )
     except Exception as exc:
-        return _close_failure(f"market close submission ambiguous: {type(exc).__name__}: {exc}")
+        # The request may have reached BingX even when the client received no
+        # acknowledgement. Reconcile the position once for diagnostics, but do
+        # not infer a fill and never submit a second MARKET order here.
+        try:
+            ambiguous_status, ambiguous_position = fetch_position_tri_state(symbol)
+            ambiguous_qty = (
+                _position_contracts(ambiguous_position)
+                if ambiguous_status == "OPEN" else 0.0
+            )
+            if ambiguous_status == "OPEN":
+                detail = (
+                    f"position remains OPEN; before={before:.10f}, "
+                    f"observed={ambiguous_qty:.10f}"
+                )
+            elif ambiguous_status == "FLAT":
+                detail = "exchange currently reports FLAT; fill attribution remains unverified"
+            else:
+                detail = "exchange position reconciliation is UNKNOWN"
+        except Exception as reconcile_exc:
+            ambiguous_status, ambiguous_qty = "UNKNOWN", 0.0
+            detail = f"position reconciliation raised {type(reconcile_exc).__name__}: {reconcile_exc}"
+        STATE.update({
+            "last_close_rejection_kind": "AMBIGUOUS_SUBMISSION",
+            "last_close_reconciliation_status": ambiguous_status,
+            "last_close_reconciliation_qty": ambiguous_qty,
+        })
+        return _close_failure(
+            f"market close submission ambiguous ({type(exc).__name__}: {exc}); "
+            f"{detail}; no retry submitted"
+        )
 
     post_status, post_position, order_state = "UNKNOWN", None, order
     after = before
