@@ -220,6 +220,18 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
     })
     monkeypatch.setattr(ggpbot, "get_ohlcv_safe", lambda *a, **k: frame)
     monkeypatch.setattr(ggpbot, "get_ticker_safe", lambda *a, **k: price)
+
+    # Isolate this integration test to sizing/quantity propagation. The
+    # independent trend/MACD/TSI gate is tested in its own suite; this fixture
+    # supplies an accepted decision without changing production entry checks.
+    monkeypatch.setattr(
+        ggpbot, "_evaluate_unified_entry_authority",
+        lambda _symbol, _side, _context: {
+            "status": "ACCEPT", "reason": "TEST_SIZING_AUTHORITY_ACCEPTED",
+            "trend": "ALIGNED", "macd": "SUPPORTING", "tsi": "SUPPORTING",
+            "bars": len(frame),
+        },
+    )
     monkeypatch.setattr(ggpbot, "update_position_dashboard", lambda *a, **k: None)
     monkeypatch.setattr(ggpbot, "tg_entry", lambda *a, **k: None)
     monkeypatch.setattr(ggpbot, "_live_manager", type("M", (), {"start_trade": lambda *a, **k: None})())
@@ -472,6 +484,17 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
     })
     monkeypatch.setattr(ggpbot, "get_ohlcv_safe", lambda *a, **k: frame)
     monkeypatch.setattr(ggpbot, "get_ticker_safe", lambda *a, **k: price)
+
+    # Isolate sizing/quantity integration from the independent entry policy.
+    # Dedicated MACD/TSI authority tests cover real indicator decisions.
+    monkeypatch.setattr(
+        ggpbot, "_evaluate_unified_entry_authority",
+        lambda _symbol, _side, _context: {
+            "status": "ACCEPT", "reason": "TEST_SIZING_AUTHORITY_ACCEPTED",
+            "trend": "ALIGNED", "macd": "SUPPORTING", "tsi": "SUPPORTING",
+            "bars": len(frame),
+        },
+    )
     monkeypatch.setattr(ggpbot, "update_position_dashboard", lambda *a, **k: None)
     monkeypatch.setattr(ggpbot, "tg_entry", lambda *a, **k: None)
     monkeypatch.setattr(ggpbot, "_live_manager", type("M", (), {"start_trade": lambda *a, **k: None})())

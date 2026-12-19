@@ -19,6 +19,7 @@ from enum import Enum
 from collections import deque
 import queue
 import logging
+from decimal import Decimal, ROUND_DOWN, InvalidOperation
 from logging.handlers import RotatingFileHandler
 from dataclasses import dataclass, field
 from html import escape as html_escape
@@ -2668,6 +2669,115 @@ def _close_failure(message, *, unresolved=True):
     return False
 
 
+def _close_quantity_preflight(symbol, requested, *, full_close=False):
+    """Validate a reduce quantity against CCXT and BingX-native market rules.
+
+    The helper is deliberately local to the MARKET-close path. It never writes
+    orders and never changes the global entry/recovery gate.
+    """
+    try:
+        sym = normalize_symbol(symbol)
+        market = ex.market(sym) or {}
+        if not isinstance(market, dict):
+            return None, "exchange market metadata is invalid"
+        info = market.get("info") if isinstance(market.get("info"), dict) else {}
+        limits = market.get("limits") if isinstance(market.get("limits"), dict) else {}
+        amount_limits = limits.get("amount") if isinstance(limits.get("amount"), dict) else {}
+        precision = market.get("precision") if isinstance(market.get("precision"), dict) else {}
+
+        def positive_number(*values):
+            for value in values:
+                try:
+                    number = float(value)
+                    if math.isfinite(number) and number > 0:
+                        return number
+                except (TypeError, ValueError, OverflowError):
+                    continue
+            return 0.0
+
+        requested_value = positive_number(requested)
+        if requested_value <= 0:
+            return None, "requested close quantity is not positive and finite"
+
+        min_amount = positive_number(
+            amount_limits.get("min"), info.get("tradeMinQuantity"),
+            info.get("minQty"), info.get("minQuantity"),
+        )
+        # CCXT's amount_to_precision can round to nearest depending on precision
+        # mode. First ask CCXT for the exchange-formatted amount, then independently
+        # floor from explicit market precision if CCXT rounded the close upward.
+        try:
+            precision_result = float(ex.amount_to_precision(sym, requested_value))
+        except Exception as exc:
+            return None, f"close quantity precision validation failed: {type(exc).__name__}: {exc}"
+        if not math.isfinite(precision_result) or precision_result <= 0:
+            if min_amount > 0 and requested_value + max(min_amount * 1e-10, 1e-12) < min_amount:
+                return None, (
+                    f"requested close quantity {requested_value:.12g} is below exchange minimum "
+                    f"{min_amount:.12g}; amount precision rounds it to zero"
+                )
+            return None, "close quantity rounds to zero at exchange precision"
+
+        normalized = precision_result
+        tolerance = max(requested_value * 1e-12, 1e-12)
+        if precision_result > requested_value + tolerance:
+            raw_precision = positive_number(precision.get("amount"))
+            if raw_precision <= 0:
+                return None, (
+                    f"amount_to_precision rounded upward ({requested_value:.12g} -> "
+                    f"{precision_result:.12g}) and exchange amount step is unavailable"
+                )
+            try:
+                raw = Decimal(str(requested_value))
+                mode = getattr(ex, "precisionMode", getattr(ccxt, "DECIMAL_PLACES", 2))
+                tick_mode = getattr(ccxt, "TICK_SIZE", 4)
+                significant_mode = getattr(ccxt, "SIGNIFICANT_DIGITS", 3)
+                if mode == tick_mode:
+                    step = Decimal(str(raw_precision))
+                elif mode == significant_mode:
+                    digits = int(raw_precision)
+                    if digits <= 0:
+                        raise ValueError("invalid significant-digit precision")
+                    exponent = raw.adjusted() - digits + 1
+                    step = Decimal(1).scaleb(exponent)
+                else:
+                    places = int(raw_precision)
+                    if places < 0:
+                        raise ValueError("invalid decimal-place precision")
+                    step = Decimal(1).scaleb(-places)
+                if step <= 0:
+                    raise ValueError("non-positive amount step")
+                normalized = float((raw / step).to_integral_value(rounding=ROUND_DOWN) * step)
+            except (InvalidOperation, TypeError, ValueError, OverflowError) as exc:
+                return None, f"unable to floor close quantity using exchange precision: {exc}"
+
+        if not math.isfinite(normalized) or normalized < 0:
+            return None, "exchange precision returned an invalid close quantity"
+        if normalized > requested_value + tolerance:
+            return None, "safe close normalization would increase requested quantity"
+        if min_amount > 0 and normalized + max(min_amount * 1e-10, 1e-12) < min_amount:
+            return None, (
+                f"normalized close quantity {normalized:.12g} is below exchange minimum "
+                f"{min_amount:.12g}"
+            )
+        if normalized <= 0:
+            return None, "close quantity rounds to zero at exchange precision"
+
+        if full_close and requested_value - normalized > max(requested_value * 1e-10, 1e-12):
+            return None, (
+                f"full-close quantity cannot be represented without leaving dust "
+                f"(requested={requested_value:.12g}, normalized={normalized:.12g})"
+            )
+
+        # Opening-order minimum-notional metadata is not proof that BingX
+        # rejects a smaller reduce-only close. Do not block a live position
+        # from being reduced on this assumption; enforce quantity precision
+        # and amount constraints above.
+        return normalized, None
+    except Exception as exc:
+        return None, f"close quantity preflight failed: {type(exc).__name__}: {exc}"
+
+
 def _verified_market_reduce_impl(symbol, qty=None, *, ratio=None, target_remaining_qty=None,
                             close_reason="BOT_STRICT_CLOSE"):
     """Submit one reduce-only MARKET order and verify the actual BingX position delta.
@@ -2756,10 +2866,18 @@ def _verified_market_reduce_impl(symbol, qty=None, *, ratio=None, target_remaini
         return False
 
     sym = normalize_symbol(symbol)
+    requested, preflight_error = _close_quantity_preflight(
+        sym, requested,
+        full_close=(requested >= before - max(before * 1e-10, 1e-12)),
+    )
+    if preflight_error:
+        log_execution(f"[CLOSE_PREFLIGHT] {symbol}: {preflight_error}; no MARKET order submitted", "WARN")
+        # No exchange write occurred. Preserve all pre-existing recovery/entry
+        # gates; this close path does not own RECOVERY_BLOCK_ENTRIES.
+        STATE.update({"last_close_rejection_kind": "LOCAL_PRECHECK",
+                      "last_close_blocked_reason": str(preflight_error)})
+        return False
     try:
-        requested = float(ex.amount_to_precision(sym, requested))
-        if requested <= 0:
-            return _close_failure("close quantity rounded to zero", unresolved=False)
         close_side = "sell" if side == "BUY" else "buy"
         mode_result = BingXPositionModeAdapter(ex).read(sym)
         if mode_result.mode is PositionMode.UNKNOWN:
@@ -2807,8 +2925,75 @@ def _verified_market_reduce_impl(symbol, qty=None, *, ratio=None, target_remaini
             if len(bot_ids) > 50:
                 del bot_ids[:-50]
         _persist_trade_journal_snapshot(force=True) if "_persist_trade_journal_snapshot" in globals() else None
+    except ccxt.InvalidOrder as exc:
+        # CCXT InvalidOrder is a definitive validation rejection only if the
+        # position readback also succeeds. If reconciliation itself fails, keep
+        # the close unresolved and the recovery gate closed.
+        try:
+            reject_status, reject_position = fetch_position_tri_state(symbol)
+        except Exception as reconcile_exc:
+            return _close_failure(
+                f"InvalidOrder received but position reconciliation failed "
+                f"({type(reconcile_exc).__name__}: {reconcile_exc}); no retry submitted"
+            )
+        if reject_status == "OPEN":
+            exchange_qty = _position_contracts(reject_position)
+            if exchange_qty > 0 and abs(exchange_qty - before) <= max(before * 0.002, 1e-10):
+                STATE.update({
+                    "remaining_qty": exchange_qty, "exchange_qty": exchange_qty,
+                    "execution_unresolved": False, "close_reconciliation_required": False,
+                    "pending_close_order_id": None, "pending_close_client_order_id": None,
+                    "pending_close_reason": None, "pending_close_before_qty": 0.0,
+                    "pending_close_requested_qty": 0.0, "pending_close_target_remaining_qty": None,
+                    "pending_close_started_at": 0.0, "last_close_rejection_kind": "EXCHANGE_REJECTED",
+                })
+                TRADE_STATE["qty"] = exchange_qty
+                if "_persist_trade_journal_snapshot" in globals():
+                    _persist_trade_journal_snapshot(force=True)
+                log_execution(
+                    f"[CLOSE_REJECTED] BingX rejected close before fill; position remains OPEN "
+                    f"qty={exchange_qty:.10f}; reason={type(exc).__name__}: {exc}",
+                    "WARN",
+                )
+                return False
+        elif reject_status == "FLAT":
+            _clear_confirmed_flat(symbol, reason="EXCHANGE_FLAT_AFTER_REJECTED_CLOSE")
+            return False
+        return _close_failure(
+            f"InvalidOrder received but position reconciliation is {reject_status}; "
+            f"manual/periodic reconciliation required: {exc}"
+        )
     except Exception as exc:
-        return _close_failure(f"market close submission ambiguous: {type(exc).__name__}: {exc}")
+        # The request may have reached BingX even when the client received no
+        # acknowledgement. Reconcile the position once for diagnostics, but do
+        # not infer a fill and never submit a second MARKET order here.
+        try:
+            ambiguous_status, ambiguous_position = fetch_position_tri_state(symbol)
+            ambiguous_qty = (
+                _position_contracts(ambiguous_position)
+                if ambiguous_status == "OPEN" else 0.0
+            )
+            if ambiguous_status == "OPEN":
+                detail = (
+                    f"position remains OPEN; before={before:.10f}, "
+                    f"observed={ambiguous_qty:.10f}"
+                )
+            elif ambiguous_status == "FLAT":
+                detail = "exchange currently reports FLAT; fill attribution remains unverified"
+            else:
+                detail = "exchange position reconciliation is UNKNOWN"
+        except Exception as reconcile_exc:
+            ambiguous_status, ambiguous_qty = "UNKNOWN", 0.0
+            detail = f"position reconciliation raised {type(reconcile_exc).__name__}: {reconcile_exc}"
+        STATE.update({
+            "last_close_rejection_kind": "AMBIGUOUS_SUBMISSION",
+            "last_close_reconciliation_status": ambiguous_status,
+            "last_close_reconciliation_qty": ambiguous_qty,
+        })
+        return _close_failure(
+            f"market close submission ambiguous ({type(exc).__name__}: {exc}); "
+            f"{detail}; no retry submitted"
+        )
 
     post_status, post_position, order_state = "UNKNOWN", None, order
     after = before
