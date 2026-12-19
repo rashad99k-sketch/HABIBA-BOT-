@@ -254,3 +254,36 @@ def test_advisor_requires_exact_structure_evidence_field_from_indicator_engine()
     action, reason = early_loss_protection_action("BUY", -2.0, advice)
     assert action == "EXIT"
     assert reason == "wide_stop_ema9_macd_tsi_and_structure_break"
+
+
+def test_advisor_never_overrides_profitable_trade_management_or_tp2_runner_exit():
+    import ggpbot
+    board = ggpbot.TradeManagementBoard()
+    context = {
+        "trade_id": "profitable-tp2",
+        "side": "BUY",
+        "entry": 100.0,
+        "current_price": 103.0,
+        "atr": 1.0,
+        "roe": 6.0,
+        "remaining_qty": 0.5,
+        "initial_qty": 1.0,
+        "tp1_hit": True,
+        "tp2_hit": False,
+        "tp2_price": 102.5,
+        "risk_advisor": {
+            "recommendation": "THESIS_FAILURE_EXIT",
+            "warning_level": 3,
+            "stop_risk_details": {"stop_exposure_risk": "HIGH"},
+            "indicator_evidence": {
+                "ema9_two_close_break": True,
+                "macd_opposed": True,
+                "tsi_opposed": True,
+                "structure_break": True,
+            },
+        },
+    }
+    decision = board.evaluate(context)
+    assert decision.action == ggpbot.TradeDecisionType.FULL_CLOSE
+    assert decision.reason == "TP2_FINAL_50_PERCENT_RUNNER_TARGET"
+    assert decision.params["close_reason"] == "TP2"
