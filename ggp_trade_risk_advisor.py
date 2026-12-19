@@ -164,6 +164,9 @@ def _indicator_evidence(rows, side, atr_value):
         if not flag:
             break
         ema_streak += 1
+    # A single closed candle beyond EMA9 is a test/breach warning, not a
+    # confirmed breakdown. Two consecutive closed candles are required.
+    ema9_single_close_adverse = ema_streak == 1
     macd_gap = macd[-1] - signal[-1]
     prior_macd_gap = macd[-2] - signal[-2]
     macd_opp = macd_gap < 0 if buy else macd_gap > 0
@@ -203,9 +206,10 @@ def _indicator_evidence(rows, side, atr_value):
     )
     ema_state = ("EMA9_BREAKDOWN" if ema_streak >= 2 else
                  "EMA9_RETEST_RECLAIMED" if ema_retest_reclaimed else
-                 "EMA9_TEST_PENDING" if ema_touch or ema_bad[-1] else "EMA9_HOLD")
+                 "EMA9_TEST_PENDING" if ema_touch or ema9_single_close_adverse else "EMA9_HOLD")
     flags = {
         "ema9_two_close_break": ema_streak >= 2, "ema9_retest_reclaimed": ema_retest_reclaimed,
+        "ema9_single_close_adverse": ema9_single_close_adverse,
         "macd_opposed": macd_opp, "macd_cross_opposed": macd_cross,
         "macd_histogram_fading": hist_fading, "macd_converging_early_warning": macd_converging,
         "tsi_opposed": tsi_opp, "tsi_cross_opposed": tsi_cross,
@@ -215,6 +219,7 @@ def _indicator_evidence(rows, side, atr_value):
     return {"status":"ASSESSED","ema9":e9[-1],"ema9_distance_atr":distance,
             "ema9_state":ema_state,"ema9_adverse_closes":ema_streak,
             "ema9_touch":ema_touch,"ema9_retest_reclaimed":ema_retest_reclaimed,
+            "ema9_single_close_adverse":ema9_single_close_adverse,
             "macd_line":macd[-1],"macd_signal":signal[-1],"macd_histogram":hist[-1],
             "macd_gap_atr":macd_gap_atr,"macd_histogram_atr":hist_atr,
             "macd_opposed":macd_opp,"macd_cross_opposed":macd_cross,
