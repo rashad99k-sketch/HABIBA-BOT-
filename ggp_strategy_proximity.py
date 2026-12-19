@@ -14,6 +14,8 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
+from macd_tsi_confluence import score_macd_tsi_confluence
+
 
 _REQUIRED = ("timestamp", "open", "high", "low", "close", "volume")
 _UNIVERSE_LOCK = threading.RLock()
@@ -217,6 +219,7 @@ def score_strategy_proximity(frame: Any, timeframe_seconds: int = 900,
         failed.append("price_extended_from_session_vwap")
 
     momentum_side = "BUY" if macd_h > 0 and tsi > 0 else "SELL" if macd_h < 0 and tsi < 0 else "NEUTRAL"
+    momentum = score_macd_tsi_confluence(x, trend if trend in ("BUY", "SELL") else "HOLD")
     if vol_ratio >= 0.8:
         score += 10; reasons.append("volume_not_thin")
     else:
@@ -237,7 +240,11 @@ def score_strategy_proximity(frame: Any, timeframe_seconds: int = 900,
         "macd": macd_value, "macd_signal": macd_sig, "macd_histogram": macd_h,
         "tsi": tsi, "volume_ratio": round(vol_ratio, 3),
         "macd_tsi_confluence_score": momentum.get("score", 0.0),
+        "macd_tsi_confluence_max_score": momentum.get("max_score", 18.0),
         "macd_tsi_confluence_state": momentum.get("state", "UNAVAILABLE"),
+        "macd_tsi_confluence_reasons": list(momentum.get("reasons", [])),
+        "macd_tsi_macd_state": momentum.get("macd", "UNKNOWN"),
+        "macd_tsi_tsi_state": momentum.get("tsi", "UNKNOWN"),
         "macd_tsi_fresh_cross": momentum.get("fresh_cross", False),
         "macd_tsi_expansion": momentum.get("expansion", False),
         "latest_closed_timestamp": int(x.timestamp.iloc[-1]),

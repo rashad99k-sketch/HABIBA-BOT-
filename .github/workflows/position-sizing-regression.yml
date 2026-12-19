@@ -2,7 +2,7 @@ name: NAISO Position Sizing and Execution Regression
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, 'feat/macd-tsi-confluence-scoring-all-strategies']
     paths:
       - '**.py'
       - 'requirements.txt'

@@ -43,3 +43,26 @@ def test_invalid_side_returns_zero_points():
     result = score_macd_tsi_confluence(_frame(np.linspace(100, 105, 100).tolist()), "HOLD")
     assert result["score"] == 0.0
     assert result["state"] == "UNAVAILABLE"
+
+
+def test_proximity_discovery_exposes_real_shared_confluence_score():
+    from ggp_strategy_proximity import score_strategy_proximity
+    closes = [100.0 + i * 0.05 for i in range(120)]
+    frame = _frame(closes)
+    # Force all rows to be closed under a deterministic clock.
+    result = score_strategy_proximity(frame, timeframe_seconds=900,
+                                      min_adx=0.0, now_ms=int(frame.timestamp.iloc[-1] + 900_001))
+    assert "macd_tsi_confluence_score" in result
+    assert "macd_tsi_confluence_state" in result
+    assert result["macd_tsi_confluence_state"] != "UNAVAILABLE"
+    assert 0.0 <= result["macd_tsi_confluence_score"] <= 18.0
+
+
+def test_institutional_legacy_entry_gate_uses_scoring_not_macd_tsi_veto():
+    from pathlib import Path
+    source = Path("ggpbot.py").read_text(encoding="utf-8")
+    entry = source[source.index("def execute_entry("):source.index("# Explicit alias for auditability")]
+    assert "score_macd_tsi_confluence(df, side)" in entry
+    assert "if gate_status != \"ACCEPT\":" not in entry
+    assert "momentum_gate" in entry
+    assert "Institutional authorization incomplete" in entry
