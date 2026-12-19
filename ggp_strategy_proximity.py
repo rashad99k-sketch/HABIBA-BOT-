@@ -216,6 +216,7 @@ def score_strategy_proximity(frame: Any, timeframe_seconds: int = 900,
     else:
         failed.append("price_extended_from_session_vwap")
 
+    momentum_side = "BUY" if macd_h > 0 and tsi > 0 else "SELL" if macd_h < 0 and tsi < 0 else "NEUTRAL"
     if vol_ratio >= 0.8:
         score += 10; reasons.append("volume_not_thin")
     else:
