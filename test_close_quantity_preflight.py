@@ -134,3 +134,106 @@ def test_bingx_tick_size_metadata_floors_upward_ccxt_formatting(monkeypatch):
     assert error is None
     assert normalized == pytest.approx(0.2)
     assert normalized <= 0.26
+
+
+class _AmbiguousCloseExchange(_MarketExchange):
+    def __init__(self, error):
+        super().__init__(minimum=0.01, precision_step=0.1)
+        self.error = error
+        self.order_calls = 0
+
+    def create_order(self, symbol, order_type, side, amount, params=None):
+        self.order_calls += 1
+        raise self.error
+
+
+def _prepare_live_close_test(monkeypatch, exchange, position_quantities):
+    from types import SimpleNamespace
+
+    state = {
+        "open": True,
+        "side": "BUY",
+        "current_symbol": "LTC/USDT:USDT",
+        "remaining_qty": 1.0,
+        "trade_id": "CLOSE-TEST",
+        "execution_unresolved": False,
+        "close_reconciliation_required": False,
+    }
+    trade_state = {"qty": 1.0}
+    memory = {}
+    observations = iter(position_quantities)
+    fetch_calls = {"count": 0}
+
+    def fetch_position(symbol):
+        fetch_calls["count"] += 1
+        quantity = next(observations)
+        if quantity <= 0:
+            return "FLAT", None
+        return "OPEN", {"contracts": quantity}
+
+    monkeypatch.setattr(ggpbot, "PAPER_MODE", False)
+    monkeypatch.setattr(ggpbot, "ex", exchange)
+    monkeypatch.setattr(ggpbot, "STATE", state)
+    monkeypatch.setattr(ggpbot, "TRADE_STATE", trade_state)
+    monkeypatch.setattr(ggpbot, "MEMORY", memory)
+    monkeypatch.setattr(ggpbot, "fetch_position_tri_state", fetch_position)
+    monkeypatch.setattr(ggpbot, "_position_contracts", lambda position: position["contracts"])
+    monkeypatch.setattr(
+        ggpbot, "BingXPositionModeAdapter",
+        lambda _exchange: SimpleNamespace(
+            read=lambda _symbol: SimpleNamespace(
+                mode=ggpbot.PositionMode.ONE_WAY, reason="test"
+            )
+        ),
+    )
+    monkeypatch.setattr(ggpbot, "build_position_order_params", lambda *args, **kwargs: {})
+    monkeypatch.setattr(ggpbot, "_persist_trade_journal_snapshot", lambda **kwargs: None)
+    monkeypatch.setattr(ggpbot, "log_execution", lambda *args, **kwargs: None)
+    return state, fetch_calls
+
+
+def test_ambiguous_close_ack_reconciles_once_and_never_resubmits_market(monkeypatch):
+    exchange = _AmbiguousCloseExchange(TimeoutError("simulated lost acknowledgement"))
+    state, fetch_calls = _prepare_live_close_test(monkeypatch, exchange, [1.0, 1.0])
+
+    first = ggpbot._verified_market_reduce("LTC/USDT:USDT")
+    second = ggpbot._verified_market_reduce("LTC/USDT:USDT")
+
+    assert first is False
+    assert second is False
+    assert exchange.order_calls == 1
+    assert fetch_calls["count"] == 2  # initial snapshot + one post-error reconciliation
+    assert state["execution_unresolved"] is True
+    assert state["close_reconciliation_required"] is True
+    assert state["last_close_rejection_kind"] == "AMBIGUOUS_SUBMISSION"
+    assert state["last_close_reconciliation_status"] == "OPEN"
+    assert state["last_close_reconciliation_qty"] == pytest.approx(1.0)
+
+
+def test_invalid_order_with_changed_position_stays_unresolved_and_is_not_retried(monkeypatch):
+    exchange = _AmbiguousCloseExchange(ggpbot.ccxt.InvalidOrder("exchange rejected close"))
+    state, fetch_calls = _prepare_live_close_test(monkeypatch, exchange, [1.0, 0.7])
+
+    result = ggpbot._verified_market_reduce("LTC/USDT:USDT")
+
+    assert result is False
+    assert exchange.order_calls == 1
+    assert fetch_calls["count"] == 2
+    assert state["execution_unresolved"] is True
+    assert state["close_reconciliation_required"] is True
+    assert state["last_close_rejection_kind"] != "EXCHANGE_REJECTED"
+
+
+def test_invalid_order_with_unchanged_position_is_confirmed_rejection(monkeypatch):
+    exchange = _AmbiguousCloseExchange(ggpbot.ccxt.InvalidOrder("invalid quantity"))
+    state, fetch_calls = _prepare_live_close_test(monkeypatch, exchange, [1.0, 1.0])
+
+    result = ggpbot._verified_market_reduce("LTC/USDT:USDT")
+
+    assert result is False
+    assert exchange.order_calls == 1
+    assert fetch_calls["count"] == 2
+    assert state["execution_unresolved"] is False
+    assert state["close_reconciliation_required"] is False
+    assert state["last_close_rejection_kind"] == "EXCHANGE_REJECTED"
+    assert state["remaining_qty"] == pytest.approx(1.0)
