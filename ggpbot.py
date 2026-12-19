@@ -2560,9 +2560,9 @@ class TradeManagementBoard:
         if ctx.get("emergency_exit"):
             return decision(TradeDecisionType.EMERGENCY_EXIT, str(ctx.get("emergency_reason") or "emergency_exit"))
 
-        # Bounded early-loss protection: a wide original stop alone is not enough.
-        # Require two closed-candle EMA9 closes against the position, opposing
-        # MACD and TSI, and a still-manageable loss. Single pullbacks remain HOLD.
+        # Loss-only emergency overlay: normal TP1/TP2/BE/trailing policy below is unchanged.
+        # Require wide-stop exposure, two closed-candle EMA9 closes against the trade,
+        # opposing MACD and TSI, and a closed-candle structure break.
         advisor = ctx.get("risk_advisor") if isinstance(ctx.get("risk_advisor"), dict) else {}
         early_action, early_reason = early_loss_protection_action(side, roe, advisor)
         if early_action == "EXIT":
