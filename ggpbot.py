@@ -6480,7 +6480,6 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "tp1_hit": False, "trail_on": False, "last_update_ts": time.time()
         })
         _live_manager.start_trade(symbol, side, price, qty, sl, tp1, tp2)
-        _initialize_trade_risk_advisor(trade_id, df)
         # TradeExecutionService already placed and read back the stop. Do not
         # perform a second API verification that can turn a verified stop into a
         # transient false-negative. Re-query only when that service did not prove it.
