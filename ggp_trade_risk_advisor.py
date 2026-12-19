@@ -155,12 +155,25 @@ def _indicator_evidence(rows, side, atr_value):
         if not flag:
             break
         ema_streak += 1
-    macd_opp = macd[-1] < signal[-1] if buy else macd[-1] > signal[-1]
-    macd_cross = (macd[-1] < signal[-1] <= macd[-2] if buy else macd[-1] > signal[-1] >= macd[-2])
-    hist_fading = hist[-1] < hist[-2] < hist[-3] if buy else hist[-1] > hist[-2] > hist[-3]
-    tsi_opp = tsi[-1] < tsi_sig[-1] if buy else tsi[-1] > tsi_sig[-1]
-    tsi_cross = (tsi[-1] < tsi_sig[-1] <= tsi[-2] if buy else tsi[-1] > tsi_sig[-1] >= tsi[-2])
-    tsi_fading = tsi[-1] < tsi[-2] < tsi[-3] if buy else tsi[-1] > tsi[-2] > tsi[-3]
+    macd_gap = macd[-1] - signal[-1]
+    prior_macd_gap = macd[-2] - signal[-2]
+    macd_opp = macd_gap < 0 if buy else macd_gap > 0
+    macd_cross = (macd_gap < 0 <= prior_macd_gap if buy else macd_gap > 0 >= prior_macd_gap)
+    hist_fading = abs(hist[-1]) < abs(hist[-2]) < abs(hist[-3])
+    # Early warning: histogram contracts toward zero or MACD/Signal nearly touch.
+    # ATR normalization makes the threshold portable across symbols and prices.
+    macd_gap_atr = abs(macd_gap) / atr_value if atr_value and atr_value > 0 else None
+    hist_atr = abs(hist[-1]) / atr_value if atr_value and atr_value > 0 else None
+    macd_converging = (
+        abs(hist[-1]) < abs(hist[-2]) < abs(hist[-3])
+        or (macd_gap_atr is not None and macd_gap_atr <= 0.08)
+        or (hist_atr is not None and hist_atr <= 0.10)
+    )
+    tsi_gap = tsi[-1] - tsi_sig[-1]
+    tsi_opp = tsi_gap < 0 if buy else tsi_gap > 0
+    tsi_cross = (tsi_gap < 0 <= (tsi[-2] - tsi_sig[-2]) if buy else tsi_gap > 0 >= (tsi[-2] - tsi_sig[-2]))
+    tsi_fading = abs(tsi_gap) < abs(tsi[-2] - tsi_sig[-2]) < abs(tsi[-3] - tsi_sig[-3])
+    tsi_converging = tsi_fading or abs(tsi_gap) <= 2.0
     prior = rows[-4:-1]
     lows = [_num(x.get("low")) for x in prior if isinstance(x, dict)]
     highs = [_num(x.get("high")) for x in prior if isinstance(x, dict)]
@@ -168,19 +181,34 @@ def _indicator_evidence(rows, side, atr_value):
     boundary = (min(v for v in lows if v is not None) if buy else max(v for v in highs if v is not None)) if (any(v is not None for v in (lows if buy else highs))) else None
     structure_break = last_close is not None and boundary is not None and (last_close < boundary if buy else last_close > boundary)
     distance = abs(closes[-1] - e9[-1]) / atr_value if atr_value and atr_value > 0 else None
-    ema_state = "EMA9_BREAKDOWN" if ema_streak >= 2 else "EMA9_TEST_OR_SINGLE_CLOSE" if ema_bad[-1] else "EMA9_HOLD"
+    last_row = rows[-1]
+    last_low, last_high = _num(last_row.get("low")), _num(last_row.get("high"))
+    ema_touch = last_low is not None and last_high is not None and last_low <= e9[-1] <= last_high
+    ema_retest_reclaimed = bool(
+        ema_touch and (closes[-1] >= e9[-1] if buy else closes[-1] <= e9[-1])
+        and (closes[-2] < e9[-2] if buy else closes[-2] > e9[-2])
+    )
+    ema_state = ("EMA9_BREAKDOWN" if ema_streak >= 2 else
+                 "EMA9_RETEST_RECLAIMED" if ema_retest_reclaimed else
+                 "EMA9_TEST_PENDING" if ema_touch or ema_bad[-1] else "EMA9_HOLD")
     flags = {
-        "ema9_two_close_break": ema_streak >= 2, "macd_opposed": macd_opp,
-        "macd_cross_opposed": macd_cross, "macd_histogram_fading": hist_fading,
+        "ema9_two_close_break": ema_streak >= 2, "ema9_retest_reclaimed": ema_retest_reclaimed,
+        "macd_opposed": macd_opp, "macd_cross_opposed": macd_cross,
+        "macd_histogram_fading": hist_fading, "macd_converging_early_warning": macd_converging,
         "tsi_opposed": tsi_opp, "tsi_cross_opposed": tsi_cross,
-        "tsi_slope_adverse": tsi_fading, "closed_structure_break": structure_break,
+        "tsi_slope_adverse": tsi_fading, "tsi_converging": tsi_converging,
+        "closed_structure_break": structure_break,
     }
     return {"status":"ASSESSED","ema9":e9[-1],"ema9_distance_atr":distance,
             "ema9_state":ema_state,"ema9_adverse_closes":ema_streak,
+            "ema9_touch":ema_touch,"ema9_retest_reclaimed":ema_retest_reclaimed,
             "macd_line":macd[-1],"macd_signal":signal[-1],"macd_histogram":hist[-1],
+            "macd_gap_atr":macd_gap_atr,"macd_histogram_atr":hist_atr,
             "macd_opposed":macd_opp,"macd_cross_opposed":macd_cross,
-            "macd_histogram_fading":hist_fading,"tsi":tsi[-1],"tsi_signal":tsi_sig[-1],
-            "tsi_opposed":tsi_opp,"tsi_cross_opposed":tsi_cross,"tsi_slope_adverse":tsi_fading,
+            "macd_converging":macd_converging,"macd_histogram_fading":hist_fading,
+            "tsi":tsi[-1],"tsi_signal":tsi_sig[-1],"tsi_gap":tsi_gap,
+            "tsi_opposed":tsi_opp,"tsi_cross_opposed":tsi_cross,
+            "tsi_converging":tsi_converging,"tsi_slope_adverse":tsi_fading,
             "structure_break":structure_break,"reasons":[k for k,v in flags.items() if v]}
 
 
@@ -284,8 +312,21 @@ class TradeRiskAdvisor:
         else:
             level = 0
             reasons = []
+            # Early momentum convergence is a caution, not an exit signal.
+            # It asks the board to watch the next closed candle for recovery or cross.
+            if indicator.get("macd_converging"):
+                level = 1
+                reasons.append("macd_signal_convergence_early_warning")
+            if indicator.get("tsi_converging") and indicator.get("macd_converging"):
+                level = max(level, 1)
+                reasons.append("macd_tsi_both_converging_watch_next_close")
+            if indicator.get("ema9_state") == "EMA9_TEST_PENDING":
+                level = max(level, 1)
+                reasons.append("ema9_retest_in_progress_wait_for_reclaim_or_break")
+            if indicator.get("ema9_state") == "EMA9_RETEST_RECLAIMED":
+                reasons.append("ema9_retest_reclaimed_trade_thesis_preserved")
             if zone_strength == "STRONG" and zone_nearby:
-                level = 1; reasons.append("opposing_zone_strong")
+                level = max(level, 1); reasons.append("opposing_zone_strong")
             # A rejection candle is a meaningful warning only when it forms
             # at/inside the opposing zone. A red candle elsewhere is not evidence
             # that the identified resistance/support rejected price.
@@ -297,6 +338,12 @@ class TradeRiskAdvisor:
             ):
                 level = 2
                 reasons.append("repeated_rejections_at_opposing_zone_with_confirmed_weakness")
+            # Escalate from watch to protect/reassess when convergence becomes
+            # an actual opposing cross and TSI confirms weakening, or EMA9 breaks.
+            if (indicator.get("macd_cross_opposed") and indicator.get("tsi_opposed")
+                    and (indicator.get("ema9_adverse_closes", 0) >= 1 or indicator.get("structure_break"))):
+                level = max(level, 2)
+                reasons.append("macd_cross_and_tsi_confirm_early_thesis_weakening")
             if momentum_weak:
                 reasons.append("momentum_weak")
             if mom.get("macd_opposed"):
