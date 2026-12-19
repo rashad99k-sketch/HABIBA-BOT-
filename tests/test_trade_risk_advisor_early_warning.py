@@ -71,3 +71,22 @@ def test_monitor_does_not_exit_on_macd_convergence_alone():
     )
     assert advice["recommendation"] != "THESIS_FAILURE_EXIT"
     assert advice["warning_level"] < 3
+
+
+def test_entry_snapshot_flags_macd_tsi_convergence_as_caution():
+    from ggp_trade_risk_advisor import assess_entry
+
+    assessment = assess_entry({
+        "side": "BUY",
+        "entry_price": 100.0,
+        "entry_quality": 0.8,
+        "momentum": {
+            "macd_aligned": True,
+            "tsi_aligned": True,
+            "macd_converging": True,
+            "tsi_converging": True,
+        },
+    })
+    assert assessment["entry_warning_level"] == 1
+    assert assessment["recommendation"] == "CAUTION"
+    assert "entry_momentum_lines_converging_watch_next_closed_candle" in assessment["reasons"]
