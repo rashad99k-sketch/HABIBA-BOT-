@@ -224,7 +224,7 @@ def test_invalid_order_with_changed_position_stays_unresolved_and_is_not_retried
     assert fetch_calls["count"] == 2
     assert state["execution_unresolved"] is True
     assert state["close_reconciliation_required"] is True
-    assert state["last_close_rejection_kind"] != "EXCHANGE_REJECTED"
+    assert state.get("last_close_rejection_kind") != "EXCHANGE_REJECTED"
 
 
 def test_invalid_order_with_unchanged_position_is_confirmed_rejection(monkeypatch):
