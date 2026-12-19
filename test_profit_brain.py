@@ -167,3 +167,44 @@ def test_trend_mode_returns_to_scalp_after_two_closed_candle_confirmations():
         current, RANGE_MODE, pending, count
     )
     assert (current, pending, count, changed) == (RANGE_MODE, RANGE_MODE, 0, True)
+
+
+def test_trade_board_routes_confirmed_wide_stop_breakdown_to_exit_but_not_pullback():
+    import ggpbot
+    board = ggpbot.TradeManagementBoard()
+    confirmed = {
+        "trade_id": "wide-stop-breakdown",
+        "side": "BUY", "entry": 100.0, "current_price": 99.0, "atr": 1.0,
+        "roe": -3.0, "remaining_qty": 1.0, "initial_qty": 1.0,
+        "risk_advisor": {
+            "recommendation": "PROTECT_OR_REASSESS",
+            "warning_level": 2,
+            "stop_risk_details": {"stop_exposure_risk": "HIGH"},
+            "indicator_evidence": {
+                "ema9_two_close_break": True,
+                "macd_opposed": True,
+                "tsi_opposed": True,
+                "closed_structure_break": True,
+            },
+        },
+    }
+    decision = board.evaluate(dict(confirmed))
+    assert decision.action == ggpbot.TradeDecisionType.THESIS_FAILURE_EXIT
+
+    pullback = dict(confirmed)
+    pullback["risk_advisor"] = {
+        "recommendation": "CAUTION",
+        "warning_level": 1,
+        "stop_risk_details": {"stop_exposure_risk": "HIGH"},
+        "indicator_evidence": {
+            "ema9_two_close_break": False,
+            "macd_opposed": False,
+            "tsi_opposed": False,
+            "closed_structure_break": False,
+        },
+    }
+    decision = board.evaluate(pullback)
+    assert decision.action not in (
+        ggpbot.TradeDecisionType.THESIS_FAILURE_EXIT,
+        ggpbot.TradeDecisionType.FULL_CLOSE,
+    )
