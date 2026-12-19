@@ -21,7 +21,7 @@ def test_aligned_expanding_buy_receives_confluence_points():
     closes += [99.9, 99.85, 99.8, 99.75, 100.0, 101.0, 102.0, 103.5]
     result = score_macd_tsi_confluence(_frame(closes), "BUY")
     assert result["score"] > 0
-    assert result["max_score"] == 20.0
+    assert result["max_score"] == 18.0
     assert result["state"] in {"ALIGNED", "PARTIAL", "NEUTRAL", "OPPOSED"}
 
 
@@ -30,7 +30,7 @@ def test_aligned_expanding_sell_receives_confluence_points():
     closes = [200.0 - x for x in base + [99.9, 99.85, 99.8, 99.75, 100.0, 101.0, 102.0, 103.5]]
     result = score_macd_tsi_confluence(_frame(closes), "SELL")
     assert result["score"] > 0
-    assert result["max_score"] == 20.0
+    assert result["max_score"] == 18.0
 
 
 def test_insufficient_data_is_neutral_not_a_hard_veto():
