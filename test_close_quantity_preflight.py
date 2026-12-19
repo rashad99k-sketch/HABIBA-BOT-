@@ -174,6 +174,7 @@ def _prepare_live_close_test(monkeypatch, exchange, position_quantities):
         return "OPEN", {"contracts": quantity}
 
     monkeypatch.setattr(ggpbot, "PAPER_MODE", False)
+    monkeypatch.setattr(ggpbot, "RECOVERY_BLOCK_ENTRIES", False)
     monkeypatch.setattr(ggpbot, "ex", exchange)
     monkeypatch.setattr(ggpbot, "STATE", state)
     monkeypatch.setattr(ggpbot, "TRADE_STATE", trade_state)
