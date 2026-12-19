@@ -333,3 +333,43 @@ def test_sell_side_early_loss_protection_is_direction_independent():
         },
     }
     assert early_loss_protection_action("SELL", -2.0, advice)[0] == "EXIT"
+
+
+
+def test_wide_stop_early_exit_can_trigger_before_macd_tsi_signal_cross():
+    from ggp_trade_risk_advisor import early_loss_protection_action
+
+    advice = {
+        "stop_risk_details": {"stop_exposure_risk": "HIGH"},
+        "indicator_evidence": {
+            "ema9_two_close_break": True,
+            "macd_opposed": False,
+            "tsi_opposed": False,
+            "macd_line_aligned": True,
+            "tsi_line_aligned": True,
+            "macd_pre_cross_fading": True,
+            "tsi_pre_cross_fading": True,
+            "closed_structure_break": True,
+        },
+    }
+    action, reason = early_loss_protection_action("BUY", -2.0, advice)
+    assert action == "EXIT"
+    assert reason == "wide_stop_pre_cross_macd_tsi_weakening_and_structure_break"
+
+
+def test_pre_cross_exit_requires_both_macd_and_tsi_weakening():
+    from ggp_trade_risk_advisor import early_loss_protection_action
+
+    advice = {
+        "stop_risk_details": {"stop_exposure_risk": "HIGH"},
+        "indicator_evidence": {
+            "ema9_two_close_break": True,
+            "macd_opposed": False,
+            "tsi_opposed": False,
+            "macd_pre_cross_fading": True,
+            "tsi_pre_cross_fading": False,
+            "closed_structure_break": True,
+        },
+    }
+    action, _ = early_loss_protection_action("BUY", -2.0, advice)
+    assert action == "HOLD"
