@@ -73,8 +73,17 @@ def assess_entry(snapshot: Dict[str, Any]) -> Dict[str, Any]:
         return {"status": "UNKNOWN", "risk": "UNKNOWN", "reasons": ["insufficient_entry_evidence"],
                 "entry_zone_strength": entry_strength, "opposing_zone_strength": opposing_strength,
                 "entry_order_block_strength": entry_ob_strength}
-    risk = "LOW" if score >= 2 else "HIGH" if score <= -2 else "MEDIUM"
+    early_warning = bool(mom.get("macd_converging") or mom.get("tsi_converging"))
+    if early_warning:
+        reasons.append("entry_momentum_lines_converging_watch_next_closed_candle")
+    if mom.get("macd_opposed") is True:
+        reasons.append("macd_already_opposes_entry")
+    if mom.get("tsi_opposed") is True:
+        reasons.append("tsi_already_opposes_entry")
+    risk = "LOW" if score >= 2 and not early_warning else "HIGH" if score <= -2 else "MEDIUM"
     return {"status": "ASSESSED", "risk": risk, "score": score,
+            "entry_warning_level": 1 if early_warning else 0,
+            "recommendation": "CAUTION" if early_warning else "NONE",
             "entry_zone_strength": entry_strength, "opposing_zone_strength": opposing_strength,
             "entry_order_block_strength": entry_ob_strength,
             "reasons": reasons or ["mixed_or_neutral_evidence"]}
