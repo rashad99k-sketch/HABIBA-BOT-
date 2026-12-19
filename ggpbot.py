@@ -2926,9 +2926,16 @@ def _verified_market_reduce_impl(symbol, qty=None, *, ratio=None, target_remaini
                 del bot_ids[:-50]
         _persist_trade_journal_snapshot(force=True) if "_persist_trade_journal_snapshot" in globals() else None
     except ccxt.InvalidOrder as exc:
-        # CCXT InvalidOrder is a definitive validation rejection. Reconcile the
-        # live position before releasing this close attempt; never retry MARKET.
-        reject_status, reject_position = fetch_position_tri_state(symbol)
+        # CCXT InvalidOrder is a definitive validation rejection only if the
+        # position readback also succeeds. If reconciliation itself fails, keep
+        # the close unresolved and the recovery gate closed.
+        try:
+            reject_status, reject_position = fetch_position_tri_state(symbol)
+        except Exception as reconcile_exc:
+            return _close_failure(
+                f"InvalidOrder received but position reconciliation failed "
+                f"({type(reconcile_exc).__name__}: {reconcile_exc}); no retry submitted"
+            )
         if reject_status == "OPEN":
             exchange_qty = _position_contracts(reject_position)
             if exchange_qty > 0 and abs(exchange_qty - before) <= max(before * 0.002, 1e-10):
