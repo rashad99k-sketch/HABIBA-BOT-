@@ -99,13 +99,12 @@ def test_close_preflight_floors_ccxt_round_up_using_decimal_places(monkeypatch):
     assert normalized == pytest.approx(0.2)
 
 
-def test_close_preflight_does_not_assume_contract_size_for_contract_market(monkeypatch):
+def test_close_preflight_does_not_require_contract_size_for_reduce_close(monkeypatch):
     exchange = _MarketExchange(min_cost=10.0, contract_size=None)
     monkeypatch.setattr(ggpbot, "ex", exchange)
-    monkeypatch.setitem(ggpbot.STATE, "mark_price", 30.0)
     normalized, error = ggpbot._close_quantity_preflight("LTC/USDT:USDT", 0.4)
-    assert normalized is None
-    assert "contractSize unavailable" in error
+    assert error is None
+    assert normalized == pytest.approx(0.4)
 
 
 def test_local_preflight_rejection_does_not_release_global_entry_block(monkeypatch):
