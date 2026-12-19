@@ -294,7 +294,7 @@ def test_single_ema9_close_or_healthy_pullback_does_not_trigger_early_exit():
     assert early_loss_protection_action("BUY", -1.5, advice)[0] == "HOLD"
 
 
-def test_early_loss_exit_is_bounded_and_does_not_exit_positive_trade():
+def test_early_loss_exit_never_exits_positive_trade_but_remains_active_during_deep_loss():
     from ggp_trade_risk_advisor import early_loss_protection_action
     advice = {
         "stop_risk_details": {"stop_exposure_risk": "HIGH"},
@@ -305,7 +305,7 @@ def test_early_loss_exit_is_bounded_and_does_not_exit_positive_trade():
             "closed_structure_break": True,
         },
     }
-    assert early_loss_protection_action("BUY", -9.0, advice)[0] == "HOLD"
+    assert early_loss_protection_action("BUY", -9.0, advice)[0] == "EXIT"
     assert early_loss_protection_action("BUY", 0.5, advice)[0] == "HOLD"
 
 
@@ -319,3 +319,17 @@ def test_early_loss_exit_is_disabled_when_stop_geometry_is_unknown():
         },
     }
     assert early_loss_protection_action("BUY", -2.0, advice)[0] == "HOLD"
+
+
+def test_sell_side_early_loss_protection_is_direction_independent():
+    from ggp_trade_risk_advisor import early_loss_protection_action
+    advice = {
+        "stop_risk_details": {"stop_exposure_risk": "HIGH"},
+        "indicator_evidence": {
+            "ema9_two_close_break": True,
+            "macd_opposed": True,
+            "tsi_opposed": True,
+            "structure_break": True,
+        },
+    }
+    assert early_loss_protection_action("SELL", -2.0, advice)[0] == "EXIT"
