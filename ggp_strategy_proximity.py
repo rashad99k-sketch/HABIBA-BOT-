@@ -14,6 +14,8 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
+from macd_tsi_confluence import score_macd_tsi_confluence
+
 _REQUIRED = ("timestamp", "open", "high", "low", "close", "volume")
 _UNIVERSE_LOCK = threading.RLock()
 _UNIVERSE_CACHE: Dict[str, Any] = {"at": 0.0, "symbols": []}
@@ -215,12 +217,12 @@ def score_strategy_proximity(frame: Any, timeframe_seconds: int = 900,
     else:
         failed.append("price_extended_from_session_vwap")
 
+    momentum = score_macd_tsi_confluence(x, trend if trend in ("BUY", "SELL") else "BUY")
     momentum_side = "BUY" if macd_h > 0 and tsi > 0 else "SELL" if macd_h < 0 and tsi < 0 else "NEUTRAL"
-    if trend in ("BUY", "SELL") and momentum_side == trend:
-        score += 20; reasons.append("macd_tsi_momentum_aligned")
-    elif momentum_side == "NEUTRAL":
-        score += 5; reasons.append("momentum_transition_watch")
-    else:
+    # Momentum contributes graded confluence points; it is not a standalone veto.
+    score += float(momentum.get("score", 0.0))
+    reasons.extend(f"momentum:{item}" for item in momentum.get("reasons", []))
+    if momentum_side not in ("NEUTRAL", trend):
         failed.append("momentum_opposes_m15_trend")
     if vol_ratio >= 0.8:
         score += 10; reasons.append("volume_not_thin")
@@ -241,6 +243,10 @@ def score_strategy_proximity(frame: Any, timeframe_seconds: int = 900,
         "vwap_distance_atr": round(vwap_gap_atr, 3),
         "macd": macd_value, "macd_signal": macd_sig, "macd_histogram": macd_h,
         "tsi": tsi, "volume_ratio": round(vol_ratio, 3),
+        "macd_tsi_confluence_score": momentum.get("score", 0.0),
+        "macd_tsi_confluence_state": momentum.get("state", "UNAVAILABLE"),
+        "macd_tsi_fresh_cross": momentum.get("fresh_cross", False),
+        "macd_tsi_expansion": momentum.get("expansion", False),
         "latest_closed_timestamp": int(x.timestamp.iloc[-1]),
         "side_hint_is_soft": True, "entry_authorized": False,
     })
