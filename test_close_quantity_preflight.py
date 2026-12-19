@@ -237,3 +237,61 @@ def test_invalid_order_with_unchanged_position_is_confirmed_rejection(monkeypatc
     assert state["close_reconciliation_required"] is False
     assert state["last_close_rejection_kind"] == "EXCHANGE_REJECTED"
     assert state["remaining_qty"] == pytest.approx(1.0)
+
+
+
+class _ReportedFillExchange(_MarketExchange):
+    def __init__(self, reported_filled):
+        super().__init__(minimum=0.01, precision_step=0.1)
+        self.reported_filled = reported_filled
+        self.order_calls = 0
+
+    def create_order(self, symbol, order_type, side, amount, params=None):
+        self.order_calls += 1
+        return {
+            "id": "BINGX-CLOSE-ORDER-1",
+            "status": "closed",
+            "filled": self.reported_filled,
+            "info": {"executedQty": str(self.reported_filled)},
+        }
+
+    def fetch_order(self, order_id, symbol):
+        return {
+            "id": order_id,
+            "status": "closed",
+            "filled": self.reported_filled,
+            "info": {"executedQty": str(self.reported_filled)},
+        }
+
+
+def test_partial_close_is_verified_only_when_order_fill_matches_position_delta(monkeypatch):
+    exchange = _ReportedFillExchange(0.4)
+    state, fetch_calls = _prepare_live_close_test(monkeypatch, exchange, [1.0, 0.6])
+
+    result = ggpbot._verified_market_reduce(
+        "LTC/USDT:USDT", qty=0.4, close_reason="TP1"
+    )
+
+    assert result is True
+    assert exchange.order_calls == 1
+    assert fetch_calls["count"] == 2
+    assert state["last_close_filled_qty"] == pytest.approx(0.4)
+    assert state["remaining_qty"] == pytest.approx(0.6)
+    assert state["last_close_verified"] is True
+    assert state["execution_unresolved"] is False
+
+
+def test_partial_close_fill_mismatch_keeps_reconciliation_gate_closed(monkeypatch):
+    exchange = _ReportedFillExchange(0.3)
+    state, fetch_calls = _prepare_live_close_test(monkeypatch, exchange, [1.0, 0.6])
+
+    result = ggpbot._verified_market_reduce(
+        "LTC/USDT:USDT", qty=0.4, close_reason="TP1"
+    )
+
+    assert result is False
+    assert exchange.order_calls == 1
+    assert fetch_calls["count"] == 2
+    assert state["execution_unresolved"] is True
+    assert state["close_reconciliation_required"] is True
+    assert state.get("last_close_verified") is not True
