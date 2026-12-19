@@ -2683,7 +2683,6 @@ def _close_quantity_preflight(symbol, requested, *, full_close=False):
         info = market.get("info") if isinstance(market.get("info"), dict) else {}
         limits = market.get("limits") if isinstance(market.get("limits"), dict) else {}
         amount_limits = limits.get("amount") if isinstance(limits.get("amount"), dict) else {}
-        cost_limits = limits.get("cost") if isinstance(limits.get("cost"), dict) else {}
         precision = market.get("precision") if isinstance(market.get("precision"), dict) else {}
 
         def positive_number(*values):
@@ -2704,11 +2703,6 @@ def _close_quantity_preflight(symbol, requested, *, full_close=False):
             amount_limits.get("min"), info.get("tradeMinQuantity"),
             info.get("minQty"), info.get("minQuantity"),
         )
-        min_cost = positive_number(
-            cost_limits.get("min"), info.get("tradeMinUSDT"),
-            info.get("minNotional"), info.get("minNotionalValue"),
-        )
-
         # CCXT's amount_to_precision can round to nearest depending on precision
         # mode. First ask CCXT for the exchange-formatted amount, then independently
         # floor from explicit market precision if CCXT rounded the close upward.
@@ -2775,31 +2769,10 @@ def _close_quantity_preflight(symbol, requested, *, full_close=False):
                 f"(requested={requested_value:.12g}, normalized={normalized:.12g})"
             )
 
-        if min_cost > 0:
-            mark_price = positive_number(STATE.get("mark_price"))
-            if mark_price <= 0:
-                ticker = get_ticker_safe(sym)
-                if isinstance(ticker, dict):
-                    mark_price = positive_number(ticker.get("mark"), ticker.get("last"), ticker.get("close"))
-                else:
-                    mark_price = positive_number(ticker)
-            if mark_price <= 0:
-                return None, "mark price unavailable; cannot validate exchange minimum notional"
-
-            is_contract = bool(market.get("contract") or market.get("swap") or market.get("future"))
-            if is_contract:
-                contract_size = positive_number(market.get("contractSize"), info.get("contractSize"))
-                if contract_size <= 0:
-                    return None, "contract market contractSize unavailable; cannot validate minimum notional"
-            else:
-                contract_size = 1.0
-            estimated_notional = normalized * contract_size * mark_price
-            if estimated_notional + max(min_cost * 1e-10, 1e-12) < min_cost:
-                return None, (
-                    f"normalized close notional {estimated_notional:.12g} is below "
-                    f"exchange minimum {min_cost:.12g}"
-                )
-
+        # Opening-order minimum-notional metadata is not proof that BingX
+        # rejects a smaller reduce-only close. Do not block a live position
+        # from being reduced on this assumption; enforce quantity precision
+        # and amount constraints above.
         return normalized, None
     except Exception as exc:
         return None, f"close quantity preflight failed: {type(exc).__name__}: {exc}"
@@ -2895,7 +2868,7 @@ def _verified_market_reduce_impl(symbol, qty=None, *, ratio=None, target_remaini
     sym = normalize_symbol(symbol)
     requested, preflight_error = _close_quantity_preflight(
         sym, requested,
-        full_close=(qty is None and ratio is None and target_remaining_qty is None),
+        full_close=(requested >= before - max(before * 1e-10, 1e-12)),
     )
     if preflight_error:
         log_execution(f"[CLOSE_PREFLIGHT] {symbol}: {preflight_error}; no MARKET order submitted", "WARN")
