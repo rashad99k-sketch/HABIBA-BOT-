@@ -167,6 +167,8 @@ def _prepare_live_close_test(monkeypatch, exchange, position_quantities):
     def fetch_position(symbol):
         fetch_calls["count"] += 1
         quantity = next(observations)
+        if isinstance(quantity, Exception):
+            raise quantity
         if quantity <= 0:
             return "FLAT", None
         return "OPEN", {"contracts": quantity}
@@ -295,3 +297,20 @@ def test_partial_close_fill_mismatch_keeps_reconciliation_gate_closed(monkeypatc
     assert state["execution_unresolved"] is True
     assert state["close_reconciliation_required"] is True
     assert state.get("last_close_verified") is not True
+
+
+
+def test_invalid_order_reconciliation_failure_keeps_recovery_gate_closed(monkeypatch):
+    exchange = _AmbiguousCloseExchange(ggpbot.ccxt.InvalidOrder("exchange rejected close"))
+    state, fetch_calls = _prepare_live_close_test(
+        monkeypatch, exchange, [1.0, RuntimeError("position endpoint unavailable")]
+    )
+
+    result = ggpbot._verified_market_reduce("LTC/USDT:USDT")
+
+    assert result is False
+    assert exchange.order_calls == 1
+    assert fetch_calls["count"] == 2
+    assert state["execution_unresolved"] is True
+    assert state["close_reconciliation_required"] is True
+    assert ggpbot.RECOVERY_BLOCK_ENTRIES is True
