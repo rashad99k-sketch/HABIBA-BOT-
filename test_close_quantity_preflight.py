@@ -185,7 +185,10 @@ def _prepare_live_close_test(monkeypatch, exchange, position_quantities):
         ggpbot, "BingXPositionModeAdapter",
         lambda _exchange: SimpleNamespace(
             read=lambda _symbol: SimpleNamespace(
-                mode=ggpbot.PositionMode.ONE_WAY, reason="test"
+                mode=ggpbot.PositionMode.ONE_WAY,
+                reason="test",
+                symbol=_symbol,
+                raw={"positionMode": "ONE_WAY"},
             )
         ),
     )
