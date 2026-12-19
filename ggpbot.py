@@ -2752,8 +2752,8 @@ def _close_quantity_preflight(symbol, requested, *, full_close=False):
             except (InvalidOperation, TypeError, ValueError, OverflowError) as exc:
                 return None, f"unable to floor close quantity using exchange precision: {exc}"
 
-        if not math.isfinite(normalized) or normalized <= 0:
-            return None, "close quantity rounds to zero at exchange precision"
+        if not math.isfinite(normalized) or normalized < 0:
+            return None, "exchange precision returned an invalid close quantity"
         if normalized > requested_value + tolerance:
             return None, "safe close normalization would increase requested quantity"
         if min_amount > 0 and normalized + max(min_amount * 1e-10, 1e-12) < min_amount:
@@ -2761,6 +2761,8 @@ def _close_quantity_preflight(symbol, requested, *, full_close=False):
                 f"normalized close quantity {normalized:.12g} is below exchange minimum "
                 f"{min_amount:.12g}"
             )
+        if normalized <= 0:
+            return None, "close quantity rounds to zero at exchange precision"
 
         if full_close and requested_value - normalized > max(requested_value * 1e-10, 1e-12):
             return None, (
