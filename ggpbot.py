@@ -2560,6 +2560,14 @@ class TradeManagementBoard:
         if ctx.get("emergency_exit"):
             return decision(TradeDecisionType.EMERGENCY_EXIT, str(ctx.get("emergency_reason") or "emergency_exit"))
 
+        # Only a closed-candle, multi-factor thesis failure can request an advisor exit.
+        # Stop width or a single weakening indicator never triggers an order.
+        advisor = ctx.get("risk_advisor") if isinstance(ctx.get("risk_advisor"), dict) else {}
+        if (str(advisor.get("recommendation") or "").upper() == "THESIS_FAILURE_EXIT"
+                and int(safe_float(advisor.get("warning_level"), 0)) >= 3):
+            return decision(TradeDecisionType.THESIS_FAILURE_EXIT,
+                            "risk_advisor_confirmed_multi_factor_thesis_failure")
+
         # A failed breakout is supporting thesis evidence, not an independent
         # exit signal. Require a fresh same-side event and two adjacent closed
         # candles confirming price remained back inside the causal zone.
@@ -3978,7 +3986,7 @@ class LiveTradeManager:
         try:
             _risk_trade_id = str(STATE.get("trade_id") or "")
             if _risk_trade_id and last_closed_ts is not None and df_live is not None and len(df_live) >= 3:
-                _risk_candles = df_live.tail(3).copy()
+                _risk_candles = df_live.tail(100).copy()
                 if "timestamp" not in _risk_candles.columns:
                     _risk_candles["timestamp"] = _risk_candles.index
                 _risk_rows = []

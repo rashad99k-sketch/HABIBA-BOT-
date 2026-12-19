@@ -113,10 +113,75 @@ def assess_stop_risk(snapshot: Dict[str, Any]) -> Dict[str, Any]:
     else:
         level = "LOW"
         reasons.append("stop_distance_at_least_one_atr")
+    exposure = "HIGH" if distance_atr >= 2.5 or distance_pct >= 2.5 else "MEDIUM" if distance_atr >= 1.5 or distance_pct >= 1.5 else "LOW"
     return {"status": "ASSESSED", "stop_risk": level,
             "distance_price": round(distance, 12), "distance_pct": round(distance_pct, 8),
             "distance_atr": round(distance_atr, 8), "stop_price": stop,
-            "entry_price": entry, "atr_at_entry": atr, "reasons": reasons}
+            "entry_price": entry, "atr_at_entry": atr,
+            "stop_noise_risk": level, "stop_exposure_risk": exposure,
+            "reasons": reasons + ["stop_exposure_" + exposure.lower()]}
+
+
+def _ema(values, period):
+    if not values:
+        return []
+    alpha = 2.0 / (period + 1.0)
+    out = [float(values[0])]
+    for value in values[1:]:
+        out.append(alpha * float(value) + (1.0 - alpha) * out[-1])
+    return out
+
+
+def _indicator_evidence(rows, side, atr_value):
+    """Derive closed-candle EMA9, MACD(12,26,9), and TSI(25,13,13)."""
+    closes = [_num(row.get("close")) for row in rows if isinstance(row, dict)]
+    closes = [v for v in closes if v is not None and v > 0]
+    if len(closes) < 35:
+        return {"status": "UNKNOWN", "reasons": ["indicator_history_insufficient"]}
+    e9 = _ema(closes, 9)
+    fast, slow = _ema(closes, 12), _ema(closes, 26)
+    macd = [a - b for a, b in zip(fast, slow)]
+    signal = _ema(macd, 9)
+    hist = [a - b for a, b in zip(macd, signal)]
+    delta = [closes[i] - closes[i - 1] for i in range(1, len(closes))]
+    sm1, sm2 = _ema(delta, 25), _ema(_ema(delta, 25), 13)
+    ab1, ab2 = _ema([abs(v) for v in delta], 25), _ema(_ema([abs(v) for v in delta], 25), 13)
+    tsi = [100.0 * a / b if b else 0.0 for a, b in zip(sm2, ab2)]
+    tsi_sig = _ema(tsi, 13)
+    buy = str(side).upper() == "BUY"
+    ema_bad = [(closes[i] < e9[i]) if buy else (closes[i] > e9[i]) for i in range(len(closes))]
+    ema_streak = 0
+    for flag in reversed(ema_bad):
+        if not flag:
+            break
+        ema_streak += 1
+    macd_opp = macd[-1] < signal[-1] if buy else macd[-1] > signal[-1]
+    macd_cross = (macd[-1] < signal[-1] <= macd[-2] if buy else macd[-1] > signal[-1] >= macd[-2])
+    hist_fading = hist[-1] < hist[-2] < hist[-3] if buy else hist[-1] > hist[-2] > hist[-3]
+    tsi_opp = tsi[-1] < tsi_sig[-1] if buy else tsi[-1] > tsi_sig[-1]
+    tsi_cross = (tsi[-1] < tsi_sig[-1] <= tsi[-2] if buy else tsi[-1] > tsi_sig[-1] >= tsi[-2])
+    tsi_fading = tsi[-1] < tsi[-2] < tsi[-3] if buy else tsi[-1] > tsi[-2] > tsi[-3]
+    prior = rows[-4:-1]
+    lows = [_num(x.get("low")) for x in prior if isinstance(x, dict)]
+    highs = [_num(x.get("high")) for x in prior if isinstance(x, dict)]
+    last_close = _num(rows[-1].get("close")) if rows else None
+    boundary = (min(v for v in lows if v is not None) if buy else max(v for v in highs if v is not None)) if (any(v is not None for v in (lows if buy else highs))) else None
+    structure_break = last_close is not None and boundary is not None and (last_close < boundary if buy else last_close > boundary)
+    distance = abs(closes[-1] - e9[-1]) / atr_value if atr_value and atr_value > 0 else None
+    ema_state = "EMA9_BREAKDOWN" if ema_streak >= 2 else "EMA9_TEST_OR_SINGLE_CLOSE" if ema_bad[-1] else "EMA9_HOLD"
+    flags = {
+        "ema9_two_close_break": ema_streak >= 2, "macd_opposed": macd_opp,
+        "macd_cross_opposed": macd_cross, "macd_histogram_fading": hist_fading,
+        "tsi_opposed": tsi_opp, "tsi_cross_opposed": tsi_cross,
+        "tsi_slope_adverse": tsi_fading, "closed_structure_break": structure_break,
+    }
+    return {"status":"ASSESSED","ema9":e9[-1],"ema9_distance_atr":distance,
+            "ema9_state":ema_state,"ema9_adverse_closes":ema_streak,
+            "macd_line":macd[-1],"macd_signal":signal[-1],"macd_histogram":hist[-1],
+            "macd_opposed":macd_opp,"macd_cross_opposed":macd_cross,
+            "macd_histogram_fading":hist_fading,"tsi":tsi[-1],"tsi_signal":tsi_sig[-1],
+            "tsi_opposed":tsi_opp,"tsi_cross_opposed":tsi_cross,"tsi_slope_adverse":tsi_fading,
+            "structure_break":structure_break,"reasons":[k for k,v in flags.items() if v]}
 
 
 class TradeRiskAdvisor:
@@ -183,8 +248,11 @@ class TradeRiskAdvisor:
         previous_level = state["warning_level"]
         mom = momentum if isinstance(momentum, dict) else {}
         vals = {k: _num(v) for k, v in mom.items()}
+        indicator = _indicator_evidence(rows, side, atr_v)
         momentum_weak = (any(v is not None and v < 0 for k, v in vals.items() if k.endswith("_directional_score"))
-                         or bool(mom.get("macd_opposed")) or bool(mom.get("tsi_opposed")))
+                         or bool(mom.get("macd_opposed")) or bool(mom.get("tsi_opposed"))
+                         or bool(indicator.get("macd_opposed")) or bool(indicator.get("tsi_opposed"))
+                         or bool(indicator.get("macd_histogram_fading")) or bool(indicator.get("tsi_slope_adverse")))
         vol_weak = vals.get("volume_ratio") is not None and vals["volume_ratio"] < 0.8
         adverse_body = c < o if side == "BUY" else c > o
         upper, lower = h - max(o, c), min(o, c) - l
@@ -203,7 +271,13 @@ class TradeRiskAdvisor:
             else:
                 break
         breakout_accepted = bool(mom.get("breakout_accepted"))
-        if breakout_accepted:
+        strong_reversal_evidence = (
+            indicator.get("ema9_adverse_closes", 0) >= 2
+            and bool(indicator.get("macd_opposed"))
+            and bool(indicator.get("tsi_opposed"))
+            and bool(indicator.get("structure_break"))
+        )
+        if breakout_accepted and not strong_reversal_evidence:
             level = max(0, previous_level - 1)
             reasons = ["accepted_breakout_deescalates_one_warning_level",
                        "closed_candle_breakout_acceptance_momentum_continuation"]
@@ -229,20 +303,26 @@ class TradeRiskAdvisor:
                 reasons.append("macd_opposes_trade")
             if mom.get("tsi_opposed"):
                 reasons.append("tsi_opposes_trade")
+            exposure = state["stop_assessment"].get("stop_exposure_risk", "UNKNOWN")
+            votes = sum((indicator.get("ema9_adverse_closes", 0) >= 2, bool(indicator.get("macd_opposed")), bool(indicator.get("tsi_opposed")), bool(indicator.get("structure_break"))))
+            if exposure == "HIGH" and votes >= 2:
+                level = max(level, 2); reasons.append("wide_stop_plus_multiple_independent_reversal_signals")
+            if votes >= 4 and (zone_nearby or indicator.get("structure_break")):
+                level = 3; reasons.append("confirmed_thesis_failure_multi_factor")
             if vol_weak:
                 reasons.append("volume_weak")
             if mom.get("counter_liquidity_sweep"):
                 reasons.append("counter_liquidity_sweep")
         state["warning_level"] = level
-        pnl = _num(roe_pct)
-        recommend = "PROTECT_PROFIT_OR_EARLY_HARVEST" if level >= 2 and pnl is not None and pnl > 0 else "NONE"
+        recommend = "THESIS_FAILURE_EXIT" if level >= 3 else "PROTECT_OR_REASSESS" if level >= 2 else "CAUTION" if level == 1 else "NONE"
         advice = {"status": "ASSESSED", "trade_id": key, "candle_ts": ts,
                   "warning_level": level, "risk": "HIGH" if level >= 2 else "MEDIUM" if level == 1 else "LOW",
                   "recommendation": recommend, "breakout_accepted": breakout_accepted,
                   "opposing_zone_strength": zone_strength, "opposing_zone_nearby": zone_nearby,
                   "stop_risk": state["stop_assessment"].get("stop_risk", "UNKNOWN"),
                   "stop_risk_details": deepcopy(state["stop_assessment"]),
-                  "rejection_count": consecutive_rejections,
+                  "rejection_count": consecutive_rejections, "indicator_evidence": indicator,
+                  "dominance": "OPPOSING_DOMINANT" if indicator.get("macd_opposed") and indicator.get("tsi_opposed") else "TRADE_SIDE_WEAKENING" if momentum_weak else "TRADE_SIDE_DOMINANT",
                   "reasons": reasons or (["no_confirmed_reversal_evidence"] if not breakout_accepted else reasons)}
         state["last_advice"] = advice
         advice["warning_transition"] = "RAISED" if level > previous_level else "CLEARED" if level < previous_level else "UNCHANGED"
