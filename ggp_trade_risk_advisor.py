@@ -210,7 +210,7 @@ def early_loss_protection_action(side, roe_pct, advice):
     ema_break = bool(indicator.get("ema9_two_close_break"))
     macd_opposed = bool(indicator.get("macd_opposed"))
     tsi_opposed = bool(indicator.get("tsi_opposed"))
-    structure_break = bool(indicator.get("closed_structure_break"))
+    structure_break = bool(indicator.get("structure_break", indicator.get("closed_structure_break", False)))
     if ema_break and macd_opposed and tsi_opposed and structure_break:
         return "EXIT", "wide_stop_ema9_macd_tsi_and_structure_break"
     return "HOLD", "early_loss_reversal_not_confirmed"
