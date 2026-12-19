@@ -19,6 +19,7 @@ from enum import Enum
 from collections import deque
 import queue
 import logging
+from decimal import Decimal, ROUND_DOWN, InvalidOperation
 from logging.handlers import RotatingFileHandler
 from dataclasses import dataclass, field
 from html import escape as html_escape
@@ -2669,55 +2670,129 @@ def _close_failure(message, *, unresolved=True):
 
 
 def _close_quantity_preflight(symbol, requested, *, full_close=False):
-    """Return a safely representable reduce quantity without ever rounding up.
+    """Validate a reduce quantity against CCXT and BingX-native market rules.
 
-    Uses BingX/CCXT market metadata. Missing metadata needed to validate a
-    minimum is treated as a local block, not as an ambiguous exchange write.
+    The helper is deliberately local to the MARKET-close path. It never writes
+    orders and never changes the global entry/recovery gate.
     """
     try:
         sym = normalize_symbol(symbol)
-        market = ex.market(sym)
-        requested = float(requested)
-        if not math.isfinite(requested) or requested <= 0:
-            return None, "requested close quantity is not positive and finite"
-        normalized = float(ex.amount_to_precision(sym, requested))
-        tolerance = max(abs(requested) * 1e-10, 1e-12)
-        if not math.isfinite(normalized) or normalized < 0:
-            return None, "exchange precision returned an invalid close quantity"
-        if normalized > requested + tolerance:
-            return None, (
-                f"precision normalization would increase close quantity "
-                f"({requested:.12g} -> {normalized:.12g})"
-            )
+        market = ex.market(sym) or {}
+        if not isinstance(market, dict):
+            return None, "exchange market metadata is invalid"
+        info = market.get("info") if isinstance(market.get("info"), dict) else {}
         limits = market.get("limits") if isinstance(market.get("limits"), dict) else {}
         amount_limits = limits.get("amount") if isinstance(limits.get("amount"), dict) else {}
         cost_limits = limits.get("cost") if isinstance(limits.get("cost"), dict) else {}
-        min_amount = safe_float(amount_limits.get("min"), 0.0)
-        min_cost = safe_float(cost_limits.get("min"), 0.0)
-        if normalized <= 0:
+        precision = market.get("precision") if isinstance(market.get("precision"), dict) else {}
+
+        def positive_number(*values):
+            for value in values:
+                try:
+                    number = float(value)
+                    if math.isfinite(number) and number > 0:
+                        return number
+                except (TypeError, ValueError, OverflowError):
+                    continue
+            return 0.0
+
+        requested_value = positive_number(requested)
+        if requested_value <= 0:
+            return None, "requested close quantity is not positive and finite"
+
+        min_amount = positive_number(
+            amount_limits.get("min"), info.get("tradeMinQuantity"),
+            info.get("minQty"), info.get("minQuantity"),
+        )
+        min_cost = positive_number(
+            cost_limits.get("min"), info.get("tradeMinUSDT"),
+            info.get("minNotional"), info.get("minNotionalValue"),
+        )
+
+        # CCXT's amount_to_precision can round to nearest depending on precision
+        # mode. First ask CCXT for the exchange-formatted amount, then independently
+        # floor from explicit market precision if CCXT rounded the close upward.
+        try:
+            precision_result = float(ex.amount_to_precision(sym, requested_value))
+        except Exception as exc:
+            return None, f"close quantity precision validation failed: {type(exc).__name__}: {exc}"
+        if not math.isfinite(precision_result) or precision_result <= 0:
             return None, "close quantity rounds to zero at exchange precision"
-        if min_amount > 0 and normalized + tolerance < min_amount:
-            return None, f"normalized quantity {normalized:.12g} is below exchange minimum {min_amount:.12g}"
-        if min_cost > 0:
-            contract_size = market.get("contractSize")
-            if contract_size in (None, ""):
-                return None, "market contractSize unavailable; cannot validate exchange minimum notional"
-            mark_price = safe_float(STATE.get("mark_price"), 0.0)
-            if mark_price <= 0:
-                mark_price = safe_float(get_ticker_safe(sym), 0.0)
-            if mark_price <= 0:
-                return None, "mark price unavailable; cannot validate exchange minimum notional"
-            estimated_cost = normalized * float(contract_size) * mark_price
-            if estimated_cost + max(min_cost * 1e-10, 1e-12) < min_cost:
+
+        normalized = precision_result
+        tolerance = max(requested_value * 1e-12, 1e-12)
+        if precision_result > requested_value + tolerance:
+            raw_precision = positive_number(precision.get("amount"))
+            if raw_precision <= 0:
                 return None, (
-                    f"normalized close notional {estimated_cost:.12g} is below "
-                    f"exchange minimum {min_cost:.12g}"
+                    f"amount_to_precision rounded upward ({requested_value:.12g} -> "
+                    f"{precision_result:.12g}) and exchange amount step is unavailable"
                 )
-        if full_close and requested - normalized > max(requested * 0.002, 1e-10):
+            try:
+                raw = Decimal(str(requested_value))
+                mode = getattr(ex, "precisionMode", getattr(ccxt, "DECIMAL_PLACES", 2))
+                tick_mode = getattr(ccxt, "TICK_SIZE", 4)
+                significant_mode = getattr(ccxt, "SIGNIFICANT_DIGITS", 3)
+                if mode == tick_mode:
+                    step = Decimal(str(raw_precision))
+                elif mode == significant_mode:
+                    digits = int(raw_precision)
+                    if digits <= 0:
+                        raise ValueError("invalid significant-digit precision")
+                    exponent = raw.adjusted() - digits + 1
+                    step = Decimal(1).scaleb(exponent)
+                else:
+                    places = int(raw_precision)
+                    if places < 0:
+                        raise ValueError("invalid decimal-place precision")
+                    step = Decimal(1).scaleb(-places)
+                if step <= 0:
+                    raise ValueError("non-positive amount step")
+                normalized = float((raw / step).to_integral_value(rounding=ROUND_DOWN) * step)
+            except (InvalidOperation, TypeError, ValueError, OverflowError) as exc:
+                return None, f"unable to floor close quantity using exchange precision: {exc}"
+
+        if not math.isfinite(normalized) or normalized <= 0:
+            return None, "close quantity rounds to zero at exchange precision"
+        if normalized > requested_value + tolerance:
+            return None, "safe close normalization would increase requested quantity"
+        if min_amount > 0 and normalized + max(min_amount * 1e-10, 1e-12) < min_amount:
+            return None, (
+                f"normalized close quantity {normalized:.12g} is below exchange minimum "
+                f"{min_amount:.12g}"
+            )
+
+        if full_close and requested_value - normalized > max(requested_value * 1e-10, 1e-12):
             return None, (
                 f"full-close quantity cannot be represented without leaving dust "
-                f"(requested={requested:.12g}, normalized={normalized:.12g})"
+                f"(requested={requested_value:.12g}, normalized={normalized:.12g})"
             )
+
+        if min_cost > 0:
+            mark_price = positive_number(STATE.get("mark_price"))
+            if mark_price <= 0:
+                ticker = get_ticker_safe(sym)
+                if isinstance(ticker, dict):
+                    mark_price = positive_number(ticker.get("mark"), ticker.get("last"), ticker.get("close"))
+                else:
+                    mark_price = positive_number(ticker)
+            if mark_price <= 0:
+                return None, "mark price unavailable; cannot validate exchange minimum notional"
+
+            is_contract = bool(market.get("contract") or market.get("swap") or market.get("future"))
+            if is_contract:
+                contract_size = positive_number(market.get("contractSize"), info.get("contractSize"))
+                if contract_size <= 0:
+                    return None, "contract market contractSize unavailable; cannot validate minimum notional"
+            else:
+                contract_size = 1.0
+            estimated_notional = normalized * contract_size * mark_price
+            if estimated_notional + max(min_cost * 1e-10, 1e-12) < min_cost:
+                return None, (
+                    f"normalized close notional {estimated_notional:.12g} is below "
+                    f"exchange minimum {min_cost:.12g}"
+                )
+
         return normalized, None
     except Exception as exc:
         return None, f"close quantity preflight failed: {type(exc).__name__}: {exc}"
@@ -2817,10 +2892,10 @@ def _verified_market_reduce_impl(symbol, qty=None, *, ratio=None, target_remaini
     )
     if preflight_error:
         log_execution(f"[CLOSE_PREFLIGHT] {symbol}: {preflight_error}; no MARKET order submitted", "WARN")
-        # A local validation failure is not an exchange submission and must not
-        # set/clear the global recovery-entry gate owned by other subsystems.
-        STATE.update({"execution_unresolved": False, "close_reconciliation_required": False,
-                      "last_close_rejection_kind": "LOCAL_PRECHECK"})
+        # No exchange write occurred. Preserve all pre-existing recovery/entry
+        # gates; this close path does not own RECOVERY_BLOCK_ENTRIES.
+        STATE.update({"last_close_rejection_kind": "LOCAL_PRECHECK",
+                      "last_close_blocked_reason": str(preflight_error)})
         return False
     try:
         close_side = "sell" if side == "BUY" else "buy"
