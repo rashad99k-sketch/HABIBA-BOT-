@@ -15,26 +15,26 @@ def test_invalid_side_and_missing_history_fail_closed():
 
 def test_gate_requires_recent_synchronized_crosses_and_expansion():
     # Long consolidation followed by a sharp upward impulse: both crosses are fresh.
-    closes = [100.0] * 75 + [100.05, 100.0, 100.1, 100.0, 100.15, 100.1,
-                             100.25, 100.4, 100.7, 101.1, 101.7, 102.5]
+    closes = [100 + (0.03 if i % 2 else -0.03) for i in range(75)]
+    closes += [99.9, 99.85, 99.8, 99.75, 100.0, 101.0, 102.0]
     result = evaluate_early_expansion_gate(_frame(closes), "BUY")
-    assert result["status"] in {"ACCEPT", "WAIT"}
-    if result["status"] == "ACCEPT":
-        assert result["macd_cross_age"] <= 1
-        assert result["tsi_cross_age"] <= 1
-        assert result["macd_gap"] > 0
-        assert result["tsi_gap"] > 0
+    assert result["status"] == "ACCEPT"
+    assert result["macd_cross_age"] <= 1
+    assert result["tsi_cross_age"] <= 1
+    assert result["macd_gap"] > 0
+    assert result["tsi_gap"] > 0
 
 
 def test_sell_direction_is_mirrored():
-    closes = [100.0] * 75 + [99.95, 100.0, 99.9, 100.0, 99.85, 99.9,
-                             99.75, 99.6, 99.3, 98.9, 98.3, 97.5]
+    base = [100 + (0.03 if i % 2 else -0.03) for i in range(75)]
+    closes = [200.0 - x for x in base + [99.9, 99.85, 99.8, 99.75, 100.0, 101.0, 102.0]]
     result = evaluate_early_expansion_gate(_frame(closes), "SELL")
-    assert result["status"] in {"ACCEPT", "WAIT"}
-    if result["status"] == "ACCEPT":
-        assert result["side"] == "SELL"
-        assert result["macd_gap"] > 0
-        assert result["tsi_gap"] > 0
+    assert result["status"] == "ACCEPT"
+    assert result["side"] == "SELL"
+    assert result["macd_cross_age"] <= 1
+    assert result["tsi_cross_age"] <= 1
+    assert result["macd_gap"] > 0
+    assert result["tsi_gap"] > 0
 
 
 def test_mature_move_without_recent_cross_is_not_accepted():
