@@ -186,10 +186,11 @@ def _indicator_evidence(rows, side, atr_value):
         or (hist_atr is not None and hist_atr <= 0.10)
         or (hist_contracting and prior_hist_atr is not None and prior_hist_atr <= 0.20)
     )
-    if not macd_converging and hist_contracting and len(hist) >= 4:
-        # A decelerating MACD histogram is meaningful when contraction persists
-        # across three closed bars and the last bar is not re-expanding.
-        macd_converging = (
+    macd_decelerating = False
+    if hist_contracting and len(hist) >= 4:
+        # Three successive histogram contractions are an early momentum
+        # deceleration watch even before the MACD/Signal lines cross.
+        macd_decelerating = (
             abs(hist[-1]) < abs(hist[-2]) < abs(hist[-3]) < abs(hist[-4])
         )
     tsi_gap = tsi[-1] - tsi_sig[-1]
@@ -218,6 +219,7 @@ def _indicator_evidence(rows, side, atr_value):
         "ema9_single_close_adverse": ema9_single_close_adverse,
         "macd_opposed": macd_opp, "macd_cross_opposed": macd_cross,
         "macd_histogram_fading": hist_fading, "macd_converging_early_warning": macd_converging,
+        "macd_sustained_deceleration": macd_decelerating,
         "tsi_opposed": tsi_opp, "tsi_cross_opposed": tsi_cross,
         "tsi_slope_adverse": tsi_fading, "tsi_converging": tsi_converging,
         "closed_structure_break": structure_break,
@@ -229,7 +231,8 @@ def _indicator_evidence(rows, side, atr_value):
             "macd_line":macd[-1],"macd_signal":signal[-1],"macd_histogram":hist[-1],
             "macd_gap_atr":macd_gap_atr,"macd_histogram_atr":hist_atr,
             "macd_opposed":macd_opp,"macd_cross_opposed":macd_cross,
-            "macd_converging":macd_converging,"macd_histogram_fading":hist_fading,
+            "macd_converging":macd_converging,"macd_decelerating":macd_decelerating,
+            "macd_histogram_fading":hist_fading,
             "tsi":tsi[-1],"tsi_signal":tsi_sig[-1],"tsi_gap":tsi_gap,
             "tsi_opposed":tsi_opp,"tsi_cross_opposed":tsi_cross,
             "tsi_converging":tsi_converging,"tsi_slope_adverse":tsi_fading,
@@ -338,7 +341,7 @@ class TradeRiskAdvisor:
             reasons = []
             # Early momentum convergence is a caution, not an exit signal.
             # It asks the board to watch the next closed candle for recovery or cross.
-            if indicator.get("macd_converging"):
+            if indicator.get("macd_converging") or indicator.get("macd_decelerating"):
                 level = 1
                 reasons.append("macd_signal_convergence_early_warning")
             if indicator.get("tsi_converging") and indicator.get("macd_converging"):
