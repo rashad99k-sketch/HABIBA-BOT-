@@ -60,20 +60,14 @@ def test_close_preflight_blocks_full_close_that_would_leave_dust(monkeypatch):
     assert "leaving dust" in error
 
 
-def test_close_preflight_validates_minimum_notional_using_contract_size(monkeypatch):
-    monkeypatch.setattr(ggpbot, "ex", _MarketExchange(min_cost=10.0, contract_size=1.0))
-    monkeypatch.setitem(ggpbot.STATE, "mark_price", 30.0)
+def test_close_preflight_does_not_apply_opening_minimum_notional_to_reduce_close(monkeypatch):
+    # Cost limits may describe opening orders; they must not strand an existing
+    # position by blocking a reduce-only close without endpoint-specific proof.
+    exchange = _MarketExchange(min_cost=10.0, contract_size=None)
+    monkeypatch.setattr(ggpbot, "ex", exchange)
     normalized, error = ggpbot._close_quantity_preflight("LTC/USDT:USDT", 0.4)
-    assert normalized == pytest.approx(0.4)
     assert error is None
-
-
-def test_close_preflight_fails_closed_when_contract_size_is_missing(monkeypatch):
-    monkeypatch.setattr(ggpbot, "ex", _MarketExchange(min_cost=10.0, contract_size=None))
-    monkeypatch.setitem(ggpbot.STATE, "mark_price", 30.0)
-    normalized, error = ggpbot._close_quantity_preflight("LTC/USDT:USDT", 0.4)
-    assert normalized is None
-    assert "contractSize unavailable" in error
+    assert normalized == pytest.approx(0.4)
 
 
 def test_close_preflight_reads_bingx_native_minimum_quantity(monkeypatch):
@@ -86,15 +80,14 @@ def test_close_preflight_reads_bingx_native_minimum_quantity(monkeypatch):
     assert "below exchange minimum" in error
 
 
-def test_close_preflight_reads_bingx_native_minimum_notional(monkeypatch):
+def test_close_preflight_ignores_bingx_opening_minimum_notional_for_reduce_close(monkeypatch):
     exchange = _MarketExchange(min_cost=0.0)
     market = exchange.market("LTC/USDT:USDT")
     market["info"]["tradeMinUSDT"] = "20"
     monkeypatch.setattr(ggpbot, "ex", exchange)
-    monkeypatch.setitem(ggpbot.STATE, "mark_price", 30.0)
     normalized, error = ggpbot._close_quantity_preflight("LTC/USDT:USDT", 0.4)
-    assert normalized is None
-    assert "below exchange minimum" in error
+    assert error is None
+    assert normalized == pytest.approx(0.4)
 
 
 def test_close_preflight_floors_ccxt_round_up_using_decimal_places(monkeypatch):
