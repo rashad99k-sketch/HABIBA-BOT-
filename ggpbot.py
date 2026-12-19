@@ -89,6 +89,7 @@ from ggp_market_intelligence import (
 from ggp_institutional_bridge import build_liquidity_pools
 from location_authority import validate_location_zone
 from trend_momentum_authority import evaluate_trend_momentum_gate
+from macd_tsi_confluence import score_macd_tsi_confluence
 from ggp_trade_risk_advisor import TradeRiskAdvisor
 _TRADE_RISK_ADVISOR = TradeRiskAdvisor()
 
@@ -10575,6 +10576,21 @@ def smart_opportunity_selection():
             fresh.update(_enrich_with_existing_gpp_engines(closed_df, fresh.get("side"), fresh))
             item.update(fresh)
             item["source"] = item.get("source") or "unified_watchlist"
+            # Shared graded MACD/TSI confluence for every strategy returned by the
+            # unified Watchlist (reversal, continuation, EMA/VWAP and zone paths).
+            # It enriches ranking/evidence and never hard-vetoes structural authorization.
+            momentum_confluence = score_macd_tsi_confluence(closed_df, str(item.get("side", side)).upper())
+            item["macd_tsi_confluence"] = momentum_confluence
+            item["macd_tsi_confluence_score"] = float(momentum_confluence.get("score", 0.0))
+            item["macd_tsi_confluence_state"] = momentum_confluence.get("state", "UNAVAILABLE")
+            item["macd_tsi_fresh_cross"] = bool(momentum_confluence.get("fresh_cross", False))
+            item["macd_tsi_expansion"] = bool(momentum_confluence.get("expansion", False))
+            item["score"] = float(item.get("score", item.get("discovery_score", 0.0)) or 0.0) + item["macd_tsi_confluence_score"]
+            existing_evidence = item.get("evidence")
+            if isinstance(existing_evidence, list):
+                existing_evidence.extend(
+                    f"macd_tsi:{reason}" for reason in momentum_confluence.get("reasons", [])
+                )
             if item.get("decision_state") != "ENTRY_READY":
                 continue
             side = str(item.get("side", "")).upper()
