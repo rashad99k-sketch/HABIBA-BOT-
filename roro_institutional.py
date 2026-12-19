@@ -15,6 +15,7 @@ from typing import Any, Dict, Optional, Tuple
 import pandas as pd
 
 from location_authority import validate_location_zone
+from macd_tsi_confluence import score_macd_tsi_confluence
 
 
 class DecisionState(str, Enum):
@@ -473,7 +474,10 @@ class ReversalEngine:
         else:
             evidence = ("prior_liquidity_pool", "sweep", "reclaim", "closed_mss", f"post_mss_retest:{retest_zone}", "directional_trigger")
         ts = int(x.timestamp.iloc[sweep_idx])
-        score = 75.0 + (10.0 if context.get("volume_confirmed") else 0.0) + (5.0 if context.get("order_block") else 0.0)
+        momentum = score_macd_tsi_confluence(x, side)
+        score = min(100.0, 75.0 + (10.0 if context.get("volume_confirmed") else 0.0)
+                    + (5.0 if context.get("order_block") else 0.0) + momentum["score"])
+        evidence = evidence + tuple(f"momentum:{item}" for item in momentum.get("reasons", ()))
         location_event_id = (
             _location_event_id(symbol, side, retest_zone, retest_zone_ts, ts)
             if context.get("location_first_required") and retest_zone_ts is not None
@@ -617,7 +621,10 @@ class ContinuationEngine:
                                          stop_reason, rejection_reasons=(stop_reason,))
         evidence = (bos_name, "displacement", f"{pullback_type}:{retest_zone}", "post_retest_trigger", "trend_ema20_ema50_alignment", f"bos_volume_ratio:{volume_ratio:.2f}")
         ts = int(x.timestamp.iloc[bos_idx])
-        score = 70.0 + (10.0 if context.get("volume_confirmed") else 0.0) + (5.0 if context.get("order_block") else 0.0)
+        momentum = score_macd_tsi_confluence(x, side)
+        score = min(100.0, 70.0 + (10.0 if context.get("volume_confirmed") else 0.0)
+                    + (5.0 if context.get("order_block") else 0.0) + momentum["score"])
+        evidence = evidence + tuple(f"momentum:{item}" for item in momentum.get("reasons", ()))
         location_event_id = (
             _location_event_id(symbol, side, retest_zone, retest_zone_ts, ts)
             if context.get("location_first_required") and retest_zone_ts is not None
