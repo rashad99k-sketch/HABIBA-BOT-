@@ -379,3 +379,42 @@ def test_all_authorized_strategy_setups_share_loss_only_advisor_overlay():
         })
         assert decision.action == ggpbot.TradeDecisionType.THESIS_FAILURE_EXIT, setup
         assert decision.reason == "wide_stop_ema9_macd_tsi_and_structure_break", setup
+
+
+
+def test_pre_cross_loss_exit_is_shared_by_all_authorized_strategy_setups():
+    import ggpbot
+
+    setups = (
+        "LIQUIDITY_SWEEP_REVERSAL",
+        "FAILED_AUCTION_REVERSAL",
+        "EXHAUSTION_REVERSAL",
+        "TREND_CONTINUATION_RETEST",
+        "ACCEPTANCE_CONTINUATION",
+    )
+    board = ggpbot.TradeManagementBoard()
+    warning = {
+        "stop_risk_details": {"stop_exposure_risk": "HIGH"},
+        "indicator_evidence": {
+            "ema9_two_close_break": True,
+            "macd_opposed": False,
+            "tsi_opposed": False,
+            "macd_pre_cross_fading": True,
+            "tsi_pre_cross_fading": True,
+            "closed_structure_break": True,
+        },
+    }
+    for setup in setups:
+        decision = board.evaluate({
+            "trade_id": f"pre-cross-{setup}",
+            "side": "BUY", "entry": 100.0, "current_price": 98.0,
+            "atr": 1.0, "roe": -2.0,
+            "remaining_qty": 1.0, "initial_qty": 1.0,
+            "tp1_price": 101.0, "tp2_price": 103.0,
+            "tp1_hit": False, "tp2_hit": False,
+            "strategy_setup_type": setup,
+            "management_authority": "UNIFIED_LIVE_TRADE_MANAGER",
+            "risk_advisor": warning,
+        })
+        assert decision.action == ggpbot.TradeDecisionType.THESIS_FAILURE_EXIT, setup
+        assert decision.reason == "wide_stop_pre_cross_macd_tsi_weakening_and_structure_break", setup

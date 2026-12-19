@@ -155,12 +155,18 @@ def _indicator_evidence(rows, side, atr_value):
         if not flag:
             break
         ema_streak += 1
-    macd_opp = macd[-1] < signal[-1] if buy else macd[-1] > signal[-1]
+    macd_aligned = macd[-1] >= signal[-1] if buy else macd[-1] <= signal[-1]
+    macd_opp = not macd_aligned
     macd_cross = (macd[-1] < signal[-1] <= macd[-2] if buy else macd[-1] > signal[-1] >= macd[-2])
     hist_fading = hist[-1] < hist[-2] < hist[-3] if buy else hist[-1] > hist[-2] > hist[-3]
-    tsi_opp = tsi[-1] < tsi_sig[-1] if buy else tsi[-1] > tsi_sig[-1]
+    tsi_aligned = tsi[-1] >= tsi_sig[-1] if buy else tsi[-1] <= tsi_sig[-1]
+    tsi_opp = not tsi_aligned
     tsi_cross = (tsi[-1] < tsi_sig[-1] <= tsi[-2] if buy else tsi[-1] > tsi_sig[-1] >= tsi[-2])
     tsi_fading = tsi[-1] < tsi[-2] < tsi[-3] if buy else tsi[-1] > tsi[-2] > tsi[-3]
+    # Detect weakening while both oscillators are STILL on the trade side
+    # of their signal lines. This is the intended pre-crossover warning.
+    macd_pre_cross_fading = macd_aligned and hist_fading
+    tsi_pre_cross_fading = tsi_aligned and tsi_fading
     prior = rows[-4:-1]
     lows = [_num(x.get("low")) for x in prior if isinstance(x, dict)]
     highs = [_num(x.get("high")) for x in prior if isinstance(x, dict)]
@@ -172,15 +178,20 @@ def _indicator_evidence(rows, side, atr_value):
     flags = {
         "ema9_two_close_break": ema_streak >= 2, "macd_opposed": macd_opp,
         "macd_cross_opposed": macd_cross, "macd_histogram_fading": hist_fading,
+        "macd_line_aligned": macd_aligned, "macd_pre_cross_fading": macd_pre_cross_fading,
         "tsi_opposed": tsi_opp, "tsi_cross_opposed": tsi_cross,
-        "tsi_slope_adverse": tsi_fading, "closed_structure_break": structure_break,
+        "tsi_line_aligned": tsi_aligned, "tsi_slope_adverse": tsi_fading,
+        "tsi_pre_cross_fading": tsi_pre_cross_fading, "closed_structure_break": structure_break,
     }
     return {"status":"ASSESSED","ema9":e9[-1],"ema9_distance_atr":distance,
             "ema9_state":ema_state,"ema9_adverse_closes":ema_streak,"ema9_two_close_break":ema_streak >= 2,
             "macd_line":macd[-1],"macd_signal":signal[-1],"macd_histogram":hist[-1],
             "macd_opposed":macd_opp,"macd_cross_opposed":macd_cross,
-            "macd_histogram_fading":hist_fading,"tsi":tsi[-1],"tsi_signal":tsi_sig[-1],
+            "macd_histogram_fading":hist_fading,"macd_line_aligned":macd_aligned,
+            "macd_pre_cross_fading":macd_pre_cross_fading,
+            "tsi":tsi[-1],"tsi_signal":tsi_sig[-1],
             "tsi_opposed":tsi_opp,"tsi_cross_opposed":tsi_cross,"tsi_slope_adverse":tsi_fading,
+            "tsi_line_aligned":tsi_aligned,"tsi_pre_cross_fading":tsi_pre_cross_fading,
             "structure_break":structure_break,"reasons":[k for k,v in flags.items() if v]}
 
 
@@ -201,14 +212,23 @@ def early_loss_protection_action(side, roe_pct, advice):
     if roe > 0.0:
         return "HOLD", "positive_trade_uses_existing_profit_protection"
     # EMA9 breach alone is a pullback warning, not a liquidation signal.
-    # Require two adverse closes, both momentum lines against the trade,
-    # and a closed-candle break of the recent local structure.
+    # Require two adverse closes, simultaneous MACD+TSI weakening (preferably
+    # before their signal-line crosses), and a closed-candle structure break.
     ema_break = bool(indicator.get("ema9_two_close_break"))
     macd_opposed = bool(indicator.get("macd_opposed"))
     tsi_opposed = bool(indicator.get("tsi_opposed"))
+    # Prefer the earlier warning: histogram/TSI slope weaken for three
+    # closed candles while both lines remain on the trade side of signal.
+    pre_cross_weakening = (
+        bool(indicator.get("macd_pre_cross_fading"))
+        and bool(indicator.get("tsi_pre_cross_fading"))
+    )
+    # Retain the already-confirmed opposing-state path for compatibility.
+    confirmed_opposition = macd_opposed and tsi_opposed
     structure_break = bool(indicator.get("structure_break", indicator.get("closed_structure_break", False)))
-    if ema_break and macd_opposed and tsi_opposed and structure_break:
-        return "EXIT", "wide_stop_ema9_macd_tsi_and_structure_break"
+    if ema_break and (pre_cross_weakening or confirmed_opposition) and structure_break:
+        reason = "wide_stop_pre_cross_macd_tsi_weakening_and_structure_break" if pre_cross_weakening else "wide_stop_ema9_macd_tsi_and_structure_break"
+        return "EXIT", reason
     return "HOLD", "early_loss_reversal_not_confirmed"
 
 
@@ -299,10 +319,11 @@ class TradeRiskAdvisor:
             else:
                 break
         breakout_accepted = bool(mom.get("breakout_accepted"))
+        macd_weak = bool(indicator.get("macd_opposed") or indicator.get("macd_pre_cross_fading"))
+        tsi_weak = bool(indicator.get("tsi_opposed") or indicator.get("tsi_pre_cross_fading"))
         strong_reversal_evidence = (
             indicator.get("ema9_adverse_closes", 0) >= 2
-            and bool(indicator.get("macd_opposed"))
-            and bool(indicator.get("tsi_opposed"))
+            and macd_weak and tsi_weak
             and bool(indicator.get("structure_break"))
         )
         if breakout_accepted and not strong_reversal_evidence:
@@ -332,7 +353,7 @@ class TradeRiskAdvisor:
             if mom.get("tsi_opposed"):
                 reasons.append("tsi_opposes_trade")
             exposure = state["stop_assessment"].get("stop_exposure_risk", "UNKNOWN")
-            votes = sum((indicator.get("ema9_adverse_closes", 0) >= 2, bool(indicator.get("macd_opposed")), bool(indicator.get("tsi_opposed")), bool(indicator.get("structure_break"))))
+            votes = sum((indicator.get("ema9_adverse_closes", 0) >= 2, macd_weak, tsi_weak, bool(indicator.get("structure_break"))))
             if exposure == "HIGH" and votes >= 2:
                 level = max(level, 2); reasons.append("wide_stop_plus_multiple_independent_reversal_signals")
             if votes >= 4 and (zone_nearby or indicator.get("structure_break")):
