@@ -65,6 +65,7 @@ from ggp_runtime_config import resolve_trading_mode
 from ggp_management_events import TradeManagementEventLog
 from ggp_telegram import TelegramNotifier
 from ggp_position_sizing import (
+    POLICY_MAX_TRADE_RISK_PCT,
     calculate_position_size,
     effective_sizing_classification,
     extract_leverage_value,
