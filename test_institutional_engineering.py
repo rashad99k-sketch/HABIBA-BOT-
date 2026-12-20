@@ -4,9 +4,11 @@ import ggp_institutional_bridge as bridge
 from roro_institutional import (
     DecisionState,
     InstitutionalDecision,
+    ReversalEngine,
     UnifiedEntryAuthority,
     _find_failed_auction,
 )
+import roro_institutional as institutional
 from roro_trade_journal import TradeJournal
 
 
@@ -46,6 +48,22 @@ def test_failed_auction_does_not_trigger_without_reclaim():
         frame.loc[i, ["open", "high", "low", "close"]] = [88.4, 89.5, 87.8, 88.2]
     event = _find_failed_auction(frame, "BUY", atr=1.0)
     assert event is None
+
+
+def test_failed_auction_reversal_is_disabled_before_entry_authorization(monkeypatch):
+    frame = _flat_frame()
+    monkeypatch.setattr(
+        institutional,
+        "_find_failed_auction",
+        lambda *_args, **_kwargs: {
+            "level": 90.0, "breach_idx": 63, "reclaim_idx": 64, "extreme_idx": 63,
+        },
+    )
+    decision = ReversalEngine().analyze("AVAX/USDT:USDT", "SELL", frame)
+    assert decision.state == DecisionState.REJECTED.value
+    assert decision.setup_type == "FAILED_AUCTION_REVERSAL"
+    assert decision.reason == "failed_auction_reversal_disabled_pending_risk_policy"
+    assert "failed_auction_reversal_disabled" in decision.rejection_reasons
 
 
 def test_authority_decision_is_pure_until_execution_consumes_event():
