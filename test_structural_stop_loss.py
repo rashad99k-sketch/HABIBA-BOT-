@@ -1,4 +1,4 @@
-"""Regression tests for structural, zone-aware institutional stops without monetary risk caps."""
+"""Regression tests for zone-aware structural stops with a maximum ATR distance."""
 import pytest
 
 from roro_institutional import (
