@@ -18,6 +18,9 @@ TRADE_ALLOCATION_PCT = 0.50
 STRONG_TRADE_ALLOCATION_PCT = 0.60
 # Fixed policy leverage.
 POLICY_LEVERAGE = 20
+# Maximum estimated loss at the original structural stop, as a share of the
+# sizing balance (Futures free balance, or Wallet Total for Sniper V2).
+POLICY_MAX_TRADE_RISK_PCT = 1.5
 
 STRONG_CLASSIFICATIONS = {
     "SNIPER",
@@ -89,6 +92,7 @@ class PositionSize:
     quantity: float
     contract_size: float
     estimated_risk_pct: float
+    risk_budget_usdt: float
     # Which limit set the final size, and how much of the margin target was reached.
     binding_constraint: str = "ALLOCATION"
     margin_achieved_ratio: float = 1.0
@@ -105,13 +109,12 @@ def calculate_position_size(
     contract_size: float = 1.0,
     stop_execution_buffer_pct: float = 0.05,
 ) -> PositionSize:
-    """Calculate a linear USDT-contract position from margin ceiling and SL risk.
+    """Size a linear USDT-contract position under both margin and stop-risk caps.
 
-    Target margin is the configured wallet allocation. The exchange leverage
-    determines exposure; the bot computes the matching quantity and reports
-    the cash loss implied by the supplied structural stop without a fixed risk cap.
-    `stop_execution_buffer_pct` is an extra adverse price-move percentage,
-    expressed in percentage points (0.05 means 0.05%).
+    The allocation percentage is a margin ceiling, not a required usage target.
+    Final notional is the smaller of the margin ceiling and the fixed 1.5% stop
+    risk budget. The stop itself is never moved to make sizing fit.
+    `stop_execution_buffer_pct` is expressed in percentage points (0.05 = 0.05%).
     """
     balance = _finite_positive(available_balance, "available_balance")
     entry = _finite_positive(entry_price, "entry_price")
@@ -141,19 +144,24 @@ def calculate_position_size(
 
     stop_distance = abs(entry - stop)
     execution_buffer = entry * (buffer_pct / 100.0)
-    # Allocate the requested margin first. The stop only determines the
-    # estimated cash loss; it must never resize or veto a valid full allocation.
     effective_stop_distance = stop_distance + execution_buffer
-    risk_limited_notional = target_notional  # compatibility diagnostic; not a sizing constraint
-    final_notional = target_notional
+    if not isfinite(effective_stop_distance) or effective_stop_distance <= 0:
+        raise ValueError("effective stop distance is invalid")
+    risk_budget = balance * POLICY_MAX_TRADE_RISK_PCT / 100.0
+    risk_limited_notional = risk_budget * entry / effective_stop_distance
+    if not isfinite(risk_limited_notional) or risk_limited_notional <= 0:
+        raise ValueError("risk-limited notional is invalid")
+    final_notional = min(target_notional, risk_limited_notional)
     if final_notional <= 0 or not isfinite(final_notional):
-        raise ValueError("target notional is invalid")
-    margin_required = target_margin
-    margin_achieved_ratio = 1.0
+        raise ValueError("final notional is invalid")
+    margin_required = final_notional / lev
+    margin_achieved_ratio = margin_required / target_margin if target_margin > 0 else 0.0
     quantity = final_notional / (entry * contracts)
     estimated_loss = quantity * contracts * effective_stop_distance
     estimated_risk_pct = estimated_loss / target_margin * 100.0
-    binding_constraint = "ALLOCATION"
+    binding_constraint = "RISK_BUDGET" if risk_limited_notional < target_notional else "ALLOCATION"
+    if estimated_loss > risk_budget * 1.000001:
+        raise ValueError("estimated stop loss exceeds approved risk budget")
 
     if quantity <= 0 or not isfinite(quantity):
         raise ValueError("calculated quantity is invalid")
@@ -174,6 +182,7 @@ def calculate_position_size(
         quantity=quantity,
         contract_size=contracts,
         estimated_risk_pct=estimated_risk_pct,
+        risk_budget_usdt=risk_budget,
         binding_constraint=binding_constraint,
         margin_achieved_ratio=margin_achieved_ratio,
     )
@@ -203,6 +212,7 @@ def validate_execution_size(
     leverage: int,
     margin_cap_usdt: float,
     stop_execution_buffer_pct: float = 0.05,
+    risk_budget_usdt: float | None = None,
 ) -> ExecutionSizeCheck:
     """Fail closed if the exchange-rounded order exceeds its approved limits.
 
@@ -235,6 +245,13 @@ def validate_execution_size(
     required_margin = qty * contracts * live_price / lev
     effective_stop_distance = abs(live_price - stop) + live_price * buffer_pct / 100.0
     estimated_stop_loss = qty * contracts * effective_stop_distance
+    if risk_budget_usdt is not None:
+        risk_budget = _finite_positive(risk_budget_usdt, "risk_budget_usdt")
+        if estimated_stop_loss > risk_budget * 1.000001:
+            raise ValueError(
+                f"execution stop loss {estimated_stop_loss:.8f} exceeds approved "
+                f"risk budget {risk_budget:.8f} USDT"
+            )
     tolerance = 1.000001
     if required_margin > margin_cap * tolerance:
         raise ValueError(
