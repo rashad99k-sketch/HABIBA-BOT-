@@ -454,7 +454,7 @@ def test_doge_example_33_35_sell_allocation_binding():
 # Integration: the REAL execute_entry sizing path emits [POSITION_SIZING_AUDIT]
 # proving the 50% allocation reached the order, and BUY/SELL use the same size.
 # --------------------------------------------------------------------------- #
-def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05):
+def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05, tp1_pct=2.0, tp2_pct=4.0):
     """Drive ggpbot.execute_entry in PAPER mode and return captured logs + STATE."""
     import numpy as np
     import pandas as pd
@@ -508,8 +508,8 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
     monkeypatch.setattr(ggpbot, "log_execution", capture)
 
     stop = price * (1 - stop_pct / 100.0) if side == "BUY" else price * (1 + stop_pct / 100.0)
-    tp1 = price * (1 + 0.02) if side == "BUY" else price * (1 - 0.02)
-    tp2 = price * (1 + 0.04) if side == "BUY" else price * (1 - 0.04)
+    tp1 = price * (1 + tp1_pct / 100.0) if side == "BUY" else price * (1 - tp1_pct / 100.0)
+    tp2 = price * (1 + tp2_pct / 100.0) if side == "BUY" else price * (1 - tp2_pct / 100.0)
     canonical = ggpbot.roro_canonical_symbol("DOGE/USDT")
     event_id = f"position-sizing-{side.lower()}"
     ggpbot._ENTRY_AUTHORITY_LOCAL.context = {
