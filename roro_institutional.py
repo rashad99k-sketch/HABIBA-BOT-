@@ -506,7 +506,7 @@ class ReversalEngine:
                                      location_event_id, ts, level, stop, min(100.0, score))
 
 
-TREND_CONTINUATION_RETEST_ENABLED = False
+TREND_CONTINUATION_RETEST_ENABLED = True
 
 
 class ContinuationEngine:

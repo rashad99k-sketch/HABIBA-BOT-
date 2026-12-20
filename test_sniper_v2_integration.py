@@ -416,7 +416,7 @@ def test_entry_capability_is_bound_to_thread_event_symbol_side_and_setup(monkeyp
     try:
         assert ggpbot._entry_authorized_for(symbol, "BUY", "RORO_INSTITUTIONAL")
         context["setup_type"] = "TREND_CONTINUATION_RETEST"
-        assert not ggpbot._entry_authorized_for(symbol, "BUY", "RORO_INSTITUTIONAL")
+        assert ggpbot._entry_authorized_for(symbol, "BUY", "RORO_INSTITUTIONAL")
         context["setup_type"] = "FAILED_AUCTION_REVERSAL"
         assert not ggpbot._entry_authorized_for(symbol, "BUY", "RORO_INSTITUTIONAL")
         context["setup_type"] = "LIQUIDITY_SWEEP_REVERSAL"
@@ -444,7 +444,7 @@ def test_manual_trade_endpoint_is_disabled_but_manual_close_route_remains():
     assert "Manual entry is disabled" in response.get_json()["error"]
 
 
-def test_disabled_trend_continuation_setup_is_rejected_by_entry_authority():
+def test_enabled_trend_continuation_setup_is_accepted_by_entry_authority():
     symbol = "BTC/USDT:USDT"
     canonical = ggpbot.roro_canonical_symbol(symbol)
     event_id = "disabled-continuation-event"
@@ -463,7 +463,7 @@ def test_disabled_trend_continuation_setup_is_rejected_by_entry_authority():
         },
     }
     try:
-        # Disabled strategies are denied again at the shared execution capability boundary.
-        assert not ggpbot._entry_authorized_for(symbol, "SELL", "RORO_INSTITUTIONAL")
+        # The continuation setup remains executable; Failed Auction is still denied.
+        assert ggpbot._entry_authorized_for(symbol, "SELL", "RORO_INSTITUTIONAL")
     finally:
         ggpbot._ENTRY_AUTHORITY_LOCAL.context = None
