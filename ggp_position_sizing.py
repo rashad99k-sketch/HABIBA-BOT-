@@ -1,9 +1,8 @@
-"""Contract-aware sizing: full 50%/60% wallet allocation at fixed 20x.
+"""Contract-aware futures sizing under independent margin and stop-risk ceilings.
 
-The target position notional is allocated capital multiplied by leverage.
-The wallet allocation determines margin; the exchange applies its configured
-leverage. The structural stop is selected by the strategy and its resulting
-cash loss is reported, never capped by a fixed percentage of allocated margin.
+The 50%/60% allocation determines the maximum margin target, not mandatory usage.
+Final notional is capped by the smaller of that margin ceiling and the fixed
+1.5% sizing-balance loss budget at the supplied structural stop. Leverage is 20x.
 """
 from __future__ import annotations
 
@@ -214,10 +213,10 @@ def validate_execution_size(
     stop_execution_buffer_pct: float = 0.05,
     risk_budget_usdt: float | None = None,
 ) -> ExecutionSizeCheck:
-    """Fail closed if the exchange-rounded order exceeds its approved limits.
+    """Fail closed if the exchange-rounded order exceeds approved limits.
 
-    This re-check verifies exchange-rounded margin, stop direction, contract
-    size and leverage. It reports the stop loss but does not impose a risk cap.
+    Rechecks rounded margin, stop geometry, contract size and 20x leverage.
+    When supplied, the original risk budget is enforced against the live price.
     """
     direction = str(side or "").strip().upper()
     if direction not in {"BUY", "SELL"}:
