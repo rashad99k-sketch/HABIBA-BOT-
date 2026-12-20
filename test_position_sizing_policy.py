@@ -189,7 +189,7 @@ def test_doge_example_33_35_sell_allocation_binding():
 # Integration: the REAL execute_entry sizing path emits [POSITION_SIZING_AUDIT]
 # proving the 50% allocation reached the order, and BUY/SELL use the same size.
 # --------------------------------------------------------------------------- #
-def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05):
+def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05, tp1_pct=2.0, tp2_pct=4.0):
     """Drive ggpbot.execute_entry in PAPER mode and return captured logs + STATE."""
     import numpy as np
     import pandas as pd
@@ -244,8 +244,8 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
     monkeypatch.setattr(ggpbot, "log_execution", capture)
 
     stop = price * (1 - stop_pct / 100.0) if side == "BUY" else price * (1 + stop_pct / 100.0)
-    tp1 = price * (1 + 0.02) if side == "BUY" else price * (1 - 0.02)
-    tp2 = price * (1 + 0.04) if side == "BUY" else price * (1 - 0.04)
+    tp1 = price * (1 + tp1_pct / 100.0) if side == "BUY" else price * (1 - tp1_pct / 100.0)
+    tp2 = price * (1 + tp2_pct / 100.0) if side == "BUY" else price * (1 - tp2_pct / 100.0)
     canonical = ggpbot.roro_canonical_symbol("DOGE/USDT")
     event_id = f"position-sizing-{side.lower()}"
     ggpbot._ENTRY_AUTHORITY_LOCAL.context = {
@@ -602,3 +602,19 @@ def test_wide_stop_uses_risk_budget_below_margin_ceiling():
     assert result.binding_constraint == "RISK_BUDGET"
     assert result.estimated_loss_at_stop <= result.risk_budget_usdt * 1.000001
 
+
+
+def test_execute_entry_rejects_tp1_too_close_to_a_wide_structural_stop(monkeypatch):
+    ok, logs, _state = _run_execute_entry(
+        monkeypatch, side="BUY", balance=33.35, stop_pct=2.4, tp1_pct=0.8, tp2_pct=2.0
+    )
+    assert ok is False
+    assert any("TP1 reward/risk" in message for message in logs)
+
+
+def test_execute_entry_rejects_any_strategy_stop_beyond_four_atr(monkeypatch):
+    ok, logs, _state = _run_execute_entry(
+        monkeypatch, side="BUY", balance=33.35, stop_pct=10.0, tp1_pct=6.0, tp2_pct=8.0
+    )
+    assert ok is False
+    assert any("structural stop exceeds max distance" in message for message in logs)
