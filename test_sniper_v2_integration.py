@@ -404,7 +404,7 @@ def test_entry_capability_is_bound_to_thread_event_symbol_side_and_setup(monkeyp
         "event_id": event_id,
         "symbol": canonical,
         "side": "BUY",
-        "setup_type": "TREND_CONTINUATION_RETEST",
+        "setup_type": "LIQUIDITY_SWEEP_REVERSAL",
         "authorization": {
             "authority": "UNIFIED_WATCHLIST",
             "event_id": event_id,
@@ -415,6 +415,11 @@ def test_entry_capability_is_bound_to_thread_event_symbol_side_and_setup(monkeyp
     ggpbot._ENTRY_AUTHORITY_LOCAL.context = context
     try:
         assert ggpbot._entry_authorized_for(symbol, "BUY", "RORO_INSTITUTIONAL")
+        context["setup_type"] = "TREND_CONTINUATION_RETEST"
+        assert not ggpbot._entry_authorized_for(symbol, "BUY", "RORO_INSTITUTIONAL")
+        context["setup_type"] = "FAILED_AUCTION_REVERSAL"
+        assert not ggpbot._entry_authorized_for(symbol, "BUY", "RORO_INSTITUTIONAL")
+        context["setup_type"] = "LIQUIDITY_SWEEP_REVERSAL"
         assert not ggpbot._entry_authorized_for(symbol, "SELL", "RORO_INSTITUTIONAL")
         assert not ggpbot._entry_authorized_for("ETH/USDT:USDT", "BUY", "RORO_INSTITUTIONAL")
         assert not ggpbot._entry_authorized_for(symbol, "BUY", "MANUAL")
@@ -458,8 +463,7 @@ def test_disabled_trend_continuation_setup_is_rejected_by_entry_authority():
         },
     }
     try:
-        # Capability validation remains generic; the setup engine itself is disabled
-        # and cannot emit ENTRY_READY.
-        assert ggpbot._entry_authorized_for(symbol, "SELL", "RORO_INSTITUTIONAL")
+        # Disabled strategies are denied again at the shared execution capability boundary.
+        assert not ggpbot._entry_authorized_for(symbol, "SELL", "RORO_INSTITUTIONAL")
     finally:
         ggpbot._ENTRY_AUTHORITY_LOCAL.context = None
