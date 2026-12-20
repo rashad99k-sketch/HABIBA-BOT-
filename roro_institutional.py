@@ -497,12 +497,21 @@ class ReversalEngine:
                                      location_event_id, ts, level, stop, min(100.0, score))
 
 
+TREND_CONTINUATION_RETEST_ENABLED = False
+
+
 class ContinuationEngine:
     """Trend continuation engine with separate BOS, later pullback/retest and trigger candles."""
 
     def analyze(self, symbol: str, side: str, frame: pd.DataFrame,
                 causal_level: Optional[float] = None, now_ms: Optional[int] = None,
                 context: Optional[Dict[str, Any]] = None) -> InstitutionalDecision:
+        if not TREND_CONTINUATION_RETEST_ENABLED:
+            return InstitutionalDecision(
+                DecisionState.REJECTED.value, "TREND_CONTINUATION_RETEST", str(side).upper(),
+                "trend_continuation_retest_disabled",
+                rejection_reasons=("trend_continuation_retest_disabled",),
+            )
         x = _closed(frame, now_ms)
         side = str(side).upper()
         if side not in {"BUY", "SELL"} or len(x) < 55:
