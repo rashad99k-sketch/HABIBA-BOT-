@@ -76,7 +76,7 @@ def test_sniper_v2_uses_fifty_percent_wallet_target_and_allocated_margin_risk_at
     assert sizing.estimated_loss_at_stop == pytest.approx(1.0)
 
 
-def test_sniper_v2_wide_stop_preserves_target_position_and_reports_loss():
+def test_sniper_v2_wide_stop_is_sized_to_the_risk_budget():
     from ggp_position_sizing import calculate_position_size
 
     sizing = calculate_position_size(
@@ -89,8 +89,9 @@ def test_sniper_v2_wide_stop_preserves_target_position_and_reports_loss():
         contract_size=1.0,
         stop_execution_buffer_pct=0.0,
     )
-    assert sizing.final_notional == pytest.approx(1000.0)
-    assert sizing.estimated_loss_at_stop == pytest.approx(50.0)
+    assert sizing.risk_budget_usdt == pytest.approx(1.5)
+    assert sizing.final_notional == pytest.approx(30.0)
+    assert sizing.estimated_loss_at_stop == pytest.approx(1.5)
 
 
 def _closed_zone_frame(ts_base, *, previous_close=100.0, last_open=100.0,
