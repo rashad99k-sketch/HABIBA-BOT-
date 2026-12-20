@@ -86,7 +86,7 @@ def test_wide_sweep_stop_is_preserved_instead_of_rejected_by_percent_risk():
 
 def test_stop_beyond_four_atr_is_rejected_instead_of_opening_wide_risk():
     stop, reason = StructuralStopLossEngine.calculate(
-        "SELL", "SWEEP", 100.0, 95.0, 1.0
+        "SELL", "SWEEP", 100.0, 105.0, 1.0
     )
     assert stop is None
     assert "structural_stop_exceeds_max_atr:SWEEP" in reason
