@@ -3325,11 +3325,14 @@ class LiveTradeManager:
         STATE["liquidation_price"] = snapshot.liquidation_price
         STATE["liquidation_price_updated_at"] = snapshot.updated_at
         STATE["exchange_qty"] = snapshot.qty
+        # Compare against the actual exchange-native stop first. The synthetic
+        # stop is local management state and must not be mistaken for exchange
+        # protection when deciding whether liquidation can pre-empt the native SL.
         stop_candidates = (
-            STATE.get("synthetic_sl"),
-            STATE.get("native_sl_price"),
             STATE.get("native_sl_original_price"),
+            STATE.get("native_sl_price"),
             STATE.get("sl"),
+            STATE.get("synthetic_sl"),
         )
         stop_price = next(
             (safe_float(value, 0.0) for value in stop_candidates
