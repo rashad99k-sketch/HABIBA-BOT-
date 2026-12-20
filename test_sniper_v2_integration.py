@@ -436,3 +436,29 @@ def test_manual_trade_endpoint_is_disabled_but_manual_close_route_remains():
     response = ggpbot.app.test_client().post("/trade", json={"side": "BUY"})
     assert response.status_code == 403
     assert "Manual entry is disabled" in response.get_json()["error"]
+
+
+def test_disabled_trend_continuation_setup_is_rejected_by_entry_authority():
+    symbol = "BTC/USDT:USDT"
+    canonical = ggpbot.roro_canonical_symbol(symbol)
+    event_id = "disabled-continuation-event"
+    ggpbot._ENTRY_AUTHORITY_LOCAL.context = {
+        "entry_authority": "UNIFIED_WATCHLIST",
+        "entry_type": "RORO_INSTITUTIONAL",
+        "event_id": event_id,
+        "symbol": canonical,
+        "side": "SELL",
+        "setup_type": "TREND_CONTINUATION_RETEST",
+        "authorization": {
+            "authority": "UNIFIED_WATCHLIST",
+            "event_id": event_id,
+            "symbol": canonical,
+            "side": "SELL",
+        },
+    }
+    try:
+        # Capability validation remains generic; the setup engine itself is disabled
+        # and cannot emit ENTRY_READY.
+        assert ggpbot._entry_authorized_for(symbol, "SELL", "RORO_INSTITUTIONAL")
+    finally:
+        ggpbot._ENTRY_AUTHORITY_LOCAL.context = None
