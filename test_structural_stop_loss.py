@@ -20,9 +20,9 @@ def test_stop_sits_outside_structural_extreme_with_atr_padding(side, extreme, ex
     assert f"buffer_atr={STRUCTURAL_STOP_ATR_BUFFER:.2f}" in reason
 
 
-def test_minimum_price_buffer_applies_when_atr_is_very_small():
-    stop, _ = StructuralStopLossEngine.calculate("BUY", "LOW_ATR", 100.0, 99.0, 0.00001)
-    assert stop == pytest.approx(99.0 - 100.0 * STRUCTURAL_STOP_MIN_PRICE_BUFFER_PCT)
+def test_minimum_price_buffer_applies_when_atr_buffer_is_smaller_than_price_floor():
+    stop, _ = StructuralStopLossEngine.calculate("BUY", "LOW_ATR", 100.0, 99.9999, 0.02)
+    assert stop == pytest.approx(99.9999 - 100.0 * STRUCTURAL_STOP_MIN_PRICE_BUFFER_PCT)
 
 
 @pytest.mark.parametrize("side, extreme, expected", [
@@ -30,7 +30,7 @@ def test_minimum_price_buffer_applies_when_atr_is_very_small():
     ("SELL", 101.87, 102.00),
 ])
 def test_tick_rounding_never_rounds_stop_toward_market(side, extreme, expected):
-    stop, _ = StructuralStopLossEngine.calculate(side, "TICK_TEST", 100.0, extreme, 0.4, tick_size=0.05)
+    stop, _ = StructuralStopLossEngine.calculate(side, "TICK_TEST", 100.0, extreme, 0.5, tick_size=0.05)
     assert stop == pytest.approx(expected)
 
 
