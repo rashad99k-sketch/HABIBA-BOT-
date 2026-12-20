@@ -1,9 +1,7 @@
-"""Position sizing regression: 50%/60% margin allocations with 5% allocated-margin risk.
+"""Position sizing regression for 50%/60% margin ceilings and a 1.5% balance-risk cap.
 
-Proves the capital-allocation policy end to end from the available balance to the
-final exchange quantity, including the mandatory DOGE/USDT example, BUY/SELL
-symmetry, the allocated-margin stop-risk gate, and the fail-closed balance rules.
-No network or live keys are used.
+Covers final quantity, stop-risk budgeting, BUY/SELL symmetry, precision and
+fail-closed balance checks without network access or live keys.
 """
 import math
 import os
