@@ -97,6 +97,12 @@ def _closed(df: pd.DataFrame, now_ms: Optional[int] = None, timeframe_ms: int = 
 STRUCTURAL_STOP_ATR_BUFFER = 0.25
 STRUCTURAL_STOP_MIN_PRICE_BUFFER_PCT = 0.0005
 
+# Disabled after live-risk review: this path can derive a structurally valid but
+# unbounded stop from the full failed-auction excursion/retest zone. The shared
+# sizing policy intentionally does not cap cash risk, so this setup must not
+# authorize live entries until a separately approved risk policy exists.
+FAILED_AUCTION_REVERSAL_ENABLED = False
+
 
 def _include_causal_zone_boundary(side: str, extreme: float,
                                   zone_bounds: Optional[Tuple[float, float]] = None) -> float:
@@ -363,12 +369,19 @@ class ReversalEngine:
             if failed_auction is None:
                 return InstitutionalDecision(DecisionState.WAITING_FOR_CONFIRMATION.value, setup_name, side,
                                              "waiting_for_sweep_or_failed_auction", rejection_reasons=("valid_sweep_or_failed_auction_not_confirmed",))
+            setup_name = "FAILED_AUCTION_REVERSAL"
+            if not FAILED_AUCTION_REVERSAL_ENABLED:
+                return InstitutionalDecision(
+                    DecisionState.REJECTED.value, setup_name, side,
+                    "failed_auction_reversal_disabled_pending_risk_policy",
+                    ("failed_auction", "outside_acceptance_failed", "reclaim"),
+                    ("failed_auction_reversal_disabled",),
+                )
             liq_event = "FAILED_AUCTION"
             liq_direction = expected_dir
             liq_level = failed_auction["level"]
             event_idx = int(failed_auction["reclaim_idx"])
             sweep_idx = int(failed_auction["extreme_idx"])
-            setup_name = "FAILED_AUCTION_REVERSAL"
         else:
             level = float(liq_level)
             timestamps = pd.to_numeric(x.timestamp, errors="coerce").astype("int64").tolist()
