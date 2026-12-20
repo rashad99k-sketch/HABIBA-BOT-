@@ -92,6 +92,26 @@ def test_stop_beyond_four_atr_is_rejected_instead_of_opening_wide_risk():
     assert "structural_stop_exceeds_max_atr:SWEEP" in reason
     assert f"max_atr={STRUCTURAL_STOP_MAX_DISTANCE_ATR:.2f}" in reason
 
+@pytest.mark.parametrize("setup_type", [
+    "TREND_CONTINUATION_RETEST",
+    "LIQUIDITY_SWEEP_REVERSAL",
+])
+def test_wide_stop_is_rejected_for_each_live_institutional_setup(setup_type):
+    stop, reason = StructuralStopLossEngine.calculate(
+        "SELL", setup_type, 100.0, 105.0, 1.0
+    )
+    assert stop is None
+    assert f"structural_stop_exceeds_max_atr:{setup_type}" in reason
+
+
+def test_zone_expansion_is_included_before_four_atr_stop_rejection():
+    stop, reason = StructuralStopLossEngine.calculate(
+        "BUY", "TREND_CONTINUATION_RETEST", 100.0, 98.0, 1.0,
+        zone_bounds=(94.0, 98.5),
+    )
+    assert stop is None
+    assert "structural_stop_exceeds_max_atr:TREND_CONTINUATION_RETEST" in reason
+
 
 def test_zone_helper_ignores_malformed_bounds_without_changing_anchor():
     assert _include_causal_zone_boundary("BUY", 98.0, (99.0, 98.0)) == pytest.approx(98.0)

@@ -3228,6 +3228,7 @@ class LiveTradeManager:
         self.last_live_debug_ts = 0
         self.last_heavy_calc_ts = 0
         self.last_position_sync_ts = 0
+        self.last_liquidation_guard_ts = 0.0
         self.continuation_pressure_engine = ContinuationPressureEngine()
         self.thesis_failure_engine = ThesisFailureEngine()
         self.confidence_engine = ConfidenceEngine()
@@ -3287,6 +3288,96 @@ class LiveTradeManager:
                                                symbol=STATE.get("current_symbol"), side=STATE.get("side"), reason=reason,
                                                order_id=STATE.get("pending_close_order_id"),
                                                remaining_qty=STATE.get("remaining_qty"))
+
+    def _liquidation_guard(self, symbol, now):
+        """Close a confirmed live position when exchange liquidation precedes its SL.
+
+        This path is independent of indicators and the Profit Brain. It reads a
+        fresh exchange position, compares the actual liquidation price with the
+        currently effective structural stop, and uses the existing verified
+        reduce-only close path. Unknown exchange state never triggers a close.
+        """
+        if PAPER_MODE or now - self.last_liquidation_guard_ts < 3.0:
+            return False
+        self.last_liquidation_guard_ts = now
+        status, position = fetch_position_tri_state(symbol)
+        if status != "OPEN" or not isinstance(position, dict):
+            return False
+        try:
+            snapshot = _snapshot_from_position(symbol, position)
+        except Exception as exc:
+            log_execution(
+                f"[LIQUIDATION_GUARD] {symbol}: fresh exchange position unreadable; "
+                f"no synthetic close decision ({type(exc).__name__}: {exc})",
+                "ERROR", debounce_key=f"liquidation_snapshot_{symbol}", debounce_sec=15,
+            )
+            return False
+        if not STATE.get("open") or str(STATE.get("current_symbol")) != str(symbol):
+            return False
+        if str(STATE.get("side") or "").upper() != snapshot.side:
+            log_execution(
+                f"[LIQUIDATION_GUARD] {symbol}: exchange side differs from managed state; "
+                "close decision withheld pending reconciliation",
+                "CRITICAL",
+            )
+            return False
+        STATE["mark_price"] = snapshot.mark_price
+        STATE["liquidation_price"] = snapshot.liquidation_price
+        STATE["liquidation_price_updated_at"] = snapshot.updated_at
+        STATE["exchange_qty"] = snapshot.qty
+        # Compare against the actual exchange-native stop first. The synthetic
+        # stop is local management state and must not be mistaken for exchange
+        # protection when deciding whether liquidation can pre-empt the native SL.
+        stop_candidates = (
+            STATE.get("native_sl_original_price"),
+            STATE.get("native_sl_price"),
+            STATE.get("sl"),
+            STATE.get("synthetic_sl"),
+        )
+        stop_price = next(
+            (safe_float(value, 0.0) for value in stop_candidates
+             if safe_float(value, 0.0) > 0),
+            0.0,
+        )
+        if not liquidation_price_preempts_stop_loss(
+            snapshot.side, snapshot.liquidation_price, stop_price
+        ):
+            return False
+
+        reason = "LIQUIDATION_PRICE_PRECEDES_STOP_LOSS"
+        log_execution(
+            f"[LIQUIDATION_GUARD] {symbol} {snapshot.side}: liquidation="
+            f"{snapshot.liquidation_price:.12g} would be reached before SL="
+            f"{stop_price:.12g}; requesting verified emergency close",
+            "CRITICAL",
+        )
+        with _TRADE_LOCK:
+            if not STATE.get("open") or str(STATE.get("current_symbol")) != str(symbol):
+                return True
+            if safe_close_position(symbol, close_reason=reason) and STATE.get("close_verified"):
+                record_trade_management_event(
+                    "LIQUIDATION_PREEMPTION_CLOSE_VERIFIED",
+                    "EXCHANGE_VERIFIED", log_level="CRITICAL",
+                    symbol=symbol, side=snapshot.side, reason=reason,
+                    liquidation_price=snapshot.liquidation_price,
+                    stop_price=stop_price,
+                    qty_closed=STATE.get("last_close_filled_qty"),
+                    fill_price=STATE.get("last_close_fill_price"),
+                    order_id=STATE.get("last_close_order_id"),
+                )
+                finalize_trade_with_reality(symbol, close_reason=reason)
+                self.lifecycle_state = TradeLifecycleState.CLOSED
+                DASHBOARD_STATE["live_trade_mode"] = False
+                return True
+            record_trade_management_event(
+                "LIQUIDATION_PREEMPTION_CLOSE_UNRESOLVED", "UNRESOLVED",
+                log_level="CRITICAL", symbol=symbol, side=snapshot.side,
+                reason=reason, liquidation_price=snapshot.liquidation_price,
+                stop_price=stop_price,
+                order_id=STATE.get("pending_close_order_id"),
+                remaining_qty=STATE.get("remaining_qty"),
+            )
+            return True
 
     def _emergency_exit_if_valid(self, symbol, now):
         """Independent emergency-exit path. NEVER uses board.evaluate or indicators.
@@ -3383,6 +3474,11 @@ class LiveTradeManager:
                 if self._emergency_exit_if_valid(symbol, now):
                     self._log_live_status()
                     return
+        # Exchange liquidation must never be allowed to pre-empt the intended SL.
+        # This independent guard runs before Recovery Hold / Native-SL / indicator gates.
+        if self._liquidation_guard(symbol, now):
+            self._log_live_status()
+            return
         if STATE.get("execution_unresolved"):
             if now - self.last_position_sync_ts >= 2:
                 self.exchange_sync.reconcile(symbol, STATE)
@@ -10587,7 +10683,7 @@ def _entry_authorized_for(symbol, side, entry_type):
     context = _get_institutional_entry_context()
     authorization = context.get("authorization")
     allowed = {"LIQUIDITY_SWEEP_REVERSAL", "EXHAUSTION_REVERSAL",
-               "ACCEPTANCE_CONTINUATION"}
+               "TREND_CONTINUATION_RETEST", "ACCEPTANCE_CONTINUATION"}
     try:
         canonical = roro_canonical_symbol(symbol)
     except Exception:
@@ -11136,6 +11232,22 @@ def fetch_position_tri_state(symbol=None):
         LAST_POSITION_FETCH_STATUS = "UNKNOWN"
         log_execution(f"[POS_SYNC] tri-state fetch failed: {type(exc).__name__}: {exc}", "ERROR")
         return "UNKNOWN", None
+
+
+def liquidation_price_preempts_stop_loss(side, liquidation_price, stop_price):
+    """True when exchange liquidation is reached before the protective stop.
+
+    For a long, price falls toward both levels: a higher liquidation price is
+    reached first. For a short, price rises toward both levels: a lower
+    liquidation price is reached first. Invalid/missing values fail closed
+    (no synthetic close decision is made from incomplete data).
+    """
+    direction = str(side or "").strip().upper()
+    liq = safe_float(liquidation_price, 0.0)
+    stop = safe_float(stop_price, 0.0)
+    if direction not in {"BUY", "SELL"} or liq <= 0 or stop <= 0:
+        return False
+    return liq > stop if direction == "BUY" else liq < stop
 
 
 def _snapshot_from_position(symbol, pos):
