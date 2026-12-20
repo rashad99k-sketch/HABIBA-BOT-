@@ -10549,8 +10549,7 @@ def _entry_authorized_for(symbol, side, entry_type):
     context = _get_institutional_entry_context()
     authorization = context.get("authorization")
     allowed = {"LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL",
-               "EXHAUSTION_REVERSAL", "TREND_CONTINUATION_RETEST",
-               "ACCEPTANCE_CONTINUATION"}
+               "EXHAUSTION_REVERSAL", "ACCEPTANCE_CONTINUATION"}
     try:
         canonical = roro_canonical_symbol(symbol)
     except Exception:
