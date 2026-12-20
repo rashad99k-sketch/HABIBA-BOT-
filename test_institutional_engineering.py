@@ -5,6 +5,7 @@ from roro_institutional import (
     DecisionState,
     InstitutionalDecision,
     ReversalEngine,
+    ContinuationEngine,
     UnifiedEntryAuthority,
     _find_failed_auction,
 )
@@ -176,3 +177,11 @@ def test_active_candidate_is_reanalyzed_in_both_directions_without_scanner_feed(
     assert ("ETH/USDT:USDT", "BUY") in calls
     assert ("ETH/USDT:USDT", "SELL") in calls
     assert memory["watchlist"]["ETH"]["decision_state"] == DecisionState.WAITING_FOR_RETEST.value
+
+
+def test_trend_continuation_retest_is_disabled_before_analysis():
+    decision = institutional.ContinuationEngine().analyze("ONDO/USDT:USDT", "SELL", _flat_frame())
+    assert decision.state == DecisionState.REJECTED.value
+    assert decision.setup_type == "TREND_CONTINUATION_RETEST"
+    assert decision.reason == "trend_continuation_retest_disabled"
+    assert "trend_continuation_retest_disabled" in decision.rejection_reasons

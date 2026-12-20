@@ -96,11 +96,13 @@ def _closed(df: pd.DataFrame, now_ms: Optional[int] = None, timeframe_ms: int = 
 # It is deterministic protection, not a claim of statistically optimized values.
 STRUCTURAL_STOP_ATR_BUFFER = 0.25
 STRUCTURAL_STOP_MIN_PRICE_BUFFER_PCT = 0.0005
+# A structural stop may sit beyond the swept liquidity, but never at an
+# unbounded distance. If the correct invalidation point is farther away, skip.
+STRUCTURAL_STOP_MAX_DISTANCE_ATR = 4.0
 
-# Disabled after live-risk review: this path can derive a structurally valid but
-# unbounded stop from the full failed-auction excursion/retest zone. The shared
-# sizing policy intentionally does not cap cash risk, so this setup must not
-# authorize live entries until a separately approved risk policy exists.
+# Disabled after live-risk review: the full failed-auction excursion can require
+# an unacceptably wide invalidation stop. The pattern stays disabled even though
+# the shared sizing layer now independently enforces the approved cash-risk cap.
 FAILED_AUCTION_REVERSAL_ENABLED = False
 
 
@@ -149,8 +151,8 @@ class StructuralStopLossEngine:
         # This prevents a stop from sitting inside the OB/FVG/SR zone that justified entry.
         extreme_value = _include_causal_zone_boundary(side, extreme_value, zone_bounds)
         # ATR padding scales with volatility; the price floor avoids a near-zero buffer.
-        # Stop placement is purely structural. Position sizing is independent:
-        # it computes the 50%/60% margin allocation and reports loss at this stop.
+        # Keep the stop structurally beyond the invalidation point; the shared
+        # sizing gate separately reduces quantity to the fixed cash-risk budget.
         buffer = max(
             atr_value * STRUCTURAL_STOP_ATR_BUFFER,
             entry_value * STRUCTURAL_STOP_MIN_PRICE_BUFFER_PCT,
@@ -163,6 +165,13 @@ class StructuralStopLossEngine:
             return None, "invalid_calculated_stop"
         if (side == "BUY" and stop >= entry_value) or (side == "SELL" and stop <= entry_value):
             return None, "stop_wrong_side"
+        stop_distance_atr = abs(entry_value - stop) / atr_value
+        if not math.isfinite(stop_distance_atr) or stop_distance_atr > STRUCTURAL_STOP_MAX_DISTANCE_ATR:
+            return None, (
+                f"structural_stop_exceeds_max_atr:{setup_type}:"
+                f"distance_atr={stop_distance_atr:.4f}:"
+                f"max_atr={STRUCTURAL_STOP_MAX_DISTANCE_ATR:.2f}"
+            )
         risk_pct = abs(entry_value - stop) / entry_value * 100.0
         return stop, (
             f"structural_stop:{setup_type}:risk_pct={risk_pct:.4f}:"
@@ -497,12 +506,21 @@ class ReversalEngine:
                                      location_event_id, ts, level, stop, min(100.0, score))
 
 
+TREND_CONTINUATION_RETEST_ENABLED = False
+
+
 class ContinuationEngine:
     """Trend continuation engine with separate BOS, later pullback/retest and trigger candles."""
 
     def analyze(self, symbol: str, side: str, frame: pd.DataFrame,
                 causal_level: Optional[float] = None, now_ms: Optional[int] = None,
                 context: Optional[Dict[str, Any]] = None) -> InstitutionalDecision:
+        if not TREND_CONTINUATION_RETEST_ENABLED:
+            return InstitutionalDecision(
+                DecisionState.REJECTED.value, "TREND_CONTINUATION_RETEST", str(side).upper(),
+                "trend_continuation_retest_disabled",
+                rejection_reasons=("trend_continuation_retest_disabled",),
+            )
         x = _closed(frame, now_ms)
         side = str(side).upper()
         if side not in {"BUY", "SELL"} or len(x) < 55:

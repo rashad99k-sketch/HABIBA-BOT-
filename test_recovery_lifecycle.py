@@ -944,7 +944,7 @@ def test_strong_tier_requires_independent_evidence_not_label():
 
 
 # --------------------------------------------------------------------------- #
-# 19 & 20: contract size / precision respected; stop loss is reported, not capped
+# 19 & 20: contract size / precision respected; stop-risk budget is enforced
 # --------------------------------------------------------------------------- #
 def test_contract_size_and_precision_are_respected():
     result = calculate_position_size(
@@ -955,15 +955,17 @@ def test_contract_size_and_precision_are_respected():
     assert result.margin_required == pytest.approx(result.target_margin)
 
 
-def test_wide_stop_does_not_reduce_the_authorized_margin_allocation():
+def test_wide_stop_reduces_size_to_the_approved_risk_budget():
     result = calculate_position_size(
         classification="SNIPER", available_balance=10.0, entry_price=100.0,
-        stop_price=99.0, side="BUY", leverage=20, contract_size=1.0)
-    # A wide technical stop changes reported loss, never the approved position size.
-    assert result.margin_required == pytest.approx(result.target_margin)
-    assert result.final_notional == pytest.approx(result.target_notional)
-    assert result.estimated_risk_pct > 1.0
-    assert result.estimated_loss_at_stop > 0
+        stop_price=99.0, side="BUY", leverage=20, contract_size=1.0,
+        stop_execution_buffer_pct=0.0)
+    # The 60% margin is a ceiling; the 1.5% wallet-loss budget binds first.
+    assert result.risk_budget_usdt == pytest.approx(0.15)
+    assert result.binding_constraint == "RISK_BUDGET"
+    assert result.margin_required < result.target_margin
+    assert result.final_notional < result.target_notional
+    assert result.estimated_loss_at_stop <= result.risk_budget_usdt * 1.000001
 
 
 # --------------------------------------------------------------------------- #

@@ -76,7 +76,7 @@ def test_sniper_v2_uses_fifty_percent_wallet_target_and_allocated_margin_risk_at
     assert sizing.estimated_loss_at_stop == pytest.approx(1.0)
 
 
-def test_sniper_v2_wide_stop_preserves_target_position_and_reports_loss():
+def test_sniper_v2_wide_stop_is_sized_to_the_risk_budget():
     from ggp_position_sizing import calculate_position_size
 
     sizing = calculate_position_size(
@@ -89,8 +89,9 @@ def test_sniper_v2_wide_stop_preserves_target_position_and_reports_loss():
         contract_size=1.0,
         stop_execution_buffer_pct=0.0,
     )
-    assert sizing.final_notional == pytest.approx(1000.0)
-    assert sizing.estimated_loss_at_stop == pytest.approx(50.0)
+    assert sizing.risk_budget_usdt == pytest.approx(1.5)
+    assert sizing.final_notional == pytest.approx(30.0)
+    assert sizing.estimated_loss_at_stop == pytest.approx(1.5)
 
 
 def _closed_zone_frame(ts_base, *, previous_close=100.0, last_open=100.0,
@@ -403,7 +404,7 @@ def test_entry_capability_is_bound_to_thread_event_symbol_side_and_setup(monkeyp
         "event_id": event_id,
         "symbol": canonical,
         "side": "BUY",
-        "setup_type": "TREND_CONTINUATION_RETEST",
+        "setup_type": "LIQUIDITY_SWEEP_REVERSAL",
         "authorization": {
             "authority": "UNIFIED_WATCHLIST",
             "event_id": event_id,
@@ -414,6 +415,11 @@ def test_entry_capability_is_bound_to_thread_event_symbol_side_and_setup(monkeyp
     ggpbot._ENTRY_AUTHORITY_LOCAL.context = context
     try:
         assert ggpbot._entry_authorized_for(symbol, "BUY", "RORO_INSTITUTIONAL")
+        context["setup_type"] = "TREND_CONTINUATION_RETEST"
+        assert not ggpbot._entry_authorized_for(symbol, "BUY", "RORO_INSTITUTIONAL")
+        context["setup_type"] = "FAILED_AUCTION_REVERSAL"
+        assert not ggpbot._entry_authorized_for(symbol, "BUY", "RORO_INSTITUTIONAL")
+        context["setup_type"] = "LIQUIDITY_SWEEP_REVERSAL"
         assert not ggpbot._entry_authorized_for(symbol, "SELL", "RORO_INSTITUTIONAL")
         assert not ggpbot._entry_authorized_for("ETH/USDT:USDT", "BUY", "RORO_INSTITUTIONAL")
         assert not ggpbot._entry_authorized_for(symbol, "BUY", "MANUAL")
@@ -436,3 +442,28 @@ def test_manual_trade_endpoint_is_disabled_but_manual_close_route_remains():
     response = ggpbot.app.test_client().post("/trade", json={"side": "BUY"})
     assert response.status_code == 403
     assert "Manual entry is disabled" in response.get_json()["error"]
+
+
+def test_disabled_trend_continuation_setup_is_rejected_by_entry_authority():
+    symbol = "BTC/USDT:USDT"
+    canonical = ggpbot.roro_canonical_symbol(symbol)
+    event_id = "disabled-continuation-event"
+    ggpbot._ENTRY_AUTHORITY_LOCAL.context = {
+        "entry_authority": "UNIFIED_WATCHLIST",
+        "entry_type": "RORO_INSTITUTIONAL",
+        "event_id": event_id,
+        "symbol": canonical,
+        "side": "SELL",
+        "setup_type": "TREND_CONTINUATION_RETEST",
+        "authorization": {
+            "authority": "UNIFIED_WATCHLIST",
+            "event_id": event_id,
+            "symbol": canonical,
+            "side": "SELL",
+        },
+    }
+    try:
+        # Disabled strategies are denied again at the shared execution capability boundary.
+        assert not ggpbot._entry_authorized_for(symbol, "SELL", "RORO_INSTITUTIONAL")
+    finally:
+        ggpbot._ENTRY_AUTHORITY_LOCAL.context = None

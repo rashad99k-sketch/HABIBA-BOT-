@@ -65,6 +65,7 @@ from ggp_runtime_config import resolve_trading_mode
 from ggp_management_events import TradeManagementEventLog
 from ggp_telegram import TelegramNotifier
 from ggp_position_sizing import (
+    POLICY_MAX_TRADE_RISK_PCT,
     calculate_position_size,
     effective_sizing_classification,
     extract_leverage_value,
@@ -89,6 +90,7 @@ from ggp_market_intelligence import (
 )
 from ggp_institutional_bridge import build_liquidity_pools
 from location_authority import validate_location_zone
+from roro_institutional import STRUCTURAL_STOP_MAX_DISTANCE_ATR
 from trend_momentum_authority import evaluate_trend_momentum_gate, evaluate_loss_reversal, MIN_CLOSED_BARS
 
 # Observational only: all routine trade-management decisions still come from
@@ -5638,9 +5640,11 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
             if not isinstance(management_state, dict):
                 raise ValueError("LIVE entry requires sizing and risk authorization metadata")
             target_margin_cap = safe_float(management_state.get("max_margin_allocation_usdt"), 0.0)
+            risk_budget_cap = safe_float(management_state.get("max_trade_risk_usdt"), 0.0)
             stop_buffer_pct = safe_float(management_state.get("stop_execution_buffer_pct"), -1.0)
-            if target_margin_cap <= 0 or not (0.0 <= stop_buffer_pct <= 0.5):
-                raise ValueError("LIVE entry sizing metadata is incomplete or invalid")
+            if (target_margin_cap <= 0 or risk_budget_cap <= 0
+                    or not (0.0 <= stop_buffer_pct <= 0.5)):
+                raise ValueError("LIVE entry sizing/risk metadata is incomplete or invalid")
             if stop_loss is None or not math.isfinite(float(stop_loss)) or float(stop_loss) <= 0:
                 raise ValueError("LIVE entry requires a valid structural stop")
             execution_check = validate_execution_size(
@@ -5648,6 +5652,7 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
                 stop_price=float(stop_loss), leverage=LEVERAGE,
                 margin_cap_usdt=target_margin_cap,
                 stop_execution_buffer_pct=stop_buffer_pct,
+                risk_budget_usdt=risk_budget_cap,
             )
             required_margin = execution_check.required_margin
             estimated_stop_loss = execution_check.estimated_stop_loss
@@ -6117,6 +6122,22 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         if not math.isfinite(structural_stop) or structural_stop <= 0:
             raise ValueError("structural stop must be finite and positive")
         try:
+            atr_for_risk = float(atr_val)
+            if not math.isfinite(atr_for_risk) or atr_for_risk <= 0:
+                raise ValueError("entry ATR unavailable for structural stop validation")
+            stop_distance_atr = abs(reference_price - structural_stop) / atr_for_risk
+            if stop_distance_atr > STRUCTURAL_STOP_MAX_DISTANCE_ATR:
+                raise ValueError(
+                    f"structural stop exceeds max distance: {stop_distance_atr:.4f} ATR "
+                    f"> {STRUCTURAL_STOP_MAX_DISTANCE_ATR:.2f} ATR"
+                )
+            stop_distance = abs(reference_price - structural_stop)
+            tp1_reward_distance = abs(float(tp1) - reference_price)
+            tp1_r_multiple = tp1_reward_distance / stop_distance if stop_distance > 0 else 0.0
+            if not math.isfinite(tp1_r_multiple) or tp1_r_multiple < 0.50:
+                raise ValueError(
+                    f"TP1 reward/risk {tp1_r_multiple:.4f}R below minimum 0.50R"
+                )
             validate_trade_geometry(
                 side=side, entry_price=reference_price, stop_price=structural_stop,
                 tp1_price=tp1, tp2_price=tp2,
@@ -6279,6 +6300,11 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 )
         effective_stop_distance = abs(reference_price - structural_stop) + reference_price * (STOP_EXECUTION_BUFFER_PCT / 100.0)
         estimated_stop_loss = qty * contract_size * effective_stop_distance
+        if estimated_stop_loss > sizing.risk_budget_usdt * 1.000001:
+            raise ValueError(
+                f"rounded quantity stop loss {estimated_stop_loss:.8f} exceeds "
+                f"risk budget {sizing.risk_budget_usdt:.8f} USDT"
+            )
         target_margin_cap = balance * sizing.allocation_pct
         if margin > target_margin_cap * 1.000001:
             raise ValueError("rounded quantity exceeds configured margin allocation cap")
@@ -6317,10 +6343,12 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             f"  Sizing Difference: margin_target_minus_actual={sizing.target_margin - expected_margin:+.4f} USDT "
             f"(achieved={sizing.margin_achieved_ratio*100:.1f}%)\n"
             f"  Binding Constraint: {sizing.binding_constraint}\n"
+            f"  Risk Budget: {sizing.risk_budget_usdt:.4f} USDT "
+            f"({POLICY_MAX_TRADE_RISK_PCT:.2f}% of sizing balance)\n"
             f"  Minimum Notional: {min_notional:.4f}\n"
             f"  Contract Size: {contract_size:g}\n"
             f"  Stop Loss Estimate: {estimated_stop_loss:.4f} USDT "
-            f"({estimated_stop_loss/sizing.target_margin*100:.3f}% of allocated margin) — reported, not capped\n"
+            f"({estimated_stop_loss/sizing.risk_budget_usdt*100:.3f}% of risk budget) — enforced\n"
             f"  Native SL Check: pending exchange verification\n"
             f"  Final Status: PASS",
             "INFO"
@@ -6613,6 +6641,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         "estimated_stop_loss_usdt": sizing.estimated_loss_at_stop,
         "estimated_stop_loss_pct_of_margin": sizing.estimated_risk_pct,
         "max_margin_allocation_usdt": sizing.target_margin,
+        "max_trade_risk_usdt": sizing.risk_budget_usdt,
         "stop_execution_buffer_pct": STOP_EXECUTION_BUFFER_PCT,
         "sizing_balance_usdt": balance,
         "entry_time": time.time(), "tp1_hit": False, "tp2_hit": False,
@@ -9872,6 +9901,15 @@ def sniper_engine_v2():
                 log_execution(f"[SNIPER_V2] {key} blocked: structural_stop_missing", "WARN")
                 continue
             structural_stop = _sniper_v2_structural_stop(side, zone, atr_value, float(structural_stop))
+            sniper_stop_distance_atr = abs(float(price) - float(structural_stop)) / float(atr_value)
+            if sniper_stop_distance_atr > STRUCTURAL_STOP_MAX_DISTANCE_ATR:
+                log_execution(
+                    f"[SNIPER_V2] {key} blocked: stop_beyond_liquidity_risk_limit "
+                    f"distance={sniper_stop_distance_atr:.3f}ATR "
+                    f"max={STRUCTURAL_STOP_MAX_DISTANCE_ATR:.2f}ATR",
+                    "WARN",
+                )
+                continue
             if (side == "SELL" and structural_stop <= price) or (side == "BUY" and structural_stop >= price):
                 log_execution(f"[SNIPER_V2] {key} blocked: invalid_RORO_stop_geometry", "WARN")
                 continue
@@ -10548,8 +10586,7 @@ def _get_institutional_entry_context():
 def _entry_authorized_for(symbol, side, entry_type):
     context = _get_institutional_entry_context()
     authorization = context.get("authorization")
-    allowed = {"LIQUIDITY_SWEEP_REVERSAL", "FAILED_AUCTION_REVERSAL",
-               "EXHAUSTION_REVERSAL", "TREND_CONTINUATION_RETEST",
+    allowed = {"LIQUIDITY_SWEEP_REVERSAL", "EXHAUSTION_REVERSAL",
                "ACCEPTANCE_CONTINUATION"}
     try:
         canonical = roro_canonical_symbol(symbol)

@@ -1,8 +1,9 @@
-"""Regression tests for structural, zone-aware institutional stops without monetary risk caps."""
+"""Regression tests for zone-aware structural stops with a maximum ATR distance."""
 import pytest
 
 from roro_institutional import (
     STRUCTURAL_STOP_ATR_BUFFER,
+    STRUCTURAL_STOP_MAX_DISTANCE_ATR,
     STRUCTURAL_STOP_MIN_PRICE_BUFFER_PCT,
     StructuralStopLossEngine,
     _include_causal_zone_boundary,
@@ -19,9 +20,9 @@ def test_stop_sits_outside_structural_extreme_with_atr_padding(side, extreme, ex
     assert f"buffer_atr={STRUCTURAL_STOP_ATR_BUFFER:.2f}" in reason
 
 
-def test_minimum_price_buffer_applies_when_atr_is_very_small():
-    stop, _ = StructuralStopLossEngine.calculate("BUY", "LOW_ATR", 100.0, 99.0, 0.00001)
-    assert stop == pytest.approx(99.0 - 100.0 * STRUCTURAL_STOP_MIN_PRICE_BUFFER_PCT)
+def test_minimum_price_buffer_applies_when_atr_buffer_is_smaller_than_price_floor():
+    stop, _ = StructuralStopLossEngine.calculate("BUY", "LOW_ATR", 100.0, 99.9999, 0.02)
+    assert stop == pytest.approx(99.9999 - 100.0 * STRUCTURAL_STOP_MIN_PRICE_BUFFER_PCT)
 
 
 @pytest.mark.parametrize("side, extreme, expected", [
@@ -29,7 +30,7 @@ def test_minimum_price_buffer_applies_when_atr_is_very_small():
     ("SELL", 101.87, 102.00),
 ])
 def test_tick_rounding_never_rounds_stop_toward_market(side, extreme, expected):
-    stop, _ = StructuralStopLossEngine.calculate(side, "TICK_TEST", 100.0, extreme, 0.4, tick_size=0.05)
+    stop, _ = StructuralStopLossEngine.calculate(side, "TICK_TEST", 100.0, extreme, 0.5, tick_size=0.05)
     assert stop == pytest.approx(expected)
 
 
@@ -81,6 +82,15 @@ def test_wide_sweep_stop_is_preserved_instead_of_rejected_by_percent_risk():
     )
     assert stop == pytest.approx(97.75)
     assert "structural_stop:SWEEP" in reason
+
+
+def test_stop_beyond_four_atr_is_rejected_instead_of_opening_wide_risk():
+    stop, reason = StructuralStopLossEngine.calculate(
+        "SELL", "SWEEP", 100.0, 105.0, 1.0
+    )
+    assert stop is None
+    assert "structural_stop_exceeds_max_atr:SWEEP" in reason
+    assert f"max_atr={STRUCTURAL_STOP_MAX_DISTANCE_ATR:.2f}" in reason
 
 
 def test_zone_helper_ignores_malformed_bounds_without_changing_anchor():
