@@ -96,6 +96,9 @@ def _closed(df: pd.DataFrame, now_ms: Optional[int] = None, timeframe_ms: int = 
 # It is deterministic protection, not a claim of statistically optimized values.
 STRUCTURAL_STOP_ATR_BUFFER = 0.25
 STRUCTURAL_STOP_MIN_PRICE_BUFFER_PCT = 0.0005
+# A structural stop may sit beyond the swept liquidity, but never at an
+# unbounded distance. If the correct invalidation point is farther away, skip.
+STRUCTURAL_STOP_MAX_DISTANCE_ATR = 4.0
 
 # Disabled after live-risk review: this path can derive a structurally valid but
 # unbounded stop from the full failed-auction excursion/retest zone. The shared
@@ -163,6 +166,13 @@ class StructuralStopLossEngine:
             return None, "invalid_calculated_stop"
         if (side == "BUY" and stop >= entry_value) or (side == "SELL" and stop <= entry_value):
             return None, "stop_wrong_side"
+        stop_distance_atr = abs(entry_value - stop) / atr_value
+        if not math.isfinite(stop_distance_atr) or stop_distance_atr > STRUCTURAL_STOP_MAX_DISTANCE_ATR:
+            return None, (
+                f"structural_stop_exceeds_max_atr:{setup_type}:"
+                f"distance_atr={stop_distance_atr:.4f}:"
+                f"max_atr={STRUCTURAL_STOP_MAX_DISTANCE_ATR:.2f}"
+            )
         risk_pct = abs(entry_value - stop) / entry_value * 100.0
         return stop, (
             f"structural_stop:{setup_type}:risk_pct={risk_pct:.4f}:"
