@@ -60,7 +60,7 @@ def test_live_recheck_rejects_margin_over_cap():
         validate_execution_size(
             side="BUY", quantity=10.1, price=100.0, contract_size=1.0,
             stop_price=99.0, leverage=20, margin_cap_usdt=50.0,
-            stop_execution_buffer_pct=0.0, risk_budget_usdt=1.5)
+            stop_execution_buffer_pct=0.0, risk_budget_usdt=100.0)
 
 
 def test_live_recheck_rejects_wrong_side_stop_and_non_policy_leverage():
