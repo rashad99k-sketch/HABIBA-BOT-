@@ -3,6 +3,7 @@ import pytest
 
 from roro_institutional import (
     STRUCTURAL_STOP_ATR_BUFFER,
+    STRUCTURAL_STOP_MAX_DISTANCE_ATR,
     STRUCTURAL_STOP_MIN_PRICE_BUFFER_PCT,
     StructuralStopLossEngine,
     _include_causal_zone_boundary,
@@ -81,6 +82,15 @@ def test_wide_sweep_stop_is_preserved_instead_of_rejected_by_percent_risk():
     )
     assert stop == pytest.approx(97.75)
     assert "structural_stop:SWEEP" in reason
+
+
+def test_stop_beyond_four_atr_is_rejected_instead_of_opening_wide_risk():
+    stop, reason = StructuralStopLossEngine.calculate(
+        "SELL", "SWEEP", 100.0, 95.0, 1.0
+    )
+    assert stop is None
+    assert "structural_stop_exceeds_max_atr:SWEEP" in reason
+    assert f"max_atr={STRUCTURAL_STOP_MAX_DISTANCE_ATR:.2f}" in reason
 
 
 def test_zone_helper_ignores_malformed_bounds_without_changing_anchor():
