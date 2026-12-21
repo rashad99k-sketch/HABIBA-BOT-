@@ -195,6 +195,24 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
     import pandas as pd
     import ggpbot
 
+    # Position-sizing integration tests must reach sizing; their purpose is
+    # not to retest MACD/TSI candle classification.
+    monkeypatch.setattr(
+        ggpbot,
+        "evaluate_early_momentum_gate",
+        lambda *args, **kwargs: {
+            "status": "ACCEPT",
+            "reason": "TEST_MOMENTUM_GATE_ACCEPTED",
+            "macd": "SUPPORTING",
+            "tsi": "SUPPORTING",
+            "ema9": "DIAGNOSTIC_ONLY",
+            "ema9_distance_atr": 0.0,
+            "entry_extension_limit_atr": 1.0,
+            "momentum_alignment_age_bars": 0,
+            "fresh_retest_evidence": True,
+        },
+    )
+
     logs = []
     monkeypatch.setattr(ggpbot, "PAPER_MODE", True)
     monkeypatch.setattr(ggpbot, "MODE_LIVE", False)
