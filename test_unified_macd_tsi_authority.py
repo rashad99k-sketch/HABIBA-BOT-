@@ -49,7 +49,7 @@ def test_buy_accepts_early_macd_tsi_alignment_before_full_expansion():
         _early_turn("BUY"), "BUY", "LIQUIDITY_SWEEP_REVERSAL", _structural_evidence()
     )
     assert result["status"] == "ACCEPT"
-    assert result["reason"] == "EARLY_MACD_TSI_EMA9_ALIGNMENT"
+    assert result["reason"] == "EARLY_MACD_TSI_ALIGNMENT"
     assert result["macd"] in {"EARLY", "SUPPORTING"}
     assert result["tsi"] in {"EARLY", "SUPPORTING"}
     assert result["ema9"] == "CONFIRMED"
@@ -108,7 +108,7 @@ def test_ema9_extension_does_not_veto_aligned_macd_tsi_entry(direction):
         frame, direction, "LIQUIDITY_SWEEP_REVERSAL", _structural_evidence()
     )
     assert result["status"] == "ACCEPT"
-    assert result["reason"] == "EARLY_MACD_TSI_EMA9_ALIGNMENT"
+    assert result["reason"] == "EARLY_MACD_TSI_ALIGNMENT"
     assert result["macd"] in {"EARLY", "SUPPORTING"}
     assert result["tsi"] in {"EARLY", "SUPPORTING"}
     assert result["ema9_distance_atr"] > result["entry_extension_limit_atr"]
