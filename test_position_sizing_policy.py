@@ -252,6 +252,9 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
         "symbol": canonical,
         "side": side,
         "setup_type": "TREND_CONTINUATION_RETEST",
+        "closed_candle_frame": frame,
+        "closed_candle_source": "POSITION_SIZING_TEST_FIXTURE",
+        "evidence": ["BOS", "displacement", "RETEST:OB", "post_retest_trigger"],
         "authorization": {
             "authority": "UNIFIED_WATCHLIST",
             "event_id": event_id,
