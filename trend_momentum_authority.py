@@ -253,7 +253,7 @@ def evaluate_early_momentum_gate(
 
     # A fresh structural retest may legitimately restart an established trend.
     # Without a fresh retest, the common gate accepts only a young alignment.
-    return _result("ACCEPT", "EARLY_MACD_TSI_EMA9_ALIGNMENT", **diag)
+    return _result("ACCEPT", "EARLY_MACD_TSI_ALIGNMENT", **diag)
 
 
 def evaluate_trend_momentum_gate(frame: Any, side: str) -> Dict[str, Any]:
