@@ -26,6 +26,10 @@ TSI_OPPOSING_SIGNAL_GAP = 10.0
 MAX_ENTRY_EXTENSION_ATR = 0.85
 MAX_RETEST_ENTRY_EXTENSION_ATR = 1.10
 MAX_MOMENTUM_ALIGNMENT_AGE_BARS = 5
+# EMA9 thresholds classify price context only; none are entry vetoes.
+EMA9_NEAR_ATR = 0.20
+EMA9_PULLBACK_TOUCH_ATR = 0.15
+EMA9_SLOPE_FLAT_ATR = 0.02
 
 
 def _result(status: str, reason: str, **fields: Any) -> Dict[str, Any]:
@@ -190,8 +194,8 @@ def classify_ema9_context(
     slope = sign * (float(ema9) - float(previous_ema9)) / atr_value
     previous_distance = sign * (float(previous_close) - float(previous_ema9)) / atr_value
     directional_body = sign * (float(close) - float(open_price))
-    near_atr = 0.20
-    touch_atr = 0.15
+    near_atr = EMA9_NEAR_ATR
+    touch_atr = EMA9_PULLBACK_TOUCH_ATR
 
     if distance > near_atr:
         price_side = "FAVORABLE_SIDE"
@@ -200,9 +204,9 @@ def classify_ema9_context(
     else:
         price_side = "AT_EMA9"
 
-    if slope > 0.02:
+    if slope > EMA9_SLOPE_FLAT_ATR:
         slope_state = "RISING_WITH_TRADE"
-    elif slope < -0.02:
+    elif slope < -EMA9_SLOPE_FLAT_ATR:
         slope_state = "FALLING_AGAINST_TRADE"
     else:
         slope_state = "FLAT"
