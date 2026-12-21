@@ -276,7 +276,9 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
         },
     }
     try:
-        ok = runtime["execute_entry"](
+        # Call the original implementation directly. The journal wrapper
+        # adds persistence side effects unrelated to the sizing assertion.
+        ok = runtime["_original_execute_entry_for_journal"](
             side, "DOGE/USDT", price, stop, tp1, tp2, 80,
             "test", 0.001, "TREND", "RORO_INSTITUTIONAL", "TREND",
         )
