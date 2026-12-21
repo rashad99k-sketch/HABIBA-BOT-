@@ -1,5 +1,6 @@
 import numpy as np
 import pandas as pd
+import pytest
 
 from trend_momentum_authority import (
     MIN_CLOSED_BARS,
@@ -155,6 +156,3 @@ def test_invalid_side_is_rejected():
     assert result["status"] == "REJECT"
     assert result["reason"] == "INVALID_ENTRY_SIDE"
 
-
-# Imported late to keep the data/math helpers above easy to scan.
-import pytest
