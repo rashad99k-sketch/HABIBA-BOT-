@@ -195,28 +195,6 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
     import pandas as pd
     import ggpbot
 
-    # Position-sizing integration tests must reach sizing; their purpose is
-    # not to retest MACD/TSI candle classification.
-    momentum_test_result = {
-        "status": "ACCEPT",
-        "reason": "TEST_MOMENTUM_GATE_ACCEPTED",
-        "macd": "SUPPORTING",
-        "tsi": "SUPPORTING",
-        "ema9": "DIAGNOSTIC_ONLY",
-        "ema9_role": "ADVISORY_ONLY",
-        "ema9_distance_atr": 0.0,
-        "entry_extension_limit_atr": 1.0,
-        "momentum_alignment_age_bars": 0,
-        "fresh_retest_evidence": True,
-    }
-    # Patch the global namespace actually resolved by execute_entry, not a
-    # potentially re-exported module attribute.
-    monkeypatch.setitem(
-        ggpbot.execute_entry.__globals__,
-        "_evaluate_unified_entry_authority",
-        lambda *args, **kwargs: dict(momentum_test_result),
-    )
-
     logs = []
     monkeypatch.setattr(ggpbot, "PAPER_MODE", True)
     monkeypatch.setattr(ggpbot, "MODE_LIVE", False)
@@ -230,15 +208,24 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
     ggpbot.TRADE_STATE["in_position"] = False
     ggpbot._ACTIVE_TRADE = False
 
-    # Realistic OHLCV frame so ADX/DI/structure engines have data.
-    n = 160 if side == "SELL" else 120
-    ts = [1_700_000_000_000 + i * 900_000 for i in range(n)]
-    base = np.linspace(0.055, price, n)
+    # Use the same closed-candle early-turn shape as the focused authority
+    # tests. This exercises the real MACD/TSI gate before reaching sizing.
+    x = np.arange(100, dtype=float)
+    raw = 100.0 - 0.005 * x + 0.04 * np.sin(x / 3.0)
+    ramp = np.linspace(0.005, 6 * 0.005, 6)
+    raw[-6:] = raw[-7] + ramp
     if side == "SELL":
-        base = price * np.exp(-0.0015 * np.arange(n) + 0.005 * np.sin(np.arange(n) / 2.7 + np.pi))
+        raw = 200.0 - raw
+    scale = price / raw[-1]
+    base = raw * scale
+    open_ = np.r_[base[0], base[:-1]]
+    wick = 0.20 * scale
+    ts = [1_700_000_000_000 + i * 900_000 for i in range(len(base))]
     frame = pd.DataFrame({
-        "timestamp": ts, "open": base * 0.999, "high": base * 1.004,
-        "low": base * 0.996, "close": base, "volume": np.full(n, 1000.0),
+        "timestamp": ts, "open": open_,
+        "high": np.maximum(open_, base) + wick,
+        "low": np.minimum(open_, base) - wick,
+        "close": base, "volume": np.full(len(base), 1000.0),
     })
     monkeypatch.setattr(ggpbot, "get_ohlcv_safe", lambda *a, **k: frame)
     monkeypatch.setattr(ggpbot, "get_ticker_safe", lambda *a, **k: price)
