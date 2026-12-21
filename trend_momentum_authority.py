@@ -165,9 +165,9 @@ def evaluate_early_momentum_gate(
     """Grade the beginning of MACD+TSI alignment, not an already mature move.
 
     Structural authorization remains with the selected RORO setup. This gate
-    only checks that both momentum indicators are transitioning/supporting, the
-    last completed candle confirms price behaviour around EMA9, and the entry is
-    not too extended from EMA9.
+    checks only closed-candle MACD/TSI alignment and its freshness. EMA9 values
+    remain available as diagnostics and for post-entry reversal management, but
+    EMA9 confirmation or distance must never veto an otherwise valid entry.
     """
     direction = str(side or "").strip().upper()
     if direction not in {"BUY", "SELL"}:
@@ -246,10 +246,8 @@ def evaluate_early_momentum_gate(
         return _result("REJECT", "MACD_OR_TSI_CLEARLY_OPPOSES_ENTRY", **diag)
     if macd_state not in {"EARLY", "SUPPORTING"} or tsi_state not in {"EARLY", "SUPPORTING"}:
         return _result("WAIT", "WAITING_FOR_EARLY_MACD_TSI_ALIGNMENT", **diag)
-    if not ema9_confirmed:
-        return _result("WAIT", "PRICE_HAS_NOT_CONFIRMED_EMA9_DIRECTION", **diag)
-    if ema_distance > extension_limit:
-        return _result("REJECT", "PRICE_TOO_EXTENDED_FROM_EMA9", **diag)
+    # EMA9 is intentionally diagnostic-only for entry timing. Do not reject
+    # a structurally authorized setup because price is extended from EMA9.
     if alignment_age > MAX_MOMENTUM_ALIGNMENT_AGE_BARS and not fresh_retest:
         return _result("WAIT", "MACD_TSI_ALIGNMENT_ALREADY_MATURE", **diag)
 
