@@ -198,7 +198,8 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
     # The journal decorator wraps execute_entry. Resolve the actual globals
     # used by the original implementation, then seed and patch that runtime
     # namespace consistently (including its thread-local authorization).
-    runtime = ggpbot._original_execute_entry_for_journal.__globals__
+    execute_entry_impl = ggpbot._original_execute_entry_for_journal
+    runtime = execute_entry_impl.__globals__
     runtime_local = runtime["_ENTRY_AUTHORITY_LOCAL"]
     logs = []
 
@@ -278,7 +279,7 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
     try:
         # Call the original implementation directly. The journal wrapper
         # adds persistence side effects unrelated to the sizing assertion.
-        ok = runtime["_original_execute_entry_for_journal"](
+        ok = execute_entry_impl(
             side, "DOGE/USDT", price, stop, tp1, tp2, 80,
             "test", 0.001, "TREND", "RORO_INSTITUTIONAL", "TREND",
         )
