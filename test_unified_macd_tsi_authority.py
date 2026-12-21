@@ -90,17 +90,28 @@ def test_valid_retest_can_restart_an_established_alignment_without_chasing():
     assert result["ema9_distance_atr"] <= result["entry_extension_limit_atr"]
 
 
-def test_price_extension_from_ema9_is_rejected_even_when_indicators_align():
-    frame = _early_turn("BUY", ramp_bars=6)
-    frame.loc[frame.index[-1], "close"] += 0.75
-    frame.loc[frame.index[-1], "high"] = max(
-        frame.loc[frame.index[-1], "high"], frame.loc[frame.index[-1], "close"] + 0.01
-    )
+@pytest.mark.parametrize("direction", ["BUY", "SELL"])
+def test_ema9_extension_does_not_veto_aligned_macd_tsi_entry(direction):
+    frame = _early_turn(direction, ramp_bars=6)
+    signed_extension = 0.75 if direction == "BUY" else -0.75
+    frame.loc[frame.index[-1], "close"] += signed_extension
+    if direction == "BUY":
+        frame.loc[frame.index[-1], "high"] = max(
+            frame.loc[frame.index[-1], "high"], frame.loc[frame.index[-1], "close"] + 0.01
+        )
+    else:
+        frame.loc[frame.index[-1], "low"] = min(
+            frame.loc[frame.index[-1], "low"], frame.loc[frame.index[-1], "close"] - 0.01
+        )
+
     result = evaluate_early_momentum_gate(
-        frame, "BUY", "LIQUIDITY_SWEEP_REVERSAL", _structural_evidence()
+        frame, direction, "LIQUIDITY_SWEEP_REVERSAL", _structural_evidence()
     )
-    assert result["status"] == "REJECT"
-    assert result["reason"] == "PRICE_TOO_EXTENDED_FROM_EMA9"
+    assert result["status"] == "ACCEPT"
+    assert result["reason"] == "EARLY_MACD_TSI_EMA9_ALIGNMENT"
+    assert result["macd"] in {"EARLY", "SUPPORTING"}
+    assert result["tsi"] in {"EARLY", "SUPPORTING"}
+    assert result["ema9_distance_atr"] > result["entry_extension_limit_atr"]
 
 
 def test_tsi_uses_signal_length_13_not_7():
