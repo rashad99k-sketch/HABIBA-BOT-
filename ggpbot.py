@@ -6107,7 +6107,7 @@ def record_entry_data_rejection(symbol, side, diagnostic, *, stage="INSTITUTIONA
 
 
 def _evaluate_unified_entry_authority(symbol, side, context):
-    """Apply early MACD+TSI+EMA9 timing after the strategy's structural setup is ready."""
+    """Evaluate MACD/TSI timing and attach non-blocking EMA9 price context."""
     context = context if isinstance(context, dict) else {}
     frame = context.get("closed_candle_frame")
     source = str(context.get("closed_candle_source") or "ENTRY_AUTHORITY_FRAME")
@@ -6125,7 +6125,11 @@ def _evaluate_unified_entry_authority(symbol, side, context):
         f"[UNIFIED_ENTRY_AUTHORITY] {symbol} {str(side).upper()} status={gate.get('status')} "
         f"reason={gate.get('reason')} setup={gate.get('setup_type', 'UNKNOWN')} "
         f"macd={gate.get('macd', 'UNKNOWN')} tsi={gate.get('tsi', 'UNKNOWN')} "
-        f"ema9={gate.get('ema9', 'UNKNOWN')} extension_atr={gate.get('ema9_distance_atr', 'UNKNOWN')} "
+        f"ema9={gate.get('ema9', 'UNKNOWN')} behaviour={gate.get('ema9_behavior', 'UNKNOWN')} "
+        f"pullback={gate.get('ema9_pullback_state', 'UNKNOWN')} "
+        f"extension={gate.get('ema9_extension_state', 'UNKNOWN')} "
+        f"distance_atr={gate.get('ema9_distance_atr', 'UNKNOWN')} "
+        f"advisory={gate.get('ema9_advisory', 'UNKNOWN')} "
         f"alignment_age={gate.get('momentum_alignment_age_bars', 'UNKNOWN')} bars={gate.get('bars', 0)}",
         "INFO" if gate.get("status") == "ACCEPT" else "WARN",
         debounce_key=f"unified_entry_authority:{symbol}:{side}:{gate.get('status')}:{gate.get('reason')}", debounce_sec=10,

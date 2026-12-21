@@ -190,25 +190,31 @@ def test_doge_example_33_35_sell_allocation_binding():
 # proving the 50% allocation reached the order, and BUY/SELL use the same size.
 # --------------------------------------------------------------------------- #
 def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05):
-    """Drive ggpbot.execute_entry in PAPER mode and return captured logs + STATE."""
+    """Drive the original execute_entry implementation in PAPER mode."""
     import numpy as np
     import pandas as pd
     import ggpbot
 
+    # The journal decorator wraps execute_entry. Resolve the actual globals
+    # used by the original implementation, then seed and patch that runtime
+    # namespace consistently (including its thread-local authorization).
+    execute_entry_impl = ggpbot._original_execute_entry_for_journal
+    runtime = execute_entry_impl.__globals__
+    runtime_local = runtime["_ENTRY_AUTHORITY_LOCAL"]
     logs = []
-    monkeypatch.setattr(ggpbot, "PAPER_MODE", True)
-    monkeypatch.setattr(ggpbot, "MODE_LIVE", False)
-    monkeypatch.setattr(ggpbot, "daily_loss_cooldown_active", lambda: False)
-    ggpbot.paper["balance"] = balance
-    ggpbot.paper["position"] = None
-    for key in ("open", "in_position"):
-        if key in ggpbot.STATE:
-            ggpbot.STATE[key] = False
-    ggpbot.STATE["open"] = False
-    ggpbot.TRADE_STATE["in_position"] = False
-    ggpbot._ACTIVE_TRADE = False
 
-    # Realistic OHLCV frame so ADX/DI/structure engines have data.
+    monkeypatch.setitem(runtime, "PAPER_MODE", True)
+    monkeypatch.setitem(runtime, "MODE_LIVE", False)
+    monkeypatch.setitem(runtime, "daily_loss_cooldown_active", lambda: False)
+    runtime["paper"]["balance"] = balance
+    runtime["paper"]["position"] = None
+    runtime["STATE"]["open"] = False
+    if "in_position" in runtime["STATE"]:
+        runtime["STATE"]["in_position"] = False
+    runtime["TRADE_STATE"]["in_position"] = False
+    runtime["_ACTIVE_TRADE"] = False
+
+    # Realistic OHLCV frame for helpers used downstream by sizing/execution.
     n = 160 if side == "SELL" else 120
     ts = [1_700_000_000_000 + i * 900_000 for i in range(n)]
     base = np.linspace(0.055, price, n)
@@ -218,25 +224,45 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
         "timestamp": ts, "open": base * 0.999, "high": base * 1.004,
         "low": base * 0.996, "close": base, "volume": np.full(n, 1000.0),
     })
-    monkeypatch.setattr(ggpbot, "get_ohlcv_safe", lambda *a, **k: frame)
-    monkeypatch.setattr(ggpbot, "get_ticker_safe", lambda *a, **k: price)
-    monkeypatch.setattr(ggpbot, "update_position_dashboard", lambda *a, **k: None)
-    monkeypatch.setattr(ggpbot, "tg_entry", lambda *a, **k: None)
-    monkeypatch.setattr(ggpbot, "_live_manager", type("M", (), {"start_trade": lambda *a, **k: None})())
+    monkeypatch.setitem(runtime, "get_ohlcv_safe", lambda *a, **k: frame)
+    monkeypatch.setitem(runtime, "get_ticker_safe", lambda *a, **k: price)
+    monkeypatch.setitem(runtime, "update_position_dashboard", lambda *a, **k: None)
+    monkeypatch.setitem(runtime, "tg_entry", lambda *a, **k: None)
+    monkeypatch.setitem(runtime, "_live_manager", type("M", (), {"start_trade": lambda *a, **k: None})())
 
-    real_log = ggpbot.log_execution
+    real_log = runtime["log_execution"]
 
     def capture(msg, level="INFO", *a, **k):
         logs.append(str(msg))
         return real_log(msg, level, *a, **k)
-    monkeypatch.setattr(ggpbot, "log_execution", capture)
+
+    monkeypatch.setitem(runtime, "log_execution", capture)
+    momentum_test_result = {
+        "status": "ACCEPT",
+        "reason": "TEST_MOMENTUM_GATE_ACCEPTED",
+        "macd": "SUPPORTING",
+        "tsi": "SUPPORTING",
+        "ema9": "DIAGNOSTIC_ONLY",
+        "ema9_role": "ADVISORY_ONLY",
+        "ema9_behavior": "SUPPORTIVE",
+        "ema9_distance_atr": 0.0,
+        "ema9_extension_state": "NORMAL_DISTANCE",
+        "ema9_pullback_state": "NOT_PRESENT",
+        "momentum_alignment_age_bars": 0,
+        "fresh_retest_evidence": True,
+    }
+    monkeypatch.setitem(
+        runtime,
+        "_evaluate_unified_entry_authority",
+        lambda *args, **kwargs: dict(momentum_test_result),
+    )
 
     stop = price * (1 - stop_pct / 100.0) if side == "BUY" else price * (1 + stop_pct / 100.0)
     tp1 = price * (1 + 0.008) if side == "BUY" else price * (1 - 0.008)
     tp2 = price * (1 + 0.02) if side == "BUY" else price * (1 - 0.02)
-    canonical = ggpbot.roro_canonical_symbol("DOGE/USDT")
+    canonical = runtime["roro_canonical_symbol"]("DOGE/USDT")
     event_id = f"position-sizing-{side.lower()}"
-    ggpbot._ENTRY_AUTHORITY_LOCAL.context = {
+    runtime_local.context = {
         "entry_authority": "UNIFIED_WATCHLIST",
         "entry_type": "RORO_INSTITUTIONAL",
         "event_id": event_id,
@@ -251,11 +277,15 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
         },
     }
     try:
-        ok = ggpbot.execute_entry(side, "DOGE/USDT", price, stop, tp1, tp2, 80,
-                                  "test", 0.001, "TREND", "RORO_INSTITUTIONAL", "TREND")
+        # Call the original implementation directly. The journal wrapper
+        # adds persistence side effects unrelated to the sizing assertion.
+        ok = execute_entry_impl(
+            side, "DOGE/USDT", price, stop, tp1, tp2, 80,
+            "test", 0.001, "TREND", "RORO_INSTITUTIONAL", "TREND",
+        )
     finally:
-        ggpbot._ENTRY_AUTHORITY_LOCAL.context = None
-    return ok, logs, ggpbot.STATE
+        runtime_local.context = None
+    return ok, logs, runtime["STATE"]
 
 
 def test_execute_entry_audit_proves_50pct_reached_the_order(monkeypatch):

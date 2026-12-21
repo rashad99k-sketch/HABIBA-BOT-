@@ -1,9 +1,12 @@
 import numpy as np
 import pandas as pd
+import pytest
+import trend_momentum_authority as authority
 
 from trend_momentum_authority import (
     MIN_CLOSED_BARS,
     calculate_authority_indicators,
+    classify_ema9_context,
     evaluate_early_momentum_gate,
     evaluate_loss_reversal,
 )
@@ -49,7 +52,7 @@ def test_buy_accepts_early_macd_tsi_alignment_before_full_expansion():
         _early_turn("BUY"), "BUY", "LIQUIDITY_SWEEP_REVERSAL", _structural_evidence()
     )
     assert result["status"] == "ACCEPT"
-    assert result["reason"] == "EARLY_MACD_TSI_EMA9_ALIGNMENT"
+    assert result["reason"] == "EARLY_MACD_TSI_ALIGNMENT"
     assert result["macd"] in {"EARLY", "SUPPORTING"}
     assert result["tsi"] in {"EARLY", "SUPPORTING"}
     assert result["ema9"] == "CONFIRMED"
@@ -90,17 +93,82 @@ def test_valid_retest_can_restart_an_established_alignment_without_chasing():
     assert result["ema9_distance_atr"] <= result["entry_extension_limit_atr"]
 
 
-def test_price_extension_from_ema9_is_rejected_even_when_indicators_align():
-    frame = _early_turn("BUY", ramp_bars=6)
-    frame.loc[frame.index[-1], "close"] += 0.75
-    frame.loc[frame.index[-1], "high"] = max(
-        frame.loc[frame.index[-1], "high"], frame.loc[frame.index[-1], "close"] + 0.01
-    )
+@pytest.mark.parametrize("direction", ["BUY", "SELL"])
+def test_ema9_extension_does_not_veto_aligned_macd_tsi_entry(direction):
+    frame = _early_turn(direction, ramp_bars=6)
+    signed_extension = 0.75 if direction == "BUY" else -0.75
+    frame.loc[frame.index[-1], "close"] += signed_extension
+    if direction == "BUY":
+        frame.loc[frame.index[-1], "high"] = max(
+            frame.loc[frame.index[-1], "high"], frame.loc[frame.index[-1], "close"] + 0.01
+        )
+    else:
+        frame.loc[frame.index[-1], "low"] = min(
+            frame.loc[frame.index[-1], "low"], frame.loc[frame.index[-1], "close"] - 0.01
+        )
+
     result = evaluate_early_momentum_gate(
-        frame, "BUY", "LIQUIDITY_SWEEP_REVERSAL", _structural_evidence()
+        frame, direction, "LIQUIDITY_SWEEP_REVERSAL", _structural_evidence()
     )
-    assert result["status"] == "REJECT"
-    assert result["reason"] == "PRICE_TOO_EXTENDED_FROM_EMA9"
+    assert result["status"] == "ACCEPT"
+    assert result["reason"] == "EARLY_MACD_TSI_ALIGNMENT"
+    assert result["macd"] in {"EARLY", "SUPPORTING"}
+    assert result["tsi"] in {"EARLY", "SUPPORTING"}
+    assert result["ema9_distance_atr"] > result["entry_extension_limit_atr"]
+    assert result["ema9_role"] == "ADVISORY_ONLY"
+    assert result["ema9_extension_state"] == "EXTENDED"
+    assert result["ema9_advisory"] == "EXTENDED_MONITOR_FOR_PULLBACK"
+
+
+@pytest.mark.parametrize(
+    "direction,values",
+    [
+        ("BUY", dict(close=102.0, previous_close=101.0, open_price=101.0, high=102.2, low=99.9, ema9=100.0, previous_ema9=99.8)),
+        ("SELL", dict(close=98.0, previous_close=99.0, open_price=99.0, high=100.1, low=97.8, ema9=100.0, previous_ema9=100.2)),
+    ],
+)
+def test_ema9_pullback_reclaim_is_reported_as_advice_for_both_sides(direction, values):
+    result = classify_ema9_context(
+        direction, **values, atr=1.0, extension_limit_atr=1.10
+    )
+    assert result["ema9_role"] == "ADVISORY_ONLY"
+    assert result["ema9_pullback_state"] == "RECLAIMED"
+    assert result["ema9_advisory"] == "PULLBACK_RECLAIM_CONFIRMED"
+
+
+def test_ema9_pullback_testing_and_lost_states_are_diagnostic_only():
+    testing = classify_ema9_context(
+        "BUY", close=100.05, previous_close=101.0, open_price=100.0,
+        high=100.2, low=99.95, ema9=100.0, previous_ema9=99.8,
+        atr=1.0, extension_limit_atr=1.10,
+    )
+    lost = classify_ema9_context(
+        "BUY", close=99.70, previous_close=101.0, open_price=100.0,
+        high=100.1, low=99.5, ema9=100.0, previous_ema9=99.8,
+        atr=1.0, extension_limit_atr=1.10,
+    )
+    assert testing["ema9_pullback_state"] == "TESTING"
+    assert lost["ema9_pullback_state"] == "LOST"
+    assert testing["ema9_role"] == lost["ema9_role"] == "ADVISORY_ONLY"
+
+
+def test_unconfirmed_ema9_is_advisory_and_does_not_veto_aligned_entry(monkeypatch):
+    original_calculate = authority.calculate_authority_indicators
+
+    def adverse_ema_context(frame):
+        result = original_calculate(frame)
+        if result.get("status") == "OK":
+            result["ema9"] = result["close"] + 0.10
+        return result
+
+    monkeypatch.setattr(authority, "calculate_authority_indicators", adverse_ema_context)
+    result = authority.evaluate_early_momentum_gate(
+        _early_turn("BUY"), "BUY", "LIQUIDITY_SWEEP_REVERSAL", _structural_evidence()
+    )
+    assert result["status"] == "ACCEPT"
+    assert result["ema9"] == "WAITING"
+    assert result["ema9_role"] == "ADVISORY_ONLY"
+    assert result["ema9_price_side"] == "COUNTER_SIDE"
 
 
 def test_tsi_uses_signal_length_13_not_7():
@@ -144,6 +212,3 @@ def test_invalid_side_is_rejected():
     assert result["status"] == "REJECT"
     assert result["reason"] == "INVALID_ENTRY_SIDE"
 
-
-# Imported late to keep the data/math helpers above easy to scan.
-import pytest
