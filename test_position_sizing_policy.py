@@ -197,20 +197,24 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
 
     # Position-sizing integration tests must reach sizing; their purpose is
     # not to retest MACD/TSI candle classification.
-    monkeypatch.setattr(
-        ggpbot,
+    momentum_test_result = {
+        "status": "ACCEPT",
+        "reason": "TEST_MOMENTUM_GATE_ACCEPTED",
+        "macd": "SUPPORTING",
+        "tsi": "SUPPORTING",
+        "ema9": "DIAGNOSTIC_ONLY",
+        "ema9_role": "ADVISORY_ONLY",
+        "ema9_distance_atr": 0.0,
+        "entry_extension_limit_atr": 1.0,
+        "momentum_alignment_age_bars": 0,
+        "fresh_retest_evidence": True,
+    }
+    # Patch the global namespace actually resolved by execute_entry, not a
+    # potentially re-exported module attribute.
+    monkeypatch.setitem(
+        ggpbot.execute_entry.__globals__,
         "_evaluate_unified_entry_authority",
-        lambda *args, **kwargs: {
-            "status": "ACCEPT",
-            "reason": "TEST_MOMENTUM_GATE_ACCEPTED",
-            "macd": "SUPPORTING",
-            "tsi": "SUPPORTING",
-            "ema9": "DIAGNOSTIC_ONLY",
-            "ema9_distance_atr": 0.0,
-            "entry_extension_limit_atr": 1.0,
-            "momentum_alignment_age_bars": 0,
-            "fresh_retest_evidence": True,
-        },
+        lambda *args, **kwargs: dict(momentum_test_result),
     )
 
     logs = []
