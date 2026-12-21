@@ -208,24 +208,17 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
     ggpbot.TRADE_STATE["in_position"] = False
     ggpbot._ACTIVE_TRADE = False
 
-    # Use the same closed-candle early-turn shape as the focused authority
-    # tests. This exercises the real MACD/TSI gate before reaching sizing.
-    x = np.arange(100, dtype=float)
-    raw = 100.0 - 0.005 * x + 0.04 * np.sin(x / 3.0)
-    ramp = np.linspace(0.005, 6 * 0.005, 6)
-    raw[-6:] = raw[-7] + ramp
+    # Position sizing has its own integration contract. Keep realistic
+    # OHLCV available to unrelated helpers; momentum authorization is stubbed
+    # against the exact implementation that execute_entry calls below.
+    n = 160 if side == "SELL" else 120
+    ts = [1_700_000_000_000 + i * 900_000 for i in range(n)]
+    base = np.linspace(0.055, price, n)
     if side == "SELL":
-        raw = 200.0 - raw
-    scale = price / raw[-1]
-    base = raw * scale
-    open_ = np.r_[base[0], base[:-1]]
-    wick = 0.20 * scale
-    ts = [1_700_000_000_000 + i * 900_000 for i in range(len(base))]
+        base = price * np.exp(-0.0015 * np.arange(n) + 0.005 * np.sin(np.arange(n) / 2.7 + np.pi))
     frame = pd.DataFrame({
-        "timestamp": ts, "open": open_,
-        "high": np.maximum(open_, base) + wick,
-        "low": np.minimum(open_, base) - wick,
-        "close": base, "volume": np.full(len(base), 1000.0),
+        "timestamp": ts, "open": base * 0.999, "high": base * 1.004,
+        "low": base * 0.996, "close": base, "volume": np.full(n, 1000.0),
     })
     monkeypatch.setattr(ggpbot, "get_ohlcv_safe", lambda *a, **k: frame)
     monkeypatch.setattr(ggpbot, "get_ticker_safe", lambda *a, **k: price)
@@ -243,6 +236,30 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
     stop = price * (1 - stop_pct / 100.0) if side == "BUY" else price * (1 + stop_pct / 100.0)
     tp1 = price * (1 + 0.008) if side == "BUY" else price * (1 - 0.008)
     tp2 = price * (1 + 0.02) if side == "BUY" else price * (1 - 0.02)
+    # Sizing tests intentionally isolate momentum classification. Patch the
+    # original implementation wrapped by the journal decorator, not only the
+    # public wrapper attribute.
+    momentum_test_result = {
+        "status": "ACCEPT",
+        "reason": "TEST_MOMENTUM_GATE_ACCEPTED",
+        "macd": "SUPPORTING",
+        "tsi": "SUPPORTING",
+        "ema9": "DIAGNOSTIC_ONLY",
+        "ema9_role": "ADVISORY_ONLY",
+        "ema9_behavior": "SUPPORTIVE",
+        "ema9_distance_atr": 0.0,
+        "ema9_extension_state": "NORMAL_DISTANCE",
+        "ema9_pullback_state": "NOT_PRESENT",
+        "momentum_alignment_age_bars": 0,
+        "fresh_retest_evidence": True,
+    }
+    execute_entry_impl = ggpbot._original_execute_entry_for_journal
+    monkeypatch.setitem(
+        execute_entry_impl.__globals__,
+        "_evaluate_unified_entry_authority",
+        lambda *args, **kwargs: dict(momentum_test_result),
+    )
+
     canonical = ggpbot.roro_canonical_symbol("DOGE/USDT")
     event_id = f"position-sizing-{side.lower()}"
     ggpbot._ENTRY_AUTHORITY_LOCAL.context = {
@@ -252,9 +269,6 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
         "symbol": canonical,
         "side": side,
         "setup_type": "TREND_CONTINUATION_RETEST",
-        "closed_candle_frame": frame,
-        "closed_candle_source": "POSITION_SIZING_TEST_FIXTURE",
-        "evidence": ["BOS", "displacement", "RETEST:OB", "post_retest_trigger"],
         "authorization": {
             "authority": "UNIFIED_WATCHLIST",
             "event_id": event_id,
