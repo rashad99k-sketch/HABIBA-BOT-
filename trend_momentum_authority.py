@@ -122,6 +122,7 @@ def calculate_authority_indicators(frame: Any) -> Dict[str, Any]:
         "timestamp": timestamp,
         "close": float(close.iloc[-1]), "previous_close": float(close.iloc[-2]),
         "open": float(x["open"].iloc[-1]),
+        "high": float(x["high"].iloc[-1]), "low": float(x["low"].iloc[-1]),
         "ema9": float(ema9.iloc[-1]), "ema9_prev": float(ema9.iloc[-2]),
         "ema9_previous_close": float(ema9.iloc[-2]),
         "atr": float(atr.iloc[-1]),
@@ -155,6 +156,116 @@ def _alignment_age(histogram_tail: Iterable[float], tsi_gap_tail: Iterable[float
             break
     return age
 
+
+
+def classify_ema9_context(
+    side: str,
+    *,
+    close: float,
+    previous_close: float,
+    open_price: float,
+    high: float,
+    low: float,
+    ema9: float,
+    previous_ema9: float,
+    atr: float,
+    extension_limit_atr: float,
+) -> Dict[str, Any]:
+    """Describe EMA9 price behaviour for context only; never authorize/reject an entry."""
+    direction = str(side or "").strip().upper()
+    if direction not in {"BUY", "SELL"} or not _finite(atr) or float(atr) <= 0:
+        return {
+            "ema9_role": "ADVISORY_ONLY",
+            "ema9_behavior": "UNAVAILABLE",
+            "ema9_price_side": "UNKNOWN",
+            "ema9_slope_state": "UNKNOWN",
+            "ema9_extension_state": "UNKNOWN",
+            "ema9_pullback_state": "UNKNOWN",
+            "ema9_advisory": "EMA9_CONTEXT_UNAVAILABLE",
+        }
+
+    sign = 1.0 if direction == "BUY" else -1.0
+    atr_value = float(atr)
+    distance = sign * (float(close) - float(ema9)) / atr_value
+    slope = sign * (float(ema9) - float(previous_ema9)) / atr_value
+    previous_distance = sign * (float(previous_close) - float(previous_ema9)) / atr_value
+    directional_body = sign * (float(close) - float(open_price))
+    near_atr = 0.20
+    touch_atr = 0.15
+
+    if distance > near_atr:
+        price_side = "FAVORABLE_SIDE"
+    elif distance < -near_atr:
+        price_side = "COUNTER_SIDE"
+    else:
+        price_side = "AT_EMA9"
+
+    if slope > 0.02:
+        slope_state = "RISING_WITH_TRADE"
+    elif slope < -0.02:
+        slope_state = "FALLING_AGAINST_TRADE"
+    else:
+        slope_state = "FLAT"
+
+    if price_side == "FAVORABLE_SIDE" and slope_state == "RISING_WITH_TRADE":
+        behavior = "SUPPORTIVE"
+    elif price_side == "COUNTER_SIDE" and slope_state == "FALLING_AGAINST_TRADE":
+        behavior = "COUNTER_TREND"
+    else:
+        behavior = "MIXED"
+
+    if distance < -near_atr:
+        extension_state = "COUNTER_SIDE"
+    elif distance > float(extension_limit_atr):
+        extension_state = "EXTENDED"
+    elif abs(distance) <= near_atr:
+        extension_state = "NEAR_EMA9"
+    else:
+        extension_state = "NORMAL_DISTANCE"
+
+    touched = (
+        float(low) <= float(ema9) + touch_atr * atr_value
+        if direction == "BUY"
+        else float(high) >= float(ema9) - touch_atr * atr_value
+    )
+    recovered_to_favourable_side = distance > near_atr and directional_body > 0
+    was_in_prior_direction = previous_distance > near_atr
+
+    if was_in_prior_direction and touched and recovered_to_favourable_side:
+        pullback_state = "RECLAIMED"
+    elif was_in_prior_direction and distance < -near_atr:
+        pullback_state = "LOST"
+    elif touched and abs(distance) <= 2.0 * near_atr:
+        pullback_state = "TESTING"
+    else:
+        pullback_state = "NOT_PRESENT"
+
+    if pullback_state == "RECLAIMED":
+        advisory = "PULLBACK_RECLAIM_CONFIRMED"
+    elif pullback_state == "TESTING":
+        advisory = "PULLBACK_TEST_IN_PROGRESS"
+    elif pullback_state == "LOST":
+        advisory = "PULLBACK_SUPPORT_LOST"
+    elif extension_state == "EXTENDED":
+        advisory = "EXTENDED_MONITOR_FOR_PULLBACK"
+    elif behavior == "SUPPORTIVE":
+        advisory = "EMA9_PRICE_BEHAVIOUR_SUPPORTIVE"
+    elif behavior == "COUNTER_TREND":
+        advisory = "EMA9_PRICE_BEHAVIOUR_COUNTER_TREND"
+    else:
+        advisory = "EMA9_PRICE_BEHAVIOUR_MIXED"
+
+    return {
+        "ema9_role": "ADVISORY_ONLY",
+        "ema9_behavior": behavior,
+        "ema9_price_side": price_side,
+        "ema9_slope_state": slope_state,
+        "ema9_slope_atr": round(slope, 4),
+        "ema9_absolute_distance_atr": round(abs(distance), 4),
+        "ema9_extension_state": extension_state,
+        "ema9_pullback_state": pullback_state,
+        "ema9_advisory": advisory,
+    }
 
 def evaluate_early_momentum_gate(
     frame: Any,
@@ -227,7 +338,20 @@ def evaluate_early_momentum_gate(
 
     extension_limit = MAX_RETEST_ENTRY_EXTENSION_ATR if fresh_retest else MAX_ENTRY_EXTENSION_ATR
     alignment_age = _alignment_age(ind["histogram_tail"], ind["tsi_gap_tail"], sign)
+    ema9_context = classify_ema9_context(
+        direction,
+        close=close,
+        previous_close=previous_close,
+        open_price=ind["open"],
+        high=ind["high"],
+        low=ind["low"],
+        ema9=ema9,
+        previous_ema9=previous_ema9,
+        atr=atr,
+        extension_limit_atr=extension_limit,
+    )
     diag = {
+        **ema9_context,
         "side": direction, "setup_type": setup or "UNCLASSIFIED",
         "macd": macd_state, "macd_histogram": round(hist, 12),
         "macd_histogram_delta": round(hist - hist_prev, 12),
