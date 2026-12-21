@@ -199,7 +199,7 @@ def _run_execute_entry(monkeypatch, *, side, balance, price=0.06, stop_pct=0.05)
     # not to retest MACD/TSI candle classification.
     monkeypatch.setattr(
         ggpbot,
-        "evaluate_early_momentum_gate",
+        "_evaluate_unified_entry_authority",
         lambda *args, **kwargs: {
             "status": "ACCEPT",
             "reason": "TEST_MOMENTUM_GATE_ACCEPTED",
