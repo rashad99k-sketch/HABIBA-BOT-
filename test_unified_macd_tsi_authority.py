@@ -1,6 +1,7 @@
 import numpy as np
 import pandas as pd
 import pytest
+import trend_momentum_authority as authority
 
 from trend_momentum_authority import (
     MIN_CLOSED_BARS,
@@ -149,6 +150,25 @@ def test_ema9_pullback_testing_and_lost_states_are_diagnostic_only():
     assert testing["ema9_pullback_state"] == "TESTING"
     assert lost["ema9_pullback_state"] == "LOST"
     assert testing["ema9_role"] == lost["ema9_role"] == "ADVISORY_ONLY"
+
+
+def test_unconfirmed_ema9_is_advisory_and_does_not_veto_aligned_entry(monkeypatch):
+    original_calculate = authority.calculate_authority_indicators
+
+    def adverse_ema_context(frame):
+        result = original_calculate(frame)
+        if result.get("status") == "OK":
+            result["ema9"] = result["close"] + 0.10
+        return result
+
+    monkeypatch.setattr(authority, "calculate_authority_indicators", adverse_ema_context)
+    result = authority.evaluate_early_momentum_gate(
+        _early_turn("BUY"), "BUY", "LIQUIDITY_SWEEP_REVERSAL", _structural_evidence()
+    )
+    assert result["status"] == "ACCEPT"
+    assert result["ema9"] == "WAITING"
+    assert result["ema9_role"] == "ADVISORY_ONLY"
+    assert result["ema9_price_side"] == "COUNTER_SIDE"
 
 
 def test_tsi_uses_signal_length_13_not_7():
