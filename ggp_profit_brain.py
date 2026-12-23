@@ -280,6 +280,21 @@ def tp2_reassessment(side: str, current_price: float, tp2_price: float, atr: flo
 
 
 
+
+def loss_only_momentum_exit_decision(roe_pct: float, macd_reversed: bool,
+                                     tsi_reversed: bool, closed_candle_confirmed: bool) -> Tuple[bool, str]:
+    """Strict gate: losing position + both opposite crosses + completed candle."""
+    roe = _number(roe_pct)
+    if roe is None or roe >= 0.0:
+        return False, "loss_gate_inactive"
+    if not closed_candle_confirmed:
+        return False, "closed_candle_not_confirmed"
+    if bool(macd_reversed) and bool(tsi_reversed):
+        return True, "loss_only_macd_tsi_confirmed_reversal"
+    return False, "both_momentum_crossovers_not_confirmed"
+
+
+
 def loss_only_macd_tsi_reversal(df_closed: Any, side: str, roe_pct: float,
                                 closed_candle_confirmed: bool = False) -> Tuple[bool, str, Dict[str, Any]]:
     """Loss-only hard exit signal requiring simultaneous closed-candle MACD and TSI reversals.
@@ -328,9 +343,10 @@ def loss_only_macd_tsi_reversal(df_closed: Any, side: str, roe_pct: float,
             "tsi_line": t_now, "tsi_signal": ts_now,
             "candle_count": int(len(close)),
         }
-        if macd_flip and tsi_flip:
-            return True, "loss_only_macd_tsi_confirmed_reversal", diagnostics
-        return False, "both_momentum_crossovers_not_confirmed", diagnostics
+        confirmed, reason = loss_only_momentum_exit_decision(
+            roe, macd_flip, tsi_flip, closed_candle_confirmed
+        )
+        return confirmed, reason, diagnostics
     except Exception as exc:
         return False, f"indicator_calculation_unavailable:{type(exc).__name__}", empty
 
