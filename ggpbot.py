@@ -3824,7 +3824,7 @@ class LiveTradeManager:
                 side, mark_price,
                 STATE.get("native_sl_original_price", STATE.get("sl", 0.0)),
                 STATE.get("synthetic_sl", 0.0),
-                STATE.get("trail_stop", 0.0),
+                STATE.get("trail_stop", 0.0) if STATE.get("trail_activated") else 0.0,
             ),
             "ema9_state": str(ema_context_live.get("ema9_state") or "INSUFFICIENT_DATA"),
             "remaining_qty": safe_float(STATE.get("remaining_qty"), STATE.get("qty", 0.0)),
