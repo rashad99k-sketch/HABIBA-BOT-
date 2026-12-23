@@ -420,10 +420,13 @@ def loss_only_exit_context_decision(
     }
     continuation_strong = continuation is not None and continuation >= 0.62
     hold_strong = hold in {"STRONG", "HIGH", "HEALTHY", "GOOD", "CONTINUATION"}
-    if healthy_pullback and not bool(structural_invalidation):
-        return False, "healthy_pullback_or_trend_continuation", diag
-    if continuation_strong and hold_strong and not bool(structural_invalidation):
-        return False, "trend_continuation_still_valid", diag
+    # Structural invalidation has precedence over a stale/lagging pullback label
+    # or continuation score. Suppress momentum-only exits only while structure holds.
+    if not bool(structural_invalidation):
+        if healthy_pullback:
+            return False, "healthy_pullback_or_trend_continuation", diag
+        if continuation_strong and hold_strong:
+            return False, "trend_continuation_still_valid", diag
 
     # A momentum crossover is confirmed as a failed thesis only when price
     # structure has also failed, or multiple independent counter-pressure signals

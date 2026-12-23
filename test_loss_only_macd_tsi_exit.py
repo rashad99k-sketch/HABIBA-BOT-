@@ -155,3 +155,25 @@ def test_context_guard_waits_for_closed_candle():
     should_exit, reason, _ = loss_only_exit_context_decision(**_context(closed_candle_confirmed=False))
     assert should_exit is False
     assert reason == "closed_candle_not_confirmed"
+
+
+def test_structural_invalidation_overrides_healthy_pullback_label():
+    should_exit, reason, _ = loss_only_exit_context_decision(**_context(
+        ema_state="EMA9_MICRO_PULLBACK",
+        pullback_type="WEAK_PULLBACK",
+        structural_invalidation=True,
+    ))
+    assert should_exit is True
+    assert reason == "loss_only_context_confirmed_thesis_failure"
+
+
+def test_continuation_score_cannot_override_structural_invalidation():
+    should_exit, reason, _ = loss_only_exit_context_decision(**_context(
+        ema_state="TREND_RIDE",
+        pullback_type="WEAK_PULLBACK",
+        continuation_probability=0.95,
+        hold_quality="STRONG",
+        structural_invalidation=True,
+    ))
+    assert should_exit is True
+    assert reason == "loss_only_context_confirmed_thesis_failure"
