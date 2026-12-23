@@ -65,8 +65,9 @@ def adaptive_trail_multiplier(base_multiplier: float, continuation_probability: 
 
 def ema_trend_context(df_closed: Any, side: str, atr: float = 0.0) -> Dict[str, Any]:
     """Classify completed-candle EMA20/EMA50 structure; no live/incomplete bar use."""
-    result = {"state": "INSUFFICIENT_DATA", "ema20": None, "ema50": None,
-              "close": None, "trend_aligned": False, "hold_structure": False,
+    result = {"state": "INSUFFICIENT_DATA", "ema9": None, "ema20": None, "ema50": None,
+              "ema9_state": "INSUFFICIENT_DATA", "close": None,
+              "trend_aligned": False, "hold_structure": False,
               "break_confirmed": False}
     direction = str(side or "").upper()
     if direction not in {"BUY", "SELL"} or df_closed is None or len(df_closed) < 55:
@@ -76,9 +77,10 @@ def ema_trend_context(df_closed: Any, side: str, atr: float = 0.0) -> Dict[str, 
         close = pd.to_numeric(df_closed["close"], errors="coerce").dropna().astype(float)
         if len(close) < 55:
             return result
+        ema9 = close.ewm(span=9, adjust=False).mean()
         ema20 = close.ewm(span=20, adjust=False).mean()
         ema50 = close.ewm(span=50, adjust=False).mean()
-        c, e20, e50 = float(close.iloc[-1]), float(ema20.iloc[-1]), float(ema50.iloc[-1])
+        c, e9, e20, e50 = float(close.iloc[-1]), float(ema9.iloc[-1]), float(ema20.iloc[-1]), float(ema50.iloc[-1])
         p1, p2 = float(close.iloc[-2]), float(close.iloc[-3])
         aligned = e20 > e50 if direction == "BUY" else e20 < e50
         if direction == "BUY":
@@ -91,7 +93,14 @@ def ema_trend_context(df_closed: Any, side: str, atr: float = 0.0) -> Dict[str, 
             elif aligned and c <= e50: state = "EMA20_PULLBACK"
             elif aligned and c > e50: state = "EMA50_BREAK_PENDING" if p1 <= float(ema50.iloc[-2]) else "EMA50_BREAK_CONFIRMED"
             else: state = "EMA50_BREAK_PENDING" if c <= e50 else "EMA50_BREAK_CONFIRMED"
-        result.update({"state": state, "ema20": e20, "ema50": e50, "close": c,
+        ema9_state = "EMA9_MICRO_PULLBACK" if (
+            (direction == "BUY" and aligned and c < e9 and c >= e20) or
+            (direction == "SELL" and aligned and c > e9 and c <= e20)
+        ) else ("EMA9_HOLDING" if (
+            (direction == "BUY" and c >= e9) or (direction == "SELL" and c <= e9)
+        ) else "EMA9_LOST")
+        result.update({"state": state, "ema9": e9, "ema20": e20, "ema50": e50,
+                       "ema9_state": ema9_state, "close": c,
                        "trend_aligned": bool(aligned),
                        "hold_structure": state in {"TREND_RIDE", "EMA20_PULLBACK"},
                        "break_confirmed": state == "EMA50_BREAK_CONFIRMED"})
@@ -278,6 +287,166 @@ def tp2_reassessment(side: str, current_price: float, tp2_price: float, atr: flo
         return "CLOSE", "tp2_remote_and_structure_lost"
     return "HOLD", "runner_structure_and_continuation_acceptable"
 
+
+
+
+def loss_only_momentum_exit_decision(roe_pct: float, macd_reversed: bool,
+                                     tsi_reversed: bool, closed_candle_confirmed: bool) -> Tuple[bool, str]:
+    """Strict gate: losing position + both opposite crosses + completed candle."""
+    roe = _number(roe_pct)
+    if roe is None or roe >= 0.0:
+        return False, "loss_gate_inactive"
+    if not closed_candle_confirmed:
+        return False, "closed_candle_not_confirmed"
+    if bool(macd_reversed) and bool(tsi_reversed):
+        return True, "loss_only_macd_tsi_confirmed_reversal"
+    return False, "both_momentum_crossovers_not_confirmed"
+
+
+
+def loss_only_macd_tsi_reversal(df_closed: Any, side: str, roe_pct: float,
+                                closed_candle_confirmed: bool = False) -> Tuple[bool, str, Dict[str, Any]]:
+    """Loss-only hard exit signal requiring simultaneous closed-candle MACD and TSI reversals.
+
+    This is a pure policy function: no exchange calls and no order side effects.
+    The caller must pass a frame already stripped of the forming candle.
+    """
+    direction = str(side or "").upper()
+    roe = _number(roe_pct)
+    empty = {"macd": "UNAVAILABLE", "tsi": "UNAVAILABLE", "candle_count": 0}
+    if direction not in {"BUY", "SELL"} or roe is None or roe >= 0.0:
+        return False, "loss_gate_inactive", empty
+    if not closed_candle_confirmed or df_closed is None:
+        return False, "closed_candle_not_confirmed", empty
+    try:
+        import pandas as pd
+        if len(df_closed) < 60 or "close" not in df_closed:
+            return False, "insufficient_closed_candles", empty
+        close = pd.to_numeric(df_closed["close"], errors="coerce")
+        if close.isna().any() or not all(isfinite(float(v)) for v in close.tail(60)):
+            return False, "invalid_close_series", empty
+        close = close.astype(float)
+        delta = close.diff()
+        # Reuse the exact indicator implementation/configuration used by the
+        # live M15 entry authority; do not create a second TSI/MACD definition.
+        from trend_momentum_authority import (
+            MACD_FAST, MACD_SLOW, MACD_SIGNAL, _tsi,
+        )
+        macd_line = close.ewm(span=MACD_FAST, adjust=False).mean() - close.ewm(
+            span=MACD_SLOW, adjust=False
+        ).mean()
+        macd_signal = macd_line.ewm(span=MACD_SIGNAL, adjust=False).mean()
+        tsi, tsi_signal = _tsi(close)
+        values = (macd_line.iloc[-2], macd_line.iloc[-1], macd_signal.iloc[-2], macd_signal.iloc[-1],
+                  tsi.iloc[-2], tsi.iloc[-1], tsi_signal.iloc[-2], tsi_signal.iloc[-1])
+        if any(pd.isna(v) or not isfinite(float(v)) for v in values):
+            return False, "indicator_values_unavailable", empty
+        m_prev, m_now, ms_prev, ms_now, t_prev, t_now, ts_prev, ts_now = map(float, values)
+        if direction == "BUY":
+            macd_flip = m_prev >= ms_prev and m_now < ms_now
+            tsi_flip = t_prev >= ts_prev and t_now < ts_now
+        else:
+            macd_flip = m_prev <= ms_prev and m_now > ms_now
+            tsi_flip = t_prev <= ts_prev and t_now > ts_now
+        diagnostics = {
+            "macd": "REVERSED" if macd_flip else "NOT_REVERSED",
+            "tsi": "REVERSED" if tsi_flip else "NOT_REVERSED",
+            "macd_line": m_now, "macd_signal": ms_now,
+            "tsi_line": t_now, "tsi_signal": ts_now,
+            "candle_count": int(len(close)),
+        }
+        confirmed, reason = loss_only_momentum_exit_decision(
+            roe, macd_flip, tsi_flip, closed_candle_confirmed
+        )
+        return confirmed, reason, diagnostics
+    except Exception as exc:
+        return False, f"indicator_calculation_unavailable:{type(exc).__name__}", empty
+
+
+
+def loss_only_exit_context_decision(
+    *, roe_pct: float, macd_reversed: bool, tsi_reversed: bool,
+    closed_candle_confirmed: bool, ema_state: str,
+    pullback_type: str, continuation_probability: float,
+    hold_quality: str, counter_pressure: float, reclaim_risk: float,
+    structural_invalidation: bool, stop_price: float, current_price: float,
+    atr: float, side: str,
+) -> Tuple[bool, str, Dict[str, Any]]:
+    """Context-aware loss exit gate; never sends orders or changes protective stops.
+
+    MACD+TSI are necessary, not sufficient. A valid protective-stop reference and
+    price geometry are required. Healthy pullbacks/continuation suppress this exit.
+    """
+    direction = str(side or "").upper()
+    roe = _number(roe_pct)
+    stop = _number(stop_price, 0.0) or 0.0
+    price = _number(current_price, 0.0) or 0.0
+    volatility = _number(atr, 0.0) or 0.0
+    ema = str(ema_state or "UNKNOWN").upper()
+    pullback = str(pullback_type or "UNKNOWN").upper()
+    hold = str(hold_quality or "UNKNOWN").upper()
+    continuation = _number(continuation_probability)
+    counter = _number(counter_pressure)
+    reclaim = _number(reclaim_risk)
+    diag = {
+        "ema_state": ema, "pullback_type": pullback,
+        "continuation_probability": continuation,
+        "hold_quality": hold, "counter_pressure": counter,
+        "reclaim_risk": reclaim, "stop_price": stop,
+        "current_price": price, "atr": volatility,
+    }
+    if direction not in {"BUY", "SELL"} or roe is None or roe >= 0.0:
+        return False, "loss_gate_inactive", diag
+    if not closed_candle_confirmed:
+        return False, "closed_candle_not_confirmed", diag
+    if not (macd_reversed and tsi_reversed):
+        return False, "both_momentum_crossovers_not_confirmed", diag
+    if stop <= 0 or price <= 0 or volatility <= 0:
+        return False, "protective_stop_or_price_context_unavailable", diag
+    if direction == "BUY":
+        if stop >= price:
+            return False, "protective_stop_geometry_invalid_or_already_breached", diag
+        stop_distance_atr = (price - stop) / volatility
+    else:
+        if stop <= price:
+            return False, "protective_stop_geometry_invalid_or_already_breached", diag
+        stop_distance_atr = (stop - price) / volatility
+    diag["active_stop_distance_atr"] = round(stop_distance_atr, 4)
+
+    # Normal pullbacks are not thesis failures, even if momentum oscillators cross.
+    healthy_pullback = pullback == "WEAK_PULLBACK" or ema in {
+        "TREND_RIDE", "EMA9_MICRO_PULLBACK", "EMA20_PULLBACK",
+        "EMA20_RETEST_PENDING", "EMA50_PULLBACK"
+    }
+    continuation_strong = continuation is not None and continuation >= 0.62
+    hold_strong = hold in {"STRONG", "HIGH", "HEALTHY", "GOOD", "CONTINUATION"}
+    # Structural invalidation has precedence over a stale/lagging pullback label
+    # or continuation score. Suppress momentum-only exits only while structure holds.
+    if not bool(structural_invalidation):
+        if healthy_pullback:
+            return False, "healthy_pullback_or_trend_continuation", diag
+        if continuation_strong and hold_strong:
+            return False, "trend_continuation_still_valid", diag
+
+    # A momentum crossover is confirmed as a failed thesis only when price
+    # structure has also failed, or multiple independent counter-pressure signals
+    # coincide with a confirmed EMA50 break / explicit reversal classification.
+    severe_counter_pressure = (
+        (counter is not None and counter >= 0.60)
+        and (reclaim is not None and reclaim >= 0.55)
+    )
+    structural_failure = bool(structural_invalidation) or ema == "EMA50_BREAK_CONFIRMED"
+    reversal_failure = pullback == "REVERSAL" and severe_counter_pressure
+    if not (structural_failure or reversal_failure):
+        return False, "momentum_reversal_without_price_thesis_failure", diag
+
+    # Stop proximity informs urgency/diagnostics only; it is never used alone
+    # to force-close or to move the original exchange-native stop.
+    diag["stop_proximity"] = (
+        "NEAR_STOP" if stop_distance_atr <= 0.50 else
+        "MID_DISTANCE" if stop_distance_atr <= 1.50 else "FAR_STOP"
+    )
+    return True, "loss_only_context_confirmed_thesis_failure", diag
 
 def thesis_failure_action(side: str, roe_pct: float, failure_score: float,
                           failure_reasons: Iterable[str], structural_invalidation: bool = False) -> Tuple[str, str]:

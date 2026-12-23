@@ -2412,7 +2412,7 @@ from enum import Enum as PyEnum
 from ggp_profit_brain import (classify_profit_mode, advance_profit_mode, range_target_price, target_reached,
                               select_range_target_pct, tp2_reassessment, thesis_failure_action,
                               adaptive_trail_multiplier, ema_trend_context, adaptive_range_target_price,
-                              RANGE_MODE, TREND_MODE, STANDARD_MODE)
+                              RANGE_MODE, TREND_MODE, STANDARD_MODE, loss_only_macd_tsi_reversal, loss_only_exit_context_decision)
 
 class TradeDecisionType(PyEnum):
     NO_ACTION = "NO_ACTION"
@@ -2532,6 +2532,34 @@ class TradeManagementBoard:
         if ctx.get("trail_active") and trail_stop > 0 and current > 0:
             if (side == "BUY" and current <= trail_stop) or (side == "SELL" and current >= trail_stop):
                 return decision(TradeDecisionType.FULL_CLOSE, "profit_trailing_stop_triggered")
+
+        # Context-aware loss protection runs after existing hard-stop checks and
+        # never overrides a healthy pullback or continuation state.
+        loss_momentum = ctx.get("loss_only_momentum_exit") if isinstance(ctx.get("loss_only_momentum_exit"), dict) else {}
+        if roe < 0.0 and loss_momentum:
+            should_exit, loss_reason, loss_diag = loss_only_exit_context_decision(
+                roe_pct=roe,
+                macd_reversed=bool(loss_momentum.get("macd_reversed")),
+                tsi_reversed=bool(loss_momentum.get("tsi_reversed")),
+                closed_candle_confirmed=bool(loss_momentum.get("closed_candle_confirmed")),
+                ema_state=str(ctx.get("ema_state") or "UNKNOWN"),
+                pullback_type=str(ctx.get("pullback_type") or "UNKNOWN"),
+                continuation_probability=ctx.get("continuation_probability"),
+                hold_quality=str(ctx.get("hold_quality") or "UNKNOWN"),
+                counter_pressure=ctx.get("counter_pressure"),
+                reclaim_risk=ctx.get("reclaim_risk"),
+                structural_invalidation=bool(ctx.get("structural_invalidation")),
+                stop_price=ctx.get("active_protective_stop"),
+                current_price=current, atr=atr, side=side,
+            )
+            if should_exit:
+                return decision(
+                    TradeDecisionType.THESIS_FAILURE_EXIT,
+                    "LOSS_ONLY_CONTEXT_CONFIRMED_REVERSAL",
+                    close_reason="LOSS_ONLY_CONTEXT_CONFIRMED_REVERSAL",
+                    loss_guard_reason=loss_reason,
+                    loss_guard_diagnostics=loss_diag,
+                )
 
         # RANGE_SCALP is enabled only by the multi-evidence policy. It still
         # follows the canonical two-stage 50/50 model: TP1 is a verified partial
@@ -2985,6 +3013,28 @@ def move_native_stop_on_exchange(symbol, new_trigger_price, quantity, *, reason=
     return False
 
 
+
+def _nearest_active_stop_for_loss_guard(side, current_price, native_stop=0.0,
+                                        synthetic_stop=0.0, trailing_stop=0.0):
+    """Return the closest valid protective stop without modifying any stop."""
+    direction = str(side or "").upper()
+    current = safe_float(current_price, 0.0)
+    if direction not in {"BUY", "SELL"} or current <= 0:
+        return 0.0
+    candidates = []
+    for raw in (native_stop, synthetic_stop, trailing_stop):
+        stop = safe_float(raw, 0.0)
+        if stop <= 0:
+            continue
+        if direction == "BUY" and stop < current:
+            candidates.append(stop)
+        elif direction == "SELL" and stop > current:
+            candidates.append(stop)
+    if not candidates:
+        return 0.0
+    return max(candidates) if direction == "BUY" else min(candidates)
+
+
 def _closed_candle_frame(df, timeframe=None):
     """Return only completed OHLCV candles; retain all rows if timestamps are unavailable."""
     if df is None or getattr(df, "empty", True):
@@ -3356,6 +3406,28 @@ class LiveTradeManager:
         ema_context_live = ema_trend_context(df_live, side, atr)
         STATE["ema_profit_state"] = ema_context_live.get("state", "INSUFFICIENT_DATA")
 
+        loss_macd_reversed = False
+        loss_tsi_reversed = False
+        loss_exit_reason = "loss_gate_inactive"
+        loss_exit_diagnostics = {}
+        loss_candle_confirmed = bool(
+            last_closed_ts and data_freshness in {"FRESH", "UNCHANGED_BUT_VALID"}
+        )
+        if roe < 0.0:
+            _, loss_exit_reason, loss_exit_diagnostics = loss_only_macd_tsi_reversal(
+                df_live, side, roe, closed_candle_confirmed=loss_candle_confirmed
+            )
+            loss_macd_reversed = loss_exit_diagnostics.get("macd") == "REVERSED"
+            loss_tsi_reversed = loss_exit_diagnostics.get("tsi") == "REVERSED"
+        STATE["loss_only_macd_tsi_exit"] = {
+            "macd_reversed": bool(loss_macd_reversed),
+            "tsi_reversed": bool(loss_tsi_reversed),
+            "closed_candle_confirmed": loss_candle_confirmed,
+            "reason": loss_exit_reason,
+            "diagnostics": loss_exit_diagnostics,
+            "candle_ts": safe_float(df_live["timestamp"].iloc[-1]) if "timestamp" in df_live.columns else safe_float(df_live.index[-1]),
+        }
+
         # No orderbook fetching during live trade
         ob = None
 
@@ -3370,6 +3442,7 @@ class LiveTradeManager:
             # Pullback intelligence
             pullback_type = trend_engine.analyze_pullback(df_live, side, atr)
             weak_pullback = (pullback_type == "WEAK_PULLBACK")
+            STATE["pullback_type"] = pullback_type
             counter_displacement = 0.0
             last_candle = df_live.iloc[-1]
             if side == "SELL" and last_candle['close'] > last_candle['open']:
@@ -3742,6 +3815,18 @@ class LiveTradeManager:
         context = {
             "symbol": symbol, "side": side, "entry": entry, "current_price": mark_price,
             "atr": atr, "roe": roe,
+            "loss_only_momentum_exit": dict(STATE.get("loss_only_macd_tsi_exit") or {}),
+            "pullback_type": str(STATE.get("pullback_type") or "UNKNOWN"),
+            "hold_quality": str(STATE.get("hold_quality") or "UNKNOWN"),
+            "counter_pressure": safe_float(STATE.get("counter_pressure"), 0.0),
+            "reclaim_risk": safe_float(STATE.get("reclaim_risk"), 0.0),
+            "active_protective_stop": _nearest_active_stop_for_loss_guard(
+                side, mark_price,
+                STATE.get("native_sl_original_price", STATE.get("sl", 0.0)),
+                STATE.get("synthetic_sl", 0.0),
+                STATE.get("trail_stop", 0.0) if STATE.get("trail_activated") else 0.0,
+            ),
+            "ema9_state": str(ema_context_live.get("ema9_state") or "INSUFFICIENT_DATA"),
             "remaining_qty": safe_float(STATE.get("remaining_qty"), STATE.get("qty", 0.0)),
             "initial_qty": safe_float(STATE.get("initial_qty"), STATE.get("qty", 0.0)),
             "smart_money": smart_money, "momentum": momentum,
@@ -3797,7 +3882,11 @@ class LiveTradeManager:
             "peak_drawdown_roe": safe_float(STATE.get("peak_drawdown_roe"), 0.0),
             "distribution_risk": safe_float(smart_money.get("distribution_risk", 0.0)),
             "exit_warning": int(safe_float(STATE.get("exit_warning", 0))),
-            "ema_state": str(ema_context_live.get("state", "INSUFFICIENT_DATA")),
+            "ema_state": (
+                "EMA9_MICRO_PULLBACK"
+                if ema_context_live.get("ema9_state") == "EMA9_MICRO_PULLBACK"
+                else str(ema_context_live.get("state", "INSUFFICIENT_DATA"))
+            ),
             "emergency_exit": bool(STATE.get("emergency_exit", False)),
             "emergency_reason": STATE.get("emergency_reason", ""),
         }
@@ -6268,6 +6357,8 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "open": True, "side": side, "entry": price, "qty": qty, "initial_qty": qty,
             "exchange_qty": qty, "remaining_qty": qty,
             "sl": sl, "current_symbol": symbol, "tp1_done": False, "trail_activated": False,
+            "native_sl_original_price": sl, "pullback_type": "UNKNOWN",
+            "loss_only_macd_tsi_exit": {},
             "peak": 0.0, "atr": atr_val, "entry_time": time.time(), "entry_reasons": [reason],
              "trade_score": score, "partial_closed": False, "tp1_price": tp1, "tp2_price": tp2,
             "margin_allocation_pct": margin_percent, "margin_allocated": margin,
@@ -6392,6 +6483,8 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "open": True, "side": side, "entry": price, "qty": qty, "initial_qty": qty,
             "exchange_qty": qty, "remaining_qty": qty,
             "sl": sl, "current_symbol": symbol, "tp1_done": False, "trail_activated": False,
+            "native_sl_original_price": sl, "pullback_type": "UNKNOWN",
+            "loss_only_macd_tsi_exit": {},
             "peak": 0.0, "atr": atr_val, "entry_time": time.time(), "entry_reasons": [reason],
              "trade_score": score, "partial_closed": False, "tp1_price": tp1, "tp2_price": tp2,
             "margin_allocation_pct": margin_percent, "margin_allocated": margin,
