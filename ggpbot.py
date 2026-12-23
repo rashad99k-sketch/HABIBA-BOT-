@@ -2412,7 +2412,7 @@ from enum import Enum as PyEnum
 from ggp_profit_brain import (classify_profit_mode, advance_profit_mode, range_target_price, target_reached,
                               select_range_target_pct, tp2_reassessment, thesis_failure_action,
                               adaptive_trail_multiplier, ema_trend_context, adaptive_range_target_price,
-                              RANGE_MODE, TREND_MODE, STANDARD_MODE)
+                              RANGE_MODE, TREND_MODE, STANDARD_MODE, loss_only_macd_tsi_reversal)
 
 class TradeDecisionType(PyEnum):
     NO_ACTION = "NO_ACTION"
@@ -2500,6 +2500,15 @@ class TradeManagementBoard:
             return decision(TradeDecisionType.HOLD, "exchange_execution_or_recovery_unresolved")
         if ctx.get("emergency_exit"):
             return decision(TradeDecisionType.EMERGENCY_EXIT, str(ctx.get("emergency_reason") or "emergency_exit"))
+
+        loss_momentum = ctx.get("loss_only_momentum_exit") if isinstance(ctx.get("loss_only_momentum_exit"), dict) else {}
+        if roe < 0.0 and bool(loss_momentum.get("confirmed")):
+            return decision(
+                TradeDecisionType.THESIS_FAILURE_EXIT,
+                "LOSS_ONLY_MACD_TSI_REVERSAL",
+                close_reason="LOSS_ONLY_MACD_TSI_REVERSAL",
+                macd_tsi_diagnostics=loss_momentum.get("diagnostics", {}),
+            )
 
         # A failed breakout is supporting thesis evidence, not an independent
         # exit signal. Require a fresh same-side event and two adjacent closed
@@ -3356,6 +3365,20 @@ class LiveTradeManager:
         ema_context_live = ema_trend_context(df_live, side, atr)
         STATE["ema_profit_state"] = ema_context_live.get("state", "INSUFFICIENT_DATA")
 
+        loss_exit_confirmed = False
+        loss_exit_reason = "loss_gate_inactive"
+        loss_exit_diagnostics = {}
+        if roe < 0.0:
+            loss_exit_confirmed, loss_exit_reason, loss_exit_diagnostics = loss_only_macd_tsi_reversal(
+                df_live, side, roe, closed_candle_confirmed=True
+            )
+        STATE["loss_only_macd_tsi_exit"] = {
+            "confirmed": bool(loss_exit_confirmed),
+            "reason": loss_exit_reason,
+            "diagnostics": loss_exit_diagnostics,
+            "candle_ts": safe_float(df_live["timestamp"].iloc[-1]) if "timestamp" in df_live.columns else safe_float(df_live.index[-1]),
+        }
+
         # No orderbook fetching during live trade
         ob = None
 
@@ -3742,6 +3765,7 @@ class LiveTradeManager:
         context = {
             "symbol": symbol, "side": side, "entry": entry, "current_price": mark_price,
             "atr": atr, "roe": roe,
+            "loss_only_momentum_exit": dict(STATE.get("loss_only_macd_tsi_exit") or {}),
             "remaining_qty": safe_float(STATE.get("remaining_qty"), STATE.get("qty", 0.0)),
             "initial_qty": safe_float(STATE.get("initial_qty"), STATE.get("qty", 0.0)),
             "smart_money": smart_money, "momentum": momentum,
