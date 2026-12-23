@@ -426,8 +426,8 @@ def loss_only_exit_context_decision(
     # structure has also failed, or multiple independent counter-pressure signals
     # coincide with a confirmed EMA50 break / explicit reversal classification.
     severe_counter_pressure = (
-        (counter is not None and counter >= 60.0)
-        and (reclaim is not None and reclaim >= 55.0)
+        (counter is not None and counter >= 0.60)
+        and (reclaim is not None and reclaim >= 0.55)
     )
     structural_failure = bool(structural_invalidation) or ema == "EMA50_BREAK_CONFIRMED"
     reversal_failure = pullback == "REVERSAL" and severe_counter_pressure
