@@ -65,8 +65,9 @@ def adaptive_trail_multiplier(base_multiplier: float, continuation_probability: 
 
 def ema_trend_context(df_closed: Any, side: str, atr: float = 0.0) -> Dict[str, Any]:
     """Classify completed-candle EMA20/EMA50 structure; no live/incomplete bar use."""
-    result = {"state": "INSUFFICIENT_DATA", "ema20": None, "ema50": None,
-              "close": None, "trend_aligned": False, "hold_structure": False,
+    result = {"state": "INSUFFICIENT_DATA", "ema9": None, "ema20": None, "ema50": None,
+              "ema9_state": "INSUFFICIENT_DATA", "close": None,
+              "trend_aligned": False, "hold_structure": False,
               "break_confirmed": False}
     direction = str(side or "").upper()
     if direction not in {"BUY", "SELL"} or df_closed is None or len(df_closed) < 55:
@@ -76,9 +77,10 @@ def ema_trend_context(df_closed: Any, side: str, atr: float = 0.0) -> Dict[str, 
         close = pd.to_numeric(df_closed["close"], errors="coerce").dropna().astype(float)
         if len(close) < 55:
             return result
+        ema9 = close.ewm(span=9, adjust=False).mean()
         ema20 = close.ewm(span=20, adjust=False).mean()
         ema50 = close.ewm(span=50, adjust=False).mean()
-        c, e20, e50 = float(close.iloc[-1]), float(ema20.iloc[-1]), float(ema50.iloc[-1])
+        c, e9, e20, e50 = float(close.iloc[-1]), float(ema9.iloc[-1]), float(ema20.iloc[-1]), float(ema50.iloc[-1])
         p1, p2 = float(close.iloc[-2]), float(close.iloc[-3])
         aligned = e20 > e50 if direction == "BUY" else e20 < e50
         if direction == "BUY":
@@ -91,7 +93,14 @@ def ema_trend_context(df_closed: Any, side: str, atr: float = 0.0) -> Dict[str, 
             elif aligned and c <= e50: state = "EMA20_PULLBACK"
             elif aligned and c > e50: state = "EMA50_BREAK_PENDING" if p1 <= float(ema50.iloc[-2]) else "EMA50_BREAK_CONFIRMED"
             else: state = "EMA50_BREAK_PENDING" if c <= e50 else "EMA50_BREAK_CONFIRMED"
-        result.update({"state": state, "ema20": e20, "ema50": e50, "close": c,
+        ema9_state = "EMA9_MICRO_PULLBACK" if (
+            (direction == "BUY" and aligned and c < e9 and c >= e20) or
+            (direction == "SELL" and aligned and c > e9 and c <= e20)
+        ) else ("EMA9_HOLDING" if (
+            (direction == "BUY" and c >= e9) or (direction == "SELL" and c <= e9)
+        ) else "EMA9_LOST")
+        result.update({"state": state, "ema9": e9, "ema20": e20, "ema50": e50,
+                       "ema9_state": ema9_state, "close": c,
                        "trend_aligned": bool(aligned),
                        "hold_structure": state in {"TREND_RIDE", "EMA20_PULLBACK"},
                        "break_confirmed": state == "EMA50_BREAK_CONFIRMED"})
