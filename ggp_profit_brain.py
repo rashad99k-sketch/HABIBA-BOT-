@@ -279,6 +279,62 @@ def tp2_reassessment(side: str, current_price: float, tp2_price: float, atr: flo
     return "HOLD", "runner_structure_and_continuation_acceptable"
 
 
+
+def loss_only_macd_tsi_reversal(df_closed: Any, side: str, roe_pct: float,
+                                closed_candle_confirmed: bool = False) -> Tuple[bool, str, Dict[str, Any]]:
+    """Loss-only hard exit signal requiring simultaneous closed-candle MACD and TSI reversals.
+
+    This is a pure policy function: no exchange calls and no order side effects.
+    The caller must pass a frame already stripped of the forming candle.
+    """
+    direction = str(side or "").upper()
+    roe = _number(roe_pct)
+    empty = {"macd": "UNAVAILABLE", "tsi": "UNAVAILABLE", "candle_count": 0}
+    if direction not in {"BUY", "SELL"} or roe is None or roe >= 0.0:
+        return False, "loss_gate_inactive", empty
+    if not closed_candle_confirmed or df_closed is None:
+        return False, "closed_candle_not_confirmed", empty
+    try:
+        import pandas as pd
+        if len(df_closed) < 60 or "close" not in df_closed:
+            return False, "insufficient_closed_candles", empty
+        close = pd.to_numeric(df_closed["close"], errors="coerce")
+        if close.isna().any() or not all(isfinite(float(v)) for v in close.tail(60)):
+            return False, "invalid_close_series", empty
+        close = close.astype(float)
+        delta = close.diff()
+        macd_line = close.ewm(span=12, adjust=False, min_periods=26).mean() - close.ewm(span=26, adjust=False, min_periods=26).mean()
+        macd_signal = macd_line.ewm(span=9, adjust=False, min_periods=9).mean()
+        momentum = delta
+        smooth_momentum = momentum.ewm(span=25, adjust=False, min_periods=25).mean().ewm(span=13, adjust=False, min_periods=13).mean()
+        smooth_abs = momentum.abs().ewm(span=25, adjust=False, min_periods=25).mean().ewm(span=13, adjust=False, min_periods=13).mean()
+        tsi = 100.0 * smooth_momentum / smooth_abs.replace(0.0, float("nan"))
+        tsi_signal = tsi.ewm(span=13, adjust=False, min_periods=13).mean()
+        values = (macd_line.iloc[-2], macd_line.iloc[-1], macd_signal.iloc[-2], macd_signal.iloc[-1],
+                  tsi.iloc[-2], tsi.iloc[-1], tsi_signal.iloc[-2], tsi_signal.iloc[-1])
+        if any(pd.isna(v) or not isfinite(float(v)) for v in values):
+            return False, "indicator_values_unavailable", empty
+        m_prev, m_now, ms_prev, ms_now, t_prev, t_now, ts_prev, ts_now = map(float, values)
+        if direction == "BUY":
+            macd_flip = m_prev >= ms_prev and m_now < ms_now
+            tsi_flip = t_prev >= ts_prev and t_now < ts_now
+        else:
+            macd_flip = m_prev <= ms_prev and m_now > ms_now
+            tsi_flip = t_prev <= ts_prev and t_now > ts_now
+        diagnostics = {
+            "macd": "REVERSED" if macd_flip else "NOT_REVERSED",
+            "tsi": "REVERSED" if tsi_flip else "NOT_REVERSED",
+            "macd_line": m_now, "macd_signal": ms_now,
+            "tsi_line": t_now, "tsi_signal": ts_now,
+            "candle_count": int(len(close)),
+        }
+        if macd_flip and tsi_flip:
+            return True, "loss_only_macd_tsi_confirmed_reversal", diagnostics
+        return False, "both_momentum_crossovers_not_confirmed", diagnostics
+    except Exception as exc:
+        return False, f"indicator_calculation_unavailable:{type(exc).__name__}", empty
+
+
 def thesis_failure_action(side: str, roe_pct: float, failure_score: float,
                           failure_reasons: Iterable[str], structural_invalidation: bool = False) -> Tuple[str, str]:
     """Return EXIT/PROTECT/HOLD from independent thesis-failure evidence.
