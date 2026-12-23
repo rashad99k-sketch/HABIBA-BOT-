@@ -3370,7 +3370,8 @@ class LiveTradeManager:
         loss_exit_diagnostics = {}
         if roe < 0.0:
             loss_exit_confirmed, loss_exit_reason, loss_exit_diagnostics = loss_only_macd_tsi_reversal(
-                df_live, side, roe, closed_candle_confirmed=True
+                df_live, side, roe,
+                closed_candle_confirmed=bool(last_closed_ts and data_freshness in {"FRESH", "UNCHANGED_BUT_VALID"})
             )
         STATE["loss_only_macd_tsi_exit"] = {
             "confirmed": bool(loss_exit_confirmed),
