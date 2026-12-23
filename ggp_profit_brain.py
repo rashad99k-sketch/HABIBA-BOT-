@@ -351,6 +351,85 @@ def loss_only_macd_tsi_reversal(df_closed: Any, side: str, roe_pct: float,
         return False, f"indicator_calculation_unavailable:{type(exc).__name__}", empty
 
 
+
+def loss_only_exit_context_decision(
+    *, roe_pct: float, macd_reversed: bool, tsi_reversed: bool,
+    closed_candle_confirmed: bool, ema_state: str,
+    pullback_type: str, continuation_probability: float,
+    hold_quality: str, counter_pressure: float, reclaim_risk: float,
+    structural_invalidation: bool, stop_price: float, current_price: float,
+    atr: float, side: str,
+) -> Tuple[bool, str, Dict[str, Any]]:
+    """Context-aware loss exit gate; never sends orders or changes protective stops.
+
+    MACD+TSI are necessary, not sufficient. A valid protective-stop reference and
+    price geometry are required. Healthy pullbacks/continuation suppress this exit.
+    """
+    direction = str(side or "").upper()
+    roe = _number(roe_pct)
+    stop = _number(stop_price, 0.0) or 0.0
+    price = _number(current_price, 0.0) or 0.0
+    volatility = _number(atr, 0.0) or 0.0
+    ema = str(ema_state or "UNKNOWN").upper()
+    pullback = str(pullback_type or "UNKNOWN").upper()
+    hold = str(hold_quality or "UNKNOWN").upper()
+    continuation = _number(continuation_probability)
+    counter = _number(counter_pressure)
+    reclaim = _number(reclaim_risk)
+    diag = {
+        "ema_state": ema, "pullback_type": pullback,
+        "continuation_probability": continuation,
+        "hold_quality": hold, "counter_pressure": counter,
+        "reclaim_risk": reclaim, "stop_price": stop,
+        "current_price": price, "atr": volatility,
+    }
+    if direction not in {"BUY", "SELL"} or roe is None or roe >= 0.0:
+        return False, "loss_gate_inactive", diag
+    if not closed_candle_confirmed:
+        return False, "closed_candle_not_confirmed", diag
+    if not (macd_reversed and tsi_reversed):
+        return False, "both_momentum_crossovers_not_confirmed", diag
+    if stop <= 0 or price <= 0 or volatility <= 0:
+        return False, "protective_stop_or_price_context_unavailable", diag
+    if direction == "BUY":
+        if stop >= price:
+            return False, "protective_stop_geometry_invalid_or_already_breached", diag
+        stop_distance_atr = (price - stop) / volatility
+    else:
+        if stop <= price:
+            return False, "protective_stop_geometry_invalid_or_already_breached", diag
+        stop_distance_atr = (stop - price) / volatility
+    diag["active_stop_distance_atr"] = round(stop_distance_atr, 4)
+
+    # Normal pullbacks are not thesis failures, even if momentum oscillators cross.
+    healthy_pullback = pullback == "WEAK_PULLBACK" or ema in {
+        "TREND_RIDE", "EMA20_PULLBACK", "EMA20_RETEST_PENDING"
+    }
+    continuation_strong = continuation is not None and continuation >= 0.62
+    hold_strong = hold in {"STRONG", "HIGH", "HEALTHY", "GOOD", "CONTINUATION"}
+    if healthy_pullback and (continuation_strong or hold_strong or pullback == "WEAK_PULLBACK"):
+        return False, "healthy_pullback_or_trend_continuation", diag
+
+    # A momentum crossover is confirmed as a failed thesis only when price
+    # structure has also failed, or multiple independent counter-pressure signals
+    # coincide with a confirmed EMA50 break / explicit reversal classification.
+    severe_counter_pressure = (
+        (counter is not None and counter >= 60.0)
+        and (reclaim is not None and reclaim >= 55.0)
+    )
+    structural_failure = bool(structural_invalidation) or ema == "EMA50_BREAK_CONFIRMED"
+    reversal_failure = pullback == "REVERSAL" and severe_counter_pressure
+    if not (structural_failure or reversal_failure):
+        return False, "momentum_reversal_without_price_thesis_failure", diag
+
+    # Stop proximity informs urgency/diagnostics only; it is never used alone
+    # to force-close or to move the original exchange-native stop.
+    diag["stop_proximity"] = (
+        "NEAR_STOP" if stop_distance_atr <= 0.50 else
+        "MID_DISTANCE" if stop_distance_atr <= 1.50 else "FAR_STOP"
+    )
+    return True, "loss_only_context_confirmed_thesis_failure", diag
+
 def thesis_failure_action(side: str, roe_pct: float, failure_score: float,
                           failure_reasons: Iterable[str], structural_invalidation: bool = False) -> Tuple[str, str]:
     """Return EXIT/PROTECT/HOLD from independent thesis-failure evidence.
