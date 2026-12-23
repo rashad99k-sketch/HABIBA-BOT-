@@ -327,13 +327,16 @@ def loss_only_macd_tsi_reversal(df_closed: Any, side: str, roe_pct: float,
             return False, "invalid_close_series", empty
         close = close.astype(float)
         delta = close.diff()
-        macd_line = close.ewm(span=12, adjust=False, min_periods=26).mean() - close.ewm(span=26, adjust=False, min_periods=26).mean()
-        macd_signal = macd_line.ewm(span=9, adjust=False, min_periods=9).mean()
-        momentum = delta
-        smooth_momentum = momentum.ewm(span=25, adjust=False, min_periods=25).mean().ewm(span=13, adjust=False, min_periods=13).mean()
-        smooth_abs = momentum.abs().ewm(span=25, adjust=False, min_periods=25).mean().ewm(span=13, adjust=False, min_periods=13).mean()
-        tsi = 100.0 * smooth_momentum / smooth_abs.replace(0.0, float("nan"))
-        tsi_signal = tsi.ewm(span=13, adjust=False, min_periods=13).mean()
+        # Reuse the exact indicator implementation/configuration used by the
+        # live M15 entry authority; do not create a second TSI/MACD definition.
+        from trend_momentum_authority import (
+            MACD_FAST, MACD_SLOW, MACD_SIGNAL, _tsi,
+        )
+        macd_line = close.ewm(span=MACD_FAST, adjust=False).mean() - close.ewm(
+            span=MACD_SLOW, adjust=False
+        ).mean()
+        macd_signal = macd_line.ewm(span=MACD_SIGNAL, adjust=False).mean()
+        tsi, tsi_signal = _tsi(close)
         values = (macd_line.iloc[-2], macd_line.iloc[-1], macd_signal.iloc[-2], macd_signal.iloc[-1],
                   tsi.iloc[-2], tsi.iloc[-1], tsi_signal.iloc[-2], tsi_signal.iloc[-1])
         if any(pd.isna(v) or not isfinite(float(v)) for v in values):
