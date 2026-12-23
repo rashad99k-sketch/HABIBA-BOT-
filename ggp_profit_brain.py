@@ -412,12 +412,15 @@ def loss_only_exit_context_decision(
 
     # Normal pullbacks are not thesis failures, even if momentum oscillators cross.
     healthy_pullback = pullback == "WEAK_PULLBACK" or ema in {
-        "TREND_RIDE", "EMA20_PULLBACK", "EMA20_RETEST_PENDING"
+        "TREND_RIDE", "EMA9_MICRO_PULLBACK", "EMA20_PULLBACK",
+        "EMA20_RETEST_PENDING", "EMA50_PULLBACK"
     }
     continuation_strong = continuation is not None and continuation >= 0.62
     hold_strong = hold in {"STRONG", "HIGH", "HEALTHY", "GOOD", "CONTINUATION"}
-    if healthy_pullback and (continuation_strong or hold_strong or pullback == "WEAK_PULLBACK"):
+    if healthy_pullback and not bool(structural_invalidation):
         return False, "healthy_pullback_or_trend_continuation", diag
+    if continuation_strong and hold_strong and not bool(structural_invalidation):
+        return False, "trend_continuation_still_valid", diag
 
     # A momentum crossover is confirmed as a failed thesis only when price
     # structure has also failed, or multiple independent counter-pressure signals
