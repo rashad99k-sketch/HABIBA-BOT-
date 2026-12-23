@@ -3013,6 +3013,28 @@ def move_native_stop_on_exchange(symbol, new_trigger_price, quantity, *, reason=
     return False
 
 
+
+def _nearest_active_stop_for_loss_guard(side, current_price, native_stop=0.0,
+                                        synthetic_stop=0.0, trailing_stop=0.0):
+    """Return the closest valid protective stop without modifying any stop."""
+    direction = str(side or "").upper()
+    current = safe_float(current_price, 0.0)
+    if direction not in {"BUY", "SELL"} or current <= 0:
+        return 0.0
+    candidates = []
+    for raw in (native_stop, synthetic_stop, trailing_stop):
+        stop = safe_float(raw, 0.0)
+        if stop <= 0:
+            continue
+        if direction == "BUY" and stop < current:
+            candidates.append(stop)
+        elif direction == "SELL" and stop > current:
+            candidates.append(stop)
+    if not candidates:
+        return 0.0
+    return max(candidates) if direction == "BUY" else min(candidates)
+
+
 def _closed_candle_frame(df, timeframe=None):
     """Return only completed OHLCV candles; retain all rows if timestamps are unavailable."""
     if df is None or getattr(df, "empty", True):
@@ -3860,7 +3882,11 @@ class LiveTradeManager:
             "peak_drawdown_roe": safe_float(STATE.get("peak_drawdown_roe"), 0.0),
             "distribution_risk": safe_float(smart_money.get("distribution_risk", 0.0)),
             "exit_warning": int(safe_float(STATE.get("exit_warning", 0))),
-            "ema_state": str(ema_context_live.get("state", "INSUFFICIENT_DATA")),
+            "ema_state": (
+                "EMA9_MICRO_PULLBACK"
+                if ema_context_live.get("ema9_state") == "EMA9_MICRO_PULLBACK"
+                else str(ema_context_live.get("state", "INSUFFICIENT_DATA"))
+            ),
             "emergency_exit": bool(STATE.get("emergency_exit", False)),
             "emergency_reason": STATE.get("emergency_reason", ""),
         }
