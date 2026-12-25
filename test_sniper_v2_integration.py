@@ -69,9 +69,9 @@ def test_sniper_v2_uses_thirty_percent_wallet_target_and_allocated_margin_risk_a
         contract_size=1.0,
         stop_execution_buffer_pct=0.0,
     )
-    assert sizing.target_margin == pytest.approx(50.0)
-    assert sizing.target_notional == pytest.approx(1000.0)
-    assert sizing.margin_required <= 50.0 + 1e-8
+    assert sizing.target_margin == pytest.approx(30.0)
+    assert sizing.target_notional == pytest.approx(600.0)
+    assert sizing.margin_required <= 30.0 + 1e-8
     assert sizing.final_notional <= sizing.target_notional
     assert sizing.estimated_loss_at_stop <= 0.6
 
