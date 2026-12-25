@@ -3016,6 +3016,61 @@ def _closed_candle_frame(df, timeframe=None):
     return frame
 
 
+
+def liquidation_precedes_stop_loss(side, entry_price, liquidation_price, stop_price):
+    """True only when liquidation is on the adverse path before the original SL."""
+    try:
+        entry, liquidation, stop = map(float, (entry_price, liquidation_price, stop_price))
+    except (TypeError, ValueError, OverflowError):
+        return False
+    if not all(math.isfinite(v) and v > 0 for v in (entry, liquidation, stop)):
+        return False
+    direction = str(side or "").strip().upper()
+    if direction == "BUY":
+        return stop < entry and liquidation < entry and liquidation > stop
+    if direction == "SELL":
+        return stop > entry and liquidation > entry and liquidation < stop
+    return False
+
+
+def _liquidation_preemption_decision(symbol, snapshot, *, now=None, max_age_sec=8.0):
+    """Validate a fresh BingX snapshot before deciding whether liquidation pre-empts native SL."""
+    now = time.time() if now is None else float(now)
+    if PAPER_MODE or not STATE.get("open"):
+        return {"danger": False, "reason": "NOT_LIVE_OPEN"}
+    if (STATE.get("execution_unresolved") or STATE.get("close_reconciliation_required")
+            or STATE.get("recovery_hold") or not STATE.get("native_sl_verified")):
+        return {"danger": False, "reason": "PROTECTION_OR_RECOVERY_UNRESOLVED"}
+    if snapshot is None or str(getattr(snapshot, "source", "")) != "bingx_tristate_rest":
+        return {"danger": False, "reason": "BINGX_SNAPSHOT_UNTRUSTED"}
+    snap_symbol = str(getattr(snapshot, "symbol", "") or "")
+    snap_side = str(getattr(snapshot, "side", "") or "").upper()
+    local_side = str(STATE.get("side") or "").upper()
+    local_entry = safe_float(STATE.get("entry"), 0.0)
+    snap_entry = safe_float(getattr(snapshot, "entry_price", 0.0), 0.0)
+    qty = safe_float(getattr(snapshot, "qty", 0.0), 0.0)
+    liquidation = safe_float(getattr(snapshot, "liquidation_price", 0.0), 0.0)
+    mark = safe_float(getattr(snapshot, "mark_price", 0.0), 0.0)
+    fetched_at = safe_float(getattr(snapshot, "updated_at", 0.0), 0.0)
+    native_sl = safe_float(STATE.get("native_sl_original_price"), 0.0)
+    local_qty = safe_float(STATE.get("remaining_qty"), safe_float(STATE.get("exchange_qty"), 0.0))
+    if (snap_symbol != str(symbol) or snap_side not in {"BUY", "SELL"} or snap_side != local_side
+            or local_entry <= 0 or snap_entry <= 0
+            or abs(snap_entry - local_entry) > max(local_entry * 0.002, 1e-8)
+            or qty <= 0 or (local_qty > 0 and abs(qty-local_qty) > max(local_qty*0.02, 1e-8))
+            or liquidation <= 0 or mark <= 0 or native_sl <= 0
+            or fetched_at <= 0 or now < fetched_at - 1 or now - fetched_at > max_age_sec):
+        return {"danger": False, "reason": "BINGX_SNAPSHOT_INVALID_OR_STALE"}
+    danger = liquidation_precedes_stop_loss(snap_side, snap_entry, liquidation, native_sl)
+    return {
+        "danger": bool(danger),
+        "reason": "LIQUIDATION_PRECEDES_VERIFIED_NATIVE_SL" if danger else "NATIVE_SL_PRECEDES_LIQUIDATION",
+        "symbol": snap_symbol, "side": snap_side, "entry": snap_entry,
+        "mark": mark, "liquidation": liquidation, "native_sl": native_sl,
+        "qty": qty, "snapshot_age_sec": max(0.0, now - fetched_at),
+    }
+
+
 # ========== LIVE TRADE MANAGER WITH NEW BOARD ==========
 def _move_exchange_native_stop(symbol: str, new_stop: float, *, reason: str = "PROFIT_PROTECTION") -> bool:
     """Move the server-side BingX stop with verified cancel/replace semantics.
@@ -3112,6 +3167,7 @@ class LiveTradeManager:
         self.last_live_debug_ts = 0
         self.last_heavy_calc_ts = 0
         self.last_position_sync_ts = 0
+        self.last_liquidation_guard_ts = 0.0
         self.continuation_pressure_engine = ContinuationPressureEngine()
         self.thesis_failure_engine = ThesisFailureEngine()
         self.confidence_engine = ConfidenceEngine()
@@ -3171,6 +3227,66 @@ class LiveTradeManager:
                                                symbol=STATE.get("current_symbol"), side=STATE.get("side"), reason=reason,
                                                order_id=STATE.get("pending_close_order_id"),
                                                remaining_qty=STATE.get("remaining_qty"))
+
+    def _liquidation_guard(self, symbol, now):
+        """Close through the canonical verified path when fresh BingX liq precedes native SL."""
+        if PAPER_MODE or now - self.last_liquidation_guard_ts < 2.0:
+            return False
+        self.last_liquidation_guard_ts = now
+        if (not STATE.get("open") or str(STATE.get("current_symbol") or "") != str(symbol)
+                or STATE.get("execution_unresolved") or STATE.get("close_reconciliation_required")
+                or STATE.get("recovery_hold") or not STATE.get("native_sl_verified")):
+            return False
+        try:
+            snapshot = self.exchange_sync.fetch_live_snapshot(symbol)
+        except Exception as exc:
+            record_trade_management_event(
+                "LIQUIDATION_GUARD_SNAPSHOT_UNKNOWN", "NO_CLOSE", log_level="WARN",
+                symbol=symbol, reason=f"{type(exc).__name__}:{exc}",
+            )
+            return False
+        if snapshot is None:
+            status = getattr(self.exchange_sync, "last_fetch_status", "UNKNOWN")
+            if status == "FLAT":
+                _clear_confirmed_flat(symbol, reason="LIQUIDATION_GUARD_CONFIRMED_FLAT")
+            return False
+        decision = _liquidation_preemption_decision(symbol, snapshot, now=now)
+        if not decision.get("danger"):
+            if decision.get("reason") not in {"NATIVE_SL_PRECEDES_LIQUIDATION", "NOT_LIVE_OPEN"}:
+                log_execution(
+                    f"[LIQUIDATION_GUARD] {symbol}: no close; {decision.get('reason')}",
+                    "WARN", debounce_key=f"liq_guard_hold_{symbol}_{decision.get('reason')}", debounce_sec=30,
+                )
+            return False
+        STATE["liquidation_price"] = decision["liquidation"]
+        STATE["liquidation_price_updated_at"] = snapshot.updated_at
+        reason = "LIQUIDATION_PRECEDES_NATIVE_STOP_LOSS"
+        log_execution(
+            f"[LIQUIDATION_GUARD] DANGER {symbol} {decision['side']}: "
+            f"liq={decision['liquidation']:.12g} is reached before verified native SL="
+            f"{decision['native_sl']:.12g}; immediate reduce-only close requested",
+            "CRITICAL",
+        )
+        closed = safe_close_position(symbol, close_reason=reason)
+        if closed and STATE.get("close_verified"):
+            record_trade_management_event(
+                "LIQUIDATION_GUARD_CLOSE_VERIFIED", "EXCHANGE_VERIFIED", log_level="CRITICAL",
+                symbol=symbol, side=decision["side"], reason=reason,
+                liquidation_price=decision["liquidation"], native_sl=decision["native_sl"],
+                mark_price=decision["mark"], qty_closed=STATE.get("last_close_filled_qty"),
+                fill_price=STATE.get("last_close_fill_price"), order_id=STATE.get("last_close_order_id"),
+            )
+            finalize_trade_with_reality(symbol, close_reason=reason)
+            self.lifecycle_state = TradeLifecycleState.CLOSED
+            DASHBOARD_STATE["live_trade_mode"] = False
+            return True
+        record_trade_management_event(
+            "LIQUIDATION_GUARD_CLOSE_UNRESOLVED", "UNRESOLVED", log_level="CRITICAL",
+            symbol=symbol, side=decision["side"], reason=reason,
+            order_id=STATE.get("pending_close_order_id"),
+            remaining_qty=STATE.get("remaining_qty"),
+        )
+        return True
 
     def _emergency_exit_if_valid(self, symbol, now):
         """Independent emergency-exit path. NEVER uses board.evaluate or indicators.
@@ -3232,6 +3348,7 @@ class LiveTradeManager:
     def start_trade(self, symbol, side, entry_price, qty, sl, tp1, tp2):
         # Do not inherit a previous position's reconcile throttle or cached regime.
         self.last_position_sync_ts = 0.0
+        self.last_liquidation_guard_ts = 0.0
         self.last_heavy_calc_ts = 0.0
         if hasattr(self.exchange_sync, "_last_reconcile"):
             self.exchange_sync._last_reconcile = 0.0
@@ -3274,6 +3391,11 @@ class LiveTradeManager:
             log_execution(f"[EXECUTION_UNRESOLVED] {symbol}: management actions paused until exchange order outcome is reconciled", "ERROR",
                           debounce_key=f"execution_unresolved_{symbol}", debounce_sec=30)
             return
+        # Run after unresolved/recovery gates and before routine TP/trailing decisions.
+        with _TRADE_LOCK:
+            if self._liquidation_guard(symbol, now):
+                self._log_live_status()
+                return
         if not PAPER_MODE and (STATE.get("recovery_hold") or not STATE.get("native_sl_verified")):
             log_execution(f"[MANAGEMENT_BLOCKED] {symbol}: Recovery Hold / Native SL verification is not complete; no TP or synthetic close actions", "CRITICAL",
                           debounce_key=f"management_protection_gate_{symbol}", debounce_sec=30)
