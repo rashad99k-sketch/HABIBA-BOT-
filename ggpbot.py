@@ -6181,9 +6181,9 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         # Real available balance from BingX Futures ("free" USDT), with source and
         # fetch timestamp so freshness is provable. A stale/unreadable balance must
         # block the entry rather than silently produce a tiny position.
-        # Sniper V2 targets 50% of TOTAL wallet balance. Free balance is
-        # checked separately as an exchange feasibility gate. Other strategies
-        # keep their existing free-margin sizing path unchanged.
+        # All strategies compound from current TOTAL Futures wallet equity.
+        # 30% is the maximum margin allocation; free margin is only an
+        # execution-feasibility gate, never the compounding sizing basis.
         if institutional_entry_ctx.get("sniper_v2") is True:
             if institutional_entry_ctx.get("sizing_balance_basis") != "WALLET_TOTAL":
                 raise ValueError("SNIPER_V2_WALLET_TOTAL_BASIS_REQUIRED")
@@ -6194,7 +6194,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 paper_mode=PAPER_MODE,
             )
             balance_ts = time.time()
-            target_margin = wallet_balance * 0.50
+            target_margin = wallet_balance * 0.30
             if wallet_balance <= 0 or target_margin <= 0:
                 raise ValueError("SNIPER_WALLET_TOTAL_INVALID")
             if free_balance <= 0:
@@ -6204,19 +6204,22 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 )
             balance = wallet_balance
             log_execution(
-                f"[SNIPER_SIZING_BASIS] wallet_total={wallet_balance:.4f} "
-                f"target_margin_50pct={target_margin:.4f} free_margin={free_balance:.4f}",
+                f"[COMPOUNDING_SIZING_BASIS] wallet_equity={wallet_balance:.4f} "
+                f"allocation_30pct={target_margin:.4f} free_margin={free_balance:.4f}",
                 "INFO",
             )
-            risk_balance = wallet_balance
+            risk_balance = target_margin
         else:
             free_bal, balance_source, balance_ts = get_available_balance_snapshot()
-            balance = max(0.0, free_bal * BALANCE_SAFETY_FACTOR)
-            if balance <= 0:
-                raise ValueError("available USDT balance is zero or unreadable")
-            risk_balance = safe_float(get_balance_safe(), 0.0)
+            wallet_balance = safe_float(get_balance_safe(), 0.0)
+            if wallet_balance <= 0:
+                raise ValueError("total Futures wallet equity unavailable; compounding sizing blocked")
+            if free_bal <= 0:
+                raise ValueError("available USDT free margin is zero or unreadable")
+            balance = wallet_balance
+            risk_balance = balance * 0.30
             if risk_balance <= 0:
-                raise ValueError("total Futures wallet balance unavailable; account-risk sizing blocked")
+                raise ValueError("allocated margin risk basis is invalid")
         sym = normalize_symbol(symbol)
         try:
             market = ex.market(sym)
@@ -6342,7 +6345,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             raise ValueError("rounded quantity exceeds configured margin allocation cap")
         if risk_pct_of_balance > 2.0 + 1e-8:
             raise ValueError(
-                f"rounded quantity stop risk {risk_pct_of_balance:.4f}% exceeds hard account cap 2.0000%"
+                f"rounded quantity stop risk {risk_pct_of_balance:.4f}% exceeds allocated-margin hard cap 2.0000%"
             )
         min_qty = ((market.get("limits") or {}).get("amount") or {}).get("min") if market else None
         min_cost = ((market.get("limits") or {}).get("cost") or {}).get("min") if market else None
@@ -6353,7 +6356,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
 
         margin_percent = sizing.allocation_pct
         notional = actual_notional
-        trade_type_label = "STRONG" if margin_percent >= 0.60 else "STANDARD"
+        trade_type_label = "STANDARD"  # Allocation is intentionally uniform at 30%.
         # Structured, auditable proof that the allocation reached the order:
         # target (from the real available balance) vs the actual exchange quantity.
         min_notional = float(min_cost) if min_cost is not None else 0.0
@@ -6366,7 +6369,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             f"  Sizing Balance: {balance:.4f} USDT\n"
             f"  Balance Source: {balance_source}\n"
             f"  Balance Timestamp: {balance_ts:.3f}\n"
-            f"  Allocation Percentage: {margin_percent*100:.0f}%\n"
+            f"  Allocation Percentage: {margin_percent*100:.0f}% of current wallet equity\n"
             f"  Target Margin: {sizing.target_margin:.4f} USDT\n"
             f"  Leverage: {LEVERAGE}x\n"
             f"  Target Notional: {sizing.target_notional:.4f} USDT\n"
@@ -6382,7 +6385,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             f"  Minimum Notional: {min_notional:.4f}\n"
             f"  Contract Size: {contract_size:g}\n"
             f"  Stop Loss Estimate: {estimated_stop_loss:.4f} USDT "
-            f"({risk_pct_of_balance:.3f}% of sizing balance; target=1.50%, hard cap=2.00%)\n"
+            f"({risk_pct_of_balance:.3f}% of allocated margin; target=1.50%, hard cap=2.00%)\n"
             f"  Native SL Check: pending exchange verification\n"
             f"  Final Status: PASS",
             "INFO"
@@ -6584,12 +6587,12 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "margin_allocation_pct": margin_percent, "margin_allocated": margin,
             "position_notional": notional, "position_leverage": LEVERAGE,
              "estimated_stop_loss_usdt": estimated_stop_loss,
-            "estimated_stop_loss_pct_of_balance": (
+            "estimated_stop_loss_pct_of_allocation": (
                 estimated_stop_loss / max(risk_balance, 1e-12) * 100.0
             ),
             "risk_balance_usdt": risk_balance,
-            "target_account_risk_pct": 1.50,
-            "max_account_risk_pct": 2.00,
+            "target_allocated_margin_risk_pct": 1.50,
+            "max_allocated_margin_risk_pct": 2.00,
             "trade_type": trade_type, "entry_type": entry_type, "be_done": False,
             "zone_event": "INSIDE_ZONE" if safe_float(institutional_entry_ctx.get("entry_zone_low"), 0.0) > 0 else "INSUFFICIENT_DATA",
             "zone_event_last_candle_ts": 0.0,
@@ -6676,13 +6679,14 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         "trade_type": trade_type, "entry_type": entry_type,
         "margin_allocation_pct": margin_percent, "position_leverage": LEVERAGE,
         "estimated_stop_loss_usdt": sizing.estimated_loss_at_stop,
-        "estimated_stop_loss_pct_of_balance": sizing.risk_pct_of_balance,
-        "target_account_risk_pct": 1.50,
-        "max_account_risk_pct": 2.00,
-        "max_risk_usdt": balance * 0.02,
+        "estimated_stop_loss_pct_of_allocation": sizing.risk_pct_of_balance,
+        "target_allocated_margin_risk_pct": 1.50,
+        "max_allocated_margin_risk_pct": 2.00,
+        "max_risk_usdt": sizing.risk_balance_usdt * 0.02,
         "max_margin_allocation_usdt": sizing.target_margin,
         "stop_execution_buffer_pct": STOP_EXECUTION_BUFFER_PCT,
-        "sizing_balance_usdt": risk_balance,
+        "sizing_balance_usdt": sizing.risk_balance_usdt,
+        "risk_basis": "ALLOCATED_MARGIN_30_PERCENT",
         "margin_sizing_balance_usdt": balance,
         "entry_time": time.time(), "tp1_hit": False, "tp2_hit": False,
         "trail_activated": False, "be_done": False,
@@ -6715,12 +6719,12 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "margin_allocation_pct": margin_percent, "margin_allocated": margin,
             "position_notional": notional, "position_leverage": LEVERAGE,
              "estimated_stop_loss_usdt": estimated_stop_loss,
-            "estimated_stop_loss_pct_of_balance": (
+            "estimated_stop_loss_pct_of_allocation": (
                 estimated_stop_loss / max(risk_balance, 1e-12) * 100.0
             ),
             "risk_balance_usdt": risk_balance,
-            "target_account_risk_pct": 1.50,
-            "max_account_risk_pct": 2.00,
+            "target_allocated_margin_risk_pct": 1.50,
+            "max_allocated_margin_risk_pct": 2.00,
             "trade_type": trade_type, "entry_type": entry_type, "be_done": False,
             "zone_event": "INSIDE_ZONE" if safe_float(institutional_entry_ctx.get("entry_zone_low"), 0.0) > 0 else "INSUFFICIENT_DATA",
             "zone_event_last_candle_ts": 0.0,

@@ -25,13 +25,13 @@ def test_policy_is_fixed_20x_with_1_5_target_and_2_percent_hard_cap():
     assert MAX_ACCOUNT_RISK_PCT == pytest.approx(2.0)
 
 
-@pytest.mark.parametrize("classification,allocation", [("TREND", .50), ("SNIPER", .60)])
+@pytest.mark.parametrize("classification,allocation", [("TREND", .30), ("SNIPER", .30)])
 def test_margin_allocation_is_ceiling_and_stop_risk_is_targeted(classification, allocation):
     r = _size(balance=1000, entry=100, stop_pct=1.0, classification=classification)
     assert r.allocation_pct == pytest.approx(allocation)
     assert r.target_margin == pytest.approx(1000 * allocation)
     assert r.margin_required <= r.target_margin
-    assert r.estimated_loss_at_stop == pytest.approx(15.0)
+    assert r.estimated_loss_at_stop == pytest.approx(4.5)
     assert r.risk_pct_of_balance == pytest.approx(1.5)
 
 
@@ -39,17 +39,18 @@ def test_wider_structural_stop_reduces_quantity_not_risk_budget():
     narrow = _size(balance=100, entry=100, stop_pct=.5)
     wide = _size(balance=100, entry=100, stop_pct=5.0)
     assert wide.quantity < narrow.quantity
-    assert wide.estimated_loss_at_stop == pytest.approx(1.5)
-    assert narrow.estimated_loss_at_stop == pytest.approx(1.5)
+    assert wide.estimated_loss_at_stop == pytest.approx(0.45)
+    assert narrow.estimated_loss_at_stop == pytest.approx(0.45)
     assert wide.risk_pct_of_balance <= 2.0
 
 
-def test_total_wallet_balance_is_risk_basis_while_free_balance_caps_margin():
-    r = _size(balance=30, risk_balance=100, entry=100, stop_pct=2.0)
-    assert r.target_margin == pytest.approx(15.0)
-    assert r.risk_budget_usdt == pytest.approx(1.5)
-    assert r.estimated_loss_at_stop == pytest.approx(1.5)
-    assert r.margin_required <= 15.0
+def test_risk_basis_is_allocated_margin_not_total_wallet():
+    r = _size(balance=30, risk_balance=9, entry=100, stop_pct=2.0)
+    assert r.target_margin == pytest.approx(9.0)
+    assert r.risk_budget_usdt == pytest.approx(0.135)
+    assert r.estimated_loss_at_stop == pytest.approx(0.135)
+    assert r.risk_pct_of_balance == pytest.approx(1.5)
+    assert r.margin_required <= 9.0
 
 
 def test_buy_sell_sizing_is_symmetric():
@@ -65,24 +66,24 @@ def test_contract_size_is_respected():
 
 
 def test_execution_recheck_rejects_rounded_quantity_over_2_percent_account_risk():
-    with pytest.raises(ValueError, match="exceeds account cap"):
+    with pytest.raises(ValueError, match="exceeds allocated-margin risk cap"):
         validate_execution_size(
             side="BUY", quantity=3.0, price=100, contract_size=1,
-            stop_price=99, leverage=20, margin_cap_usdt=50,
-            sizing_balance_usdt=100, max_risk_pct=2.0,
+            stop_price=99, leverage=20, margin_cap_usdt=15,
+            sizing_balance_usdt=15, max_risk_pct=2.0,
             stop_execution_buffer_pct=0,
         )
 
 
 def test_execution_recheck_accepts_quantity_within_account_risk_and_margin():
     check = validate_execution_size(
-        side="BUY", quantity=1.5, price=100, contract_size=1,
-        stop_price=99, leverage=20, margin_cap_usdt=50,
-        sizing_balance_usdt=100, max_risk_pct=2.0,
+        side="BUY", quantity=0.225, price=100, contract_size=1,
+        stop_price=99, leverage=20, margin_cap_usdt=15,
+        sizing_balance_usdt=15, max_risk_pct=2.0,
         stop_execution_buffer_pct=0,
     )
-    assert check.required_margin == pytest.approx(7.5)
-    assert check.estimated_stop_loss == pytest.approx(1.5)
+    assert check.required_margin == pytest.approx(1.125)
+    assert check.estimated_stop_loss == pytest.approx(0.225)
     assert check.estimated_risk_pct == pytest.approx(1.5)
 
 
@@ -95,8 +96,8 @@ def test_invalid_side_stop_and_leverage_fail_closed():
 
 
 def test_margin_allocation_tiers_and_authorization():
-    assert allocation_for_classification("TREND")[0] == pytest.approx(.50)
-    assert allocation_for_classification("SNIPER")[0] == pytest.approx(.60)
+    assert allocation_for_classification("TREND")[0] == pytest.approx(.30)
+    assert allocation_for_classification("SNIPER")[0] == pytest.approx(.30)
     assert effective_sizing_classification("SNIPER", strong_tier_authorized=False) == "TREND"
 
 
@@ -112,3 +113,12 @@ def test_strong_candidate_requires_independent_evidence():
 def test_leverage_readback_parser_is_side_aware():
     assert extract_leverage_value({"longLeverage": 20, "shortLeverage": 20}) == 20
     assert extract_leverage_value({"longLeverage": 20, "shortLeverage": 10}) is None
+
+
+def test_12_usdt_wallet_compounds_30_percent_allocation_and_1_5_percent_risk():
+    r = _size(balance=12, entry=100, stop_pct=1.0)
+    assert r.target_margin == pytest.approx(3.60)
+    assert r.risk_balance_usdt == pytest.approx(3.60)
+    assert r.risk_budget_usdt == pytest.approx(0.054)
+    assert r.estimated_loss_at_stop == pytest.approx(0.054)
+    assert r.risk_pct_of_balance == pytest.approx(1.5)

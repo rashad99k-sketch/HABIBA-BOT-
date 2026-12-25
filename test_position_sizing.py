@@ -9,7 +9,7 @@ from ggp_position_sizing import (
 )
 
 
-def test_strong_setup_gets_full_60_percent_margin_target_with_reported_stop_loss():
+def test_strong_setup_uses_same_30_percent_margin_ceiling():
     result = calculate_position_size(
         classification="SNIPER",
         available_balance=1000,
@@ -21,14 +21,14 @@ def test_strong_setup_gets_full_60_percent_margin_target_with_reported_stop_loss
 
         stop_execution_buffer_pct=0.05,
     )
-    assert result.allocation_pct == pytest.approx(0.60)
-    assert result.target_margin == pytest.approx(600)
-    assert result.margin_required == pytest.approx(600)
+    assert result.allocation_pct == pytest.approx(0.30)
+    assert result.target_margin == pytest.approx(300)
+    assert result.margin_required == pytest.approx(300)
     assert result.estimated_loss_at_stop > 0
     assert result.estimated_risk_pct > 0
 
 
-def test_medium_setup_gets_50_percent_margin_target():
+def test_medium_setup_uses_same_30_percent_margin_ceiling():
     result = calculate_position_size(
         classification="TREND",
         available_balance=1000,
@@ -39,23 +39,23 @@ def test_medium_setup_gets_50_percent_margin_target():
 
         stop_execution_buffer_pct=0.05,
     )
-    assert result.allocation_pct == pytest.approx(0.50)
-    assert result.target_margin == pytest.approx(500)
-    assert result.margin_required == pytest.approx(500)
+    assert result.allocation_pct == pytest.approx(0.30)
+    assert result.target_margin == pytest.approx(300)
+    assert result.margin_required == pytest.approx(300)
 
 
-def test_wide_stop_is_sized_to_account_risk_budget():
+def test_wide_stop_is_sized_to_allocated_margin_risk_budget():
     result = calculate_position_size(
         classification="SNIPER", available_balance=1000,
         entry_price=100, stop_price=98, side="BUY", leverage=20,
 
     )
-    assert result.allocation_pct == pytest.approx(0.60)
-    assert result.target_margin == pytest.approx(600)
+    assert result.allocation_pct == pytest.approx(0.30)
+    assert result.target_margin == pytest.approx(300)
     assert result.margin_required < result.target_margin
     assert result.final_notional < result.target_notional
     assert result.estimated_risk_pct == pytest.approx(1.5)
-    assert result.estimated_loss_at_stop <= 10 * 0.02
+    assert result.estimated_loss_at_stop <= 300.0 * 0.02
 
 
 def test_contract_size_is_included_in_quantity_and_notional():
@@ -87,10 +87,10 @@ def test_rejects_wrong_side_stop_and_non_20x():
         )
 
 
-def test_margin_allocation_classification_is_two_tiered():
-    assert allocation_for_classification("SNIPER")[0] == pytest.approx(0.60)
-    assert allocation_for_classification("TREND")[0] == pytest.approx(0.50)
-    assert allocation_for_classification("LOW")[0] == pytest.approx(0.50)
+def test_margin_allocation_is_uniform():
+    assert allocation_for_classification("SNIPER")[0] == pytest.approx(0.30)
+    assert allocation_for_classification("TREND")[0] == pytest.approx(0.30)
+    assert allocation_for_classification("LOW")[0] == pytest.approx(0.30)
 
 
 def test_strong_candidate_requires_independent_evidence_not_setup_name():
@@ -113,7 +113,7 @@ def test_fetch_leverage_readback_handles_bingx_ccxt_shape():
 
 
 def test_reversal_sniper_label_alone_is_not_a_strong_allocation():
-    assert allocation_for_classification("REVERSAL_SNIPER")[0] == pytest.approx(0.50)
+    assert allocation_for_classification("REVERSAL_SNIPER")[0] == pytest.approx(0.30)
 
 
 def test_manual_or_unverified_sniper_label_cannot_get_40_percent_tier():
@@ -133,14 +133,14 @@ def test_strong_candidate_accepts_exact_price_inside_causal_ob_distance_zero():
     assert is_strong_candidate(item) is True
 
 
-def test_requested_allocation_math_uses_50_percent_available_balance_at_20x():
+def test_requested_allocation_math_uses_30_percent_wallet_equity_at_20x():
     result = calculate_position_size(
         classification="TREND", available_balance=14.2254,
         entry_price=1.0, stop_price=0.9995, side="BUY", leverage=20,
         contract_size=1.0,
         stop_execution_buffer_pct=0.0)
-    assert result.target_margin == pytest.approx(14.2254 * 0.50)
-    assert result.target_notional == pytest.approx(14.2254 * 0.50 * 20)
+    assert result.target_margin == pytest.approx(14.2254 * 0.30)
+    assert result.target_notional == pytest.approx(14.2254 * 0.30 * 20)
     assert result.margin_required == pytest.approx(result.target_margin)
 
 
@@ -164,7 +164,7 @@ def test_trade_geometry_rejects_inverted_stop_or_targets(side, entry, stop, tp1,
         validate_trade_geometry(side=side, entry_price=entry, stop_price=stop, tp1_price=tp1, tp2_price=tp2)
 
 
-def test_exact_50_and_60_percent_margin_math_at_20x():
+def test_exact_30_percent_margin_math_at_20x():
     medium = calculate_position_size(
         classification="TREND", available_balance=10, entry_price=100,
         stop_price=99.99, side="BUY", leverage=20)
@@ -172,12 +172,12 @@ def test_exact_50_and_60_percent_margin_math_at_20x():
         classification="SNIPER", available_balance=10, entry_price=100,
         stop_price=99.99, side="BUY", leverage=20)
 
-    assert medium.target_margin == pytest.approx(5.0)
-    assert medium.final_notional == pytest.approx(100.0)
-    assert medium.margin_required == pytest.approx(5.0)
-    assert strong.target_margin == pytest.approx(6.0)
-    assert strong.final_notional == pytest.approx(120.0)
-    assert strong.margin_required == pytest.approx(6.0)
+    assert medium.target_margin == pytest.approx(3.0)
+    assert medium.final_notional == pytest.approx(60.0)
+    assert medium.margin_required == pytest.approx(3.0)
+    assert strong.target_margin == pytest.approx(3.0)
+    assert strong.final_notional == pytest.approx(60.0)
+    assert strong.margin_required == pytest.approx(3.0)
 
 
 def test_wide_stop_is_sized_to_account_risk_budget():
@@ -187,7 +187,7 @@ def test_wide_stop_is_sized_to_account_risk_budget():
     assert result.margin_required < result.target_margin
     assert result.final_notional < result.target_notional
     assert result.estimated_risk_pct == pytest.approx(1.5)
-    assert result.estimated_loss_at_stop <= 10 * 0.02
+    assert result.estimated_loss_at_stop <= 3.0 * 0.02
 
 
 def test_medium_and_strong_allocations_are_margin_ceilings_under_risk_policy():

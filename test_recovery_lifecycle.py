@@ -909,29 +909,29 @@ def test_no_new_entry_when_position_status_unknown(monkeypatch):
 
 
 # --------------------------------------------------------------------------- #
-# 17 & 18: Medium = 50% and Strong = 60% of available balance at 20x
+# 17 & 18: All setups use a 30% wallet allocation ceiling at 20x
 # --------------------------------------------------------------------------- #
-def test_medium_allocation_is_fifty_percent_of_available_balance():
+def test_medium_allocation_is_thirty_percent_of_wallet_equity():
     result = calculate_position_size(
         classification="TREND", available_balance=1000.0, entry_price=100.0,
         stop_price=99.99, side="BUY", leverage=20, contract_size=1.0)
-    assert result.allocation_pct == pytest.approx(0.50)
-    assert result.target_margin == pytest.approx(500.0)
-    assert result.target_notional == pytest.approx(10000.0)
+    assert result.allocation_pct == pytest.approx(0.30)
+    assert result.target_margin == pytest.approx(300.0)
+    assert result.target_notional == pytest.approx(6000.0)
     assert result.margin_required <= result.target_margin
     assert result.risk_pct_of_balance <= 2.0
-    assert allocation_for_classification("TREND")[0] == pytest.approx(0.50)
+    assert allocation_for_classification("TREND")[0] == pytest.approx(0.30)
 
 
-def test_strong_allocation_is_sixty_percent_only_with_authorization():
+def test_strong_allocation_uses_same_thirty_percent_wallet_ceiling():
     result = calculate_position_size(
         classification="SNIPER", available_balance=1000.0, entry_price=100.0,
         stop_price=99.99, side="BUY", leverage=20, contract_size=1.0)
-    assert result.allocation_pct == pytest.approx(0.60)
-    assert result.target_margin == pytest.approx(600.0)
+    assert result.allocation_pct == pytest.approx(0.30)
+    assert result.target_margin == pytest.approx(300.0)
     assert result.margin_required <= result.target_margin
     assert result.risk_pct_of_balance <= 2.0
-    # A bare SNIPER label without Watchlist authorization is downgraded to 50%.
+    # A bare SNIPER label without Watchlist authorization is downgraded to 30%.
     assert effective_sizing_classification("SNIPER", strong_tier_authorized=False) == "TREND"
 
 
@@ -961,11 +961,11 @@ def test_wide_stop_reduces_position_to_account_risk_budget():
     result = calculate_position_size(
         classification="SNIPER", available_balance=10.0, entry_price=100.0,
         stop_price=99.0, side="BUY", leverage=20, contract_size=1.0)
-    # The 60% allocation is only a margin ceiling; risk is held at 1.5%.
+    # The 30% allocation is only a margin ceiling; risk is held at 1.5%.
     assert result.margin_required < result.target_margin
     assert result.final_notional < result.target_notional
     assert result.estimated_risk_pct == pytest.approx(1.5)
-    assert result.estimated_loss_at_stop == pytest.approx(0.15)
+    assert result.estimated_loss_at_stop == pytest.approx(0.045)
 
 
 # --------------------------------------------------------------------------- #
