@@ -194,6 +194,92 @@ def is_matching_native_stop_order(
     return True
 
 
+
+def discover_exchange_native_stop_order(
+    order: Dict[str, Any],
+    *,
+    symbol: str,
+    position_side: str,
+    close_side: str,
+    trade_side: str,
+    entry_price: float,
+    required_qty: float,
+) -> Optional[Dict[str, Any]]:
+    """Discover an exchange-confirmed native stop when the local SL journal is absent.
+
+    This proves only that an active conditional stop currently covers the live
+    exposure. It does NOT reconstruct the original strategy stop or TP stages.
+    """
+    if not isinstance(order, dict):
+        return None
+
+    expected_symbol = _canonical_symbol(symbol)
+    actual_symbol = _canonical_symbol(_first_text(order, ("symbol", "market", "contract")))
+    if not expected_symbol or actual_symbol != expected_symbol:
+        return None
+
+    native_types = {
+        str(value).strip().upper().replace("-", "_")
+        for value in _values(order, ("type", "orderType", "origType"))
+        if value not in (None, "")
+    }
+    if not (native_types & {"STOP_MARKET", "TRIGGER_MARKET"}):
+        return None
+
+    actual_side = (_first_text(order, ("side", "orderSide")) or "").upper()
+    if actual_side != str(close_side).upper():
+        return None
+
+    actual_position_side = (_first_text(order, ("positionSide", "posSide", "position_side")) or "").upper()
+    if actual_position_side != str(position_side).upper():
+        return None
+
+    status = (_first_text(order, ("status", "state", "orderStatus")) or "").upper().replace(" ", "_")
+    if status not in {"NEW", "OPEN", "PENDING", "PARTIALLY_FILLED", "PARTIALLYFILLED", "WORKING"}:
+        return None
+
+    entry = _positive_float(entry_price)
+    required = _positive_float(required_qty)
+    if entry is None or required is None:
+        return None
+
+    triggers = {
+        value for value in (
+            _positive_float(raw)
+            for raw in _values(order, ("stopPrice", "triggerPrice", "stopLossPrice",
+                                       "stop_price", "trigger_price"))
+        ) if value is not None
+    }
+    # For a long, its closing SELL stop must be below entry. For a short,
+    # its closing BUY stop must be above entry. This rejects arbitrary triggers.
+    trade_side = str(trade_side).upper()
+    if trade_side == "BUY":
+        triggers = {value for value in triggers if value < entry}
+    elif trade_side == "SELL":
+        triggers = {value for value in triggers if value > entry}
+    else:
+        return None
+    if len(triggers) != 1:
+        return None
+    trigger = next(iter(triggers))
+
+    quantities = [
+        value for value in (
+            _positive_float(raw)
+            for raw in _values(order, ("origQty", "quantity", "qty", "amount",
+                                       "orig_qty", "origQuantity"))
+        ) if value is not None
+    ]
+    if not quantities or not any(value >= required * 0.999 for value in quantities):
+        return None
+
+    identifiers = native_order_identifiers(order)
+    order_id = sorted(identifiers)[0] if len(identifiers) == 1 else None
+    if not order_id:
+        # Without a stable exchange order identifier, do not adopt the order.
+        return None
+    return {"order_id": order_id, "trigger_price": trigger}
+
 def native_order_identifiers(order: Dict[str, Any]) -> set[str]:
     """Collect native conditional-order identifiers, including BingX triggerOrderId."""
     identifiers = set()
