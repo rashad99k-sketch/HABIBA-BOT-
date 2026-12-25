@@ -6587,12 +6587,12 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "margin_allocation_pct": margin_percent, "margin_allocated": margin,
             "position_notional": notional, "position_leverage": LEVERAGE,
              "estimated_stop_loss_usdt": estimated_stop_loss,
-            "estimated_stop_loss_pct_of_balance": (
+            "estimated_stop_loss_pct_of_allocation": (
                 estimated_stop_loss / max(risk_balance, 1e-12) * 100.0
             ),
             "risk_balance_usdt": risk_balance,
-            "target_account_risk_pct": 1.50,
-            "max_account_risk_pct": 2.00,
+            "target_allocated_margin_risk_pct": 1.50,
+            "max_allocated_margin_risk_pct": 2.00,
             "trade_type": trade_type, "entry_type": entry_type, "be_done": False,
             "zone_event": "INSIDE_ZONE" if safe_float(institutional_entry_ctx.get("entry_zone_low"), 0.0) > 0 else "INSUFFICIENT_DATA",
             "zone_event_last_candle_ts": 0.0,
@@ -6679,9 +6679,9 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         "trade_type": trade_type, "entry_type": entry_type,
         "margin_allocation_pct": margin_percent, "position_leverage": LEVERAGE,
         "estimated_stop_loss_usdt": sizing.estimated_loss_at_stop,
-        "estimated_stop_loss_pct_of_balance": sizing.risk_pct_of_balance,
-        "target_account_risk_pct": 1.50,
-        "max_account_risk_pct": 2.00,
+        "estimated_stop_loss_pct_of_allocation": sizing.risk_pct_of_balance,
+        "target_allocated_margin_risk_pct": 1.50,
+        "max_allocated_margin_risk_pct": 2.00,
         "max_risk_usdt": sizing.risk_balance_usdt * 0.02,
         "max_margin_allocation_usdt": sizing.target_margin,
         "stop_execution_buffer_pct": STOP_EXECUTION_BUFFER_PCT,
@@ -6719,12 +6719,12 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "margin_allocation_pct": margin_percent, "margin_allocated": margin,
             "position_notional": notional, "position_leverage": LEVERAGE,
              "estimated_stop_loss_usdt": estimated_stop_loss,
-            "estimated_stop_loss_pct_of_balance": (
+            "estimated_stop_loss_pct_of_allocation": (
                 estimated_stop_loss / max(risk_balance, 1e-12) * 100.0
             ),
             "risk_balance_usdt": risk_balance,
-            "target_account_risk_pct": 1.50,
-            "max_account_risk_pct": 2.00,
+            "target_allocated_margin_risk_pct": 1.50,
+            "max_allocated_margin_risk_pct": 2.00,
             "trade_type": trade_type, "entry_type": entry_type, "be_done": False,
             "zone_event": "INSIDE_ZONE" if safe_float(institutional_entry_ctx.get("entry_zone_low"), 0.0) > 0 else "INSUFFICIENT_DATA",
             "zone_event_last_candle_ts": 0.0,
