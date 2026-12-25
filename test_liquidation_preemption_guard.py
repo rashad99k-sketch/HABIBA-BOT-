@@ -12,10 +12,10 @@ import ggpbot
 
 
 @pytest.fixture
-def live_guard_state(monkeypatch):
+def live_guard_state(monkeypatch, request):
     monkeypatch.setattr(ggpbot, "PAPER_MODE", False)
     defaults = dict(ggpbot.STATE)
-    monkeypatch.addfinalizer(lambda: (ggpbot.STATE.clear(), ggpbot.STATE.update(defaults)))
+    request.addfinalizer(lambda: (ggpbot.STATE.clear(), ggpbot.STATE.update(defaults)))
     ggpbot.STATE.update({
         "open": True,
         "current_symbol": "BTC/USDT:USDT",
