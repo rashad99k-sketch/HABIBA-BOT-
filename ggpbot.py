@@ -8949,7 +8949,11 @@ function updateUI(d) {{
     }}
     if(d.watchlist) {{
         let wHtml = "";
-        for (let sym in d.watchlist) {{
+        Object.keys(d.watchlist).sort((a, b) => {{
+            const scoreA = Number(d.watchlist[a]?.score ?? d.watchlist[a]?.discovery_score ?? 0);
+            const scoreB = Number(d.watchlist[b]?.score ?? d.watchlist[b]?.discovery_score ?? 0);
+            return scoreB - scoreA;
+        }}).forEach(sym => {{
             let w = d.watchlist[sym];
             let sideIcon = w.side === "BUY" ? "🟢" : (w.side === "SELL" ? "🔴" : "⚪");
             let state = w.decision_state || w.state || "UNKNOWN";
@@ -8961,6 +8965,7 @@ function updateUI(d) {{
             let structure = w.market_structure || {{}};
             let ob = w.order_block || {{}};
             let fvg = w.fvg || {{}};
+            let sr = w.support_resistance || {{}};
             let liq = w.liquidity || {{}};
             let sm = w.smart_money || {{}};
             let mom = w.momentum || {{}};
@@ -8982,6 +8987,8 @@ function updateUI(d) {{
               <div style="font-size:17px;letter-spacing:2px;margin:4px 0;">${{iconRow}}</div>
               <small>Price: ${{priceText}} | Regime: ${{w.market_regime || "UNKNOWN"}} | Structure: ${{structure.pattern || structure.direction || "UNKNOWN"}} | Liquidity: ${{liq.event || "UNKNOWN"}} / ${{liq.direction || "UNKNOWN"}}</small>
               <br><small>OB: ${{ob.low ?? "?"}}–${{ob.high ?? "?"}} (${{w.order_block_state || "UNKNOWN"}}) | FVG: ${{fvg.lower ?? "?"}}–${{fvg.upper ?? "?"}} (${{fvg.status || "UNKNOWN"}})</small>
+              <br><small>🟢 Support: ${{(sr.supports || []).filter(z => String(z.status || "").toUpperCase() === "CONFIRMED").sort((a,b) => Number(a.distance_atr ?? 999) - Number(b.distance_atr ?? 999)).slice(0,2).map(z => Number(z.level ?? ((Number(z.low)+Number(z.high))/2)).toPrecision(8) + " · S" + Number(z.strength ?? 0).toFixed(1) + " · " + Number(z.distance_atr ?? 0).toFixed(2) + " ATR · " + Number(z.touches ?? z.touch_count ?? 0) + " taps").join(" | ") || "No confirmed nearby support"}}</small>
+              <br><small>🔴 Resistance: ${{(sr.resistances || []).filter(z => String(z.status || "").toUpperCase() === "CONFIRMED").sort((a,b) => Number(a.distance_atr ?? 999) - Number(b.distance_atr ?? 999)).slice(0,2).map(z => Number(z.level ?? ((Number(z.low)+Number(z.high))/2)).toPrecision(8) + " · S" + Number(z.strength ?? 0).toFixed(1) + " · " + Number(z.distance_atr ?? 0).toFixed(2) + " ATR · " + Number(z.touches ?? z.touch_count ?? 0) + " taps").join(" | ") || "No confirmed nearby resistance"}}</small>
               <br><small>Volume ratio: ${{w.volume_ratio ?? "UNKNOWN"}} | Smart Money: ${{sm.institutional_bias_detailed || "UNKNOWN"}} | Momentum: ${{mom.flow_bias || "UNKNOWN"}} / ${{mom.continuation_strength ?? "?"}} | ADX: ${{adxdi.adx ?? "?"}} (${{adxdi.adx_state || "UNKNOWN"}}) | DI: ${{adxdi.di_dominant || "UNKNOWN"}}</small>
               <br><small>Golden Zone: ${{golden.state || "UNKNOWN"}} | Confluence: ${{golden.score ?? "?"}}/100 | OB/FVG overlap: ${{golden.ob_fvg_overlap ? "YES" : "NO"}} | FVG fill: ${{fvg.fill_pct ?? "?"}}%</small>
               <br><small>BUY hypothesis: ${{buyHyp.state || "NOT_ANALYZED"}} / ${{buyHyp.setup || "-"}} | SELL hypothesis: ${{sellHyp.state || "NOT_ANALYZED"}} / ${{sellHyp.setup || "-"}}</small>
@@ -8989,7 +8996,7 @@ function updateUI(d) {{
               <br><small>SL: ${{stopText}} | Data: ${{quality}} | Updated: ${{lastUpdate}}</small>
               <br><small>EMA9/VWAP: ranking context only · not an entry gate | Evidence: ${{reasonsStr || "None"}} | Rejection: ${{rejectStr || "None"}}</small>
             </div>`;
-        }}
+        }});
         document.getElementById("watchlist-panel").innerHTML = wHtml || "No active candidates";
     }} else {{
         document.getElementById("watchlist-panel").innerHTML = "No watchlist data";

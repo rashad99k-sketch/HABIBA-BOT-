@@ -114,6 +114,67 @@ def _continuation_stop_distance_atr(entry: float, stop: float, atr: float) -> fl
 
 
 
+def evaluate_ema20_ema50_trend(frame: pd.DataFrame, side: str, atr: float) -> Dict[str, Any]:
+    """Measure closed-candle EMA20/50 trend quality without authorizing an entry.
+
+    Cross recency is descriptive rather than mandatory: a mature trend may still
+    offer a valid zone retest. All distances/slopes are normalized by ATR so the
+    result is independent of chart zoom and nominal instrument price.
+    """
+    direction = str(side or "").upper()
+    try:
+        atr_value = float(atr)
+    except (TypeError, ValueError, OverflowError):
+        atr_value = float("nan")
+    if direction not in {"BUY", "SELL"} or not math.isfinite(atr_value) or atr_value <= 0:
+        return {"valid": False, "reason": "invalid_side_or_atr"}
+    x = _closed(frame)
+    if len(x) < 55:
+        return {"valid": False, "reason": "insufficient_closed_candles"}
+    close = pd.to_numeric(x["close"], errors="coerce")
+    volume = pd.to_numeric(x["volume"], errors="coerce")
+    if not close.notna().all() or not volume.notna().all():
+        return {"valid": False, "reason": "incomplete_market_data"}
+    fast = close.ewm(span=20, adjust=False).mean()
+    slow = close.ewm(span=50, adjust=False).mean()
+    sign = 1.0 if direction == "BUY" else -1.0
+    fast_slope = sign * float(fast.iloc[-1] - fast.iloc[-5]) / atr_value
+    slow_slope = sign * float(slow.iloc[-1] - slow.iloc[-5]) / atr_value
+    spread = sign * float(fast.iloc[-1] - slow.iloc[-1]) / atr_value
+    extension = sign * (float(close.iloc[-1]) - float(fast.iloc[-1])) / atr_value
+    aligned = spread > 0 and fast_slope > 0 and slow_slope >= -0.02 and extension >= -0.15
+    cross_ages = []
+    for idx in range(1, len(x)):
+        crossed = ((fast.iloc[idx - 1] <= slow.iloc[idx - 1] and fast.iloc[idx] > slow.iloc[idx])
+                   if direction == "BUY" else
+                   (fast.iloc[idx - 1] >= slow.iloc[idx - 1] and fast.iloc[idx] < slow.iloc[idx]))
+        if crossed:
+            cross_ages.append(len(x) - 1 - idx)
+    cross_age = min(cross_ages) if cross_ages else None
+    prior_volume = volume.iloc[-21:-1]
+    volume_base = float(prior_volume.mean()) if len(prior_volume) == 20 else 0.0
+    volume_ratio = float(volume.iloc[-1]) / volume_base if volume_base > 0 else None
+
+    score = 0.0
+    if cross_age is not None:
+        score += 15.0 if cross_age <= 8 else 9.0 if cross_age <= 16 else 4.0
+    else:
+        score += 5.0  # mature aligned trend; a fresh cross is not mandatory
+    score += 20.0 if fast_slope >= 0.10 else 13.0 if fast_slope >= 0.03 else 0.0
+    score += 10.0 if slow_slope > 0 else 0.0
+    score += 15.0 if spread >= 0.20 else 10.0 if spread >= 0.08 else 5.0 if spread > 0 else 0.0
+    score += 15.0 if volume_ratio is not None and volume_ratio >= 1.50 else 10.0 if volume_ratio is not None and volume_ratio >= 1.10 else 5.0 if volume_ratio is not None and volume_ratio >= 0.85 else 0.0
+    score += 15.0 if 0 <= extension <= 0.60 else 10.0 if extension <= 1.00 else 5.0 if extension <= 1.50 else 0.0
+    return {
+        "valid": True, "aligned": bool(aligned), "cross_age_bars": cross_age,
+        "fast_slope_atr": round(fast_slope, 4), "slow_slope_atr": round(slow_slope, 4),
+        "spread_atr": round(spread, 4), "extension_atr": round(extension, 4),
+        "volume_ratio": round(volume_ratio, 4) if volume_ratio is not None else None,
+        "score": round(min(100.0, score), 2),
+    }
+
+
+
 def _include_causal_zone_boundary(side: str, extreme: float,
                                   zone_bounds: Optional[Tuple[float, float]] = None) -> float:
     """Place the invalidation anchor beyond the full retested zone when available."""
@@ -524,6 +585,21 @@ class ContinuationEngine:
         if not aligned:
             return InstitutionalDecision(DecisionState.REJECTED.value, "TREND_CONTINUATION_RETEST", side,
                                          "trend_regime_not_aligned", rejection_reasons=("trend_regime_not_aligned",))
+        trend_quality = evaluate_ema20_ema50_trend(x, side, atr)
+        if not trend_quality.get("valid") or not trend_quality.get("aligned"):
+            return InstitutionalDecision(
+                DecisionState.REJECTED.value, "TREND_CONTINUATION_RETEST", side,
+                "ema20_ema50_quality_not_aligned",
+                rejection_reasons=(str(trend_quality.get("reason") or "ema_trend_not_aligned"),),
+            )
+        # A steeply extended price is not an early entry. Wait for a new pullback.
+        if float(trend_quality.get("extension_atr", float("inf"))) > 1.5:
+            return InstitutionalDecision(
+                DecisionState.NO_CHASE.value, "TREND_CONTINUATION_RETEST", side,
+                "price_overextended_from_ema20",
+                ("ema20_50_trend_aligned", f"extension_atr:{trend_quality['extension_atr']:.2f}"),
+                ("wait_for_ema20_pullback",),
+            )
         start = max(55, len(x) - 12)
         bos_event = None
         for j in range(start, len(x) - 2):
@@ -645,9 +721,23 @@ class ContinuationEngine:
                 _event_id(symbol, side, "TREND_CONTINUATION_RETEST", int(x.timestamp.iloc[bos_idx])),
                 int(x.timestamp.iloc[bos_idx]), broken_level, None, 65.0,
             )
-        evidence = (bos_name, "displacement", f"{pullback_type}:{retest_zone}", "post_retest_trigger", "trend_ema20_ema50_alignment", f"bos_volume_ratio:{volume_ratio:.2f}", f"stop_distance_atr:{stop_distance_atr:.2f}")
+        cross_age = trend_quality.get("cross_age_bars")
+        cross_label = f"ema20_50_cross_age_bars:{cross_age}" if cross_age is not None else "ema20_50_mature_trend_no_fresh_cross"
+        evidence = (
+            bos_name, "displacement", f"{pullback_type}:{retest_zone}", "post_retest_trigger",
+            "trend_ema20_ema50_alignment", cross_label,
+            f"ema20_slope_atr:{trend_quality['fast_slope_atr']:.4f}",
+            f"ema50_slope_atr:{trend_quality['slow_slope_atr']:.4f}",
+            f"ema_spread_atr:{trend_quality['spread_atr']:.4f}",
+            f"ema20_extension_atr:{trend_quality['extension_atr']:.4f}",
+            f"ema_volume_ratio:{trend_quality['volume_ratio']:.2f}" if trend_quality.get("volume_ratio") is not None else "ema_volume_ratio:unavailable",
+            f"trend_quality_score:{trend_quality['score']:.1f}",
+            f"bos_volume_ratio:{volume_ratio:.2f}", f"stop_distance_atr:{stop_distance_atr:.2f}",
+        )
         ts = int(x.timestamp.iloc[bos_idx])
-        score = 70.0 + (10.0 if context.get("volume_confirmed") else 0.0) + (5.0 if context.get("order_block") else 0.0)
+        score = min(95.0, 60.0 + 0.25 * float(trend_quality["score"])
+                    + (5.0 if context.get("volume_confirmed") else 0.0)
+                    + (5.0 if context.get("order_block") else 0.0))
         location_event_id = (
             _location_event_id(symbol, side, retest_zone, retest_zone_ts, ts)
             if context.get("location_first_required") and retest_zone_ts is not None
