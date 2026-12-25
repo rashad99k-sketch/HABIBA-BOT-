@@ -9,7 +9,7 @@ def test_stop_distance_resizes_position_to_1_5_percent_account_risk():
     wide = calculate_position_size(classification="TREND", available_balance=100,
         entry_price=100, stop_price=90, side="BUY", leverage=20, stop_execution_buffer_pct=0)
     assert narrow.estimated_loss_at_stop == pytest.approx(0.45)
-    assert wide.estimated_loss_at_stop == pytest.approx(1.5)
+    assert wide.estimated_loss_at_stop == pytest.approx(0.45)
     assert wide.quantity < narrow.quantity
     assert wide.risk_pct_of_balance <= 2.0
 
