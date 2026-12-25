@@ -3391,15 +3391,15 @@ class LiveTradeManager:
             log_execution(f"[EXECUTION_UNRESOLVED] {symbol}: management actions paused until exchange order outcome is reconciled", "ERROR",
                           debounce_key=f"execution_unresolved_{symbol}", debounce_sec=30)
             return
-        # Run after unresolved/recovery gates and before routine TP/trailing decisions.
-        with _TRADE_LOCK:
-            if self._liquidation_guard(symbol, now):
-                self._log_live_status()
-                return
         if not PAPER_MODE and (STATE.get("recovery_hold") or not STATE.get("native_sl_verified")):
             log_execution(f"[MANAGEMENT_BLOCKED] {symbol}: Recovery Hold / Native SL verification is not complete; no TP or synthetic close actions", "CRITICAL",
                           debounce_key=f"management_protection_gate_{symbol}", debounce_sec=30)
             return
+        # Run only after unresolved/recovery/native-stop gates, before routine TP/trailing decisions.
+        with _TRADE_LOCK:
+            if self._liquidation_guard(symbol, now):
+                self._log_live_status()
+                return
         with _TRADE_LOCK:
             # Position reconciliation every 10 seconds
             if now - self.last_position_sync_ts >= 10:
