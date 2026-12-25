@@ -130,3 +130,13 @@ def test_ema20_50_quality_is_atr_normalized_and_directional():
 def test_ema20_50_quality_fails_closed_for_invalid_atr_or_short_data():
     assert evaluate_ema20_ema50_trend(_trend_frame(), "BUY", 0.0)["valid"] is False
     assert evaluate_ema20_ema50_trend(_trend_frame().head(20), "BUY", 0.5)["valid"] is False
+
+
+
+def test_ema20_50_quality_rejects_opposing_slow_average_slope():
+    frame = _trend_frame("up")
+    # Keep fast EMA above slow while forcing the slow average to slope against BUY.
+    frame.loc[:, "close"] = [130.0 - 0.20 * i for i in range(len(frame))]
+    result = evaluate_ema20_ema50_trend(frame, "BUY", 0.5)
+    assert result["valid"] is True
+    assert result["aligned"] is False
