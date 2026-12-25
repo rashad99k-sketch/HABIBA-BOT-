@@ -39,7 +39,7 @@ def test_wider_structural_stop_reduces_quantity_not_risk_budget():
     narrow = _size(balance=100, entry=100, stop_pct=.5)
     wide = _size(balance=100, entry=100, stop_pct=5.0)
     assert wide.quantity < narrow.quantity
-    assert wide.estimated_loss_at_stop == pytest.approx(0.045)
+    assert wide.estimated_loss_at_stop == pytest.approx(0.45)
     assert narrow.estimated_loss_at_stop == pytest.approx(0.45)
     assert wide.risk_pct_of_balance <= 2.0
 
@@ -70,20 +70,20 @@ def test_execution_recheck_rejects_rounded_quantity_over_2_percent_account_risk(
         validate_execution_size(
             side="BUY", quantity=3.0, price=100, contract_size=1,
             stop_price=99, leverage=20, margin_cap_usdt=15,
-            sizing_balance_usdt=30, max_risk_pct=2.0,
+            sizing_balance_usdt=15, max_risk_pct=2.0,
             stop_execution_buffer_pct=0,
         )
 
 
 def test_execution_recheck_accepts_quantity_within_account_risk_and_margin():
     check = validate_execution_size(
-        side="BUY", quantity=0.45, price=100, contract_size=1,
+        side="BUY", quantity=0.225, price=100, contract_size=1,
         stop_price=99, leverage=20, margin_cap_usdt=15,
         sizing_balance_usdt=30, max_risk_pct=2.0,
         stop_execution_buffer_pct=0,
     )
-    assert check.required_margin == pytest.approx(2.25)
-    assert check.estimated_stop_loss == pytest.approx(0.45)
+    assert check.required_margin == pytest.approx(1.125)
+    assert check.estimated_stop_loss == pytest.approx(0.225)
     assert check.estimated_risk_pct == pytest.approx(1.5)
 
 
@@ -113,3 +113,12 @@ def test_strong_candidate_requires_independent_evidence():
 def test_leverage_readback_parser_is_side_aware():
     assert extract_leverage_value({"longLeverage": 20, "shortLeverage": 20}) == 20
     assert extract_leverage_value({"longLeverage": 20, "shortLeverage": 10}) is None
+
+
+def test_12_usdt_wallet_compounds_30_percent_allocation_and_1_5_percent_risk():
+    r = _size(balance=12, entry=100, stop_pct=1.0)
+    assert r.target_margin == pytest.approx(3.60)
+    assert r.risk_balance_usdt == pytest.approx(3.60)
+    assert r.risk_budget_usdt == pytest.approx(0.054)
+    assert r.estimated_loss_at_stop == pytest.approx(0.054)
+    assert r.risk_pct_of_balance == pytest.approx(1.5)
