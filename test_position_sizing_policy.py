@@ -79,7 +79,7 @@ def test_execution_recheck_accepts_quantity_within_account_risk_and_margin():
     check = validate_execution_size(
         side="BUY", quantity=0.225, price=100, contract_size=1,
         stop_price=99, leverage=20, margin_cap_usdt=15,
-        sizing_balance_usdt=30, max_risk_pct=2.0,
+        sizing_balance_usdt=15, max_risk_pct=2.0,
         stop_execution_buffer_pct=0,
     )
     assert check.required_margin == pytest.approx(1.125)
