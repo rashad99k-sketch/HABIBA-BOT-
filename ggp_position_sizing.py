@@ -14,7 +14,7 @@ from typing import Any
 # Margin allocation is a ceiling, never a target that overrides stop risk.
 TRADE_ALLOCATION_PCT = 0.30
 STRONG_TRADE_ALLOCATION_PCT = 0.30
-# Fixed leverage and wallet-level stop-risk policy.
+# Fixed leverage and allocated-margin stop-risk policy.
 POLICY_LEVERAGE = 20
 TARGET_ACCOUNT_RISK_PCT = 1.50
 MAX_ACCOUNT_RISK_PCT = 2.00
