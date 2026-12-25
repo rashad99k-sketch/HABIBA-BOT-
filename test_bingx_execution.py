@@ -487,3 +487,66 @@ def test_entry_gateway_rejects_fractional_leverage_without_truncating():
     assert "exactly 20x" in result.reason
     assert exchange.create_calls == []
     assert exchange.mode_calls == 0
+
+
+def test_orphan_position_discovers_active_exchange_native_stop_without_local_trigger():
+    from bingx_protection import discover_exchange_native_stop_order
+
+    order = {
+        "id": "native-sl-65",
+        "symbol": "NCSKMSTR2USD/USDT:USDT",
+        "type": "market",
+        "side": "sell",
+        "positionSide": "LONG",
+        "status": "open",
+        "triggerPrice": "65.88",
+        "amount": "1.862",
+        "info": {
+            "symbol": "NCSKMSTR2USD-USDT",
+            "orderId": "native-sl-65",
+            "type": "STOP_MARKET",
+            "side": "SELL",
+            "positionSide": "LONG",
+            "status": "NEW",
+            "stopPrice": "65.88",
+            "origQty": "1.862",
+        },
+    }
+
+    assert discover_exchange_native_stop_order(
+        order,
+        symbol="NCSKMSTR2USD/USDT:USDT",
+        position_side="LONG",
+        close_side="SELL",
+        trade_side="BUY",
+        entry_price=70.0,
+        required_qty=1.862,
+    ) == {"order_id": "native-sl-65", "trigger_price": 65.88}
+
+
+def test_orphan_stop_discovery_rejects_wrong_side_price_or_insufficient_quantity():
+    from bingx_protection import discover_exchange_native_stop_order
+
+    base = {
+        "id": "native-sl-bad",
+        "symbol": "BTC-USDT",
+        "type": "STOP_MARKET",
+        "side": "SELL",
+        "positionSide": "LONG",
+        "status": "NEW",
+        "triggerPrice": "105",
+        "quantity": "0.5",
+    }
+    common = dict(
+        symbol="BTC/USDT:USDT", position_side="LONG", close_side="SELL",
+        trade_side="BUY", entry_price=100.0, required_qty=1.0,
+    )
+    assert discover_exchange_native_stop_order(base, **common) is None
+
+    base["triggerPrice"] = "95"
+    base["quantity"] = "0.5"
+    assert discover_exchange_native_stop_order(base, **common) is None
+
+    base["quantity"] = "1.0"
+    base["positionSide"] = "SHORT"
+    assert discover_exchange_native_stop_order(base, **common) is None
