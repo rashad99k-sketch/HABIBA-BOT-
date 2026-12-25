@@ -920,7 +920,7 @@ def test_medium_allocation_is_thirty_percent_of_wallet_equity():
     assert result.target_notional == pytest.approx(6000.0)
     assert result.margin_required <= result.target_margin
     assert result.risk_pct_of_balance <= 2.0
-    assert allocation_for_classification("TREND")[0] == pytest.approx(0.50)
+    assert allocation_for_classification("TREND")[0] == pytest.approx(0.30)
 
 
 def test_strong_classification_uses_uniform_thirty_percent_allocation():
