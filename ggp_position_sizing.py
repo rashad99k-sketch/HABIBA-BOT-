@@ -113,10 +113,15 @@ def calculate_position_size(
     entry = _finite_positive(entry_price, "entry_price")
     stop = _finite_positive(stop_price, "stop_price")
     contracts = _finite_positive(contract_size, "contract_size")
-    risk_balance = _finite_positive(
-        balance if risk_balance_usdt is None else risk_balance_usdt,
-        "risk_balance_usdt",
-    )
+    allocation_pct, allocation_reason = allocation_for_classification(classification)
+    target_margin = balance * allocation_pct
+    # Risk is always measured against the allocated margin, never total equity
+    # or free margin. Keep the legacy flag accepted for caller compatibility.
+    risk_balance = target_margin
+    if risk_on_allocated_margin is False and risk_balance_usdt is not None:
+        supplied_risk_basis = _finite_positive(risk_balance_usdt, "risk_balance_usdt")
+        if supplied_risk_basis < target_margin:
+            risk_balance = supplied_risk_basis
     try:
         lev_value = float(leverage)
         target_risk = float(target_risk_pct)
@@ -140,8 +145,6 @@ def calculate_position_size(
     if not isfinite(buffer_pct) or not (0.0 <= buffer_pct <= 0.5):
         raise ValueError("stop_execution_buffer_pct must be between 0 and 0.5")
 
-    allocation_pct, allocation_reason = allocation_for_classification(classification)
-    target_margin = balance * allocation_pct
     if risk_on_allocated_margin:
         risk_balance = target_margin
     target_notional = target_margin * POLICY_LEVERAGE
