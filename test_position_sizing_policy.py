@@ -112,3 +112,19 @@ def test_strong_candidate_requires_independent_evidence():
 def test_leverage_readback_parser_is_side_aware():
     assert extract_leverage_value({"longLeverage": 20, "shortLeverage": 20}) == 20
     assert extract_leverage_value({"longLeverage": 20, "shortLeverage": 10}) is None
+
+
+
+def test_allocated_margin_is_the_risk_denominator_when_enabled():
+    r = calculate_position_size(
+        classification="TREND", available_balance=100.0,
+        risk_balance_usdt=100.0, risk_on_allocated_margin=True,
+        entry_price=100.0, stop_price=99.0, side="BUY", leverage=20,
+        stop_execution_buffer_pct=0.0,
+    )
+    assert r.target_margin == pytest.approx(50.0)
+    assert r.risk_balance_usdt == pytest.approx(50.0)
+    assert r.risk_budget_usdt == pytest.approx(0.75)
+    assert r.estimated_loss_at_stop == pytest.approx(0.75)
+    assert r.risk_pct_of_balance == pytest.approx(1.5)
+    assert r.estimated_loss_at_stop <= r.risk_balance_usdt * 0.02
