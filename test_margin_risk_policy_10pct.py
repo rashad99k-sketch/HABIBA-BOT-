@@ -15,7 +15,7 @@ def test_stop_distance_resizes_position_to_1_5_percent_account_risk():
 
 
 def test_live_recheck_enforces_account_risk_cap():
-    with pytest.raises(ValueError, match="exceeds account cap"):
+    with pytest.raises(ValueError, match="exceeds allocated-margin risk cap"):
         validate_execution_size(side="BUY", quantity=3, price=100, contract_size=1,
             stop_price=99, leverage=20, margin_cap_usdt=50,
             sizing_balance_usdt=100, max_risk_pct=2.0, stop_execution_buffer_pct=0)
