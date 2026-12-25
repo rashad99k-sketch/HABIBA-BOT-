@@ -164,7 +164,7 @@ def calculate_position_size(
     estimated_loss = quantity * contracts * effective_stop_distance
     risk_pct_balance = estimated_loss / risk_balance * 100.0
     if risk_pct_balance > max_risk + 1e-8 or estimated_loss > hard_risk_cap + 1e-8:
-        raise ValueError("calculated position exceeds absolute account risk cap")
+        raise ValueError("calculated position exceeds allocated-margin risk cap")
     margin_required = final_notional / POLICY_LEVERAGE
     achieved = margin_required / target_margin if target_margin > 0 else 0.0
     binding = "RISK_CAP" if risk_limited_notional < target_notional else "MARGIN_ALLOCATION"
