@@ -10,9 +10,11 @@ from macd_tsi_early_expansion_gate import (
 
 def _frame(closes):
     close = np.asarray(closes, dtype=float)
+    # Candle range scales with the instrument price so ATR ratios remain invariant.
+    candle_range = np.maximum(np.abs(close) * 0.005, 1e-8)
     return pd.DataFrame({
-        "high": close + 0.5,
-        "low": close - 0.5,
+        "high": close + candle_range,
+        "low": close - candle_range,
         "close": close,
     })
 
