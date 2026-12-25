@@ -6,6 +6,8 @@ from roro_institutional import (
     STRUCTURAL_STOP_MIN_PRICE_BUFFER_PCT,
     StructuralStopLossEngine,
     _include_causal_zone_boundary,
+    _continuation_stop_distance_atr,
+    MAX_CONTINUATION_STOP_ATR,
 )
 
 
@@ -85,3 +87,14 @@ def test_wide_sweep_stop_is_preserved_instead_of_rejected_by_percent_risk():
 
 def test_zone_helper_ignores_malformed_bounds_without_changing_anchor():
     assert _include_causal_zone_boundary("BUY", 98.0, (99.0, 98.0)) == pytest.approx(98.0)
+
+
+
+def test_continuation_stop_distance_is_normalized_to_atr():
+    assert _continuation_stop_distance_atr(100.0, 98.0, 1.0) == pytest.approx(2.0)
+    assert _continuation_stop_distance_atr(100.0, 97.9, 1.0) > MAX_CONTINUATION_STOP_ATR
+
+
+def test_continuation_stop_distance_fails_closed_on_invalid_inputs():
+    assert _continuation_stop_distance_atr(100.0, 98.0, 0.0) == float("inf")
+    assert _continuation_stop_distance_atr(float("nan"), 98.0, 1.0) == float("inf")
