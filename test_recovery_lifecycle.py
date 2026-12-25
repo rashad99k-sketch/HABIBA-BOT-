@@ -1177,11 +1177,25 @@ def test_periodic_exchange_reconcile_resolves_pending_close_by_client_id(monkeyp
     monkeypatch.setattr(sync, "fetch_live_snapshot", lambda symbol: snap)
     monkeypatch.setattr(sync, "last_fetch_status", "OPEN", raising=False)
     monkeypatch.setattr(sync, "_last_reconcile", 0.0, raising=False)
+    # The production reconciliation supervisor runs in the background at import.
+    # Isolate this unit test from scheduled polls; lock contention is tested separately.
+    monkeypatch.setattr(sync, "_reconcile_lock", __import__("threading").Lock(), raising=False)
     monkeypatch.setattr(ggpbot, "_apply_open_snapshot", lambda symbol, snapshot: None)
 
     assert sync.reconcile("BNB/USDT:USDT", ggpbot.STATE, force=True) == "OPEN"
     assert calls == [("BNB/USDT:USDT", 1.0)]
     assert ggpbot.STATE["execution_unresolved"] is False
+
+
+def test_periodic_exchange_reconcile_returns_busy_when_another_reconcile_owns_lock(monkeypatch):
+    sync = ggpbot._exchange_sync
+    lock = __import__("threading").Lock()
+    lock.acquire()
+    monkeypatch.setattr(sync, "_reconcile_lock", lock, raising=False)
+    try:
+        assert sync.reconcile("BNB/USDT:USDT", ggpbot.STATE, force=True) == "BUSY"
+    finally:
+        lock.release()
 
 
 def test_sync_position_state_resolves_pending_close_by_client_id(monkeypatch):
