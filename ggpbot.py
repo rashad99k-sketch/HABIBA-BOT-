@@ -10662,6 +10662,16 @@ def _entry_authorized_for(symbol, side, entry_type):
 def smart_opportunity_selection():
     """Unified Watchlist -> institutional engines -> one existing GGP execution path."""
     global _INSTITUTIONAL_ENTRY_CONTEXT
+    # Resolve exposure/recovery gates before any balance-dependent cooldown check
+    # or scanner refresh. A recovery hold must block immediately and must not
+    # require a balance API call to prove that no new entry is allowed.
+    if STATE.get("open") or TRADE_STATE.get("in_position"):
+        return False
+    if (STATE.get("execution_unresolved") or STATE.get("close_reconciliation_required")
+            or STATE.get("recovery_hold") or globals().get("RECOVERY_BLOCK_ENTRIES", False)
+            or MEMORY.get("position_status") == "UNKNOWN"):
+        log_execution("[ENTRY_GUARD] Exchange recovery is unresolved; new entries blocked", "WARN")
+        return False
     if daily_loss_cooldown_active():
         return False
     refresh_unified_institutional_watchlist()
@@ -10669,11 +10679,6 @@ def smart_opportunity_selection():
     # Existing position management runs in its independent lifecycle and is unaffected.
     if MEMORY.get("_unified_watchlist_refresh_ok") is False:
         log_execution("[ENTRY_GUARD] unified Watchlist refresh failed; stale candidates cannot authorize entries", "WARN")
-        return False
-    if STATE.get("open") or TRADE_STATE.get("in_position"):
-        return False
-    if globals().get("RECOVERY_BLOCK_ENTRIES", False) or MEMORY.get("position_status") == "UNKNOWN":
-        log_execution("[ENTRY_GUARD] Exchange recovery is unresolved; new entries blocked", "WARN")
         return False
 
     watchlist = MEMORY.get("watchlist", {})
