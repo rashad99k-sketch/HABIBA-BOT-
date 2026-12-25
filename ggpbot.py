@@ -6345,7 +6345,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             raise ValueError("rounded quantity exceeds configured margin allocation cap")
         if risk_pct_of_balance > 2.0 + 1e-8:
             raise ValueError(
-                f"rounded quantity stop risk {risk_pct_of_balance:.4f}% exceeds hard account cap 2.0000%"
+                f"rounded quantity stop risk {risk_pct_of_balance:.4f}% exceeds allocated-margin hard cap 2.0000%"
             )
         min_qty = ((market.get("limits") or {}).get("amount") or {}).get("min") if market else None
         min_cost = ((market.get("limits") or {}).get("cost") or {}).get("min") if market else None
@@ -6356,7 +6356,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
 
         margin_percent = sizing.allocation_pct
         notional = actual_notional
-        trade_type_label = "STRONG" if margin_percent >= 0.60 else "STANDARD"
+        trade_type_label = "STANDARD"  # Allocation is intentionally uniform at 30%.
         # Structured, auditable proof that the allocation reached the order:
         # target (from the real available balance) vs the actual exchange quantity.
         min_notional = float(min_cost) if min_cost is not None else 0.0
