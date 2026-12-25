@@ -40,7 +40,7 @@ def test_tick_size_precision_is_used_as_step_not_decimal_places():
 
 def test_raw_bingx_minimum_overrides_lower_ccxt_minimum():
     ex = SimpleNamespace(precisionMode=2)
-    market = _market(minimum="0.001",
+    market = _market(minimum="0.001", precision=3,
                      tick_info={"tradeMinQuantity": "0.01", "tradeMinUSDT": "5"})
     with pytest.raises(ValueError, match="minimum=0.01"):
         floor_and_validate_market_amount(ex, "ETH/USDT:USDT", market, "0.0099")
