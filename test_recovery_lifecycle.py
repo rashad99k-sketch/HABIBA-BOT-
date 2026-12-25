@@ -1202,3 +1202,9 @@ def test_sync_position_state_resolves_pending_close_by_client_id(monkeypatch):
     assert result == (99.0, 1.0, 5.0, 20.0)
     assert calls == [("BNB/USDT:USDT", 1.0)]
     assert ggpbot.STATE["execution_unresolved"] is False
+
+
+def test_native_sl_watchdog_uses_first_positive_persisted_price():
+    assert ggpbot._first_positive_float(0.0, 65.88, 66.0) == pytest.approx(65.88)
+    assert ggpbot._first_positive_float(None, 0.0, "0", 70.25) == pytest.approx(70.25)
+    assert ggpbot._first_positive_float(0.0, None, float("nan")) == 0.0

@@ -4176,6 +4176,83 @@ class LiveTradeManager:
                                                remaining_qty=safe_float(STATE.get("remaining_qty")))
             return
 
+
+def _first_positive_float(*values):
+    """Return the first finite positive value; zero is a missing-state sentinel."""
+    for value in values:
+        number = safe_float(value, 0.0)
+        if math.isfinite(number) and number > 0:
+            return number
+    return 0.0
+
+
+def discover_exchange_native_stop_loss(symbol, side, required_qty, entry_price, position_side):
+    """Find a live exchange stop without inventing a missing journal SL.
+
+    A discovered stop proves current venue protection only. It must not clear
+    recovery hold or restore TP1/TP2 when the local trade journal is absent.
+    """
+    if PAPER_MODE:
+        return "PAPER_SIMULATED", None, None
+    if str(position_side or "").upper() not in {"BOTH", "LONG", "SHORT"}:
+        return "UNKNOWN", None, None
+    try:
+        from bingx_protection import extract_open_order_records, discover_exchange_native_stop_order
+        records = []
+        query_succeeded = False
+        fetch_open = getattr(ex, "fetch_open_orders", None)
+        if callable(fetch_open):
+            for args in ((normalize_symbol(symbol),),
+                         (normalize_symbol(symbol), None, None, {"type": "STOP_MARKET"})):
+                try:
+                    rows = safe_api_call(fetch_open, *args)
+                    if rows is not None:
+                        query_succeeded = True
+                        records.extend(extract_open_order_records(rows))
+                except TypeError:
+                    continue
+                except Exception as exc:
+                    log_execution(f"[NATIVE_SL_RECOVERY] unified order read failed: {type(exc).__name__}: {exc}", "WARN")
+        try:
+            market_id = (ex.market(normalize_symbol(symbol)) or {}).get("id") or normalize_symbol(symbol)
+        except Exception:
+            market_id = normalize_symbol(symbol)
+        raw_method = getattr(ex, "swapV2PrivateGetTradeOpenOrders", None)
+        if callable(raw_method):
+            for native_type in ("STOP_MARKET", "TRIGGER_MARKET"):
+                try:
+                    raw = safe_api_call(raw_method, {"symbol": market_id, "type": native_type})
+                    if raw is not None:
+                        query_succeeded = True
+                        records.extend(extract_open_order_records(raw))
+                except Exception as exc:
+                    log_execution(f"[NATIVE_SL_RECOVERY] {native_type} read failed: {type(exc).__name__}: {exc}", "WARN")
+
+        close_side = "SELL" if str(side).upper() == "BUY" else "BUY"
+        matches = []
+        for order in records:
+            found = discover_exchange_native_stop_order(
+                order, symbol=normalize_symbol(symbol),
+                position_side=str(position_side).upper(), close_side=close_side,
+                trade_side=str(side).upper(), entry_price=float(entry_price or 0.0),
+                required_qty=float(required_qty or 0.0),
+            )
+            if found:
+                matches.append(found)
+
+        # The same venue order can be returned by both CCXT and raw endpoints.
+        unique = {(item["order_id"], round(float(item["trigger_price"]), 12)): item for item in matches}
+        if len(unique) == 1:
+            found = next(iter(unique.values()))
+            return "VERIFIED", found["order_id"], float(found["trigger_price"])
+        if len(unique) > 1:
+            log_execution(f"[NATIVE_SL_RECOVERY] ambiguous active stop candidates for {symbol}; keeping management hold", "ERROR")
+            return "AMBIGUOUS", None, None
+        return ("MISSING", None, None) if query_succeeded else ("UNKNOWN", None, None)
+    except Exception as exc:
+        log_execution(f"[NATIVE_SL_RECOVERY] discovery error: {type(exc).__name__}: {exc}", "ERROR")
+        return "UNKNOWN", None, None
+
 class ExchangeReconciliationSupervisor:
     """Independent periodic exchange-state monitor; UNKNOWN never means FLAT."""
     def __init__(self, exchange_sync, interval_sec=5.0):
@@ -4221,8 +4298,20 @@ class ExchangeReconciliationSupervisor:
                     last_check = safe_float(STATE.get("native_sl_watchdog_ts"), 0.0)
                     if now - last_check >= 5.0:
                         STATE["native_sl_watchdog_ts"] = now
-                        stop_price = safe_float(STATE.get("native_sl_original_price"), safe_float(STATE.get("synthetic_sl"), 0.0))
-                        qty = safe_float(STATE.get("remaining_qty"), safe_float(STATE.get("qty"), 0.0))
+                        # Zero is a sentinel, not a valid override. The previous
+                        # nested safe_float(default=...) expression returned 0.0 when
+                        # native_sl_original_price existed as zero, masking a valid
+                        # persisted synthetic_sl and producing expected trigger=0.
+                        stop_price = _first_positive_float(
+                            STATE.get("native_sl_original_price"),
+                            STATE.get("synthetic_sl"),
+                            STATE.get("sl"),
+                        )
+                        qty = _first_positive_float(
+                            STATE.get("remaining_qty"),
+                            STATE.get("exchange_qty"),
+                            STATE.get("qty"),
+                        )
                         side = str(STATE.get("side") or "").upper()
                         mode_raw = str(STATE.get("position_mode") or "UNKNOWN").upper()
                         pos_side = str(STATE.get("position_side") or "").upper()
@@ -4232,6 +4321,37 @@ class ExchangeReconciliationSupervisor:
                                 mode_raw = mode_result.mode.value
                                 pos_side = "BOTH" if mode_result.mode is PositionMode.ONE_WAY else ("LONG" if side == "BUY" else "SHORT")
                                 STATE.update({"position_mode": mode_raw, "position_side": pos_side})
+                        if stop_price <= 0:
+                            # An exchange position can pre-date this process or
+                            # have lost its local journal row. Discover the active
+                            # native stop from BingX, but do not fabricate strategy
+                            # SL/TP state or unlock entries/management.
+                            discovery_status, discovered_id, discovered_price = discover_exchange_native_stop_loss(
+                                symbol, side, qty, STATE.get("entry"), pos_side or STATE.get("position_side"),
+                            )
+                            if discovery_status == "VERIFIED" and discovered_id and discovered_price > 0:
+                                STATE.update({
+                                    "native_sl_verified": True,
+                                    "native_sl_status": "VERIFIED",
+                                    "native_sl_order_id": discovered_id,
+                                    "native_sl_observed_price": discovered_price,
+                                    "native_sl_verification_source": "EXCHANGE_DISCOVERY_NO_LOCAL_SL",
+                                })
+                                log_execution(
+                                    f"[NATIVE_SL_RECOVERY] Exchange stop discovered for {symbol}: "
+                                    f"id={discovered_id} trigger={discovered_price} qty={qty}; "
+                                    "journal/TP management remains on RECOVERY_HOLD",
+                                    "WARN",
+                                )
+                            else:
+                                STATE["native_sl_verified"] = False
+                                STATE["native_sl_status"] = f"DISCOVERY_{discovery_status}"
+                                log_execution(
+                                    f"[NATIVE_SL_RECOVERY] No provable exchange stop for {symbol}: "
+                                    f"status={discovery_status}; local SL price unavailable; no replacement submitted",
+                                    "ERROR",
+                                )
+                            continue
                         status, order_id = verify_native_stop_loss(
                             symbol, side, stop_price, qty,
                             position_side=pos_side or STATE.get("position_side"),
@@ -10542,6 +10662,16 @@ def _entry_authorized_for(symbol, side, entry_type):
 def smart_opportunity_selection():
     """Unified Watchlist -> institutional engines -> one existing GGP execution path."""
     global _INSTITUTIONAL_ENTRY_CONTEXT
+    # Resolve exposure/recovery gates before any balance-dependent cooldown check
+    # or scanner refresh. A recovery hold must block immediately and must not
+    # require a balance API call to prove that no new entry is allowed.
+    if STATE.get("open") or TRADE_STATE.get("in_position"):
+        return False
+    if (STATE.get("execution_unresolved") or STATE.get("close_reconciliation_required")
+            or STATE.get("recovery_hold") or globals().get("RECOVERY_BLOCK_ENTRIES", False)
+            or MEMORY.get("position_status") == "UNKNOWN"):
+        log_execution("[ENTRY_GUARD] Exchange recovery is unresolved; new entries blocked", "WARN")
+        return False
     if daily_loss_cooldown_active():
         return False
     refresh_unified_institutional_watchlist()
@@ -10549,11 +10679,6 @@ def smart_opportunity_selection():
     # Existing position management runs in its independent lifecycle and is unaffected.
     if MEMORY.get("_unified_watchlist_refresh_ok") is False:
         log_execution("[ENTRY_GUARD] unified Watchlist refresh failed; stale candidates cannot authorize entries", "WARN")
-        return False
-    if STATE.get("open") or TRADE_STATE.get("in_position"):
-        return False
-    if globals().get("RECOVERY_BLOCK_ENTRIES", False) or MEMORY.get("position_status") == "UNKNOWN":
-        log_execution("[ENTRY_GUARD] Exchange recovery is unresolved; new entries blocked", "WARN")
         return False
 
     watchlist = MEMORY.get("watchlist", {})
