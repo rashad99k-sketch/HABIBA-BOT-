@@ -96,6 +96,22 @@ def _closed(df: pd.DataFrame, now_ms: Optional[int] = None, timeframe_ms: int = 
 # It is deterministic protection, not a claim of statistically optimized values.
 STRUCTURAL_STOP_ATR_BUFFER = 0.25
 STRUCTURAL_STOP_MIN_PRICE_BUFFER_PCT = 0.0005
+# Reject continuation setups whose structural invalidation is too far away.
+# This is an engineering guardrail, not a statistically optimized threshold.
+MAX_CONTINUATION_STOP_ATR = 2.0
+
+
+def _continuation_stop_distance_atr(entry: float, stop: float, atr: float) -> float:
+    """Return normalized structural-stop distance; invalid inputs fail closed."""
+    try:
+        entry_value, stop_value, atr_value = float(entry), float(stop), float(atr)
+    except (TypeError, ValueError, OverflowError):
+        return float("inf")
+    if (not all(math.isfinite(v) for v in (entry_value, stop_value, atr_value))
+            or entry_value <= 0 or stop_value <= 0 or atr_value <= 0):
+        return float("inf")
+    return abs(entry_value - stop_value) / atr_value
+
 
 
 def _include_causal_zone_boundary(side: str, extreme: float,
@@ -601,10 +617,12 @@ class ContinuationEngine:
         retest = x.iloc[retest_idx]
         if bullish:
             trigger = float(last.close) > float(retest.high) and float(last.close) > float(last.open)
-            extreme = min(float(retest.low), float(x.low.iloc[bos_idx]))
+            # The post-BOS pullback is the current trade thesis. Do not widen its
+            # stop using the older BOS candle; preserve the causal zone boundary below.
+            extreme = float(retest.low)
         else:
             trigger = float(last.close) < float(retest.low) and float(last.close) < float(last.open)
-            extreme = max(float(retest.high), float(x.high.iloc[bos_idx]))
+            extreme = float(retest.high)
         if not trigger:
             return InstitutionalDecision(DecisionState.WAITING_FOR_CONFIRMATION.value, "TREND_CONTINUATION_RETEST", side,
                                          "waiting_for_post_retest_trigger", (bos_name, f"{pullback_type}:{retest_zone}"),
@@ -617,7 +635,17 @@ class ContinuationEngine:
         if stop is None:
             return InstitutionalDecision(DecisionState.REJECTED.value, "TREND_CONTINUATION_RETEST", side,
                                          stop_reason, rejection_reasons=(stop_reason,))
-        evidence = (bos_name, "displacement", f"{pullback_type}:{retest_zone}", "post_retest_trigger", "trend_ema20_ema50_alignment", f"bos_volume_ratio:{volume_ratio:.2f}")
+        stop_distance_atr = _continuation_stop_distance_atr(float(last.close), float(stop), atr)
+        if not math.isfinite(stop_distance_atr) or stop_distance_atr > MAX_CONTINUATION_STOP_ATR:
+            return InstitutionalDecision(
+                DecisionState.REJECTED.value, "TREND_CONTINUATION_RETEST", side,
+                "structural_stop_too_wide_for_continuation",
+                (bos_name, f"{pullback_type}:{retest_zone}"),
+                (f"stop_distance_atr_exceeds_{MAX_CONTINUATION_STOP_ATR:.2f}",),
+                _event_id(symbol, side, "TREND_CONTINUATION_RETEST", int(x.timestamp.iloc[bos_idx])),
+                int(x.timestamp.iloc[bos_idx]), broken_level, None, 65.0,
+            )
+        evidence = (bos_name, "displacement", f"{pullback_type}:{retest_zone}", "post_retest_trigger", "trend_ema20_ema50_alignment", f"bos_volume_ratio:{volume_ratio:.2f}", f"stop_distance_atr:{stop_distance_atr:.2f}")
         ts = int(x.timestamp.iloc[bos_idx])
         score = 70.0 + (10.0 if context.get("volume_confirmed") else 0.0) + (5.0 if context.get("order_block") else 0.0)
         location_event_id = (
