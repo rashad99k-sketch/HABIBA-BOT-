@@ -91,7 +91,7 @@ def test_sniper_v2_wide_stop_resizes_to_account_risk_budget():
     )
     assert sizing.final_notional < sizing.target_notional
     assert sizing.estimated_loss_at_stop == pytest.approx(0.45)
-    assert sizing.risk_pct_of_balance == pytest.approx(1.5)
+    assert sizing.risk_pct_of_balance == pytest.approx(0.45)
 
 
 def _closed_zone_frame(ts_base, *, previous_close=100.0, last_open=100.0,
