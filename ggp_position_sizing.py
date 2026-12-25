@@ -1,8 +1,8 @@
 """Contract-aware risk-first sizing for BingX linear USDT perpetuals.
 
-20x is fixed. 50%/60% are maximum margin-allocation ceilings, not sizing
-objectives. Quantity is constrained by a 1.5% account-equity stop-risk target
-and an absolute 2.0% account-equity hard cap after execution buffer.
+20x is fixed. 30% of current Futures wallet equity is the uniform maximum margin allocation.
+Quantity is constrained by a 1.5% allocated-margin stop-risk target
+and an absolute 2.0% allocated-margin hard cap after execution buffer.
 """
 from __future__ import annotations
 
@@ -12,9 +12,9 @@ from typing import Any
 
 
 # Margin allocation is a ceiling, never a target that overrides stop risk.
-TRADE_ALLOCATION_PCT = 0.50
-STRONG_TRADE_ALLOCATION_PCT = 0.60
-# Fixed leverage and wallet-level stop-risk policy.
+TRADE_ALLOCATION_PCT = 0.30
+STRONG_TRADE_ALLOCATION_PCT = 0.30
+# Fixed leverage and allocated-margin stop-risk policy.
 POLICY_LEVERAGE = 20
 TARGET_ACCOUNT_RISK_PCT = 1.50
 MAX_ACCOUNT_RISK_PCT = 2.00
@@ -38,11 +38,8 @@ def _finite_positive(value: Any, name: str) -> float:
 
 
 def allocation_for_classification(classification: str) -> tuple[float, str]:
-    """Return maximum margin allocation: 60% strong, 50% otherwise."""
-    label = str(classification or "").strip().upper()
-    if label in STRONG_CLASSIFICATIONS:
-        return STRONG_TRADE_ALLOCATION_PCT, "STRONG_60_PERCENT_MARGIN"
-    return TRADE_ALLOCATION_PCT, "STANDARD_50_PERCENT_MARGIN"
+    """Return a uniform 30% margin ceiling for every setup classification."""
+    return TRADE_ALLOCATION_PCT, "UNIFORM_30_PERCENT_MARGIN"
 
 
 
@@ -108,9 +105,9 @@ def calculate_position_size(
 ) -> PositionSize:
     """Risk-first sizing for linear USDT perpetuals.
 
-    50%/60% margin allocations are hard ceilings. Quantity is primarily sized
-    so estimated loss at the structural stop (including execution buffer) is
-    target_risk_pct of account balance and can never exceed max_risk_pct.
+    30% of current wallet equity is a hard margin ceiling. Quantity is sized so
+    estimated loss at the unchanged structural stop (including execution buffer) is
+    target_risk_pct of allocated margin and can never exceed max_risk_pct.
     """
     balance = _finite_positive(available_balance, "available_balance")
     entry = _finite_positive(entry_price, "entry_price")
@@ -165,7 +162,7 @@ def calculate_position_size(
     estimated_loss = quantity * contracts * effective_stop_distance
     risk_pct_balance = estimated_loss / risk_balance * 100.0
     if risk_pct_balance > max_risk + 1e-8 or estimated_loss > hard_risk_cap + 1e-8:
-        raise ValueError("calculated position exceeds absolute account risk cap")
+        raise ValueError("calculated position exceeds allocated-margin risk cap")
     margin_required = final_notional / POLICY_LEVERAGE
     achieved = margin_required / target_margin if target_margin > 0 else 0.0
     binding = "RISK_CAP" if risk_limited_notional < target_notional else "MARGIN_ALLOCATION"
@@ -216,7 +213,7 @@ def validate_execution_size(
     """Fail closed if the exchange-rounded order exceeds its approved limits.
 
     This re-check verifies exchange-rounded margin, stop direction, contract
-    size, leverage, and the absolute account-level stop-risk ceiling.
+    size, leverage, and the absolute allocated-margin stop-risk ceiling.
     """
     direction = str(side or "").strip().upper()
     if direction not in {"BUY", "SELL"}:
@@ -258,7 +255,7 @@ def validate_execution_size(
         risk_pct = estimated_stop_loss / risk_balance * 100.0
         if risk_pct > cap_pct + 1e-8:
             raise ValueError(
-                f"execution stop risk {risk_pct:.4f}% exceeds account cap {cap_pct:.4f}%"
+                f"execution stop risk {risk_pct:.4f}% exceeds allocated-margin risk cap {cap_pct:.4f}%"
             )
     return ExecutionSizeCheck(
         quantity=qty, price=live_price, contract_size=contracts, leverage=lev,
