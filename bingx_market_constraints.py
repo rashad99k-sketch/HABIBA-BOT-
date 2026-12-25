@@ -83,12 +83,6 @@ def floor_and_validate_market_amount(
         raise ValueError("BINGX_MARKET_METADATA_UNAVAILABLE")
 
     step = _amount_step(exchange, market)
-    floored = (requested / step).to_integral_value(rounding=ROUND_DOWN) * step
-    if floored <= 0:
-        raise ValueError(
-            f"BELOW_MINIMUM_AFTER_RISK_SIZING:requested={requested} step={step} floored=0"
-        )
-
     limits = market.get("limits") or {}
     amount_limits = limits.get("amount") or {}
     cost_limits = limits.get("cost") or {}
@@ -104,7 +98,8 @@ def floor_and_validate_market_amount(
     raw_cost = _first_raw_number(market, ("tradeMinUSDT", "minNotional", "minOrderValue"))
     min_cost = max((x for x in (ccxt_cost, raw_cost) if x is not None), default=None)
 
-    if floored < minimum:
+    floored = (requested / step).to_integral_value(rounding=ROUND_DOWN) * step
+    if floored <= 0 or floored < minimum:
         raise ValueError(
             "BELOW_MINIMUM_AFTER_RISK_SIZING:"
             f"symbol={symbol} requested={requested} floored={floored} "
