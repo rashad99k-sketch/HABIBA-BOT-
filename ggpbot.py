@@ -6315,12 +6315,9 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 f"{geometry_exc}; side={side} entry={reference_price:.12g} "
                 f"SL={structural_stop:.12g} TP1={float(tp1):.12g} TP2={float(tp2):.12g}"
             ) from geometry_exc
-        # Real available balance from BingX Futures ("free" USDT), with source and
-        # fetch timestamp so freshness is provable. A stale/unreadable balance must
-        # block the entry rather than silently produce a tiny position.
-        # Sniper V2 targets 50% of TOTAL wallet balance. Free balance is
-        # checked separately as an exchange feasibility gate. Other strategies
-        # keep their existing free-margin sizing path unchanged.
+        # Compound every new trade from the latest TOTAL Futures wallet equity.
+        # 30% is the uniform maximum margin allocation; free margin is a separate
+        # execution-feasibility gate and never becomes the sizing/risk denominator.
         if institutional_entry_ctx.get("sniper_v2") is True:
             if institutional_entry_ctx.get("sizing_balance_basis") != "WALLET_TOTAL":
                 raise ValueError("SNIPER_V2_WALLET_TOTAL_BASIS_REQUIRED")
@@ -6331,29 +6328,26 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 paper_mode=PAPER_MODE,
             )
             balance_ts = time.time()
-            target_margin = wallet_balance * 0.50
-            if wallet_balance <= 0 or target_margin <= 0:
-                raise ValueError("SNIPER_WALLET_TOTAL_INVALID")
-            if free_balance <= 0:
-                raise ValueError(
-                    f"SNIPER_FREE_MARGIN_UNAVAILABLE: wallet_total={wallet_balance:.4f} "
-                    f"free={free_balance:.4f}"
-                )
-            balance = wallet_balance
-            log_execution(
-                f"[SNIPER_SIZING_BASIS] wallet_total={wallet_balance:.4f} "
-                f"target_margin_50pct={target_margin:.4f} free_margin={free_balance:.4f}",
-                "INFO",
-            )
-            risk_balance = wallet_balance
         else:
-            free_bal, balance_source, balance_ts = get_available_balance_snapshot()
-            balance = max(0.0, free_bal * BALANCE_SAFETY_FACTOR)
-            if balance <= 0:
-                raise ValueError("available USDT balance is zero or unreadable")
-            risk_balance = safe_float(get_balance_safe(), 0.0)
-            if risk_balance <= 0:
-                raise ValueError("total Futures wallet balance unavailable; account-risk sizing blocked")
+            free_balance, balance_source, balance_ts = get_available_balance_snapshot()
+            wallet_balance = safe_float(get_balance_safe(), 0.0)
+        if wallet_balance <= 0:
+            raise ValueError("total Futures wallet equity unavailable; compounding sizing blocked")
+        if free_balance <= 0:
+            raise ValueError(
+                f"FREE_MARGIN_UNAVAILABLE: wallet_total={wallet_balance:.4f} "
+                f"free={free_balance:.4f}"
+            )
+        balance = wallet_balance
+        target_margin = wallet_balance * 0.30
+        risk_balance = target_margin
+        if target_margin <= 0:
+            raise ValueError("allocated margin risk basis is invalid")
+        log_execution(
+            f"[COMPOUNDING_SIZING_BASIS] wallet_equity={wallet_balance:.4f} "
+            f"allocation_30pct={target_margin:.4f} free_margin={free_balance:.4f}",
+            "INFO",
+        )
         sym = normalize_symbol(symbol)
         try:
             market = ex.market(sym)
@@ -6367,7 +6361,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             contract_size = 1.0  # PAPER fallback only; LIVE must use exchange market metadata.
 
         # A caller-supplied label such as SNIPER is not proof of setup quality.
-        # Only the unified institutional Watchlist may authorize the strong 60% tier.
+        # Setup labels cannot change the uniform 30% wallet allocation.
         if institutional_entry_ctx.get("sniper_v2") is True:
             if classification != "SNIPER_V2" or institutional_entry_ctx.get("sizing_balance_basis") != "WALLET_TOTAL":
                 raise ValueError("SNIPER_V2_SIZING_POLICY_CONTEXT_INVALID")
