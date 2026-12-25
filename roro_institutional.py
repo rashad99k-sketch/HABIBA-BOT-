@@ -142,7 +142,7 @@ def evaluate_ema20_ema50_trend(frame: pd.DataFrame, side: str, atr: float) -> Di
     slow_slope = sign * float(slow.iloc[-1] - slow.iloc[-5]) / atr_value
     spread = sign * float(fast.iloc[-1] - slow.iloc[-1]) / atr_value
     extension = sign * (float(close.iloc[-1]) - float(fast.iloc[-1])) / atr_value
-    aligned = spread > 0 and fast_slope > 0 and extension >= -0.15
+    aligned = spread > 0 and fast_slope > 0 and slow_slope >= -0.02 and extension >= -0.15
     cross_ages = []
     for idx in range(1, len(x)):
         crossed = ((fast.iloc[idx - 1] <= slow.iloc[idx - 1] and fast.iloc[idx] > slow.iloc[idx])
