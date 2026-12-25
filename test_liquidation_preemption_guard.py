@@ -14,6 +14,8 @@ import ggpbot
 @pytest.fixture
 def live_guard_state(monkeypatch):
     monkeypatch.setattr(ggpbot, "PAPER_MODE", False)
+    defaults = dict(ggpbot.STATE)
+    monkeypatch.addfinalizer(lambda: (ggpbot.STATE.clear(), ggpbot.STATE.update(defaults)))
     ggpbot.STATE.update({
         "open": True,
         "current_symbol": "BTC/USDT:USDT",
@@ -160,3 +162,22 @@ def test_unverified_close_does_not_finalize_or_retry(live_guard_state, monkeypat
                         lambda *a, **k: pytest.fail("must not finalize an unverified close"))
     assert ggpbot.LiveTradeManager._liquidation_guard(manager, "BTC/USDT:USDT", time.time()) is True
     assert len(calls) == 1
+
+
+
+def test_unknown_snapshot_does_not_send_close_or_finalize(live_guard_state, monkeypatch):
+    calls = []
+    manager = SimpleNamespace(
+        last_liquidation_guard_ts=0.0,
+        exchange_sync=SimpleNamespace(
+            fetch_live_snapshot=lambda symbol: (_ for _ in ()).throw(RuntimeError("exchange unavailable"))
+        ),
+        lifecycle_state=ggpbot.TradeLifecycleState.LIVE,
+    )
+    monkeypatch.setattr(ggpbot, "record_trade_management_event", lambda *a, **k: calls.append(("event", a[0])))
+    monkeypatch.setattr(ggpbot, "safe_close_position",
+                        lambda *a, **k: calls.append(("close", a[0])) or True)
+    monkeypatch.setattr(ggpbot, "finalize_trade_with_reality",
+                        lambda *a, **k: pytest.fail("UNKNOWN snapshot must never finalize"))
+    assert ggpbot.LiveTradeManager._liquidation_guard(manager, "BTC/USDT:USDT", time.time()) is False
+    assert not any(item[0] == "close" for item in calls)
