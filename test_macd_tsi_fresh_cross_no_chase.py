@@ -20,7 +20,7 @@ def _frame(closes):
 def test_cross_age_detects_only_recent_directional_closed_bar_cross():
     main = pd.Series([-2.0, -1.0, 0.2, 0.5, 0.8])
     signal = pd.Series([0.0, 0.0, 0.0, 0.1, 0.2])
-    assert _cross_age(main, signal, "BUY") == 2  # stale for the two-bar gate
+    assert _cross_age(main, signal, "BUY") is None  # cross is older than the allowed window
 
     fresh_main = pd.Series([-1.0, -0.2, 0.2, 0.5])
     fresh_signal = pd.Series([0.0, 0.0, 0.0, 0.1])
