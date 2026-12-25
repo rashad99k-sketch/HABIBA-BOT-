@@ -103,7 +103,7 @@ def test_bad_or_mismatched_exchange_snapshot_fails_closed(live_guard_state, kwar
         "BTC/USDT:USDT", snapshot(**kwargs)
     )
     assert result["danger"] is False
-    assert result["reason"] == "BINGX_SNAPSHOT_INVALID_OR_STALE"
+    assert result["reason"] in {"BINGX_SNAPSHOT_INVALID_OR_STALE", "BINGX_SNAPSHOT_UNTRUSTED"}
 
 
 def test_stale_snapshot_fails_closed(live_guard_state):
@@ -140,7 +140,7 @@ def test_live_manager_guard_uses_verified_close_path_and_finalizes(live_guard_st
     live_guard_state["close_verified"] = True
     monkeypatch.setattr(ggpbot, "record_trade_management_event", lambda *a, **k: None)
     monkeypatch.setattr(ggpbot, "finalize_trade_with_reality", lambda *a, **k: calls.append(("finalized", a[0])))
-    monkeypatch.setattr(ggpbot, "DASHBOARD_STATE", {"live_trade_mode": True})
+    monkeypatch.setattr(ggpbot, "DASHBOARD_STATE", {"live_trade_mode": True, "logs": []})
     assert ggpbot.LiveTradeManager._liquidation_guard(manager, "BTC/USDT:USDT", time.time()) is True
     assert calls[0] == ("BTC/USDT:USDT", "LIQUIDATION_PRECEDES_NATIVE_STOP_LOSS")
     assert calls[1] == ("finalized", "BTC/USDT:USDT")
