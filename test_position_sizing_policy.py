@@ -21,34 +21,34 @@ def _size(balance=100.0, entry=100.0, stop_pct=1.0, side="BUY", classification="
 
 def test_policy_is_fixed_20x_with_1_5_target_and_2_percent_hard_cap():
     assert POLICY_LEVERAGE == 20
-    assert TARGET_ACCOUNT_RISK_PCT == pytest.approx(1.5)
+    assert TARGET_ACCOUNT_RISK_PCT == pytest.approx(0.45)
     assert MAX_ACCOUNT_RISK_PCT == pytest.approx(2.0)
 
 
-@pytest.mark.parametrize("classification,allocation", [("TREND", .50), ("SNIPER", .60)])
+@pytest.mark.parametrize("classification,allocation", [("TREND", .30), ("SNIPER", .30)])
 def test_margin_allocation_is_ceiling_and_stop_risk_is_targeted(classification, allocation):
     r = _size(balance=1000, entry=100, stop_pct=1.0, classification=classification)
     assert r.allocation_pct == pytest.approx(allocation)
     assert r.target_margin == pytest.approx(1000 * allocation)
     assert r.margin_required <= r.target_margin
-    assert r.estimated_loss_at_stop == pytest.approx(15.0)
-    assert r.risk_pct_of_balance == pytest.approx(1.5)
+    assert r.estimated_loss_at_stop == pytest.approx(0.45)
+    assert r.risk_pct_of_balance == pytest.approx(0.45)
 
 
 def test_wider_structural_stop_reduces_quantity_not_risk_budget():
     narrow = _size(balance=100, entry=100, stop_pct=.5)
     wide = _size(balance=100, entry=100, stop_pct=5.0)
     assert wide.quantity < narrow.quantity
-    assert wide.estimated_loss_at_stop == pytest.approx(1.5)
-    assert narrow.estimated_loss_at_stop == pytest.approx(1.5)
+    assert wide.estimated_loss_at_stop == pytest.approx(0.45)
+    assert narrow.estimated_loss_at_stop == pytest.approx(0.45)
     assert wide.risk_pct_of_balance <= 2.0
 
 
 def test_total_wallet_balance_is_risk_basis_while_free_balance_caps_margin():
     r = _size(balance=30, risk_balance=100, entry=100, stop_pct=2.0)
-    assert r.target_margin == pytest.approx(15.0)
-    assert r.risk_budget_usdt == pytest.approx(1.5)
-    assert r.estimated_loss_at_stop == pytest.approx(1.5)
+    assert r.target_margin == pytest.approx(0.45)
+    assert r.risk_budget_usdt == pytest.approx(0.45)
+    assert r.estimated_loss_at_stop == pytest.approx(0.45)
     assert r.margin_required <= 15.0
 
 
@@ -82,8 +82,8 @@ def test_execution_recheck_accepts_quantity_within_account_risk_and_margin():
         stop_execution_buffer_pct=0,
     )
     assert check.required_margin == pytest.approx(7.5)
-    assert check.estimated_stop_loss == pytest.approx(1.5)
-    assert check.estimated_risk_pct == pytest.approx(1.5)
+    assert check.estimated_stop_loss == pytest.approx(0.45)
+    assert check.estimated_risk_pct == pytest.approx(0.45)
 
 
 def test_invalid_side_stop_and_leverage_fail_closed():
@@ -95,8 +95,8 @@ def test_invalid_side_stop_and_leverage_fail_closed():
 
 
 def test_margin_allocation_tiers_and_authorization():
-    assert allocation_for_classification("TREND")[0] == pytest.approx(.50)
-    assert allocation_for_classification("SNIPER")[0] == pytest.approx(.60)
+    assert allocation_for_classification("TREND")[0] == pytest.approx(.30)
+    assert allocation_for_classification("SNIPER")[0] == pytest.approx(.30)
     assert effective_sizing_classification("SNIPER", strong_tier_authorized=False) == "TREND"
 
 
