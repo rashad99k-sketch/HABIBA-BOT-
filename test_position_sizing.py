@@ -164,7 +164,7 @@ def test_trade_geometry_rejects_inverted_stop_or_targets(side, entry, stop, tp1,
         validate_trade_geometry(side=side, entry_price=entry, stop_price=stop, tp1_price=tp1, tp2_price=tp2)
 
 
-def test_exact_50_and_60_percent_margin_math_at_20x():
+def test_uniform_30_percent_margin_math_at_20x():
     medium = calculate_position_size(
         classification="TREND", available_balance=10, entry_price=100,
         stop_price=99.99, side="BUY", leverage=20)
@@ -172,12 +172,12 @@ def test_exact_50_and_60_percent_margin_math_at_20x():
         classification="SNIPER", available_balance=10, entry_price=100,
         stop_price=99.99, side="BUY", leverage=20)
 
-    assert medium.target_margin == pytest.approx(5.0)
-    assert medium.final_notional == pytest.approx(100.0)
-    assert medium.margin_required == pytest.approx(5.0)
-    assert strong.target_margin == pytest.approx(6.0)
-    assert strong.final_notional == pytest.approx(120.0)
-    assert strong.margin_required == pytest.approx(6.0)
+    assert medium.target_margin == pytest.approx(3.0)
+    assert medium.final_notional == pytest.approx(60.0)
+    assert medium.margin_required == pytest.approx(3.0)
+    assert strong.target_margin == pytest.approx(3.0)
+    assert strong.final_notional == pytest.approx(60.0)
+    assert strong.margin_required == pytest.approx(3.0)
 
 
 def test_wide_stop_is_sized_to_account_risk_budget():
