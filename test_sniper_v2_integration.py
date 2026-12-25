@@ -52,11 +52,11 @@ def test_sniper_v2_pauses_when_position_open(monkeypatch):
     monkeypatch.setitem(ggpbot.STATE, "open", False)
 
 
-def test_sniper_v2_uses_fifty_percent_wallet_target_and_allocated_margin_risk_at_twenty_x():
+def test_sniper_v2_uses_thirty_percent_wallet_target_and_allocated_margin_risk_at_twenty_x():
     from ggp_position_sizing import allocation_for_classification, calculate_position_size
 
     allocation, reason = allocation_for_classification("SNIPER_V2")
-    assert allocation == pytest.approx(0.50)
+    assert allocation == pytest.approx(0.30)
     assert reason == "STANDARD_50_PERCENT_MARGIN"
 
     sizing = calculate_position_size(
