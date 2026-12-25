@@ -8,6 +8,7 @@ from roro_institutional import (
     _include_causal_zone_boundary,
     _continuation_stop_distance_atr,
     MAX_CONTINUATION_STOP_ATR,
+    evaluate_ema20_ema50_trend,
 )
 
 
@@ -98,3 +99,34 @@ def test_continuation_stop_distance_is_normalized_to_atr():
 def test_continuation_stop_distance_fails_closed_on_invalid_inputs():
     assert _continuation_stop_distance_atr(100.0, 98.0, 0.0) == float("inf")
     assert _continuation_stop_distance_atr(float("nan"), 98.0, 1.0) == float("inf")
+
+
+
+def _trend_frame(direction="up", bars=90):
+    import pandas as pd
+    import numpy as np
+    close = []
+    for i in range(bars):
+        close.append(100.0 + (0.12 * i if direction == "up" else -0.12 * i))
+    return pd.DataFrame({
+        "timestamp": [i * 900_000 for i in range(bars)],
+        "open": [v - 0.02 for v in close],
+        "high": [v + 0.08 for v in close],
+        "low": [v - 0.08 for v in close],
+        "close": close,
+        "volume": [100.0] * (bars - 1) + [180.0],
+    })
+
+
+def test_ema20_50_quality_is_atr_normalized_and_directional():
+    bullish = evaluate_ema20_ema50_trend(_trend_frame("up"), "BUY", 0.5)
+    bearish_wrong_side = evaluate_ema20_ema50_trend(_trend_frame("up"), "SELL", 0.5)
+    assert bullish["valid"] is True
+    assert bullish["aligned"] is True
+    assert bullish["score"] > 0
+    assert bearish_wrong_side["aligned"] is False
+
+
+def test_ema20_50_quality_fails_closed_for_invalid_atr_or_short_data():
+    assert evaluate_ema20_ema50_trend(_trend_frame(), "BUY", 0.0)["valid"] is False
+    assert evaluate_ema20_ema50_trend(_trend_frame().head(20), "BUY", 0.5)["valid"] is False
