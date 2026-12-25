@@ -6843,7 +6843,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         "estimated_stop_loss_pct_of_balance": sizing.risk_pct_of_balance,
         "target_account_risk_pct": 1.50,
         "max_account_risk_pct": 2.00,
-        "max_risk_usdt": balance * 0.02,
+        "max_risk_usdt": risk_balance * 0.02,
         "max_margin_allocation_usdt": sizing.target_margin,
         "stop_execution_buffer_pct": STOP_EXECUTION_BUFFER_PCT,
         "sizing_balance_usdt": risk_balance,
