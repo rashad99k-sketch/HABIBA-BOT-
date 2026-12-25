@@ -46,12 +46,16 @@ def _first_raw_number(market: dict, keys: tuple[str, ...]) -> Decimal | None:
 
 
 def _amount_step(exchange: Any, market: dict) -> Decimal:
-    precision = _positive_decimal((market.get("precision") or {}).get("amount"))
-    if precision is None:
+    raw_precision = (market.get("precision") or {}).get("amount")
+    try:
+        precision = Decimal(str(raw_precision))
+    except (InvalidOperation, TypeError, ValueError):
+        precision = Decimal("-1")
+    if not precision.is_finite() or precision < 0:
         raise ValueError("BINGX_AMOUNT_PRECISION_UNAVAILABLE")
     mode = getattr(exchange, "precisionMode", None)
     # CCXT constants: DECIMAL_PLACES=2, TICK_SIZE=4.
-    if mode == 2:
+    if mode == 2 and precision == precision.to_integral_value():
         step = Decimal(1).scaleb(-int(precision))
     elif mode == 4:
         step = precision
