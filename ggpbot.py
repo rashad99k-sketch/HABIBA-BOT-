@@ -89,6 +89,7 @@ from ggp_market_intelligence import (
 from ggp_institutional_bridge import build_liquidity_pools
 from location_authority import validate_location_zone
 from trend_momentum_authority import evaluate_trend_momentum_gate
+from macd_tsi_early_expansion_gate import evaluate_early_expansion_gate
 
 # Observational only: all routine trade-management decisions still come from
 # TradeManagementBoard / LiveTradeManager. This bounded feed never sends orders.
@@ -6451,6 +6452,24 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                     "tsi": "UNKNOWN",
                 }
             else:
+                # Require a genuinely fresh MACD/TSI signal-line cross before
+                # allowing the existing trend/structure authorization to proceed.
+                # This timing gate is additive; it does not replace strategy proof.
+                early_gate = evaluate_early_expansion_gate(df, side)
+                early_status = str(early_gate.get("status", "WAIT")).upper()
+                log_execution(
+                    f"[MACD_TSI_EARLY_EXPANSION] {symbol} {side} status={early_status} "
+                    f"reason={early_gate.get('reason')} "
+                    f"macd_age={early_gate.get('macd_cross_age')} "
+                    f"tsi_age={early_gate.get('tsi_cross_age')} "
+                    f"move_atr={early_gate.get('move_from_cross_atr')} "
+                    f"ema9_extension_atr={early_gate.get('ema9_extension_atr')}",
+                    "INFO" if early_status == "ACCEPT" else "WARN",
+                    debounce_key=f"macd_tsi_early:{symbol}:{side}:{early_status}:{early_gate.get('reason')}",
+                    debounce_sec=10,
+                )
+                if early_status != "ACCEPT":
+                    return False
                 momentum_gate = evaluate_trend_momentum_gate(df, side)
             gate_status = str(momentum_gate.get("status", "WAIT")).upper()
             log_execution(
