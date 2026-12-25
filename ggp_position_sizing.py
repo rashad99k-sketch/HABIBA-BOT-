@@ -102,6 +102,7 @@ def calculate_position_size(
     stop_price: float, side: str, leverage: int = 20,
     contract_size: float = 1.0, stop_execution_buffer_pct: float = 0.05,
     risk_balance_usdt: float | None = None,
+    risk_on_allocated_margin: bool = False,
     target_risk_pct: float = TARGET_ACCOUNT_RISK_PCT,
     max_risk_pct: float = MAX_ACCOUNT_RISK_PCT,
 ) -> PositionSize:
@@ -144,6 +145,8 @@ def calculate_position_size(
 
     allocation_pct, allocation_reason = allocation_for_classification(classification)
     target_margin = balance * allocation_pct
+    if risk_on_allocated_margin:
+        risk_balance = target_margin
     target_notional = target_margin * POLICY_LEVERAGE
     stop_distance = abs(entry - stop)
     execution_buffer = entry * (buffer_pct / 100.0)

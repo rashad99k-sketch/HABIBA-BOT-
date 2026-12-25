@@ -71,6 +71,7 @@ from ggp_position_sizing import (
     validate_trade_geometry,
     validate_execution_size,
 )
+from bingx_market_constraints import floor_and_validate_market_amount
 from bingx_execution import (TradeExecutionService, BingXPositionModeAdapter,
                               ExecutionState, PositionMode, build_position_order_params,
                               leverage_params)
@@ -5813,7 +5814,11 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
         contract_size = safe_float(market.get("contractSize"), 0.0)
         if contract_size <= 0:
             raise ValueError(f"Invalid contractSize for {sym}: {contract_size}")
-        amount = float(ex.amount_to_precision(sym, amount))
+        if not PAPER_MODE:
+            amount_check = floor_and_validate_market_amount(ex, sym, market, amount)
+            amount = amount_check["quantity"]
+        else:
+            amount = float(ex.amount_to_precision(sym, amount))
         if amount <= 0:
             raise ValueError("Order amount rounded to zero")
 
@@ -5827,6 +5832,15 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
         price = safe_float(ticker.get("last"), 0.0)
         if price <= 0:
             raise ValueError("Invalid live ticker price")
+        if not PAPER_MODE:
+            amount_check = floor_and_validate_market_amount(ex, sym, market, amount, price=price)
+            amount = amount_check["quantity"]
+            log_execution(
+                f"[BINGX_AMOUNT_PREFLIGHT] {sym} qty={amount:.10f} "
+                f"min_qty={amount_check['minimum_quantity']:.10f} "
+                f"step={amount_check['step']:.10f} rounded_down={amount_check['rounded_down']} PASS",
+                "INFO",
+            )
 
         # Margin is checked for both PAPER and LIVE. LIVE additionally revalidates
         # the already-sized quantity against current price, contract metadata,
@@ -6376,9 +6390,19 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             contract_size=contract_size,
             stop_execution_buffer_pct=STOP_EXECUTION_BUFFER_PCT,
             risk_balance_usdt=risk_balance,
+            risk_on_allocated_margin=True,
         )
         qty = sizing.quantity
-        if market:
+        if not PAPER_MODE:
+            amount_check = floor_and_validate_market_amount(ex, sym, market, qty, price=reference_price)
+            qty = amount_check["quantity"]
+            log_execution(
+                f"[BINGX_AMOUNT_PREFLIGHT] {sym} qty={qty:.10f} "
+                f"min_qty={amount_check['minimum_quantity']:.10f} "
+                f"step={amount_check['step']:.10f} rounded_down={amount_check['rounded_down']} PASS",
+                "INFO",
+            )
+        elif market:
             qty = float(ex.amount_to_precision(sym, qty))
         else:
             qty = math.floor(qty * 100000000) / 100000000
@@ -6470,7 +6494,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         min_qty = ((market.get("limits") or {}).get("amount") or {}).get("min") if market else None
         min_cost = ((market.get("limits") or {}).get("cost") or {}).get("min") if market else None
         if min_qty is not None and qty < float(min_qty):
-            raise ValueError(f"quantity {qty} is below exchange minimum {min_qty}")
+            raise ValueError(f"BELOW_MINIMUM_AFTER_RISK_SIZING: quantity={qty} minimum={min_qty}")
         if min_cost is not None and actual_notional < float(min_cost):
             raise ValueError(f"notional {actual_notional:.6f} is below exchange minimum cost {min_cost}")
 
@@ -6820,7 +6844,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         "estimated_stop_loss_pct_of_balance": sizing.risk_pct_of_balance,
         "target_account_risk_pct": 1.50,
         "max_account_risk_pct": 2.00,
-        "max_risk_usdt": balance * 0.02,
+        "max_risk_usdt": risk_balance * 0.02,
         "max_margin_allocation_usdt": sizing.target_margin,
         "stop_execution_buffer_pct": STOP_EXECUTION_BUFFER_PCT,
         "sizing_balance_usdt": risk_balance,
