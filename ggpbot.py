@@ -6390,6 +6390,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             contract_size=contract_size,
             stop_execution_buffer_pct=STOP_EXECUTION_BUFFER_PCT,
             risk_balance_usdt=risk_balance,
+            risk_on_allocated_margin=True,
         )
         qty = sizing.quantity
         if not PAPER_MODE:
