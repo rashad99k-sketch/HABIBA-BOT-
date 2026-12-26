@@ -68,6 +68,7 @@ from ggp_position_sizing import (
     effective_sizing_classification,
     extract_leverage_value,
     is_strong_candidate,
+    select_risk_tier,
     validate_trade_geometry,
     validate_execution_size,
 )
@@ -5861,7 +5862,7 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
                 margin_cap_usdt=target_margin_cap,
                 stop_execution_buffer_pct=stop_buffer_pct,
                 sizing_balance_usdt=safe_float(management_state.get("sizing_balance_usdt"), 0.0),
-                max_risk_pct=7.0,
+                max_risk_pct=safe_float(management_state.get("selected_risk_pct"), 0.0),
             )
             required_margin = execution_check.required_margin
             estimated_stop_loss = execution_check.estimated_stop_loss
@@ -6374,6 +6375,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         sizing_classification = effective_sizing_classification(
             classification, strong_tier_authorized=strong_tier_authorized
         )
+        risk_tier_decision = select_risk_tier(institutional_entry_ctx)
         sizing = calculate_position_size(
             classification=sizing_classification,
             available_balance=balance,
@@ -6385,6 +6387,10 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             stop_execution_buffer_pct=STOP_EXECUTION_BUFFER_PCT,
             risk_balance_usdt=risk_balance,
             risk_on_allocated_margin=True,
+            target_risk_pct=risk_tier_decision.selected_risk_pct,
+            max_risk_pct=risk_tier_decision.selected_risk_pct,
+            risk_tier=risk_tier_decision.tier,
+            risk_tier_reason=risk_tier_decision.reason,
         )
         qty = sizing.quantity
         if not PAPER_MODE:
@@ -6481,9 +6487,10 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         target_margin_cap = balance * sizing.allocation_pct
         if margin > target_margin_cap * 1.000001:
             raise ValueError("rounded quantity exceeds configured margin allocation cap")
-        if risk_pct_of_balance > 7.0 + 1e-8:
+        if risk_pct_of_balance > sizing.selected_risk_pct + 1e-8:
             raise ValueError(
-                f"rounded quantity stop risk {risk_pct_of_balance:.4f}% exceeds allocated-margin hard cap 7.0000%"
+                f"rounded quantity stop risk {risk_pct_of_balance:.4f}% exceeds selected "
+                f"allocated-margin tier {sizing.risk_tier}={sizing.selected_risk_pct:.2f}%"
             )
         min_qty = ((market.get("limits") or {}).get("amount") or {}).get("min") if market else None
         min_cost = ((market.get("limits") or {}).get("cost") or {}).get("min") if market else None
@@ -6520,10 +6527,14 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             f"  Sizing Difference: margin_target_minus_actual={sizing.target_margin - expected_margin:+.4f} USDT "
             f"(achieved={sizing.margin_achieved_ratio*100:.1f}%)\n"
             f"  Binding Constraint: {sizing.binding_constraint}\n"
+            f"  Selected Risk Tier: {sizing.risk_tier} ({sizing.selected_risk_pct:.2f}%)\n"
+            f"  Risk Tier Evidence: {sizing.risk_tier_reason}\n"
+            f"  Risk Budget: {sizing.risk_budget_usdt:.6f} USDT\n"
+            f"  Actual Risk: {risk_pct_of_balance:.4f}% of allocated margin\n"
             f"  Minimum Notional: {min_notional:.4f}\n"
             f"  Contract Size: {contract_size:g}\n"
             f"  Stop Loss Estimate: {estimated_stop_loss:.4f} USDT "
-            f"({risk_pct_of_balance:.3f}% of sizing balance; target=5.00%, hard cap=7.00%)\n"
+            f"({risk_pct_of_balance:.3f}% of allocated margin; selected={sizing.selected_risk_pct:.2f}%)\n"
             f"  Native SL Check: pending exchange verification\n"
             f"  Final Status: PASS",
             "INFO"
@@ -6747,8 +6758,11 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 estimated_stop_loss / max(risk_balance, 1e-12) * 100.0
             ),
             "risk_balance_usdt": risk_balance,
-            "target_account_risk_pct": 5.00,
-            "max_account_risk_pct": 7.00,
+            "target_account_risk_pct": sizing.selected_risk_pct,
+            "max_account_risk_pct": sizing.selected_risk_pct,
+            "selected_risk_pct": sizing.selected_risk_pct,
+            "risk_tier": sizing.risk_tier,
+            "risk_tier_reason": sizing.risk_tier_reason,
             "trade_type": trade_type, "entry_type": entry_type, "be_done": False,
             "zone_event": "INSIDE_ZONE" if safe_float(institutional_entry_ctx.get("entry_zone_low"), 0.0) > 0 else "INSUFFICIENT_DATA",
             "zone_event_last_candle_ts": 0.0,
@@ -6836,9 +6850,13 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         "margin_allocation_pct": margin_percent, "position_leverage": LEVERAGE,
         "estimated_stop_loss_usdt": sizing.estimated_loss_at_stop,
         "estimated_stop_loss_pct_of_balance": sizing.risk_pct_of_balance,
-        "target_account_risk_pct": 5.00,
-        "max_account_risk_pct": 7.00,
-        "max_risk_usdt": risk_balance * 0.07,
+        "target_account_risk_pct": sizing.selected_risk_pct,
+        "max_account_risk_pct": sizing.selected_risk_pct,
+        "selected_risk_pct": sizing.selected_risk_pct,
+        "risk_tier": sizing.risk_tier,
+        "risk_tier_reason": sizing.risk_tier_reason,
+        "risk_budget_usdt": sizing.risk_budget_usdt,
+        "max_risk_usdt": sizing.risk_budget_usdt,
         "max_margin_allocation_usdt": sizing.target_margin,
         "stop_execution_buffer_pct": STOP_EXECUTION_BUFFER_PCT,
         "sizing_balance_usdt": risk_balance,
@@ -6878,8 +6896,11 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 estimated_stop_loss / max(risk_balance, 1e-12) * 100.0
             ),
             "risk_balance_usdt": risk_balance,
-            "target_account_risk_pct": 5.00,
-            "max_account_risk_pct": 7.00,
+            "target_account_risk_pct": sizing.selected_risk_pct,
+            "max_account_risk_pct": sizing.selected_risk_pct,
+            "selected_risk_pct": sizing.selected_risk_pct,
+            "risk_tier": sizing.risk_tier,
+            "risk_tier_reason": sizing.risk_tier_reason,
             "trade_type": trade_type, "entry_type": entry_type, "be_done": False,
             "zone_event": "INSIDE_ZONE" if safe_float(institutional_entry_ctx.get("entry_zone_low"), 0.0) > 0 else "INSUFFICIENT_DATA",
             "zone_event_last_candle_ts": 0.0,
@@ -6994,10 +7015,10 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         actual_risk_pct = actual_stop_loss / max(risk_balance, 1e-12) * 100.0
         STATE.update({"estimated_stop_loss_usdt": actual_stop_loss,
                       "estimated_stop_loss_pct_of_balance": actual_risk_pct})
-        if actual_risk_pct > 7.0 + 1e-8:
+        if actual_risk_pct > sizing.selected_risk_pct + 1e-8:
             log_execution(
                 f"[POST_FILL_RISK_BREACH] {symbol}: actual fill risk={actual_risk_pct:.4f}% "
-                f"exceeds 7.00% allocated-margin cap; requesting one verified safety close",
+                f"exceeds selected {sizing.risk_tier}={sizing.selected_risk_pct:.2f}% allocated-margin cap; requesting one verified safety close",
                 "CRITICAL",
             )
             closed = safe_close_position(symbol, close_reason="POST_FILL_RISK_CAP_BREACH")
@@ -11028,6 +11049,20 @@ def smart_opportunity_selection():
                 "setup_type": setup,
                 "event_id": item.get("event_id"),
                 "evidence": evidence,
+                "side": side,
+                "score": safe_float(item.get("score"), 0.0),
+                "data_quality": str(item.get("data_quality") or "UNKNOWN"),
+                "market_structure": dict(item.get("market_structure") or {}),
+                "order_block": dict(item.get("order_block") or {}),
+                "order_block_state": str(item.get("order_block_state") or "UNKNOWN"),
+                "fvg": dict(item.get("fvg") or {}),
+                "golden_zone": dict(item.get("golden_zone") or {}),
+                "liquidity": dict(item.get("liquidity") or {}),
+                "volume_confirmed": item.get("volume_confirmed") is True,
+                "entry_behavior_confidence": safe_float(item.get("entry_behavior_confidence"), 0.0),
+                "market_intelligence": dict(market_intelligence),
+                "pullback_type": next((x.split(":", 1)[0] for x in evidence
+                                        if any(t in x.lower() for t in ("pullback:", "retest:", "micro_pullback:"))), None),
                 "structural_stop": float(sl),
                 "trading_mode": str(item.get("trading_mode") or market_intelligence.get("mode") or "UNCLASSIFIED"),
                 "entry_behavior": str(item.get("entry_behavior") or market_intelligence.get("entry_behavior") or "WAIT_FOR_STRUCTURE"),

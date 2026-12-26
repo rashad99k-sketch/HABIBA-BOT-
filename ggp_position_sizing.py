@@ -1,8 +1,7 @@
 """Contract-aware risk-first sizing for BingX linear USDT perpetuals.
 
 20x is fixed. 40% of current Futures wallet equity is the uniform maximum margin allocation.
-Quantity is constrained by a 5.0% allocated-margin stop-risk target
-and an absolute 7.0% allocated-margin hard cap after execution buffer.
+Quantity is constrained by an evidence-selected 3/4/5/6% allocated-margin risk budget.
 """
 from __future__ import annotations
 
@@ -16,8 +15,9 @@ TRADE_ALLOCATION_PCT = 0.40
 STRONG_TRADE_ALLOCATION_PCT = 0.40
 # Fixed leverage and allocated-margin stop-risk policy.
 POLICY_LEVERAGE = 20
-TARGET_ACCOUNT_RISK_PCT = 5.00
-MAX_ACCOUNT_RISK_PCT = 7.00
+TARGET_ACCOUNT_RISK_PCT = 3.00
+MAX_ACCOUNT_RISK_PCT = 6.00
+ALLOWED_RISK_TIERS = (3.0, 4.0, 5.0, 6.0)
 
 STRONG_CLASSIFICATIONS = {
     "SNIPER",
@@ -92,7 +92,92 @@ class PositionSize:
     risk_budget_usdt: float = 0.0
     risk_pct_of_balance: float = 0.0
     risk_balance_usdt: float = 0.0
+    selected_risk_pct: float = TARGET_ACCOUNT_RISK_PCT
+    risk_tier: str = "RISK_3"
+    risk_tier_reason: str = "direct_call_default"
 
+
+@dataclass(frozen=True)
+class RiskTierDecision:
+    """Evidence-backed stop-risk tier, measured against allocated-margin cap."""
+    selected_risk_pct: float
+    tier: str
+    reason: str
+    evidence: tuple[str, ...] = ()
+
+
+def select_risk_tier(context: Any) -> RiskTierDecision:
+    """Select 3/4/5/6% from independent closed-candle evidence; default is 3%.
+
+    A score or caller-provided setup label alone can never authorize a higher tier.
+    Stop distance changes quantity through sizing; it never moves the structural stop.
+    """
+    default = RiskTierDecision(3.0, "RISK_3", "insufficient_independent_evidence", ())
+    if not isinstance(context, dict):
+        return default
+    # MACD/TSI confirmation is deliberately fail-closed until sourced from the
+    # trusted closed-candle indicator engine; caller flags cannot unlock 6%.
+    side = str(context.get("side") or "").upper()
+    if side not in {"BUY", "SELL"}:
+        return default
+    expected = "BULLISH" if side == "BUY" else "BEARISH"
+    evidence = [str(x).lower() for x in (context.get("evidence") or [])]
+    structure = context.get("market_structure") if isinstance(context.get("market_structure"), dict) else {}
+    structure_direction = str(structure.get("direction") or "").upper()
+    if not structure:
+        return default
+    structure_ok = structure.get("confirmed") is True and structure_direction == expected
+    ob = context.get("order_block") if isinstance(context.get("order_block"), dict) else {}
+    fvg = context.get("fvg") if isinstance(context.get("fvg"), dict) else {}
+    try:
+        strength = float(ob.get("strength", 0) or 0)
+        distance = float(ob.get("distance_atr", 999) if ob.get("distance_atr") is not None else 999)
+        ob_state = str(ob.get("status") or context.get("order_block_state") or "UNKNOWN").upper()
+        ob_ok = isfinite(strength) and isfinite(distance) and strength >= 5 and 0 <= distance <= 1.5 and ob_state not in {"INVALIDATED", "MITIGATED", "UNKNOWN"}
+    except (TypeError, ValueError, OverflowError):
+        ob_ok = False
+    try:
+        fvg_size = float(fvg.get("size_atr", 0) or 0)
+        fvg_ok = isfinite(fvg_size) and fvg_size >= 0.08 and str(fvg.get("direction") or "").upper() == expected and str(fvg.get("status") or "").upper() in {"UNFILLED", "PARTIALLY_FILLED"}
+    except (TypeError, ValueError, OverflowError):
+        fvg_ok = False
+    zone_ok = ob_ok or fvg_ok
+    closed_ok = str(context.get("data_quality") or "").upper() == "VALID_CLOSED_CANDLES"
+    volume_ok = context.get("volume_confirmed") is True
+    liquidity = context.get("liquidity") if isinstance(context.get("liquidity"), dict) else {}
+    try:
+        liquidity_confidence = float(liquidity.get("confidence", 0) or 0)
+    except (TypeError, ValueError, OverflowError):
+        liquidity_confidence = 0.0
+    liquidity_ok = isfinite(liquidity_confidence) and liquidity_confidence >= 55 and str(liquidity.get("direction") or "").upper() == expected
+    pullback_type = str(context.get("pullback_type") or "").lower()
+    retest_ok = (
+        "retest" in pullback_type or "pullback" in pullback_type or "micro_pullback" in pullback_type
+        or any(any(token in item for token in ("retest", "pullback", "micro_pullback")) for item in evidence)
+    )
+    try:
+        score = float(context.get("score", 0) or 0)
+        entry_confidence = float(context.get("entry_behavior_confidence", 0) or 0)
+    except (TypeError, ValueError, OverflowError):
+        score, entry_confidence = 0.0, 0.0
+    golden = context.get("golden_zone") if isinstance(context.get("golden_zone"), dict) else {}
+    try:
+        golden_score = float(golden.get("score", 0) or 0)
+    except (TypeError, ValueError, OverflowError):
+        golden_score = 0.0
+    intelligence = context.get("market_intelligence") if isinstance(context.get("market_intelligence"), dict) else {}
+    momentum_ok = False  # 6% stays unavailable until trusted MACD(12,26,9)+TSI(25,13,13) evidence is wired
+    selected, reasons = 3.0, []
+    if closed_ok and structure_ok and zone_ok:
+        selected = 4.0
+        reasons.extend(["closed_candles", "confirmed_structure", "valid_causal_zone"])
+    if selected >= 4 and volume_ok and liquidity_ok and retest_ok and isfinite(score) and score >= 80:
+        selected = 5.0
+        reasons.extend(["volume_confirmed", "liquidity_aligned", "retest_confirmed", "quality_score>=80"])
+    if selected >= 5 and str(golden.get("state") or "").upper() == "GOLDEN_CONFLUENCE" and isfinite(golden_score) and golden_score >= 80 and isfinite(liquidity_confidence) and liquidity_confidence >= 70 and isfinite(entry_confidence) and entry_confidence >= 80 and momentum_ok:
+        selected = 6.0
+        reasons.extend(["golden_confluence>=80", "high_liquidity_confidence", "entry_behavior>=80", "MACD_TSI_aligned"])
+    return RiskTierDecision(selected, f"RISK_{int(selected)}", ",".join(reasons) if reasons else "conservative_3pct_default", tuple(reasons))
 
 def calculate_position_size(
     *, classification: str, available_balance: float, entry_price: float,
@@ -102,6 +187,8 @@ def calculate_position_size(
     risk_on_allocated_margin: bool = False,
     target_risk_pct: float = TARGET_ACCOUNT_RISK_PCT,
     max_risk_pct: float = MAX_ACCOUNT_RISK_PCT,
+    risk_tier: str = "RISK_5",
+    risk_tier_reason: str = "direct_call_default",
 ) -> PositionSize:
     """Risk-first sizing for linear USDT perpetuals.
 
@@ -130,10 +217,10 @@ def calculate_position_size(
         raise ValueError("invalid leverage or risk policy") from exc
     if not isfinite(lev_value) or lev_value != float(POLICY_LEVERAGE):
         raise ValueError("GGP policy requires exactly 20x leverage")
-    if not (isfinite(target_risk) and 0 < target_risk <= MAX_ACCOUNT_RISK_PCT):
-        raise ValueError("target_risk_pct must be > 0 and <= 7.0")
+    if not (isfinite(target_risk) and target_risk in ALLOWED_RISK_TIERS):
+        raise ValueError("target_risk_pct must be exactly 3, 4, 5, or 6")
     if not (isfinite(max_risk) and target_risk <= max_risk <= MAX_ACCOUNT_RISK_PCT):
-        raise ValueError("max_risk_pct must be >= target risk and <= 7.0")
+        raise ValueError("max_risk_pct must be >= target risk and <= 6.0")
     direction = str(side or "").strip().upper()
     if direction not in {"BUY", "SELL"}:
         raise ValueError("side must be BUY or SELL")
@@ -183,6 +270,8 @@ def calculate_position_size(
         estimated_risk_pct=risk_pct_balance, binding_constraint=binding,
         margin_achieved_ratio=achieved, risk_budget_usdt=risk_budget,
         risk_pct_of_balance=risk_pct_balance, risk_balance_usdt=risk_balance,
+        selected_risk_pct=target_risk, risk_tier=str(risk_tier or f"RISK_{int(target_risk)}"),
+        risk_tier_reason=str(risk_tier_reason or "unspecified"),
     )
 
 
@@ -253,8 +342,8 @@ def validate_execution_size(
     if sizing_balance_usdt is not None:
         risk_balance = _finite_positive(sizing_balance_usdt, "sizing_balance_usdt")
         cap_pct = float(max_risk_pct)
-        if not isfinite(cap_pct) or not (0 < cap_pct <= MAX_ACCOUNT_RISK_PCT):
-            raise ValueError("max_risk_pct must be > 0 and <= 7.0")
+        if not isfinite(cap_pct) or cap_pct not in ALLOWED_RISK_TIERS:
+            raise ValueError("max_risk_pct must be exactly 3, 4, 5, or 6")
         risk_pct = estimated_stop_loss / risk_balance * 100.0
         if risk_pct > cap_pct + 1e-8:
             raise ValueError(

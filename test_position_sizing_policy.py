@@ -22,7 +22,7 @@ def _size(balance=100.0, entry=100.0, stop_pct=1.0, side="BUY", classification="
 def test_policy_is_fixed_20x_with_5_percent_target_and_7_percent_hard_cap():
     assert POLICY_LEVERAGE == 20
     assert TARGET_ACCOUNT_RISK_PCT == pytest.approx(5.0)
-    assert MAX_ACCOUNT_RISK_PCT == pytest.approx(7.0)
+    assert MAX_ACCOUNT_RISK_PCT == pytest.approx(6.0)
 
 
 @pytest.mark.parametrize("classification,allocation", [("TREND", .40), ("SNIPER", .40)])
@@ -31,7 +31,7 @@ def test_margin_allocation_is_ceiling_and_stop_risk_is_targeted(classification, 
     assert r.allocation_pct == pytest.approx(allocation)
     assert r.target_margin == pytest.approx(1000 * allocation)
     assert r.margin_required <= r.target_margin
-    assert r.estimated_loss_at_stop == pytest.approx(15.0)
+    assert r.estimated_loss_at_stop == pytest.approx(20.0)
     assert r.risk_pct_of_balance == pytest.approx(5.0)
 
 
@@ -39,9 +39,9 @@ def test_wider_structural_stop_reduces_quantity_with_allocated_margin_risk_budge
     narrow = _size(balance=100, entry=100, stop_pct=.5)
     wide = _size(balance=100, entry=100, stop_pct=5.0)
     assert wide.quantity < narrow.quantity
-    assert wide.estimated_loss_at_stop == pytest.approx(1.5)
-    assert narrow.estimated_loss_at_stop == pytest.approx(1.5)
-    assert wide.risk_pct_of_balance <= 7.0
+    assert wide.estimated_loss_at_stop == pytest.approx(2.0)
+    assert narrow.estimated_loss_at_stop == pytest.approx(2.0)
+    assert wide.risk_pct_of_balance <= 6.0
 
 
 def test_total_wallet_balance_is_risk_basis_while_free_balance_caps_margin():
@@ -69,7 +69,7 @@ def test_execution_recheck_rejects_rounded_quantity_over_7_percent_allocated_mar
         validate_execution_size(
             side="BUY", quantity=8.0, price=100, contract_size=1,
             stop_price=99, leverage=20, margin_cap_usdt=50,
-            sizing_balance_usdt=100, max_risk_pct=7.0,
+            sizing_balance_usdt=100, max_risk_pct=6.0,
             stop_execution_buffer_pct=0,
         )
 
@@ -78,7 +78,7 @@ def test_execution_recheck_accepts_quantity_within_account_risk_and_margin():
     check = validate_execution_size(
         side="BUY", quantity=5.0, price=100, contract_size=1,
         stop_price=99, leverage=20, margin_cap_usdt=50,
-        sizing_balance_usdt=100, max_risk_pct=7.0,
+        sizing_balance_usdt=100, max_risk_pct=6.0,
         stop_execution_buffer_pct=0,
     )
     assert check.required_margin == pytest.approx(25.0)
@@ -124,7 +124,7 @@ def test_allocated_margin_is_the_risk_denominator_when_enabled():
     )
     assert r.target_margin == pytest.approx(40.0)
     assert r.risk_balance_usdt == pytest.approx(40.0)
-    assert r.risk_budget_usdt == pytest.approx(1.5)
-    assert r.estimated_loss_at_stop == pytest.approx(1.5)
+    assert r.risk_budget_usdt == pytest.approx(2.0)
+    assert r.estimated_loss_at_stop == pytest.approx(2.0)
     assert r.risk_pct_of_balance == pytest.approx(5.0)
     assert r.estimated_loss_at_stop <= r.risk_balance_usdt * 0.07
