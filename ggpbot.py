@@ -6525,7 +6525,12 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                     quote_cost_usdt += take * level_price * contract_size
                     filled_contracts += take
                     remaining_contracts -= take
-                    worst_consumed_price = level_price
+                    if worst_consumed_price is None:
+                        worst_consumed_price = level_price
+                    elif str(side).upper() == "BUY":
+                        worst_consumed_price = max(worst_consumed_price, level_price)
+                    else:
+                        worst_consumed_price = min(worst_consumed_price, level_price)
             required_notional = qty * contract_size * max(
                 reference_price, safe_float(worst_consumed_price, reference_price)
             )
