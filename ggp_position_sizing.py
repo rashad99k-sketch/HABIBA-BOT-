@@ -122,7 +122,9 @@ def select_risk_tier(context: Any) -> RiskTierDecision:
     evidence = [str(x).lower() for x in (context.get("evidence") or [])]
     structure = context.get("market_structure") if isinstance(context.get("market_structure"), dict) else {}
     structure_direction = str(structure.get("direction") or "").upper()
-    structure_ok = structure.get("confirmed") is True and (not structure_direction or structure_direction in {"UNKNOWN", expected})
+    if not structure:
+        return default
+    structure_ok = structure.get("confirmed") is True and structure_direction == expected
     ob = context.get("order_block") if isinstance(context.get("order_block"), dict) else {}
     fvg = context.get("fvg") if isinstance(context.get("fvg"), dict) else {}
     try:
