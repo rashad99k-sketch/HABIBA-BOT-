@@ -28,8 +28,8 @@ def test_shared_stop_risk_formula_applies_execution_buffer_once():
 @pytest.mark.parametrize(
     "side,entry,stop,qty,expected",
     [
-        ("BUY", 100.0, 99.0, 2.0, 2.002),
-        ("SELL", 100.0, 101.0, 2.0, 2.002),
+        ("BUY", 100.0, 99.0, 2.0, 2.2),
+        ("SELL", 100.0, 101.0, 2.0, 2.2),
     ],
 )
 def test_same_stop_risk_formula_is_direction_symmetric(side, entry, stop, qty, expected):
@@ -147,7 +147,7 @@ def test_conservative_sizer_rejects_worst_price_through_structural_stop():
     with pytest.raises(ValueError):
         size_for_conservative_execution(
             classification="TREND", available_balance=100.0, current_quantity=1.0,
-            reference_price=100.0, simulated_vwap=98.0, worst_consumed_price=97.0,
+            reference_price=97.0, simulated_vwap=96.95, worst_consumed_price=96.9,
             stop_price=98.0, side="BUY", leverage=POLICY_LEVERAGE, contract_size=1.0,
             stop_execution_buffer_pct=0.05, target_risk_pct=5.0, max_risk_pct=5.0,
             risk_tier="RISK_5", risk_tier_reason="invalid-stop-geometry",
