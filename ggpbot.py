@@ -5861,7 +5861,7 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
                 margin_cap_usdt=target_margin_cap,
                 stop_execution_buffer_pct=stop_buffer_pct,
                 sizing_balance_usdt=safe_float(management_state.get("sizing_balance_usdt"), 0.0),
-                max_risk_pct=2.0,
+                max_risk_pct=7.0,
             )
             required_margin = execution_check.required_margin
             estimated_stop_loss = execution_check.estimated_stop_loss
@@ -6481,9 +6481,9 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         target_margin_cap = balance * sizing.allocation_pct
         if margin > target_margin_cap * 1.000001:
             raise ValueError("rounded quantity exceeds configured margin allocation cap")
-        if risk_pct_of_balance > 2.0 + 1e-8:
+        if risk_pct_of_balance > 7.0 + 1e-8:
             raise ValueError(
-                f"rounded quantity stop risk {risk_pct_of_balance:.4f}% exceeds hard account cap 2.0000%"
+                f"rounded quantity stop risk {risk_pct_of_balance:.4f}% exceeds allocated-margin hard cap 7.0000%"
             )
         min_qty = ((market.get("limits") or {}).get("amount") or {}).get("min") if market else None
         min_cost = ((market.get("limits") or {}).get("cost") or {}).get("min") if market else None
@@ -6523,7 +6523,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             f"  Minimum Notional: {min_notional:.4f}\n"
             f"  Contract Size: {contract_size:g}\n"
             f"  Stop Loss Estimate: {estimated_stop_loss:.4f} USDT "
-            f"({risk_pct_of_balance:.3f}% of sizing balance; target=1.50%, hard cap=2.00%)\n"
+            f"({risk_pct_of_balance:.3f}% of sizing balance; target=5.00%, hard cap=7.00%)\n"
             f"  Native SL Check: pending exchange verification\n"
             f"  Final Status: PASS",
             "INFO"
@@ -6747,8 +6747,8 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 estimated_stop_loss / max(risk_balance, 1e-12) * 100.0
             ),
             "risk_balance_usdt": risk_balance,
-            "target_account_risk_pct": 1.50,
-            "max_account_risk_pct": 2.00,
+            "target_account_risk_pct": 5.00,
+            "max_account_risk_pct": 7.00,
             "trade_type": trade_type, "entry_type": entry_type, "be_done": False,
             "zone_event": "INSIDE_ZONE" if safe_float(institutional_entry_ctx.get("entry_zone_low"), 0.0) > 0 else "INSUFFICIENT_DATA",
             "zone_event_last_candle_ts": 0.0,
@@ -6838,7 +6838,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         "estimated_stop_loss_pct_of_balance": sizing.risk_pct_of_balance,
         "target_account_risk_pct": 1.50,
         "max_account_risk_pct": 2.00,
-        "max_risk_usdt": risk_balance * 0.02,
+        "max_risk_usdt": risk_balance * 0.07,
         "max_margin_allocation_usdt": sizing.target_margin,
         "stop_execution_buffer_pct": STOP_EXECUTION_BUFFER_PCT,
         "sizing_balance_usdt": risk_balance,
@@ -6994,10 +6994,10 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         actual_risk_pct = actual_stop_loss / max(risk_balance, 1e-12) * 100.0
         STATE.update({"estimated_stop_loss_usdt": actual_stop_loss,
                       "estimated_stop_loss_pct_of_balance": actual_risk_pct})
-        if actual_risk_pct > 2.0 + 1e-8:
+        if actual_risk_pct > 7.0 + 1e-8:
             log_execution(
                 f"[POST_FILL_RISK_BREACH] {symbol}: actual fill risk={actual_risk_pct:.4f}% "
-                f"exceeds 2.00% account cap; requesting one verified safety close",
+                f"exceeds 7.00% allocated-margin cap; requesting one verified safety close",
                 "CRITICAL",
             )
             closed = safe_close_position(symbol, close_reason="POST_FILL_RISK_CAP_BREACH")
