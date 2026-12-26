@@ -6896,8 +6896,11 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 estimated_stop_loss / max(risk_balance, 1e-12) * 100.0
             ),
             "risk_balance_usdt": risk_balance,
-            "target_account_risk_pct": 5.00,
-            "max_account_risk_pct": 7.00,
+            "target_account_risk_pct": sizing.selected_risk_pct,
+            "max_account_risk_pct": sizing.selected_risk_pct,
+            "selected_risk_pct": sizing.selected_risk_pct,
+            "risk_tier": sizing.risk_tier,
+            "risk_tier_reason": sizing.risk_tier_reason,
             "trade_type": trade_type, "entry_type": entry_type, "be_done": False,
             "zone_event": "INSIDE_ZONE" if safe_float(institutional_entry_ctx.get("entry_zone_low"), 0.0) > 0 else "INSUFFICIENT_DATA",
             "zone_event_last_candle_ts": 0.0,
@@ -7012,10 +7015,10 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         actual_risk_pct = actual_stop_loss / max(risk_balance, 1e-12) * 100.0
         STATE.update({"estimated_stop_loss_usdt": actual_stop_loss,
                       "estimated_stop_loss_pct_of_balance": actual_risk_pct})
-        if actual_risk_pct > 7.0 + 1e-8:
+        if actual_risk_pct > sizing.selected_risk_pct + 1e-8:
             log_execution(
                 f"[POST_FILL_RISK_BREACH] {symbol}: actual fill risk={actual_risk_pct:.4f}% "
-                f"exceeds 7.00% allocated-margin cap; requesting one verified safety close",
+                f"exceeds selected {sizing.risk_tier}={sizing.selected_risk_pct:.2f}% allocated-margin cap; requesting one verified safety close",
                 "CRITICAL",
             )
             closed = safe_close_position(symbol, close_reason="POST_FILL_RISK_CAP_BREACH")
