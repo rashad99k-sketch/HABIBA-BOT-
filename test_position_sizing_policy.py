@@ -19,10 +19,10 @@ def _size(balance=100.0, entry=100.0, stop_pct=1.0, side="BUY", classification="
     )
 
 
-def test_policy_is_fixed_20x_with_5_percent_target_and_7_percent_hard_cap():
+def test_policy_is_fixed_20x_with_1_5_percent_target_and_2_percent_hard_cap():
     assert POLICY_LEVERAGE == 20
-    assert TARGET_ACCOUNT_RISK_PCT == pytest.approx(5.0)
-    assert MAX_ACCOUNT_RISK_PCT == pytest.approx(7.0)
+    assert TARGET_ACCOUNT_RISK_PCT == pytest.approx(1.5)
+    assert MAX_ACCOUNT_RISK_PCT == pytest.approx(0.18)
 
 
 @pytest.mark.parametrize("classification,allocation", [("TREND", .40), ("SNIPER", .40)])
@@ -31,32 +31,32 @@ def test_margin_allocation_is_ceiling_and_stop_risk_is_targeted(classification, 
     assert r.allocation_pct == pytest.approx(allocation)
     assert r.target_margin == pytest.approx(1000 * allocation)
     assert r.margin_required <= r.target_margin
-    assert r.estimated_loss_at_stop == pytest.approx(20.0)
-    assert r.risk_pct_of_balance == pytest.approx(5.0)
+    assert r.estimated_loss_at_stop == pytest.approx(2.4)
+    assert r.risk_pct_of_balance == pytest.approx(1.5)
 
 
-def test_twelve_usdt_wallet_uses_4_80_margin_cap_and_0_24_target_stop_risk():
+def test_twelve_usdt_wallet_uses_4_80_margin_cap_and_0_072_target_stop_risk():
     r = _size(balance=12.0, entry=100.0, stop_pct=1.0)
     assert r.target_margin == pytest.approx(4.80)
-    assert r.risk_budget_usdt == pytest.approx(0.24)
-    assert r.estimated_loss_at_stop == pytest.approx(0.24)
-    assert r.estimated_loss_at_stop <= r.target_margin * 0.07
+    assert r.risk_budget_usdt == pytest.approx(0.072)
+    assert r.estimated_loss_at_stop == pytest.approx(0.072)
+    assert r.estimated_loss_at_stop <= r.target_margin * 0.02
 
 
 def test_wider_structural_stop_reduces_quantity_with_allocated_margin_risk_budget():
     narrow = _size(balance=100, entry=100, stop_pct=.5)
     wide = _size(balance=100, entry=100, stop_pct=5.0)
     assert wide.quantity < narrow.quantity
-    assert wide.estimated_loss_at_stop == pytest.approx(2.0)
-    assert narrow.estimated_loss_at_stop == pytest.approx(2.0)
-    assert wide.risk_pct_of_balance <= 7.0
+    assert wide.estimated_loss_at_stop == pytest.approx(0.18)
+    assert narrow.estimated_loss_at_stop == pytest.approx(0.18)
+    assert wide.risk_pct_of_balance <= 2.0
 
 
 def test_total_wallet_balance_is_risk_basis_while_free_balance_caps_margin():
     r = _size(balance=30, risk_balance=100, entry=100, stop_pct=2.0)
     assert r.target_margin == pytest.approx(12.0)
-    assert r.risk_budget_usdt == pytest.approx(0.60)
-    assert r.estimated_loss_at_stop == pytest.approx(0.60)
+    assert r.risk_budget_usdt == pytest.approx(0.18)
+    assert r.estimated_loss_at_stop == pytest.approx(0.18)
     assert r.margin_required <= 15.0
 
 
@@ -90,8 +90,8 @@ def test_execution_recheck_accepts_quantity_within_account_risk_and_margin():
         stop_execution_buffer_pct=0,
     )
     assert check.required_margin == pytest.approx(25.0)
-    assert check.estimated_stop_loss == pytest.approx(5.0)
-    assert check.estimated_risk_pct == pytest.approx(5.0)
+    assert check.estimated_stop_loss == pytest.approx(1.5)
+    assert check.estimated_risk_pct == pytest.approx(1.5)
 
 
 def test_invalid_side_stop_and_leverage_fail_closed():
@@ -132,7 +132,7 @@ def test_allocated_margin_is_the_risk_denominator_when_enabled():
     )
     assert r.target_margin == pytest.approx(40.0)
     assert r.risk_balance_usdt == pytest.approx(40.0)
-    assert r.risk_budget_usdt == pytest.approx(2.0)
-    assert r.estimated_loss_at_stop == pytest.approx(2.0)
-    assert r.risk_pct_of_balance == pytest.approx(5.0)
-    assert r.estimated_loss_at_stop <= r.risk_balance_usdt * 0.07
+    assert r.risk_budget_usdt == pytest.approx(0.18)
+    assert r.estimated_loss_at_stop == pytest.approx(0.18)
+    assert r.risk_pct_of_balance == pytest.approx(1.5)
+    assert r.estimated_loss_at_stop <= r.risk_balance_usdt * 0.02
