@@ -1,8 +1,8 @@
 """Contract-aware risk-first sizing for BingX linear USDT perpetuals.
 
 20x is fixed. 30% of current Futures wallet equity is the uniform maximum margin allocation.
-Quantity is constrained by a 1.5% allocated-margin stop-risk target
-and an absolute 2.0% allocated-margin hard cap after execution buffer.
+Quantity is constrained by a 5.0% allocated-margin stop-risk target
+and an absolute 7.0% allocated-margin hard cap after execution buffer.
 """
 from __future__ import annotations
 
@@ -16,8 +16,8 @@ TRADE_ALLOCATION_PCT = 0.30
 STRONG_TRADE_ALLOCATION_PCT = 0.30
 # Fixed leverage and allocated-margin stop-risk policy.
 POLICY_LEVERAGE = 20
-TARGET_ACCOUNT_RISK_PCT = 1.50
-MAX_ACCOUNT_RISK_PCT = 2.00
+TARGET_ACCOUNT_RISK_PCT = 5.00
+MAX_ACCOUNT_RISK_PCT = 7.00
 
 STRONG_CLASSIFICATIONS = {
     "SNIPER",
@@ -131,9 +131,9 @@ def calculate_position_size(
     if not isfinite(lev_value) or lev_value != float(POLICY_LEVERAGE):
         raise ValueError("GGP policy requires exactly 20x leverage")
     if not (isfinite(target_risk) and 0 < target_risk <= MAX_ACCOUNT_RISK_PCT):
-        raise ValueError("target_risk_pct must be > 0 and <= 2.0")
+        raise ValueError("target_risk_pct must be > 0 and <= 7.0")
     if not (isfinite(max_risk) and target_risk <= max_risk <= MAX_ACCOUNT_RISK_PCT):
-        raise ValueError("max_risk_pct must be >= target risk and <= 2.0")
+        raise ValueError("max_risk_pct must be >= target risk and <= 7.0")
     direction = str(side or "").strip().upper()
     if direction not in {"BUY", "SELL"}:
         raise ValueError("side must be BUY or SELL")
