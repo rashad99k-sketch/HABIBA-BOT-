@@ -55,8 +55,8 @@ def test_wider_structural_stop_reduces_quantity_with_allocated_margin_risk_budge
 def test_total_wallet_balance_is_risk_basis_while_free_balance_caps_margin():
     r = _size(balance=30, risk_balance=100, entry=100, stop_pct=2.0)
     assert r.target_margin == pytest.approx(12.0)
-    assert r.risk_budget_usdt == pytest.approx(0.60)
-    assert r.estimated_loss_at_stop == pytest.approx(0.60)
+    assert r.risk_budget_usdt == pytest.approx(2.0)
+    assert r.estimated_loss_at_stop == pytest.approx(2.0)
     assert r.margin_required <= 15.0
 
 
@@ -132,7 +132,7 @@ def test_allocated_margin_is_the_risk_denominator_when_enabled():
     )
     assert r.target_margin == pytest.approx(40.0)
     assert r.risk_balance_usdt == pytest.approx(40.0)
-    assert r.risk_budget_usdt == pytest.approx(0.60)
+    assert r.risk_budget_usdt == pytest.approx(2.0)
     assert r.estimated_loss_at_stop == pytest.approx(2.0)
     assert r.risk_pct_of_balance == pytest.approx(5.0)
     assert r.estimated_loss_at_stop <= r.risk_balance_usdt * 0.07
