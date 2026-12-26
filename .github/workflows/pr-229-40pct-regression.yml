@@ -7,6 +7,8 @@ on:
       - "ggp_position_sizing.py"
       - "ggpbot.py"
       - "test_*.py"
+      - ".github/workflows/position-sizing-regression.yml"
+      - ".github/workflows/sniper-v2-ci.yml"
       - ".github/workflows/pr-229-40pct-regression.yml"
   workflow_dispatch:
 
