@@ -62,6 +62,7 @@ def calculate_stop_risk(
     contract_size: float,
     risk_basis_usdt: float,
     stop_execution_buffer_pct: float = 0.05,
+    validate_geometry: bool = True,
 ) -> StopRiskMetrics:
     """Calculate stop risk once, with identical units and one execution buffer."""
     direction = str(side or "").strip().upper()
@@ -72,10 +73,11 @@ def calculate_stop_risk(
     qty = _finite_positive(quantity, "quantity")
     contracts = _finite_positive(contract_size, "contract_size")
     basis = _finite_positive(risk_basis_usdt, "risk_basis_usdt")
-    if direction == "BUY" and stop >= entry:
-        raise ValueError("BUY structural stop must be below entry")
-    if direction == "SELL" and stop <= entry:
-        raise ValueError("SELL structural stop must be above entry")
+    if validate_geometry:
+        if direction == "BUY" and stop >= entry:
+            raise ValueError("BUY structural stop must be below entry")
+        if direction == "SELL" and stop <= entry:
+            raise ValueError("SELL structural stop must be above entry")
     try:
         buffer_pct = float(stop_execution_buffer_pct)
     except (TypeError, ValueError, OverflowError) as exc:
