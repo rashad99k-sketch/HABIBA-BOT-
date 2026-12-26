@@ -1,0 +1,55 @@
+name: PR 229 - 40 Percent Allocation Regression
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "ggp_position_sizing.py"
+      - "ggpbot.py"
+      - "test_*.py"
+      - ".github/workflows/pr-229-40pct-regression.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  forty-percent-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+      - name: Compile Python sources
+        run: python -m compileall -q .
+      - name: Runtime preflight
+        env:
+          PAPER_MODE: "true"
+          ENABLE_LIVE_TRADING: "false"
+        run: python preflight.py
+      - name: Position sizing, lifecycle and Sniper regression
+        env:
+          PAPER_MODE: "true"
+          ENABLE_LIVE_TRADING: "false"
+        run: |
+          python -m pytest -q \
+            test_position_sizing.py \
+            test_position_sizing_policy.py \
+            test_margin_risk_policy_10pct.py \
+            test_recovery_lifecycle.py \
+            test_sniper_v2_integration.py
+      - name: Full test suite
+        env:
+          PAPER_MODE: "true"
+          ENABLE_LIVE_TRADING: "false"
+        run: python -m pytest -q
