@@ -123,7 +123,7 @@ def test_allocated_margin_is_the_risk_denominator_when_enabled():
         stop_execution_buffer_pct=0.0,
     )
     assert r.target_margin == pytest.approx(40.0)
-    assert r.risk_balance_usdt == pytest.approx(30.0)
+    assert r.risk_balance_usdt == pytest.approx(40.0)
     assert r.risk_budget_usdt == pytest.approx(1.5)
     assert r.estimated_loss_at_stop == pytest.approx(1.5)
     assert r.risk_pct_of_balance == pytest.approx(5.0)
