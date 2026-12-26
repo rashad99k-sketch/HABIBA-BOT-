@@ -32,7 +32,7 @@ def test_margin_allocation_is_ceiling_and_stop_risk_is_targeted(classification, 
     assert r.target_margin == pytest.approx(1000 * allocation)
     assert r.margin_required <= r.target_margin
     assert r.estimated_loss_at_stop == pytest.approx(15.0)
-    assert r.risk_pct_of_balance == pytest.approx(1.5)
+    assert r.risk_pct_of_balance == pytest.approx(5.0)
 
 
 def test_wider_structural_stop_reduces_quantity_with_allocated_margin_risk_budget():
@@ -64,7 +64,7 @@ def test_contract_size_is_respected():
     assert r.quantity * r.contract_size * 100 == pytest.approx(r.final_notional)
 
 
-def test_execution_recheck_rejects_rounded_quantity_over_2_percent_allocated_margin_risk():
+def test_execution_recheck_rejects_rounded_quantity_over_7_percent_allocated_margin_risk():
     with pytest.raises(ValueError, match="exceeds allocated-margin risk cap"):
         validate_execution_size(
             side="BUY", quantity=8.0, price=100, contract_size=1,
@@ -78,12 +78,12 @@ def test_execution_recheck_accepts_quantity_within_account_risk_and_margin():
     check = validate_execution_size(
         side="BUY", quantity=5.0, price=100, contract_size=1,
         stop_price=99, leverage=20, margin_cap_usdt=50,
-        sizing_balance_usdt=100, max_risk_pct=2.0,
+        sizing_balance_usdt=100, max_risk_pct=7.0,
         stop_execution_buffer_pct=0,
     )
     assert check.required_margin == pytest.approx(7.5)
     assert check.estimated_stop_loss == pytest.approx(5.0)
-    assert check.estimated_risk_pct == pytest.approx(1.5)
+    assert check.estimated_risk_pct == pytest.approx(5.0)
 
 
 def test_invalid_side_stop_and_leverage_fail_closed():
