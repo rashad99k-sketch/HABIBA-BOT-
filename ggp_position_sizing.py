@@ -93,7 +93,7 @@ class PositionSize:
     risk_pct_of_balance: float = 0.0
     risk_balance_usdt: float = 0.0
     selected_risk_pct: float = TARGET_ACCOUNT_RISK_PCT
-    risk_tier: str = "RISK_5"
+    risk_tier: str = "RISK_3"
     risk_tier_reason: str = "direct_call_default"
 
 
