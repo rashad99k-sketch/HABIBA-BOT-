@@ -919,7 +919,7 @@ def test_medium_allocation_is_forty_percent_of_wallet_equity():
     assert result.target_margin == pytest.approx(400.0)
     assert result.target_notional == pytest.approx(8000.0)
     assert result.margin_required <= result.target_margin
-    assert result.risk_pct_of_balance <= 7.0
+    assert result.risk_pct_of_balance <= 2.0
     assert allocation_for_classification("TREND")[0] == pytest.approx(0.40)
 
 
@@ -930,7 +930,7 @@ def test_strong_classification_uses_uniform_forty_percent_allocation():
     assert result.allocation_pct == pytest.approx(0.40)
     assert result.target_margin == pytest.approx(400.0)
     assert result.margin_required <= result.target_margin
-    assert result.risk_pct_of_balance <= 7.0
+    assert result.risk_pct_of_balance <= 2.0
     # Setup classification no longer changes the allocation tier.
     assert effective_sizing_classification("SNIPER", strong_tier_authorized=False) == "TREND"
 
@@ -964,8 +964,8 @@ def test_wide_stop_reduces_position_to_account_risk_budget():
     # The 40% allocation is a margin ceiling; risk is held at the 5% target.
     assert result.margin_required < result.target_margin
     assert result.final_notional < result.target_notional
-    assert result.estimated_risk_pct == pytest.approx(5.0)
-    assert result.estimated_loss_at_stop == pytest.approx(0.15)
+    assert result.estimated_risk_pct == pytest.approx(1.5)
+    assert result.estimated_loss_at_stop == pytest.approx(0.045)
 
 
 # --------------------------------------------------------------------------- #
