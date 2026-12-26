@@ -10,6 +10,10 @@ def test_real_env_precedes_template():
     assert 'if os.path.isfile(ENV_FILE_PATH):' in BOT
     assert 'load_dotenv(dotenv_path=ENV_FILE_PATH, override=_dotenv_override)' in BOT
 def test_template_uses_single_sizing_balance_risk_budget():
-    assert 'MAX_TRADE_RISK_PCT=1.5' in TEMPLATE
-    assert 'applied exactly once' in TEMPLATE
-    assert 'WALLET TOTAL' in TEMPLATE
+    assert "PAPER_MODE=true" in TEMPLATE
+    assert "ENABLE_LIVE_TRADING=false" in TEMPLATE
+    assert "40% maximum margin allocation" in TEMPLATE
+    assert "5/6/7%" in TEMPLATE
+    assert "Missing or incomplete evidence defaults to 5%" in TEMPLATE
+    assert "7% requires exceptional" in TEMPLATE
+    assert "Do not override tiers from .env" in TEMPLATE

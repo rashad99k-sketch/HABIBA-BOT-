@@ -68,6 +68,7 @@ from ggp_position_sizing import (
     effective_sizing_classification,
     extract_leverage_value,
     is_strong_candidate,
+    select_risk_tier,
     validate_trade_geometry,
     validate_execution_size,
 )
@@ -90,7 +91,7 @@ from ggp_market_intelligence import (
 from ggp_institutional_bridge import build_liquidity_pools
 from location_authority import validate_location_zone
 from trend_momentum_authority import evaluate_trend_momentum_gate
-from macd_tsi_early_expansion_gate import evaluate_early_expansion_gate
+from macd_tsi_early_expansion_gate import evaluate_unified_momentum
 
 # Observational only: all routine trade-management decisions still come from
 # TradeManagementBoard / LiveTradeManager. This bounded feed never sends orders.
@@ -5861,7 +5862,7 @@ def open_position(side, amount, symbol, stop_loss=None, trade_id=None, managemen
                 margin_cap_usdt=target_margin_cap,
                 stop_execution_buffer_pct=stop_buffer_pct,
                 sizing_balance_usdt=safe_float(management_state.get("sizing_balance_usdt"), 0.0),
-                max_risk_pct=7.0,
+                max_risk_pct=safe_float(management_state.get("selected_risk_pct"), 0.0),
             )
             required_margin = execution_check.required_margin
             estimated_stop_loss = execution_check.estimated_stop_loss
@@ -6316,7 +6317,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 f"SL={structural_stop:.12g} TP1={float(tp1):.12g} TP2={float(tp2):.12g}"
             ) from geometry_exc
         # Compound every new trade from the latest TOTAL Futures wallet equity.
-        # 30% is the uniform maximum margin allocation; free margin is a separate
+        # 40% is the uniform maximum margin allocation; free margin is a separate
         # execution-feasibility gate and never becomes the sizing/risk denominator.
         if institutional_entry_ctx.get("sniper_v2") is True:
             if institutional_entry_ctx.get("sizing_balance_basis") != "WALLET_TOTAL":
@@ -6327,10 +6328,12 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 paper_wallet_balance=paper.get("balance", 0.0),
                 paper_mode=PAPER_MODE,
             )
+            free_balance_source = "SNIPER_WALLET_FREE_MARGIN_SNAPSHOT"
             balance_ts = time.time()
         else:
-            free_balance, balance_source, balance_ts = get_available_balance_snapshot()
+            free_balance, free_balance_source, balance_ts = get_available_balance_snapshot()
             wallet_balance = safe_float(get_balance_safe(), 0.0)
+            balance_source = "PAPER_WALLET_BALANCE" if PAPER_MODE else "BINGX_FUTURES_TOTAL_USDT"
         if wallet_balance <= 0:
             raise ValueError("total Futures wallet equity unavailable; compounding sizing blocked")
         if free_balance <= 0:
@@ -6339,13 +6342,14 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 f"free={free_balance:.4f}"
             )
         balance = wallet_balance
-        target_margin = wallet_balance * 0.30
+        target_margin = wallet_balance * 0.40
         risk_balance = target_margin
         if target_margin <= 0:
             raise ValueError("allocated margin risk basis is invalid")
         log_execution(
             f"[COMPOUNDING_SIZING_BASIS] wallet_equity={wallet_balance:.4f} "
-            f"allocation_30pct={target_margin:.4f} free_margin={free_balance:.4f}",
+            f"allocation_40pct={target_margin:.4f} free_margin={free_balance:.4f} "
+            f"wallet_source={balance_source} free_source={free_balance_source}",
             "INFO",
         )
         sym = normalize_symbol(symbol)
@@ -6360,20 +6364,89 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             market = {}
             contract_size = 1.0  # PAPER fallback only; LIVE must use exchange market metadata.
 
-        # A caller-supplied label such as SNIPER is not proof of setup quality.
-        # Setup labels cannot change the uniform 30% wallet allocation.
+        # Build trusted closed-candle evidence before choosing the risk tier.
+        # The same frame and decision are reused by sizing and entry authorization.
+        df, candle_diagnostic = resolve_entry_closed_candles(symbol, institutional_entry_ctx)
+        if df is None:
+            record_entry_data_rejection(symbol, side, candle_diagnostic)
+            log_execution(
+                f"[SIZING_REJECT] {symbol}: closed-candle evidence unavailable before risk selection: "
+                f"{candle_diagnostic.get('reason', 'OHLCV_EMPTY')}", "ERROR",
+            )
+            return False
+        primary_timeframe = str(INTERVAL).strip().lower()
+        if primary_timeframe not in {"15m", "15min", "15"}:
+            log_execution(
+                f"[ENTRY_BLOCKED] {symbol}: momentum authority requires M15, got {INTERVAL}",
+                "WARN",
+            )
+            return False
+
+        adx_series = compute_adx(df)
+        try:
+            adx_val = float(adx_series.iloc[-1]) if adx_series is not None and len(adx_series) else float("nan")
+        except (TypeError, ValueError, IndexError):
+            adx_val = float("nan")
+        if not math.isfinite(adx_val) or adx_val < 18.0:
+            adx_display = f"{adx_val:.2f}" if math.isfinite(adx_val) else "UNAVAILABLE"
+            log_execution(
+                f"[ENTRY_BLOCKED_ADX] {symbol} {side}: ADX={adx_display}; minimum=18.0. No order submitted.",
+                "WARN", debounce_key=f"entry_adx_floor:{symbol}:{side}", debounce_sec=10,
+            )
+            return False
+
+        momentum_decision = evaluate_unified_momentum(df, side)
+        momentum_state = str(momentum_decision.get("expansion_state") or momentum_decision.get("status", "WAIT")).upper()
+        log_execution(
+            f"[UNIFIED_MACD_TSI_MOMENTUM] {symbol} {side} state={momentum_state} "
+            f"reason={momentum_decision.get('decision_reason', momentum_decision.get('reason'))} "
+            f"macd_gap={momentum_decision.get('macd_gap')} tsi_gap={momentum_decision.get('tsi_gap')} "
+            f"macd_age={momentum_decision.get('macd_cross_age')} tsi_age={momentum_decision.get('tsi_cross_age')} "
+            f"ema20={momentum_decision.get('ema20')} ema50={momentum_decision.get('ema50')} "
+            f"ema9_extension_atr={momentum_decision.get('ema9_extension_atr')}",
+            "INFO" if momentum_state in {"EARLY_EXPANSION", "CONFIRMED_EXPANSION"} else "WARN",
+            debounce_key=f"unified_momentum:{symbol}:{side}:{momentum_state}", debounce_sec=10,
+        )
+        if momentum_state not in {"EARLY_EXPANSION", "CONFIRMED_EXPANSION"}:
+            log_execution(
+                f"[ENTRY_BLOCKED_MOMENTUM] {symbol} {side}: {momentum_state}; "
+                f"{momentum_decision.get('decision_reason', momentum_decision.get('reason'))}",
+                "WARN",
+            )
+            return False
+        momentum_decision["data_quality"] = "VALID_CLOSED_CANDLES"
+        momentum_decision["side"] = side
+
+        volume_expansion_ratio = 0.0
+        volume_expansion_confirmed = False
+        if "volume" in df.columns and len(df) >= 21:
+            volume_series = pd.to_numeric(df["volume"], errors="coerce")
+            prior_volume_mean = float(volume_series.iloc[-21:-1].mean())
+            latest_volume = float(volume_series.iloc[-1])
+            if math.isfinite(prior_volume_mean) and prior_volume_mean > 0 and math.isfinite(latest_volume):
+                volume_expansion_ratio = latest_volume / prior_volume_mean
+                volume_expansion_confirmed = volume_expansion_ratio >= 1.50
+
+        risk_context = dict(institutional_entry_ctx)
+        risk_context.update({
+            "side": side,
+            "data_quality": "VALID_CLOSED_CANDLES",
+            "momentum_decision": momentum_decision,
+            "ema_alignment": momentum_decision.get("ema_alignment"),
+            "volume_expansion_ratio": volume_expansion_ratio,
+            "volume_expansion_confirmed": volume_expansion_confirmed,
+            "price_extended": momentum_state == "EXTENDED_WAIT_RETEST",
+        })
+
         if institutional_entry_ctx.get("sniper_v2") is True:
             if classification != "SNIPER_V2" or institutional_entry_ctx.get("sizing_balance_basis") != "WALLET_TOTAL":
                 raise ValueError("SNIPER_V2_SIZING_POLICY_CONTEXT_INVALID")
-            strong_tier_authorized = False
-        else:
-            strong_tier_authorized = bool(
-                institutional_entry_ctx.get("capital_allocation_tier") == "STRONG_60_PERCENT"
-                and institutional_entry_ctx.get("sizing_eligible_strong") is True
-            )
+        # Every setup uses the same 40% allocation. Setup classification does
+        # not grant a different margin ceiling.
         sizing_classification = effective_sizing_classification(
-            classification, strong_tier_authorized=strong_tier_authorized
+            classification, strong_tier_authorized=False
         )
+        risk_tier_decision = select_risk_tier(risk_context)
         sizing = calculate_position_size(
             classification=sizing_classification,
             available_balance=balance,
@@ -6385,6 +6458,10 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             stop_execution_buffer_pct=STOP_EXECUTION_BUFFER_PCT,
             risk_balance_usdt=risk_balance,
             risk_on_allocated_margin=True,
+            target_risk_pct=risk_tier_decision.selected_risk_pct,
+            max_risk_pct=risk_tier_decision.selected_risk_pct,
+            risk_tier=risk_tier_decision.tier,
+            risk_tier_reason=risk_tier_decision.reason,
         )
         qty = sizing.quantity
         if not PAPER_MODE:
@@ -6481,9 +6558,10 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         target_margin_cap = balance * sizing.allocation_pct
         if margin > target_margin_cap * 1.000001:
             raise ValueError("rounded quantity exceeds configured margin allocation cap")
-        if risk_pct_of_balance > 7.0 + 1e-8:
+        if risk_pct_of_balance > sizing.selected_risk_pct + 1e-8:
             raise ValueError(
-                f"rounded quantity stop risk {risk_pct_of_balance:.4f}% exceeds allocated-margin hard cap 7.0000%"
+                f"rounded quantity stop risk {risk_pct_of_balance:.4f}% exceeds selected "
+                f"allocated-margin tier {sizing.risk_tier}={sizing.selected_risk_pct:.2f}%"
             )
         min_qty = ((market.get("limits") or {}).get("amount") or {}).get("min") if market else None
         min_cost = ((market.get("limits") or {}).get("cost") or {}).get("min") if market else None
@@ -6494,7 +6572,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
 
         margin_percent = sizing.allocation_pct
         notional = actual_notional
-        trade_type_label = "STRONG" if margin_percent >= 0.60 else "STANDARD"
+        trade_type_label = sizing.risk_tier
         # Structured, auditable proof that the allocation reached the order:
         # target (from the real available balance) vs the actual exchange quantity.
         min_notional = float(min_cost) if min_cost is not None else 0.0
@@ -6503,7 +6581,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "[POSITION_SIZING_AUDIT]\n"
             f"  Symbol: {sym}\n"
             f"  Direction: {side}\n"
-            f"  Sizing Balance Basis: {'WALLET_TOTAL' if institutional_entry_ctx.get('sniper_v2') is True else 'AVAILABLE_FREE'}\n"
+            f"  Sizing Balance Basis: WALLET_TOTAL_EQUITY\n"
             f"  Sizing Balance: {balance:.4f} USDT\n"
             f"  Balance Source: {balance_source}\n"
             f"  Balance Timestamp: {balance_ts:.3f}\n"
@@ -6520,10 +6598,14 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             f"  Sizing Difference: margin_target_minus_actual={sizing.target_margin - expected_margin:+.4f} USDT "
             f"(achieved={sizing.margin_achieved_ratio*100:.1f}%)\n"
             f"  Binding Constraint: {sizing.binding_constraint}\n"
+            f"  Selected Risk Tier: {sizing.risk_tier} ({sizing.selected_risk_pct:.2f}%)\n"
+            f"  Risk Tier Evidence: {sizing.risk_tier_reason}\n"
+            f"  Risk Budget: {sizing.risk_budget_usdt:.6f} USDT\n"
+            f"  Actual Risk: {risk_pct_of_balance:.4f}% of allocated margin\n"
             f"  Minimum Notional: {min_notional:.4f}\n"
             f"  Contract Size: {contract_size:g}\n"
             f"  Stop Loss Estimate: {estimated_stop_loss:.4f} USDT "
-            f"({risk_pct_of_balance:.3f}% of sizing balance; target=5.00%, hard cap=7.00%)\n"
+            f"({risk_pct_of_balance:.3f}% of allocated margin; selected={sizing.selected_risk_pct:.2f}%)\n"
             f"  Native SL Check: pending exchange verification\n"
             f"  Final Status: PASS",
             "INFO"
@@ -6532,98 +6614,11 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         log_execution(f"[SIZING_REJECT] {symbol}: {type(sizing_exc).__name__}: {sizing_exc}", "ERROR")
         return False
     institutional_ctx = _get_institutional_entry_context()
-    if not PAPER_MODE and MODE_LIVE and institutional_ctx:
-        df, candle_diagnostic = resolve_entry_closed_candles(symbol, institutional_ctx)
-        if df is None:
-            record_entry_data_rejection(symbol, side, candle_diagnostic)
-            log_execution(
-                f"[ENTRY] {candle_diagnostic.get('reason', 'OHLCV_EMPTY')} for authorized "
-                f"institutional setup; LIVE blocked",
-                "ERROR",
-            )
-            return False
-    else:
-        # Preserve the existing PAPER and legacy/manual data path.
-        df = get_ohlcv_safe(symbol, 100)
-
-    # Hard entry gate shared by every strategy and both BUY/SELL directions.
-    # ADX period remains the compute_adx default (14); 18.0 is the minimum
-    # strength threshold. Missing, invalid, or insufficient ADX data fails closed.
-    MIN_ENTRY_ADX = 18.0
-    adx_series = compute_adx(df) if df is not None else None
-    try:
-        adx_val = float(adx_series.iloc[-1]) if adx_series is not None and len(adx_series) > 0 else float("nan")
-    except (TypeError, ValueError, IndexError):
-        adx_val = float("nan")
-    if not math.isfinite(adx_val) or adx_val < MIN_ENTRY_ADX:
-        adx_display = f"{adx_val:.2f}" if math.isfinite(adx_val) else "UNAVAILABLE"
-        log_execution(
-            f"[ENTRY_BLOCKED_ADX] {symbol} {side}: ADX={adx_display}; "
-            f"minimum required={MIN_ENTRY_ADX:.1f}. No order submitted.",
-            "WARN",
-            debounce_key=f"entry_adx_floor:{symbol}:{side}",
-            debounce_sec=10,
-        )
-        return False
-    log_execution(
-        f"[ENTRY_ADX_PASS] {symbol} {side}: ADX={adx_val:.2f} >= {MIN_ENTRY_ADX:.1f}",
-        "INFO",
-        debounce_key=f"entry_adx_pass:{symbol}:{side}",
-        debounce_sec=10,
-    )
-
+    # Validated closed-candle data and ADX were computed once before sizing; reuse the same snapshot.
     if not PAPER_MODE and MODE_LIVE:
         institutional_ctx = _get_institutional_entry_context()
         if institutional_ctx:
-            # The authorized institutional frame is the validated, closed M15 frame.
-            # Do not let a lower-timeframe setup or reversal label override the
-            # primary trend; MACD and TSI must independently support the same side.
-            # The authoritative strategy candle interval is the configured exchange
-            # interval; scanner refresh cadence is a separate setting and must never
-            # be treated as evidence that the underlying candles are M15.
-            primary_timeframe = str(INTERVAL).strip().lower()
-            is_primary_m15 = primary_timeframe in {"15m", "15min", "15"}
-            if not is_primary_m15:
-                momentum_gate = {
-                    "status": "WAIT",
-                    "reason": "PRIMARY_TIMEFRAME_NOT_M15",
-                    "trend": "UNKNOWN",
-                    "macd": "UNKNOWN",
-                    "tsi": "UNKNOWN",
-                }
-            else:
-                # Require a genuinely fresh MACD/TSI signal-line cross before
-                # allowing the existing trend/structure authorization to proceed.
-                # This timing gate is additive; it does not replace strategy proof.
-                early_gate = evaluate_early_expansion_gate(df, side)
-                early_status = str(early_gate.get("status", "WAIT")).upper()
-                log_execution(
-                    f"[MACD_TSI_EARLY_EXPANSION] {symbol} {side} status={early_status} "
-                    f"reason={early_gate.get('reason')} "
-                    f"macd_age={early_gate.get('macd_cross_age')} "
-                    f"tsi_age={early_gate.get('tsi_cross_age')} "
-                    f"move_atr={early_gate.get('move_from_cross_atr')} "
-                    f"ema9_extension_atr={early_gate.get('ema9_extension_atr')}",
-                    "INFO" if early_status == "ACCEPT" else "WARN",
-                    debounce_key=f"macd_tsi_early:{symbol}:{side}:{early_status}:{early_gate.get('reason')}",
-                    debounce_sec=10,
-                )
-                if early_status != "ACCEPT":
-                    return False
-                momentum_gate = evaluate_trend_momentum_gate(df, side)
-            gate_status = str(momentum_gate.get("status", "WAIT")).upper()
-            log_execution(
-                f"[TREND_MOMENTUM_GATE] {symbol} {side} status={gate_status} "
-                f"reason={momentum_gate.get('reason')} "
-                f"trend={momentum_gate.get('trend', 'UNKNOWN')} "
-                f"macd={momentum_gate.get('macd', 'UNKNOWN')} "
-                f"tsi={momentum_gate.get('tsi', 'UNKNOWN')}",
-                "INFO" if gate_status == "ACCEPT" else "WARN",
-                debounce_key=f"trend_momentum_gate:{symbol}:{side}:{gate_status}:{momentum_gate.get('reason')}",
-                debounce_sec=10,
-            )
-            if gate_status != "ACCEPT":
-                return False
+            # Unified closed-candle MACD/TSI and EMA20/EMA50 authority already passed before sizing.
             setup = str(institutional_ctx.get("setup_type", "")).upper()
             evidence = [str(x).lower() for x in institutional_ctx.get("evidence", [])]
             if setup in ("REVERSAL_ENGINE", "LIQUIDITY_SWEEP_REVERSAL"):
@@ -6747,8 +6742,11 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 estimated_stop_loss / max(risk_balance, 1e-12) * 100.0
             ),
             "risk_balance_usdt": risk_balance,
-            "target_account_risk_pct": 5.00,
-            "max_account_risk_pct": 7.00,
+            "target_account_risk_pct": sizing.selected_risk_pct,
+            "max_account_risk_pct": sizing.selected_risk_pct,
+            "selected_risk_pct": sizing.selected_risk_pct,
+            "risk_tier": sizing.risk_tier,
+            "risk_tier_reason": sizing.risk_tier_reason,
             "trade_type": trade_type, "entry_type": entry_type, "be_done": False,
             "zone_event": "INSIDE_ZONE" if safe_float(institutional_entry_ctx.get("entry_zone_low"), 0.0) > 0 else "INSUFFICIENT_DATA",
             "zone_event_last_candle_ts": 0.0,
@@ -6836,9 +6834,13 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         "margin_allocation_pct": margin_percent, "position_leverage": LEVERAGE,
         "estimated_stop_loss_usdt": sizing.estimated_loss_at_stop,
         "estimated_stop_loss_pct_of_balance": sizing.risk_pct_of_balance,
-        "target_account_risk_pct": 5.00,
-        "max_account_risk_pct": 7.00,
-        "max_risk_usdt": risk_balance * 0.07,
+        "target_account_risk_pct": sizing.selected_risk_pct,
+        "max_account_risk_pct": sizing.selected_risk_pct,
+        "selected_risk_pct": sizing.selected_risk_pct,
+        "risk_tier": sizing.risk_tier,
+        "risk_tier_reason": sizing.risk_tier_reason,
+        "risk_budget_usdt": sizing.risk_budget_usdt,
+        "max_risk_usdt": sizing.risk_budget_usdt,
         "max_margin_allocation_usdt": sizing.target_margin,
         "stop_execution_buffer_pct": STOP_EXECUTION_BUFFER_PCT,
         "sizing_balance_usdt": risk_balance,
@@ -6878,8 +6880,11 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 estimated_stop_loss / max(risk_balance, 1e-12) * 100.0
             ),
             "risk_balance_usdt": risk_balance,
-            "target_account_risk_pct": 5.00,
-            "max_account_risk_pct": 7.00,
+            "target_account_risk_pct": sizing.selected_risk_pct,
+            "max_account_risk_pct": sizing.selected_risk_pct,
+            "selected_risk_pct": sizing.selected_risk_pct,
+            "risk_tier": sizing.risk_tier,
+            "risk_tier_reason": sizing.risk_tier_reason,
             "trade_type": trade_type, "entry_type": entry_type, "be_done": False,
             "zone_event": "INSIDE_ZONE" if safe_float(institutional_entry_ctx.get("entry_zone_low"), 0.0) > 0 else "INSUFFICIENT_DATA",
             "zone_event_last_candle_ts": 0.0,
@@ -6994,18 +6999,34 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         actual_risk_pct = actual_stop_loss / max(risk_balance, 1e-12) * 100.0
         STATE.update({"estimated_stop_loss_usdt": actual_stop_loss,
                       "estimated_stop_loss_pct_of_balance": actual_risk_pct})
-        if actual_risk_pct > 7.0 + 1e-8:
+        actual_margin = qty * contract_size * price / LEVERAGE
+        margin_cap_breach = actual_margin > sizing.target_margin * 1.000001
+        risk_cap_breach = actual_risk_pct > sizing.selected_risk_pct + 1e-8
+        STATE.update({
+            "estimated_stop_loss_usdt": actual_stop_loss,
+            "estimated_stop_loss_pct_of_balance": actual_risk_pct,
+            "margin_allocated": actual_margin,
+            "actual_margin_cap_usdt": sizing.target_margin,
+            "actual_risk_pct": actual_risk_pct,
+        })
+        if risk_cap_breach or margin_cap_breach:
+            breach_reason = (
+                "POST_FILL_RISK_AND_MARGIN_CAP_BREACH" if risk_cap_breach and margin_cap_breach
+                else "POST_FILL_RISK_CAP_BREACH" if risk_cap_breach
+                else "POST_FILL_MARGIN_CAP_BREACH"
+            )
             log_execution(
-                f"[POST_FILL_RISK_BREACH] {symbol}: actual fill risk={actual_risk_pct:.4f}% "
-                f"exceeds 7.00% allocated-margin cap; requesting one verified safety close",
+                f"[POST_FILL_LIMIT_BREACH] {symbol}: actual_risk={actual_risk_pct:.4f}%/"
+                f"{sizing.selected_risk_pct:.2f}% actual_margin={actual_margin:.6f}/"
+                f"{sizing.target_margin:.6f} USDT; requesting one verified safety close",
                 "CRITICAL",
             )
-            closed = safe_close_position(symbol, close_reason="POST_FILL_RISK_CAP_BREACH")
+            closed = safe_close_position(symbol, close_reason=breach_reason)
             if closed and STATE.get("close_verified"):
-                finalize_trade_with_reality(symbol, close_reason="POST_FILL_RISK_CAP_BREACH")
+                finalize_trade_with_reality(symbol, close_reason=breach_reason)
                 return False
             STATE.update({"recovery_hold": True, "execution_unresolved": True,
-                          "recovery_reason": "POST_FILL_RISK_CAP_BREACH_CLOSE_UNVERIFIED"})
+                          "recovery_reason": f"{breach_reason}_CLOSE_UNVERIFIED"})
             globals()["RECOVERY_BLOCK_ENTRIES"] = True
             return False
         update_position_dashboard(symbol, side, price, qty)
@@ -11028,6 +11049,20 @@ def smart_opportunity_selection():
                 "setup_type": setup,
                 "event_id": item.get("event_id"),
                 "evidence": evidence,
+                "side": side,
+                "score": safe_float(item.get("score"), 0.0),
+                "data_quality": str(item.get("data_quality") or "UNKNOWN"),
+                "market_structure": dict(item.get("market_structure") or {}),
+                "order_block": dict(item.get("order_block") or {}),
+                "order_block_state": str(item.get("order_block_state") or "UNKNOWN"),
+                "fvg": dict(item.get("fvg") or {}),
+                "golden_zone": dict(item.get("golden_zone") or {}),
+                "liquidity": dict(item.get("liquidity") or {}),
+                "volume_confirmed": item.get("volume_confirmed") is True,
+                "entry_behavior_confidence": safe_float(item.get("entry_behavior_confidence"), 0.0),
+                "market_intelligence": dict(market_intelligence),
+                "pullback_type": next((x.split(":", 1)[0] for x in evidence
+                                        if any(t in x.lower() for t in ("pullback:", "retest:", "micro_pullback:"))), None),
                 "structural_stop": float(sl),
                 "trading_mode": str(item.get("trading_mode") or market_intelligence.get("mode") or "UNCLASSIFIED"),
                 "entry_behavior": str(item.get("entry_behavior") or market_intelligence.get("entry_behavior") or "WAIT_FOR_STRUCTURE"),
@@ -11058,7 +11093,7 @@ def smart_opportunity_selection():
             try:
                 is_strong = is_strong_candidate(item)
                 sizing_class = "SNIPER" if is_strong else "TREND"
-                item["capital_allocation_tier"] = "STRONG_60_PERCENT" if is_strong else "STANDARD_50_PERCENT"
+                item["capital_allocation_tier"] = "UNIFORM_40_PERCENT"
                 _INSTITUTIONAL_ENTRY_CONTEXT["capital_allocation_tier"] = item["capital_allocation_tier"]
                 _INSTITUTIONAL_ENTRY_CONTEXT["sizing_eligible_strong"] = bool(is_strong)
                 ok = execute_entry(side, exchange_sym, price, float(sl), float(tp1), float(tp2),
