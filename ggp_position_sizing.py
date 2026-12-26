@@ -1,6 +1,6 @@
 """Contract-aware risk-first sizing for BingX linear USDT perpetuals.
 
-20x is fixed. 30% of current Futures wallet equity is the uniform maximum margin allocation.
+20x is fixed. 40% of current Futures wallet equity is the uniform maximum margin allocation.
 Quantity is constrained by a 5.0% allocated-margin stop-risk target
 and an absolute 7.0% allocated-margin hard cap after execution buffer.
 """
@@ -12,8 +12,8 @@ from typing import Any
 
 
 # Margin allocation is a ceiling, never a target that overrides stop risk.
-TRADE_ALLOCATION_PCT = 0.30
-STRONG_TRADE_ALLOCATION_PCT = 0.30
+TRADE_ALLOCATION_PCT = 0.40
+STRONG_TRADE_ALLOCATION_PCT = 0.40
 # Fixed leverage and allocated-margin stop-risk policy.
 POLICY_LEVERAGE = 20
 TARGET_ACCOUNT_RISK_PCT = 5.00
@@ -38,8 +38,8 @@ def _finite_positive(value: Any, name: str) -> float:
 
 
 def allocation_for_classification(classification: str) -> tuple[float, str]:
-    """Return a uniform 30% margin ceiling for every setup classification."""
-    return TRADE_ALLOCATION_PCT, "UNIFORM_30_PERCENT_MARGIN"
+    """Return a uniform 40% margin ceiling for every setup classification."""
+    return TRADE_ALLOCATION_PCT, "UNIFORM_40_PERCENT_MARGIN"
 
 
 
@@ -62,7 +62,7 @@ def validate_trade_geometry(*, side: str, entry_price: float, stop_price: float,
         raise ValueError("SELL geometry requires TP2 < TP1 < Entry < SL")
 
 def effective_sizing_classification(requested: str, *, strong_tier_authorized: bool) -> str:
-    """Prevent caller labels/manual routes from receiving the 60% tier by themselves."""
+    """Keep strong-setup authorization separate; margin allocation remains uniformly 40%."""
     label = str(requested or "TREND").strip().upper()
     if label in STRONG_CLASSIFICATIONS and not strong_tier_authorized:
         return "TREND"
@@ -105,7 +105,7 @@ def calculate_position_size(
 ) -> PositionSize:
     """Risk-first sizing for linear USDT perpetuals.
 
-    30% of current wallet equity is a hard margin ceiling. Quantity is sized so
+    40% of current wallet equity is a hard margin ceiling. Quantity is sized so
     estimated loss at the unchanged structural stop (including execution buffer) is
     target_risk_pct of allocated margin and can never exceed max_risk_pct.
     """

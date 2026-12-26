@@ -6316,7 +6316,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 f"SL={structural_stop:.12g} TP1={float(tp1):.12g} TP2={float(tp2):.12g}"
             ) from geometry_exc
         # Compound every new trade from the latest TOTAL Futures wallet equity.
-        # 30% is the uniform maximum margin allocation; free margin is a separate
+        # 40% is the uniform maximum margin allocation; free margin is a separate
         # execution-feasibility gate and never becomes the sizing/risk denominator.
         if institutional_entry_ctx.get("sniper_v2") is True:
             if institutional_entry_ctx.get("sizing_balance_basis") != "WALLET_TOTAL":
@@ -6339,13 +6339,13 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 f"free={free_balance:.4f}"
             )
         balance = wallet_balance
-        target_margin = wallet_balance * 0.30
+        target_margin = wallet_balance * 0.40
         risk_balance = target_margin
         if target_margin <= 0:
             raise ValueError("allocated margin risk basis is invalid")
         log_execution(
             f"[COMPOUNDING_SIZING_BASIS] wallet_equity={wallet_balance:.4f} "
-            f"allocation_30pct={target_margin:.4f} free_margin={free_balance:.4f}",
+            f"allocation_40pct={target_margin:.4f} free_margin={free_balance:.4f}",
             "INFO",
         )
         sym = normalize_symbol(symbol)
@@ -6361,7 +6361,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             contract_size = 1.0  # PAPER fallback only; LIVE must use exchange market metadata.
 
         # A caller-supplied label such as SNIPER is not proof of setup quality.
-        # Setup labels cannot change the uniform 30% wallet allocation.
+        # Setup labels cannot change the uniform 40% wallet allocation.
         if institutional_entry_ctx.get("sniper_v2") is True:
             if classification != "SNIPER_V2" or institutional_entry_ctx.get("sizing_balance_basis") != "WALLET_TOTAL":
                 raise ValueError("SNIPER_V2_SIZING_POLICY_CONTEXT_INVALID")

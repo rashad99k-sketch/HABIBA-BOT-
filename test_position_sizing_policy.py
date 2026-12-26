@@ -25,7 +25,7 @@ def test_policy_is_fixed_20x_with_5_percent_target_and_7_percent_hard_cap():
     assert MAX_ACCOUNT_RISK_PCT == pytest.approx(7.0)
 
 
-@pytest.mark.parametrize("classification,allocation", [("TREND", .30), ("SNIPER", .30)])
+@pytest.mark.parametrize("classification,allocation", [("TREND", .40), ("SNIPER", .40)])
 def test_margin_allocation_is_ceiling_and_stop_risk_is_targeted(classification, allocation):
     r = _size(balance=1000, entry=100, stop_pct=1.0, classification=classification)
     assert r.allocation_pct == pytest.approx(allocation)
@@ -46,9 +46,9 @@ def test_wider_structural_stop_reduces_quantity_with_allocated_margin_risk_budge
 
 def test_total_wallet_balance_is_risk_basis_while_free_balance_caps_margin():
     r = _size(balance=30, risk_balance=100, entry=100, stop_pct=2.0)
-    assert r.target_margin == pytest.approx(9.0)
-    assert r.risk_budget_usdt == pytest.approx(0.45)
-    assert r.estimated_loss_at_stop == pytest.approx(0.45)
+    assert r.target_margin == pytest.approx(12.0)
+    assert r.risk_budget_usdt == pytest.approx(0.60)
+    assert r.estimated_loss_at_stop == pytest.approx(0.60)
     assert r.margin_required <= 15.0
 
 
@@ -95,8 +95,8 @@ def test_invalid_side_stop_and_leverage_fail_closed():
 
 
 def test_margin_allocation_tiers_and_authorization():
-    assert allocation_for_classification("TREND")[0] == pytest.approx(.30)
-    assert allocation_for_classification("SNIPER")[0] == pytest.approx(.30)
+    assert allocation_for_classification("TREND")[0] == pytest.approx(.40)
+    assert allocation_for_classification("SNIPER")[0] == pytest.approx(.40)
     assert effective_sizing_classification("SNIPER", strong_tier_authorized=False) == "TREND"
 
 
@@ -122,8 +122,8 @@ def test_allocated_margin_is_the_risk_denominator_when_enabled():
         entry_price=100.0, stop_price=99.0, side="BUY", leverage=20,
         stop_execution_buffer_pct=0.0,
     )
-    assert r.target_margin == pytest.approx(30.0)
-    assert r.risk_balance_usdt == pytest.approx(30.0)
+    assert r.target_margin == pytest.approx(40.0)
+    assert r.risk_balance_usdt == pytest.approx(40.0)
     assert r.risk_budget_usdt == pytest.approx(1.5)
     assert r.estimated_loss_at_stop == pytest.approx(1.5)
     assert r.risk_pct_of_balance == pytest.approx(5.0)
