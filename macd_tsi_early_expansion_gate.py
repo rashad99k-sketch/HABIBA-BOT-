@@ -172,3 +172,105 @@ def evaluate_early_expansion_gate(frame: Any, side: str) -> dict[str, Any]:
                 **diagnostics}
     return {"status": "ACCEPT", "reason": "FRESH_SYNCHRONIZED_MACD_TSI_EARLY_EXPANSION",
             **diagnostics}
+
+
+def evaluate_unified_momentum(frame: Any, side: str) -> dict[str, Any]:
+    """Evaluate closed-candle MACD/TSI expansion and EMA20/EMA50 alignment.
+
+    Recent synchronized crosses and zero-line crossings are diagnostics, not
+    mandatory entry conditions. The caller must pass a validated closed frame.
+    """
+    direction = str(side or "").strip().upper()
+    if direction not in {"BUY", "SELL"}:
+        return {"status": "INVALID_DATA", "reason": "INVALID_ENTRY_SIDE"}
+    required = {"high", "low", "close"}
+    if not isinstance(frame, pd.DataFrame) or not required.issubset(frame.columns):
+        return {"status": "INVALID_DATA", "reason": "CLOSED_CANDLE_DATA_UNAVAILABLE"}
+    x = frame.loc[:, ["high", "low", "close"]].copy().reset_index(drop=True)
+    for col in x.columns:
+        x[col] = pd.to_numeric(x[col], errors="coerce")
+    if len(x) < MIN_CLOSED_BARS or x.isna().any().any():
+        return {"status": "INVALID_DATA", "reason": "INSUFFICIENT_VALID_CLOSED_HISTORY",
+                "data_quality": "INVALID_DATA", "bars": int(len(x))}
+    if not all(math.isfinite(float(v)) for v in x.to_numpy().ravel()):
+        return {"status": "INVALID_DATA", "reason": "INVALID_CLOSED_CANDLE_VALUES"}
+    if (x[["high", "low", "close"]] <= 0).any().any() or (x["high"] < x["low"]).any():
+        return {"status": "INVALID_DATA", "reason": "INVALID_CLOSED_CANDLE_GEOMETRY"}
+
+    close = x["close"]
+    macd = _ema(close, MACD_FAST) - _ema(close, MACD_SLOW)
+    macd_signal = _ema(macd, MACD_SIGNAL)
+    histogram = macd - macd_signal
+    delta = close.diff()
+    smooth = _ema(_ema(delta, TSI_LONG), TSI_SHORT)
+    smooth_abs = _ema(_ema(delta.abs(), TSI_LONG), TSI_SHORT)
+    tsi = 100.0 * smooth / smooth_abs.replace(0.0, float("nan"))
+    tsi_signal = _ema(tsi, TSI_SIGNAL)
+    atr = _atr_series(x)
+    values = (macd.iloc[-1], macd_signal.iloc[-1], histogram.iloc[-1],
+              tsi.iloc[-1], tsi_signal.iloc[-1], atr.iloc[-1])
+    if not all(math.isfinite(float(value)) for value in values) or float(atr.iloc[-1]) <= 0:
+        return {"status": "INVALID_DATA", "reason": "INDICATOR_WARMUP_OR_INVALID",
+                "data_quality": "INVALID_DATA"}
+
+    sign = 1.0 if direction == "BUY" else -1.0
+    macd_gap = float((macd - macd_signal).iloc[-1] * sign)
+    tsi_gap = float((tsi - tsi_signal).iloc[-1] * sign)
+    macd_slope = float((macd.iloc[-1] - macd.iloc[-2]) * sign)
+    tsi_slope = float((tsi.iloc[-1] - tsi.iloc[-2]) * sign)
+    histogram_slope = float((histogram.iloc[-1] - histogram.iloc[-2]) * sign)
+    improving = macd_slope > 0 and tsi_slope > 0
+    expanding = macd_gap > 0 and tsi_gap > 0 and improving and histogram_slope > 0
+    opposing = (macd_gap < 0 and tsi_gap < 0 and macd_slope < 0
+                and tsi_slope < 0 and histogram_slope < 0)
+
+    atr_value = float(atr.iloc[-1])
+    ema9 = _ema(close, EMA_REFERENCE)
+    ema20 = _ema(close, 20)
+    ema50 = _ema(close, 50)
+    ema9_extension = float((close.iloc[-1] - ema9.iloc[-1]) * sign / atr_value)
+    ema20_slope = float((ema20.iloc[-1] - ema20.iloc[-6]) * sign)
+    ema_aligned = bool(
+        (ema20.iloc[-1] > ema50.iloc[-1] and ema20_slope > 0)
+        if direction == "BUY"
+        else (ema20.iloc[-1] < ema50.iloc[-1] and ema20_slope < 0)
+    )
+    macd_cross_age = _cross_age(macd, macd_signal, direction)
+    tsi_cross_age = _cross_age(tsi, tsi_signal, direction)
+
+    if opposing:
+        state = "OPPOSING_MOMENTUM"
+    elif ema9_extension > MAX_EMA9_EXTENSION_ATR:
+        state = "EXTENDED_WAIT_RETEST"
+    elif expanding and macd_cross_age is not None and tsi_cross_age is not None:
+        state = "CONFIRMED_EXPANSION"
+    elif expanding or improving:
+        state = "EARLY_EXPANSION"
+    elif macd_slope > 0 or tsi_slope > 0 or histogram_slope > 0:
+        state = "EARLY_TURN"
+    else:
+        state = "WAIT"
+
+    timestamp = None
+    if "timestamp" in frame.columns and len(frame):
+        timestamp = int(pd.to_numeric(frame["timestamp"], errors="coerce").iloc[-1])
+    elif len(frame.index):
+        timestamp = str(frame.index[-1])
+    return {
+        "status": state, "expansion_state": state, "decision_reason": state,
+        "data_quality": "VALID_CLOSED_CANDLES", "opposing": opposing, "side": direction,
+        "macd": float(macd.iloc[-1]), "macd_signal": float(macd_signal.iloc[-1]),
+        "histogram": float(histogram.iloc[-1]), "histogram_directional_slope": histogram_slope,
+        "macd_slope": macd_slope, "macd_gap": macd_gap,
+        "tsi": float(tsi.iloc[-1]), "tsi_signal": float(tsi_signal.iloc[-1]),
+        "tsi_slope": tsi_slope, "tsi_gap": tsi_gap,
+        "macd_cross_age": macd_cross_age, "tsi_cross_age": tsi_cross_age,
+        "atr": atr_value, "ema9": float(ema9.iloc[-1]),
+        "ema9_extension_atr": ema9_extension,
+        "ema20": float(ema20.iloc[-1]), "ema50": float(ema50.iloc[-1]),
+        "ema20_slope_directional": ema20_slope,
+        "ema_alignment": {"aligned": ema_aligned,
+            "direction": "BULLISH" if direction == "BUY" else "BEARISH",
+            "source": "TRUSTED_CLOSED_CANDLE_CALCULATION"},
+        "closed_candle_timestamp": timestamp,
+    }

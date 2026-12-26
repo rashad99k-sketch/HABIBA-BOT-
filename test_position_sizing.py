@@ -199,5 +199,5 @@ def test_medium_and_strong_allocations_are_margin_ceilings_under_risk_policy():
         stop_price=99, side="BUY", leverage=20)
     assert medium.margin_required <= medium.target_margin
     assert strong.margin_required <= strong.target_margin
-    assert medium.estimated_risk_pct <= 6.0
-    assert strong.estimated_risk_pct <= 6.0
+    assert medium.estimated_risk_pct <= 7.0
+    assert strong.estimated_risk_pct <= 7.0

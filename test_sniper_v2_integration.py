@@ -52,12 +52,12 @@ def test_sniper_v2_pauses_when_position_open(monkeypatch):
     monkeypatch.setitem(ggpbot.STATE, "open", False)
 
 
-def test_sniper_v2_uses_thirty_percent_wallet_target_and_allocated_margin_risk_at_twenty_x():
+def test_sniper_v2_uses_uniform_forty_percent_wallet_cap_and_allocated_margin_risk():
     from ggp_position_sizing import allocation_for_classification, calculate_position_size
 
     allocation, reason = allocation_for_classification("SNIPER_V2")
     assert allocation == pytest.approx(0.40)
-    assert reason == "UNIFORM_30_PERCENT_MARGIN"
+    assert reason == "UNIFORM_40_PERCENT_MARGIN"
 
     sizing = calculate_position_size(
         classification="SNIPER_V2",
@@ -69,11 +69,11 @@ def test_sniper_v2_uses_thirty_percent_wallet_target_and_allocated_margin_risk_a
         contract_size=1.0,
         stop_execution_buffer_pct=0.0,
     )
-    assert sizing.target_margin == pytest.approx(30.0)
-    assert sizing.target_notional == pytest.approx(600.0)
-    assert sizing.margin_required <= 30.0 + 1e-8
+    assert sizing.target_margin == pytest.approx(40.0)
+    assert sizing.target_notional == pytest.approx(800.0)
+    assert sizing.margin_required <= 40.0 + 1e-8
     assert sizing.final_notional <= sizing.target_notional
-    assert sizing.estimated_loss_at_stop <= 0.6
+    assert sizing.estimated_loss_at_stop <= 0.8
 
 
 def test_sniper_v2_wide_stop_resizes_to_account_risk_budget():

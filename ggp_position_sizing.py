@@ -1,7 +1,7 @@
 """Contract-aware risk-first sizing for BingX linear USDT perpetuals.
 
 20x is fixed. 40% of current Futures wallet equity is the uniform maximum margin allocation.
-Quantity is constrained by an evidence-selected 3/4/5/6% allocated-margin risk budget.
+Quantity is constrained by an evidence-selected 5/6/7% allocated-margin risk budget.
 """
 from __future__ import annotations
 
@@ -15,9 +15,9 @@ TRADE_ALLOCATION_PCT = 0.40
 STRONG_TRADE_ALLOCATION_PCT = 0.40
 # Fixed leverage and allocated-margin stop-risk policy.
 POLICY_LEVERAGE = 20
-TARGET_ACCOUNT_RISK_PCT = 3.00
-MAX_ACCOUNT_RISK_PCT = 6.00
-ALLOWED_RISK_TIERS = (3.0, 4.0, 5.0, 6.0)
+TARGET_ACCOUNT_RISK_PCT = 5.00
+MAX_ACCOUNT_RISK_PCT = 7.00
+ALLOWED_RISK_TIERS = (5.0, 6.0, 7.0)
 
 STRONG_CLASSIFICATIONS = {
     "SNIPER",
@@ -93,7 +93,7 @@ class PositionSize:
     risk_pct_of_balance: float = 0.0
     risk_balance_usdt: float = 0.0
     selected_risk_pct: float = TARGET_ACCOUNT_RISK_PCT
-    risk_tier: str = "RISK_3"
+    risk_tier: str = "RISK_5"
     risk_tier_reason: str = "direct_call_default"
 
 
@@ -107,38 +107,38 @@ class RiskTierDecision:
 
 
 def select_risk_tier(context: Any) -> RiskTierDecision:
-    """Select 3/4/5/6% from independent closed-candle evidence; default is 3%.
+    """Select 5/6/7% from trusted closed-candle evidence; default is 5%.
 
-    A score or caller-provided setup label alone can never authorize a higher tier.
-    Stop distance changes quantity through sizing; it never moves the structural stop.
+    Higher tiers require the exact momentum decision and EMA alignment calculated
+    inside the validated entry path. Caller labels, booleans or scores cannot
+    authorize higher risk by themselves.
     """
-    default = RiskTierDecision(3.0, "RISK_3", "insufficient_independent_evidence", ())
+    default = RiskTierDecision(5.0, "RISK_5", "standard_or_incomplete_quality_evidence", ())
     if not isinstance(context, dict):
         return default
-    # MACD/TSI confirmation is deliberately fail-closed until sourced from the
-    # trusted closed-candle indicator engine; caller flags cannot unlock 6%.
-    side = str(context.get("side") or "").upper()
+
+    side = str(context.get("side") or "").strip().upper()
     if side not in {"BUY", "SELL"}:
         return default
     expected = "BULLISH" if side == "BUY" else "BEARISH"
-    evidence = [str(x).lower() for x in (context.get("evidence") or [])]
     structure = context.get("market_structure") if isinstance(context.get("market_structure"), dict) else {}
-    structure_direction = str(structure.get("direction") or "").upper()
-    if not structure:
-        return default
-    structure_ok = structure.get("confirmed") is True and structure_direction == expected
+    structure_ok = structure.get("confirmed") is True and str(structure.get("direction") or "").upper() == expected
+
     ob = context.get("order_block") if isinstance(context.get("order_block"), dict) else {}
     fvg = context.get("fvg") if isinstance(context.get("fvg"), dict) else {}
     try:
-        strength = float(ob.get("strength", 0) or 0)
-        distance = float(ob.get("distance_atr", 999) if ob.get("distance_atr") is not None else 999)
+        ob_strength = float(ob.get("strength", 0) or 0)
+        ob_distance = float(ob.get("distance_atr", 999) if ob.get("distance_atr") is not None else 999)
         ob_state = str(ob.get("status") or context.get("order_block_state") or "UNKNOWN").upper()
-        ob_ok = isfinite(strength) and isfinite(distance) and strength >= 5 and 0 <= distance <= 1.5 and ob_state not in {"INVALIDATED", "MITIGATED", "UNKNOWN"}
+        ob_ok = (isfinite(ob_strength) and isfinite(ob_distance) and ob_strength >= 5
+                 and 0 <= ob_distance <= 1.5 and ob_state not in {"INVALIDATED", "MITIGATED", "UNKNOWN"})
     except (TypeError, ValueError, OverflowError):
         ob_ok = False
     try:
         fvg_size = float(fvg.get("size_atr", 0) or 0)
-        fvg_ok = isfinite(fvg_size) and fvg_size >= 0.08 and str(fvg.get("direction") or "").upper() == expected and str(fvg.get("status") or "").upper() in {"UNFILLED", "PARTIALLY_FILLED"}
+        fvg_ok = (isfinite(fvg_size) and fvg_size >= 0.08
+                  and str(fvg.get("direction") or "").upper() == expected
+                  and str(fvg.get("status") or "").upper() in {"UNFILLED", "PARTIALLY_FILLED"})
     except (TypeError, ValueError, OverflowError):
         fvg_ok = False
     zone_ok = ob_ok or fvg_ok
@@ -149,35 +149,54 @@ def select_risk_tier(context: Any) -> RiskTierDecision:
         liquidity_confidence = float(liquidity.get("confidence", 0) or 0)
     except (TypeError, ValueError, OverflowError):
         liquidity_confidence = 0.0
-    liquidity_ok = isfinite(liquidity_confidence) and liquidity_confidence >= 55 and str(liquidity.get("direction") or "").upper() == expected
+    liquidity_ok = (isfinite(liquidity_confidence) and liquidity_confidence >= 55
+                    and str(liquidity.get("direction") or "").upper() == expected)
+    evidence = [str(x).lower() for x in (context.get("evidence") or [])]
     pullback_type = str(context.get("pullback_type") or "").lower()
-    retest_ok = (
-        "retest" in pullback_type or "pullback" in pullback_type or "micro_pullback" in pullback_type
-        or any(any(token in item for token in ("retest", "pullback", "micro_pullback")) for item in evidence)
-    )
+    retest_ok = (any(token in pullback_type for token in ("retest", "pullback", "micro_pullback"))
+                 or any(any(token in item for token in ("retest", "pullback", "micro_pullback")) for item in evidence))
     try:
         score = float(context.get("score", 0) or 0)
         entry_confidence = float(context.get("entry_behavior_confidence", 0) or 0)
+        golden_score = float((context.get("golden_zone") or {}).get("score", 0) or 0)
     except (TypeError, ValueError, OverflowError):
-        score, entry_confidence = 0.0, 0.0
+        score, entry_confidence, golden_score = 0.0, 0.0, 0.0
     golden = context.get("golden_zone") if isinstance(context.get("golden_zone"), dict) else {}
-    try:
-        golden_score = float(golden.get("score", 0) or 0)
-    except (TypeError, ValueError, OverflowError):
-        golden_score = 0.0
-    intelligence = context.get("market_intelligence") if isinstance(context.get("market_intelligence"), dict) else {}
-    momentum_ok = False  # 6% stays unavailable until trusted MACD(12,26,9)+TSI(25,13,13) evidence is wired
-    selected, reasons = 3.0, []
-    if closed_ok and structure_ok and zone_ok:
-        selected = 4.0
-        reasons.extend(["closed_candles", "confirmed_structure", "valid_causal_zone"])
-    if selected >= 4 and volume_ok and liquidity_ok and retest_ok and isfinite(score) and score >= 80:
-        selected = 5.0
-        reasons.extend(["volume_confirmed", "liquidity_aligned", "retest_confirmed", "quality_score>=80"])
-    if selected >= 5 and str(golden.get("state") or "").upper() == "GOLDEN_CONFLUENCE" and isfinite(golden_score) and golden_score >= 80 and isfinite(liquidity_confidence) and liquidity_confidence >= 70 and isfinite(entry_confidence) and entry_confidence >= 80 and momentum_ok:
+    momentum = context.get("momentum_decision") if isinstance(context.get("momentum_decision"), dict) else {}
+    momentum_state = str(momentum.get("expansion_state") or momentum.get("status") or "").upper()
+    momentum_ok = (momentum.get("data_quality") == "VALID_CLOSED_CANDLES"
+                   and str(momentum.get("side") or "").upper() == side
+                   and momentum_state in {"EARLY_EXPANSION", "CONFIRMED_EXPANSION"}
+                   and momentum.get("opposing") is False)
+    ema = context.get("ema_alignment")
+    ema_ok = (isinstance(ema, dict) and ema.get("aligned") is True
+              and str(ema.get("direction") or "").upper() == expected
+              and str(ema.get("source") or "").upper() == "TRUSTED_CLOSED_CANDLE_CALCULATION")
+    non_extended = context.get("price_extended") is not True and momentum_state != "EXTENDED_WAIT_RETEST"
+
+    six_percent_quality = all((closed_ok, structure_ok, zone_ok, volume_ok, liquidity_ok, retest_ok,
+        momentum_ok, ema_ok, non_extended, isfinite(score), score >= 80.0))
+    selected = 5.0
+    reasons = ["standard_5pct_default_or_incomplete_quality"]
+    if six_percent_quality:
         selected = 6.0
-        reasons.extend(["golden_confluence>=80", "high_liquidity_confidence", "entry_behavior>=80", "MACD_TSI_aligned"])
-    return RiskTierDecision(selected, f"RISK_{int(selected)}", ",".join(reasons) if reasons else "conservative_3pct_default", tuple(reasons))
+        reasons = ["closed_candles", "confirmed_directional_structure", "qualified_causal_zone",
+            "volume_confirmed", "liquidity_aligned", "retest_confirmed", "trusted_momentum_expansion",
+            "trusted_ema20_ema50_alignment", "non_extended_entry", "quality_score>=80"]
+
+    seven_percent_exceptional = all((six_percent_quality,
+        str(golden.get("state") or "").upper() == "GOLDEN_CONFLUENCE",
+        isfinite(golden_score) and golden_score >= 80.0,
+        isfinite(liquidity_confidence) and liquidity_confidence >= 70.0,
+        isfinite(entry_confidence) and entry_confidence >= 80.0,
+        momentum_state == "CONFIRMED_EXPANSION",
+        context.get("volume_expansion_confirmed") is True))
+    if seven_percent_exceptional:
+        selected = 7.0
+        reasons.extend(["golden_confluence>=80", "high_liquidity_confidence>=70",
+            "entry_behavior_confidence>=80", "confirmed_momentum_expansion", "exceptional_volume_expansion"])
+
+    return RiskTierDecision(selected, f"RISK_{int(selected)}", ",".join(reasons), tuple(reasons))
 
 def calculate_position_size(
     *, classification: str, available_balance: float, entry_price: float,
