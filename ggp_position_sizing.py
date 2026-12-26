@@ -149,7 +149,10 @@ def select_risk_tier(context: Any) -> RiskTierDecision:
         liquidity_confidence = 0.0
     liquidity_ok = isfinite(liquidity_confidence) and liquidity_confidence >= 55 and str(liquidity.get("direction") or "").upper() == expected
     pullback_type = str(context.get("pullback_type") or "").lower()
-    retest_ok = bool(pullback_type) or any(token in item for item in evidence for token in ("retest", "pullback", "micro_pullback"))
+    retest_ok = (
+        "retest" in pullback_type or "pullback" in pullback_type or "micro_pullback" in pullback_type
+        or any(any(token in item for token in ("retest", "pullback", "micro_pullback")) for item in evidence)
+    )
     try:
         score = float(context.get("score", 0) or 0)
         entry_confidence = float(context.get("entry_behavior_confidence", 0) or 0)
