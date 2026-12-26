@@ -65,6 +65,8 @@ from ggp_management_events import TradeManagementEventLog
 from ggp_telegram import TelegramNotifier
 from ggp_position_sizing import (
     calculate_position_size,
+    calculate_stop_risk,
+    size_for_conservative_execution,
     effective_sizing_classification,
     extract_leverage_value,
     is_strong_candidate,
@@ -6480,6 +6482,10 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         if not math.isfinite(qty) or qty <= 0:
             raise ValueError("position quantity rounded to zero")
 
+        # PAPER uses the reference price; LIVE replaces these with the consumed-book estimate.
+        simulated_vwap = reference_price
+        worst_consumed_price = reference_price
+
         # Fresh execution-time liquidity gate. Scanner liquidity is advisory;
         # reject if the live book cannot absorb this exact exchange-rounded size.
         if not PAPER_MODE:
@@ -6505,6 +6511,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             filled_contracts = 0.0
             quote_depth_usdt = 0.0
             quote_cost_usdt = 0.0
+            worst_consumed_price = None
             for level in executable_levels:
                 if not isinstance(level, (list, tuple)) or len(level) < 2:
                     continue
@@ -6514,10 +6521,19 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                     continue
                 quote_depth_usdt += level_price * level_qty * contract_size
                 take = min(remaining_contracts, level_qty)
-                quote_cost_usdt += take * level_price * contract_size
-                filled_contracts += take
-                remaining_contracts -= take
-            required_notional = qty * contract_size * reference_price
+                if take > 0:
+                    quote_cost_usdt += take * level_price * contract_size
+                    filled_contracts += take
+                    remaining_contracts -= take
+                    if worst_consumed_price is None:
+                        worst_consumed_price = level_price
+                    elif str(side).upper() == "BUY":
+                        worst_consumed_price = max(worst_consumed_price, level_price)
+                    else:
+                        worst_consumed_price = min(worst_consumed_price, level_price)
+            required_notional = qty * contract_size * max(
+                reference_price, safe_float(worst_consumed_price, reference_price)
+            )
             if filled_contracts < qty * 0.999999:
                 raise ValueError(
                     f"ENTRY_LIQUIDITY_INSUFFICIENT: executable_contracts={filled_contracts:.8f} "
@@ -6541,7 +6557,57 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                 "INFO",
             )
 
-        actual_notional = qty * contract_size * reference_price
+        if simulated_vwap is None:
+            simulated_vwap = reference_price
+        if worst_consumed_price is None:
+            worst_consumed_price = reference_price
+        conservative = size_for_conservative_execution(
+            classification=sizing_classification,
+            available_balance=balance,
+            current_quantity=qty,
+            reference_price=reference_price,
+            simulated_vwap=simulated_vwap,
+            worst_consumed_price=worst_consumed_price,
+            stop_price=structural_stop,
+            side=side,
+            leverage=LEVERAGE,
+            contract_size=contract_size,
+            stop_execution_buffer_pct=STOP_EXECUTION_BUFFER_PCT,
+            target_risk_pct=sizing.selected_risk_pct,
+            max_risk_pct=sizing.selected_risk_pct,
+            risk_tier=sizing.risk_tier,
+            risk_tier_reason=sizing.risk_tier_reason,
+        )
+        risk_entry_price = conservative.risk_entry_price
+        margin_entry_price = conservative.margin_entry_price
+        sizing = conservative.sizing
+        if conservative.max_quantity < qty - 1e-12:
+            if not PAPER_MODE:
+                conservative_amount = floor_and_validate_market_amount(
+                    ex, sym, market, conservative.max_quantity, price=margin_entry_price
+                )
+                adjusted_quantity = float(conservative_amount["quantity"])
+            elif market:
+                adjusted_quantity = float(ex.amount_to_precision(sym, conservative.max_quantity))
+            else:
+                adjusted_quantity = math.floor(conservative.max_quantity * 100000000) / 100000000
+            if adjusted_quantity <= 0 or adjusted_quantity > conservative.max_quantity + 1e-10:
+                raise ValueError("CONSERVATIVE_QUANTITY_ROUNDING_NOT_ROUND_DOWN")
+            qty = adjusted_quantity
+
+        pre_trade_risk = calculate_stop_risk(
+            side=side, entry_price=risk_entry_price, stop_price=structural_stop,
+            quantity=qty, contract_size=contract_size, risk_basis_usdt=risk_balance,
+            stop_execution_buffer_pct=STOP_EXECUTION_BUFFER_PCT,
+        )
+        estimated_stop_loss = pre_trade_risk.estimated_loss_usdt
+        risk_pct_of_balance = pre_trade_risk.risk_pct
+        if risk_pct_of_balance > sizing.selected_risk_pct + 1e-8:
+            raise ValueError(
+                f"conservative rounded quantity stop risk {risk_pct_of_balance:.4f}% exceeds "
+                f"selected allocated-margin tier {sizing.risk_tier}={sizing.selected_risk_pct:.2f}%"
+            )
+        actual_notional = qty * contract_size * margin_entry_price
         margin = actual_notional / LEVERAGE
         if institutional_entry_ctx.get("sniper_v2") is True:
             required_free_margin = margin * 1.01
@@ -6552,17 +6618,9 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
                     f"actual_margin={margin:.4f} required_with_buffer={required_free_margin:.4f} "
                     f"free={free_balance:.4f}"
                 )
-        effective_stop_distance = abs(reference_price - structural_stop) + reference_price * (STOP_EXECUTION_BUFFER_PCT / 100.0)
-        estimated_stop_loss = qty * contract_size * effective_stop_distance
-        risk_pct_of_balance = estimated_stop_loss / risk_balance * 100.0
-        target_margin_cap = balance * sizing.allocation_pct
+        target_margin_cap = sizing.target_margin
         if margin > target_margin_cap * 1.000001:
-            raise ValueError("rounded quantity exceeds configured margin allocation cap")
-        if risk_pct_of_balance > sizing.selected_risk_pct + 1e-8:
-            raise ValueError(
-                f"rounded quantity stop risk {risk_pct_of_balance:.4f}% exceeds selected "
-                f"allocated-margin tier {sizing.risk_tier}={sizing.selected_risk_pct:.2f}%"
-            )
+            raise ValueError("conservative rounded quantity exceeds configured margin allocation cap")
         min_qty = ((market.get("limits") or {}).get("amount") or {}).get("min") if market else None
         min_cost = ((market.get("limits") or {}).get("cost") or {}).get("min") if market else None
         if min_qty is not None and qty < float(min_qty):
@@ -6589,7 +6647,11 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             f"  Target Margin: {sizing.target_margin:.4f} USDT\n"
             f"  Leverage: {LEVERAGE}x\n"
             f"  Target Notional: {sizing.target_notional:.4f} USDT\n"
-            f"  Entry Price: {reference_price:.10f}\n"
+            f"  Reference Entry: {reference_price:.10f}\n"
+            f"  Simulated VWAP: {simulated_vwap:.10f}\n"
+            f"  Worst Consumed Price: {worst_consumed_price:.10f}\n"
+            f"  Conservative Risk Entry: {risk_entry_price:.10f}\n"
+            f"  Conservative Margin Entry: {margin_entry_price:.10f}\n"
             f"  Raw Quantity: {sizing.quantity:.10f}\n"
             f"  Exchange Precision: {ex.amount_to_precision(sym, sizing.quantity) if market else 'n/a'}\n"
             f"  Final Exchange Quantity: {qty:.10f}\n"
@@ -6842,6 +6904,12 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         "risk_budget_usdt": sizing.risk_budget_usdt,
         "max_risk_usdt": sizing.risk_budget_usdt,
         "max_margin_allocation_usdt": sizing.target_margin,
+        "pre_trade_risk_entry_price": risk_entry_price,
+        "pre_trade_margin_entry_price": margin_entry_price,
+        "pre_trade_estimated_loss_usdt": estimated_stop_loss,
+        "pre_trade_risk_pct": risk_pct_of_balance,
+        "pre_trade_simulated_vwap": simulated_vwap,
+        "pre_trade_worst_consumed_price": worst_consumed_price,
         "stop_execution_buffer_pct": STOP_EXECUTION_BUFFER_PCT,
         "sizing_balance_usdt": risk_balance,
         "margin_sizing_balance_usdt": balance,
@@ -6993,15 +7061,39 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             log_execution(f"[LIVE_SAFETY] Native STOP_MARKET verified for {symbol} qty={qty}", "SUCCESS")
         _persist_trade_journal_start(setup_type=trade_type)
         _persist_trade_journal_snapshot(force=True)
-        # Recalculate against the actual exchange fill, not the pre-submit quote.
-        actual_stop_distance = abs(price - float(sl)) + price * (STOP_EXECUTION_BUFFER_PCT / 100.0)
-        actual_stop_loss = qty * contract_size * actual_stop_distance
-        actual_risk_pct = actual_stop_loss / max(risk_balance, 1e-12) * 100.0
-        STATE.update({"estimated_stop_loss_usdt": actual_stop_loss,
-                      "estimated_stop_loss_pct_of_balance": actual_risk_pct})
+        # Reconcile the actual exchange fill with the same canonical stop-risk formula.
+        post_fill_risk = calculate_stop_risk(
+            side=side, entry_price=price, stop_price=float(sl), quantity=qty,
+            contract_size=contract_size, risk_basis_usdt=risk_balance,
+            stop_execution_buffer_pct=STOP_EXECUTION_BUFFER_PCT,
+            validate_geometry=False,
+        )
+        stop_geometry_breach = (
+            (side == "BUY" and price <= float(sl))
+            or (side == "SELL" and price >= float(sl))
+        )
+        actual_stop_distance = post_fill_risk.effective_stop_distance
+        actual_stop_loss = post_fill_risk.estimated_loss_usdt
+        actual_risk_pct = post_fill_risk.risk_pct
         actual_margin = qty * contract_size * price / LEVERAGE
         margin_cap_breach = actual_margin > sizing.target_margin * 1.000001
-        risk_cap_breach = actual_risk_pct > sizing.selected_risk_pct + 1e-8
+        risk_cap_breach = (
+            actual_risk_pct > sizing.selected_risk_pct + 1e-8 or stop_geometry_breach
+        )
+        requested_qty = safe_float(pending_management_state.get("initial_qty"), 0.0)
+        quantity_fill_ratio = qty / requested_qty if requested_qty > 0 else 0.0
+        fill_slippage_pct = abs(price - reference_price) / reference_price * 100.0
+        pre_trade_risk_pct = safe_float(pending_management_state.get("pre_trade_risk_pct"), 0.0)
+        pre_trade_loss = safe_float(pending_management_state.get("pre_trade_estimated_loss_usdt"), 0.0)
+        pre_trade_risk_price = safe_float(
+            pending_management_state.get("pre_trade_risk_entry_price"), reference_price
+        )
+        pre_trade_margin_price = safe_float(
+            pending_management_state.get("pre_trade_margin_entry_price"), reference_price
+        )
+        post_fill_decision = (
+            "CLOSE_PROTECTIVELY" if risk_cap_breach or margin_cap_breach else "ALLOW_MANAGEMENT"
+        )
         STATE.update({
             "estimated_stop_loss_usdt": actual_stop_loss,
             "estimated_stop_loss_pct_of_balance": actual_risk_pct,
@@ -7009,6 +7101,30 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             "actual_margin_cap_usdt": sizing.target_margin,
             "actual_risk_pct": actual_risk_pct,
         })
+        log_execution(
+            "[POST_FILL_RISK_DIAGNOSTIC]\n"
+            f"  Symbol: {symbol} | Side: {side}\n"
+            f"  Wallet Equity: {wallet_balance:.8f} USDT\n"
+            f"  Allocation: {sizing.allocation_pct * 100:.4f}% | Allocated Margin: {sizing.target_margin:.8f} USDT\n"
+            f"  Selected Tier: {sizing.risk_tier} | Selected Risk: {sizing.selected_risk_pct:.4f}% | "
+            f"Risk Budget: {sizing.risk_budget_usdt:.8f} USDT\n"
+            f"  Reference Entry: {reference_price:.10f} | Actual Fill Average: {price:.10f}\n"
+            f"  Requested Qty: {requested_qty:.10f} | Actual Filled Qty: {qty:.10f} | "
+            f"Fill Ratio: {quantity_fill_ratio:.8f}\n"
+            f"  Contract Size: {contract_size:.12g} | Leverage: {LEVERAGE}x\n"
+            f"  Structural Stop: {float(sl):.10f} | Buffer: {STOP_EXECUTION_BUFFER_PCT:.6f}%\n"
+            f"  Stop Geometry Breach: {stop_geometry_breach}\n"
+            f"  Pre-Trade Risk Price: {pre_trade_risk_price:.10f} | "
+            f"Pre-Trade Margin Price: {pre_trade_margin_price:.10f}\n"
+            f"  Pre-Trade Loss/Risk: {pre_trade_loss:.8f} USDT / {pre_trade_risk_pct:.6f}%\n"
+            f"  Post-Fill Distance/Loss/Risk: {actual_stop_distance:.10f} / "
+            f"{actual_stop_loss:.8f} USDT / {actual_risk_pct:.6f}%\n"
+            f"  Expected Margin Cap: {sizing.target_margin:.8f} | Actual Margin: {actual_margin:.8f} USDT\n"
+            f"  Fill Slippage: {fill_slippage_pct:.6f}% | Contract Source: BingX market metadata\n"
+            f"  Calculation: PASS | Decision: {post_fill_decision} | "
+            f"Reason: {'POST_FILL_RISK_CAP_BREACH' if risk_cap_breach else 'POST_FILL_MARGIN_CAP_BREACH' if margin_cap_breach else 'WITHIN_CAPS'}",
+            "CRITICAL" if risk_cap_breach or margin_cap_breach else "INFO",
+        )
         if risk_cap_breach or margin_cap_breach:
             breach_reason = (
                 "POST_FILL_RISK_AND_MARGIN_CAP_BREACH" if risk_cap_breach and margin_cap_breach

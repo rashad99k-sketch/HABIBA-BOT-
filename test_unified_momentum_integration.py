@@ -62,11 +62,14 @@ def test_momentum_gate_is_evaluated_outside_live_only_branch():
     assert entry.rfind("if not PAPER_MODE and MODE_LIVE", 0, gate_index) == -1
 
 
-def test_post_fill_validation_enforces_both_risk_and_margin_limits():
+def test_post_fill_validation_enforces_risk_margin_and_stop_geometry_limits():
     source = (ROOT / "ggpbot.py").read_text()
     assert "margin_cap_breach = actual_margin > sizing.target_margin * 1.000001" in source
-    assert "risk_cap_breach = actual_risk_pct > sizing.selected_risk_pct + 1e-8" in source
+    assert "risk_cap_breach = (" in source
+    assert "actual_risk_pct > sizing.selected_risk_pct + 1e-8 or stop_geometry_breach" in source
+    assert "stop_geometry_breach = (" in source
     assert "if risk_cap_breach or margin_cap_breach:" in source
+    assert "validate_geometry=False" in source
 
 
 def test_neutral_but_improving_indicator_can_support_early_expansion():
