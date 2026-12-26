@@ -37,6 +37,89 @@ def _finite_positive(value: Any, name: str) -> float:
     return number
 
 
+
+@dataclass(frozen=True)
+class StopRiskMetrics:
+    """One canonical calculation of loss-at-structural-stop risk."""
+    entry_price: float
+    stop_price: float
+    quantity: float
+    contract_size: float
+    stop_distance: float
+    execution_buffer: float
+    effective_stop_distance: float
+    estimated_loss_usdt: float
+    risk_basis_usdt: float
+    risk_pct: float
+
+
+def calculate_stop_risk(
+    *,
+    side: str,
+    entry_price: float,
+    stop_price: float,
+    quantity: float,
+    contract_size: float,
+    risk_basis_usdt: float,
+    stop_execution_buffer_pct: float = 0.05,
+) -> StopRiskMetrics:
+    """Calculate stop risk once, with identical units and one execution buffer."""
+    direction = str(side or "").strip().upper()
+    if direction not in {"BUY", "SELL"}:
+        raise ValueError("side must be BUY or SELL")
+    entry = _finite_positive(entry_price, "entry_price")
+    stop = _finite_positive(stop_price, "stop_price")
+    qty = _finite_positive(quantity, "quantity")
+    contracts = _finite_positive(contract_size, "contract_size")
+    basis = _finite_positive(risk_basis_usdt, "risk_basis_usdt")
+    if direction == "BUY" and stop >= entry:
+        raise ValueError("BUY structural stop must be below entry")
+    if direction == "SELL" and stop <= entry:
+        raise ValueError("SELL structural stop must be above entry")
+    try:
+        buffer_pct = float(stop_execution_buffer_pct)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("stop_execution_buffer_pct must be numeric") from exc
+    if not isfinite(buffer_pct) or not (0.0 <= buffer_pct <= 0.5):
+        raise ValueError("stop_execution_buffer_pct must be between 0 and 0.5")
+    stop_distance = abs(entry - stop)
+    execution_buffer = entry * buffer_pct / 100.0
+    effective_distance = stop_distance + execution_buffer
+    estimated_loss = qty * contracts * effective_distance
+    risk_pct = estimated_loss / basis * 100.0
+    if not all(isfinite(x) and x >= 0 for x in (
+        stop_distance, execution_buffer, effective_distance, estimated_loss, risk_pct
+    )):
+        raise ValueError("stop-risk calculation produced a non-finite value")
+    return StopRiskMetrics(
+        entry_price=entry, stop_price=stop, quantity=qty, contract_size=contracts,
+        stop_distance=stop_distance, execution_buffer=execution_buffer,
+        effective_stop_distance=effective_distance, estimated_loss_usdt=estimated_loss,
+        risk_basis_usdt=basis, risk_pct=risk_pct,
+    )
+
+
+def select_conservative_execution_prices(
+    *,
+    side: str,
+    reference_price: float,
+    simulated_vwap: float,
+    worst_consumed_price: float,
+) -> tuple[float, float]:
+    """Return (risk-entry price, margin-entry price) from the consumed book."""
+    direction = str(side or "").strip().upper()
+    if direction not in {"BUY", "SELL"}:
+        raise ValueError("side must be BUY or SELL")
+    reference = _finite_positive(reference_price, "reference_price")
+    average = _finite_positive(simulated_vwap, "simulated_vwap")
+    worst = _finite_positive(worst_consumed_price, "worst_consumed_price")
+    # Adverse entry moves away from the unchanged structural stop.
+    risk_entry = max(reference, worst) if direction == "BUY" else min(reference, worst)
+    # Margin is conservatively checked against the highest relevant price.
+    margin_entry = max(reference, average, worst)
+    return risk_entry, margin_entry
+
+
 def allocation_for_classification(classification: str) -> tuple[float, str]:
     """Return a uniform 40% margin ceiling for every setup classification."""
     return TRADE_ALLOCATION_PCT, "UNIFORM_40_PERCENT_MARGIN"
@@ -268,8 +351,13 @@ def calculate_position_size(
     if final_notional <= 0 or not isfinite(final_notional):
         raise ValueError("risk-limited notional is invalid")
     quantity = final_notional / (entry * contracts)
-    estimated_loss = quantity * contracts * effective_stop_distance
-    risk_pct_balance = estimated_loss / risk_balance * 100.0
+    risk_metrics = calculate_stop_risk(
+        side=direction, entry_price=entry, stop_price=stop, quantity=quantity,
+        contract_size=contracts, risk_basis_usdt=risk_balance,
+        stop_execution_buffer_pct=buffer_pct,
+    )
+    estimated_loss = risk_metrics.estimated_loss_usdt
+    risk_pct_balance = risk_metrics.risk_pct
     if risk_pct_balance > max_risk + 1e-8 or estimated_loss > hard_risk_cap + 1e-8:
         raise ValueError("calculated position exceeds allocated-margin risk cap")
     margin_required = final_notional / POLICY_LEVERAGE
@@ -293,6 +381,77 @@ def calculate_position_size(
         risk_tier_reason=str(risk_tier_reason or "unspecified"),
     )
 
+
+
+
+@dataclass(frozen=True)
+class ConservativeExecutionSize:
+    """Risk and margin cap calculated from the adverse consumed order-book price."""
+    sizing: PositionSize
+    risk_entry_price: float
+    margin_entry_price: float
+    max_quantity: float
+    required_margin: float
+    risk_metrics: StopRiskMetrics
+
+
+def size_for_conservative_execution(
+    *,
+    classification: str,
+    available_balance: float,
+    current_quantity: float,
+    reference_price: float,
+    simulated_vwap: float,
+    worst_consumed_price: float,
+    stop_price: float,
+    side: str,
+    leverage: int,
+    contract_size: float,
+    stop_execution_buffer_pct: float,
+    target_risk_pct: float,
+    max_risk_pct: float,
+    risk_tier: str,
+    risk_tier_reason: str,
+) -> ConservativeExecutionSize:
+    """Never increase the approved quantity; re-cap it for adverse entry and margin."""
+    current_qty = _finite_positive(current_quantity, "current_quantity")
+    risk_entry, margin_entry = select_conservative_execution_prices(
+        side=side, reference_price=reference_price, simulated_vwap=simulated_vwap,
+        worst_consumed_price=worst_consumed_price,
+    )
+    conservative_sizing = calculate_position_size(
+        classification=classification, available_balance=available_balance,
+        entry_price=risk_entry, stop_price=stop_price, side=side, leverage=leverage,
+        contract_size=contract_size, stop_execution_buffer_pct=stop_execution_buffer_pct,
+        risk_on_allocated_margin=True, target_risk_pct=target_risk_pct,
+        max_risk_pct=max_risk_pct, risk_tier=risk_tier,
+        risk_tier_reason=risk_tier_reason,
+    )
+    margin_quantity_limit = (
+        conservative_sizing.target_margin * float(leverage)
+        / (margin_entry * float(contract_size))
+    )
+    max_quantity = min(current_qty, conservative_sizing.quantity, margin_quantity_limit)
+    max_quantity = _finite_positive(max_quantity, "conservative_max_quantity")
+    risk_metrics = calculate_stop_risk(
+        side=side, entry_price=risk_entry, stop_price=stop_price, quantity=max_quantity,
+        contract_size=contract_size,
+        risk_basis_usdt=conservative_sizing.risk_balance_usdt,
+        stop_execution_buffer_pct=stop_execution_buffer_pct,
+    )
+    required_margin = max_quantity * float(contract_size) * margin_entry / float(leverage)
+    if risk_metrics.risk_pct > float(target_risk_pct) + 1e-8:
+        raise ValueError(
+            f"conservative pre-trade stop risk {risk_metrics.risk_pct:.6f}% exceeds "
+            f"selected cap {float(target_risk_pct):.6f}%"
+        )
+    if required_margin > conservative_sizing.target_margin * 1.000001:
+        raise ValueError("conservative pre-trade margin exceeds allocated-margin cap")
+    return ConservativeExecutionSize(
+        sizing=conservative_sizing, risk_entry_price=risk_entry,
+        margin_entry_price=margin_entry, max_quantity=max_quantity,
+        required_margin=required_margin, risk_metrics=risk_metrics,
+    )
 
 
 @dataclass(frozen=True)
@@ -350,8 +509,13 @@ def validate_execution_size(
         raise ValueError("stop_execution_buffer_pct must be between 0 and 0.5")
 
     required_margin = qty * contracts * live_price / lev
-    effective_stop_distance = abs(live_price - stop) + live_price * buffer_pct / 100.0
-    estimated_stop_loss = qty * contracts * effective_stop_distance
+    risk_metrics = calculate_stop_risk(
+        side=direction, entry_price=live_price, stop_price=stop, quantity=qty,
+        contract_size=contracts,
+        risk_basis_usdt=(sizing_balance_usdt if sizing_balance_usdt is not None else margin_cap),
+        stop_execution_buffer_pct=buffer_pct,
+    )
+    estimated_stop_loss = risk_metrics.estimated_loss_usdt
     tolerance = 1.000001
     if required_margin > margin_cap * tolerance:
         raise ValueError(
@@ -363,7 +527,7 @@ def validate_execution_size(
         cap_pct = float(max_risk_pct)
         if not isfinite(cap_pct) or cap_pct not in ALLOWED_RISK_TIERS:
             raise ValueError("max_risk_pct must be exactly 5, 6, or 7")
-        risk_pct = estimated_stop_loss / risk_balance * 100.0
+        risk_pct = risk_metrics.risk_pct
         if risk_pct > cap_pct + 1e-8:
             raise ValueError(
                 f"execution stop risk {risk_pct:.4f}% exceeds allocated-margin risk cap {cap_pct:.4f}%"
