@@ -3,6 +3,7 @@ import pytest
 from ggp_position_sizing import (
     POLICY_LEVERAGE,
     MAX_ACCOUNT_RISK_PCT,
+    TRADE_ALLOCATION_PCT,
     select_risk_tier,
     calculate_position_size,
     validate_execution_size,
@@ -50,10 +51,10 @@ def test_confirmed_volume_liquidity_and_retest_unlock_five_percent():
     assert decision.selected_risk_pct == pytest.approx(5.0)
 
 
-def test_six_percent_requires_golden_confluence_and_explicit_macd_tsi_alignment():
+def test_six_percent_remains_blocked_until_trusted_indicator_provenance_exists():
     ctx = _context()
-    assert select_risk_tier(ctx).selected_risk_pct == pytest.approx(6.0)
-    ctx["market_intelligence"] = {}
+    # User/caller supplied flags are not trusted evidence and cannot unlock 6%.
+    ctx["macd_tsi_aligned"] = True
     assert select_risk_tier(ctx).selected_risk_pct == pytest.approx(5.0)
 
 
@@ -74,6 +75,19 @@ def test_wider_structural_stop_reduces_quantity_without_moving_the_stop():
     assert wide.estimated_loss_at_stop == pytest.approx(1.6)
     assert narrow.estimated_loss_at_stop == pytest.approx(1.6)
     assert MAX_ACCOUNT_RISK_PCT == pytest.approx(6.0)
+
+
+def test_wallet_equity_twelve_means_four_eighty_margin_cap_and_ninety_six_notional():
+    assert TRADE_ALLOCATION_PCT == pytest.approx(0.40)
+    r = calculate_position_size(
+        classification="TREND", available_balance=12.0,
+        entry_price=1.0, stop_price=0.999, side="BUY", leverage=POLICY_LEVERAGE,
+        stop_execution_buffer_pct=0.0, target_risk_pct=3.0,
+        max_risk_pct=3.0, risk_on_allocated_margin=True,
+    )
+    assert r.target_margin == pytest.approx(4.80)
+    assert r.target_notional == pytest.approx(96.0)
+    assert r.risk_budget_usdt == pytest.approx(0.144)
 
 
 def test_live_recheck_enforces_selected_tier_at_live_price():
