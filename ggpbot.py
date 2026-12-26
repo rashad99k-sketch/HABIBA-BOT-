@@ -6482,6 +6482,10 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
         if not math.isfinite(qty) or qty <= 0:
             raise ValueError("position quantity rounded to zero")
 
+        # PAPER uses the reference price; LIVE replaces these with the consumed-book estimate.
+        simulated_vwap = reference_price
+        worst_consumed_price = reference_price
+
         # Fresh execution-time liquidity gate. Scanner liquidity is advisory;
         # reject if the live book cannot absorb this exact exchange-rounded size.
         if not PAPER_MODE:
