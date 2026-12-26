@@ -237,9 +237,9 @@ def calculate_position_size(
     if not isfinite(lev_value) or lev_value != float(POLICY_LEVERAGE):
         raise ValueError("GGP policy requires exactly 20x leverage")
     if not (isfinite(target_risk) and target_risk in ALLOWED_RISK_TIERS):
-        raise ValueError("target_risk_pct must be exactly 3, 4, 5, or 6")
+        raise ValueError("target_risk_pct must be exactly 5, 6, or 7")
     if not (isfinite(max_risk) and target_risk <= max_risk <= MAX_ACCOUNT_RISK_PCT):
-        raise ValueError("max_risk_pct must be >= target risk and <= 6.0")
+        raise ValueError("max_risk_pct must be >= target risk and <= 7.0")
     direction = str(side or "").strip().upper()
     if direction not in {"BUY", "SELL"}:
         raise ValueError("side must be BUY or SELL")
@@ -362,7 +362,7 @@ def validate_execution_size(
         risk_balance = _finite_positive(sizing_balance_usdt, "sizing_balance_usdt")
         cap_pct = float(max_risk_pct)
         if not isfinite(cap_pct) or cap_pct not in ALLOWED_RISK_TIERS:
-            raise ValueError("max_risk_pct must be exactly 3, 4, 5, or 6")
+            raise ValueError("max_risk_pct must be exactly 5, 6, or 7")
         risk_pct = estimated_stop_loss / risk_balance * 100.0
         if risk_pct > cap_pct + 1e-8:
             raise ValueError(
