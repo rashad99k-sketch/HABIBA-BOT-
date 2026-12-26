@@ -15,7 +15,7 @@ TRADE_ALLOCATION_PCT = 0.40
 STRONG_TRADE_ALLOCATION_PCT = 0.40
 # Fixed leverage and allocated-margin stop-risk policy.
 POLICY_LEVERAGE = 20
-TARGET_ACCOUNT_RISK_PCT = 5.00
+TARGET_ACCOUNT_RISK_PCT = 3.00
 MAX_ACCOUNT_RISK_PCT = 6.00
 ALLOWED_RISK_TIERS = (3.0, 4.0, 5.0, 6.0)
 
@@ -115,6 +115,8 @@ def select_risk_tier(context: Any) -> RiskTierDecision:
     default = RiskTierDecision(3.0, "RISK_3", "insufficient_independent_evidence", ())
     if not isinstance(context, dict):
         return default
+    # MACD/TSI confirmation is deliberately fail-closed until sourced from the
+    # trusted closed-candle indicator engine; caller flags cannot unlock 6%.
     side = str(context.get("side") or "").upper()
     if side not in {"BUY", "SELL"}:
         return default
@@ -164,7 +166,7 @@ def select_risk_tier(context: Any) -> RiskTierDecision:
     except (TypeError, ValueError, OverflowError):
         golden_score = 0.0
     intelligence = context.get("market_intelligence") if isinstance(context.get("market_intelligence"), dict) else {}
-    momentum_ok = context.get("macd_tsi_aligned") is True or intelligence.get("macd_tsi_aligned") is True or (context.get("macd_aligned") is True and context.get("tsi_aligned") is True) or (intelligence.get("macd_aligned") is True and intelligence.get("tsi_aligned") is True)
+    momentum_ok = False  # 6% stays unavailable until trusted MACD(12,26,9)+TSI(25,13,13) evidence is wired
     selected, reasons = 3.0, []
     if closed_ok and structure_ok and zone_ok:
         selected = 4.0
