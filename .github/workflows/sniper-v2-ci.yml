@@ -7,6 +7,11 @@ on:
   pull_request:
     branches:
       - main
+    paths:
+      - '**.py'
+      - 'requirements.txt'
+      - '.github/workflows/sniper-v2-ci.yml'
+      - '.github/workflows/pr-229-40pct-regression.yml'
 
 permissions:
   contents: read
