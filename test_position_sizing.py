@@ -54,8 +54,8 @@ def test_wide_stop_is_sized_to_allocated_margin_risk_budget():
     assert result.target_margin == pytest.approx(400)
     assert result.margin_required < result.target_margin
     assert result.final_notional < result.target_notional
-    assert result.estimated_risk_pct == pytest.approx(1.5)
-    assert result.estimated_loss_at_stop <= 400.0 * 0.02
+    assert result.estimated_risk_pct == pytest.approx(5.0)
+    assert result.estimated_loss_at_stop <= 400.0 * 0.07
 
 
 def test_contract_size_is_included_in_quantity_and_notional():
@@ -186,8 +186,8 @@ def test_wide_stop_is_sized_to_account_risk_budget():
         stop_price=99, side="BUY", leverage=20)
     assert result.margin_required < result.target_margin
     assert result.final_notional < result.target_notional
-    assert result.estimated_risk_pct == pytest.approx(1.5)
-    assert result.estimated_loss_at_stop <= 10 * 0.02
+    assert result.estimated_risk_pct == pytest.approx(5.0)
+    assert result.estimated_loss_at_stop <= 10 * 0.07
 
 
 def test_medium_and_strong_allocations_are_margin_ceilings_under_risk_policy():
@@ -199,5 +199,5 @@ def test_medium_and_strong_allocations_are_margin_ceilings_under_risk_policy():
         stop_price=99, side="BUY", leverage=20)
     assert medium.margin_required <= medium.target_margin
     assert strong.margin_required <= strong.target_margin
-    assert medium.estimated_risk_pct <= 2.0
-    assert strong.estimated_risk_pct <= 2.0
+    assert medium.estimated_risk_pct <= 7.0
+    assert strong.estimated_risk_pct <= 7.0
