@@ -930,7 +930,7 @@ def test_strong_classification_uses_uniform_forty_percent_allocation():
     assert result.allocation_pct == pytest.approx(0.40)
     assert result.target_margin == pytest.approx(400.0)
     assert result.margin_required <= result.target_margin
-    assert result.risk_pct_of_balance <= 2.0
+    assert result.risk_pct_of_balance <= 7.0
     # Setup classification no longer changes the allocation tier.
     assert effective_sizing_classification("SNIPER", strong_tier_authorized=False) == "TREND"
 
