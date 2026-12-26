@@ -909,26 +909,26 @@ def test_no_new_entry_when_position_status_unknown(monkeypatch):
 
 
 # --------------------------------------------------------------------------- #
-# 17 & 18: All classifications use a uniform 30% wallet allocation at 20x
+# 17 & 18: All classifications use a uniform 40% wallet allocation at 20x
 # --------------------------------------------------------------------------- #
-def test_medium_allocation_is_thirty_percent_of_wallet_equity():
+def test_medium_allocation_is_forty_percent_of_wallet_equity():
     result = calculate_position_size(
         classification="TREND", available_balance=1000.0, entry_price=100.0,
         stop_price=99.99, side="BUY", leverage=20, contract_size=1.0)
-    assert result.allocation_pct == pytest.approx(0.30)
-    assert result.target_margin == pytest.approx(300.0)
-    assert result.target_notional == pytest.approx(6000.0)
+    assert result.allocation_pct == pytest.approx(0.40)
+    assert result.target_margin == pytest.approx(400.0)
+    assert result.target_notional == pytest.approx(8000.0)
     assert result.margin_required <= result.target_margin
     assert result.risk_pct_of_balance <= 7.0
-    assert allocation_for_classification("TREND")[0] == pytest.approx(0.30)
+    assert allocation_for_classification("TREND")[0] == pytest.approx(0.40)
 
 
-def test_strong_classification_uses_uniform_thirty_percent_allocation():
+def test_strong_classification_uses_uniform_forty_percent_allocation():
     result = calculate_position_size(
         classification="SNIPER", available_balance=1000.0, entry_price=100.0,
         stop_price=99.99, side="BUY", leverage=20, contract_size=1.0)
-    assert result.allocation_pct == pytest.approx(0.30)
-    assert result.target_margin == pytest.approx(300.0)
+    assert result.allocation_pct == pytest.approx(0.40)
+    assert result.target_margin == pytest.approx(400.0)
     assert result.margin_required <= result.target_margin
     assert result.risk_pct_of_balance <= 2.0
     # Setup classification no longer changes the allocation tier.
@@ -961,7 +961,7 @@ def test_wide_stop_reduces_position_to_account_risk_budget():
     result = calculate_position_size(
         classification="SNIPER", available_balance=10.0, entry_price=100.0,
         stop_price=99.0, side="BUY", leverage=20, contract_size=1.0)
-    # The 30% allocation is a margin ceiling; risk is held at the 5% target.
+    # The 40% allocation is a margin ceiling; risk is held at the 5% target.
     assert result.margin_required < result.target_margin
     assert result.final_notional < result.target_notional
     assert result.estimated_risk_pct == pytest.approx(5.0)
