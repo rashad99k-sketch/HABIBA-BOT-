@@ -7061,13 +7061,20 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             side=side, entry_price=price, stop_price=float(sl), quantity=qty,
             contract_size=contract_size, risk_basis_usdt=risk_balance,
             stop_execution_buffer_pct=STOP_EXECUTION_BUFFER_PCT,
+            validate_geometry=False,
+        )
+        stop_geometry_breach = (
+            (side == "BUY" and price <= float(sl))
+            or (side == "SELL" and price >= float(sl))
         )
         actual_stop_distance = post_fill_risk.effective_stop_distance
         actual_stop_loss = post_fill_risk.estimated_loss_usdt
         actual_risk_pct = post_fill_risk.risk_pct
         actual_margin = qty * contract_size * price / LEVERAGE
         margin_cap_breach = actual_margin > sizing.target_margin * 1.000001
-        risk_cap_breach = actual_risk_pct > sizing.selected_risk_pct + 1e-8
+        risk_cap_breach = (
+            actual_risk_pct > sizing.selected_risk_pct + 1e-8 or stop_geometry_breach
+        )
         requested_qty = safe_float(pending_management_state.get("initial_qty"), 0.0)
         quantity_fill_ratio = qty / requested_qty if requested_qty > 0 else 0.0
         fill_slippage_pct = abs(price - reference_price) / reference_price * 100.0
@@ -7101,6 +7108,7 @@ def execute_entry(side, symbol, price, sl, tp1, tp2, score, reason, atr_val, tra
             f"Fill Ratio: {quantity_fill_ratio:.8f}\n"
             f"  Contract Size: {contract_size:.12g} | Leverage: {LEVERAGE}x\n"
             f"  Structural Stop: {float(sl):.10f} | Buffer: {STOP_EXECUTION_BUFFER_PCT:.6f}%\n"
+            f"  Stop Geometry Breach: {stop_geometry_breach}\n"
             f"  Pre-Trade Risk Price: {pre_trade_risk_price:.10f} | "
             f"Pre-Trade Margin Price: {pre_trade_margin_price:.10f}\n"
             f"  Pre-Trade Loss/Risk: {pre_trade_loss:.8f} USDT / {pre_trade_risk_pct:.6f}%\n"
