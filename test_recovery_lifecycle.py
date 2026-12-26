@@ -919,7 +919,7 @@ def test_medium_allocation_is_thirty_percent_of_wallet_equity():
     assert result.target_margin == pytest.approx(300.0)
     assert result.target_notional == pytest.approx(6000.0)
     assert result.margin_required <= result.target_margin
-    assert result.risk_pct_of_balance <= 2.0
+    assert result.risk_pct_of_balance <= 7.0
     assert allocation_for_classification("TREND")[0] == pytest.approx(0.30)
 
 
@@ -961,11 +961,11 @@ def test_wide_stop_reduces_position_to_account_risk_budget():
     result = calculate_position_size(
         classification="SNIPER", available_balance=10.0, entry_price=100.0,
         stop_price=99.0, side="BUY", leverage=20, contract_size=1.0)
-    # The 60% allocation is only a margin ceiling; risk is held at 1.5%.
+    # The 30% allocation is a margin ceiling; risk is held at the 5% target.
     assert result.margin_required < result.target_margin
     assert result.final_notional < result.target_notional
-    assert result.estimated_risk_pct == pytest.approx(1.5)
-    assert result.estimated_loss_at_stop == pytest.approx(0.045)
+    assert result.estimated_risk_pct == pytest.approx(5.0)
+    assert result.estimated_loss_at_stop == pytest.approx(0.15)
 
 
 # --------------------------------------------------------------------------- #
