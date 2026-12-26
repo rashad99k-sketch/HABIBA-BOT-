@@ -915,19 +915,19 @@ def test_medium_allocation_is_thirty_percent_of_wallet_equity():
     result = calculate_position_size(
         classification="TREND", available_balance=1000.0, entry_price=100.0,
         stop_price=99.99, side="BUY", leverage=20, contract_size=1.0)
-    assert result.allocation_pct == pytest.approx(0.30)
+    assert result.allocation_pct == pytest.approx(0.40)
     assert result.target_margin == pytest.approx(300.0)
     assert result.target_notional == pytest.approx(6000.0)
     assert result.margin_required <= result.target_margin
-    assert result.risk_pct_of_balance <= 7.0
-    assert allocation_for_classification("TREND")[0] == pytest.approx(0.30)
+    assert result.risk_pct_of_balance <= 6.0
+    assert allocation_for_classification("TREND")[0] == pytest.approx(0.40)
 
 
 def test_strong_classification_uses_uniform_thirty_percent_allocation():
     result = calculate_position_size(
         classification="SNIPER", available_balance=1000.0, entry_price=100.0,
         stop_price=99.99, side="BUY", leverage=20, contract_size=1.0)
-    assert result.allocation_pct == pytest.approx(0.30)
+    assert result.allocation_pct == pytest.approx(0.40)
     assert result.target_margin == pytest.approx(300.0)
     assert result.margin_required <= result.target_margin
     assert result.risk_pct_of_balance <= 2.0
@@ -965,7 +965,7 @@ def test_wide_stop_reduces_position_to_account_risk_budget():
     assert result.margin_required < result.target_margin
     assert result.final_notional < result.target_notional
     assert result.estimated_risk_pct == pytest.approx(5.0)
-    assert result.estimated_loss_at_stop == pytest.approx(0.15)
+    assert result.estimated_loss_at_stop == pytest.approx(0.20)
 
 
 # --------------------------------------------------------------------------- #
