@@ -62,7 +62,7 @@ def validate_trade_geometry(*, side: str, entry_price: float, stop_price: float,
         raise ValueError("SELL geometry requires TP2 < TP1 < Entry < SL")
 
 def effective_sizing_classification(requested: str, *, strong_tier_authorized: bool) -> str:
-    """Prevent caller labels/manual routes from receiving the 60% tier by themselves."""
+    """Keep strong-setup authorization separate; margin allocation remains uniformly 40%."""
     label = str(requested or "TREND").strip().upper()
     if label in STRONG_CLASSIFICATIONS and not strong_tier_authorized:
         return "TREND"
