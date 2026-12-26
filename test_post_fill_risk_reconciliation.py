@@ -152,3 +152,21 @@ def test_conservative_sizer_rejects_worst_price_through_structural_stop():
             stop_execution_buffer_pct=0.05, target_risk_pct=5.0, max_risk_pct=5.0,
             risk_tier="RISK_5", risk_tier_reason="invalid-stop-geometry",
         )
+
+
+
+def test_post_fill_risk_can_be_measured_even_after_stop_geometry_is_crossed():
+    # A fill beyond the structural stop is not a valid new entry geometry,
+    # but post-fill diagnostics must still calculate exposure so safety close can run.
+    with pytest.raises(ValueError):
+        calculate_stop_risk(
+            side="BUY", entry_price=97.0, stop_price=98.0, quantity=1.0,
+            contract_size=1.0, risk_basis_usdt=40.0,
+        )
+    measured = calculate_stop_risk(
+        side="BUY", entry_price=97.0, stop_price=98.0, quantity=1.0,
+        contract_size=1.0, risk_basis_usdt=40.0,
+        validate_geometry=False,
+    )
+    assert measured.estimated_loss_usdt > 0
+    assert measured.risk_pct > 0
