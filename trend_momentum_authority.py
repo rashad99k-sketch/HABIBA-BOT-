@@ -12,14 +12,14 @@ import pandas as pd
 
 
 MIN_CLOSED_BARS = 110
-EMA_FAST = 50
-EMA_SLOW = 100
+EMA_FAST = 20
+EMA_SLOW = 50
 MACD_FAST = 12
 MACD_SLOW = 26
 MACD_SIGNAL = 9
 TSI_LONG = 25
 TSI_SHORT = 13
-TSI_SIGNAL = 7
+TSI_SIGNAL = 13
 
 
 def _result(status: str, reason: str, **fields: Any) -> Dict[str, Any]:
@@ -105,12 +105,11 @@ def evaluate_trend_momentum_gate(frame: Any, side: str) -> Dict[str, Any]:
         )
         tsi_support = (
             float(tsi.iloc[-1]) > float(tsi_signal.iloc[-1])
-            and float(tsi.iloc[-1]) > 0
             and float(tsi.iloc[-1]) > float(tsi.iloc[-2])
         )
         tsi_opposed = (
             float(tsi.iloc[-1]) < float(tsi_signal.iloc[-1])
-            and float(tsi.iloc[-1]) < 0
+            and float(tsi.iloc[-1]) < float(tsi.iloc[-2])
         )
     else:
         trend_aligned = fast_now < slow_now and fast_now < fast_5_bars_ago and last_close < fast_now
@@ -125,19 +124,18 @@ def evaluate_trend_momentum_gate(frame: Any, side: str) -> Dict[str, Any]:
         )
         tsi_support = (
             float(tsi.iloc[-1]) < float(tsi_signal.iloc[-1])
-            and float(tsi.iloc[-1]) < 0
             and float(tsi.iloc[-1]) < float(tsi.iloc[-2])
         )
         tsi_opposed = (
             float(tsi.iloc[-1]) > float(tsi_signal.iloc[-1])
-            and float(tsi.iloc[-1]) > 0
+            and float(tsi.iloc[-1]) > float(tsi.iloc[-2])
         )
 
     diagnostics = {
         "side": direction,
         "trend": "ALIGNED" if trend_aligned else "OPPOSED" if trend_opposed else "UNCONFIRMED",
-        "ema50": round(fast_now, 10),
-        "ema100": round(slow_now, 10),
+        "ema20": round(fast_now, 10),
+        "ema50": round(slow_now, 10),
         "macd": "SUPPORTING" if macd_support else "OPPOSING" if macd_opposed else "WAITING",
         "macd_histogram": round(float(histogram.iloc[-1]), 10),
         "tsi": "SUPPORTING" if tsi_support else "OPPOSING" if tsi_opposed else "WAITING",

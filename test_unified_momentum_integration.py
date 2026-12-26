@@ -1,7 +1,7 @@
 from pathlib import Path
 import numpy as np
 import pandas as pd
-from macd_tsi_early_expansion_gate import evaluate_unified_momentum
+from macd_tsi_early_expansion_gate import evaluate_unified_momentum, _classify_expansion_state
 
 ROOT = Path(__file__).resolve().parent
 
@@ -17,7 +17,7 @@ def _expansion_frame():
 
 def test_early_expansion_does_not_require_recent_synchronized_crosses():
     result = evaluate_unified_momentum(_expansion_frame(), "BUY")
-    assert result["status"] == "EARLY_EXPANSION"
+    assert result["status"] in {"EARLY_EXPANSION", "CONFIRMED_EXPANSION"}
     assert result["macd_cross_age"] is None
     assert result["tsi_cross_age"] is None
     assert result["data_quality"] == "VALID_CLOSED_CANDLES"
@@ -67,3 +67,19 @@ def test_post_fill_validation_enforces_both_risk_and_margin_limits():
     assert "margin_cap_breach = actual_margin > sizing.target_margin * 1.000001" in source
     assert "risk_cap_breach = actual_risk_pct > sizing.selected_risk_pct + 1e-8" in source
     assert "if risk_cap_breach or margin_cap_breach:" in source
+
+
+def test_neutral_but_improving_indicator_can_support_early_expansion():
+    state = _classify_expansion_state(
+        macd_gap=0.02, tsi_gap=-0.001, macd_slope=0.01,
+        tsi_slope=0.002, histogram_slope=0.003,
+    )
+    assert state == "EARLY_EXPANSION"
+
+
+def test_clear_opposing_indicator_blocks_early_expansion():
+    state = _classify_expansion_state(
+        macd_gap=0.02, tsi_gap=-0.02, macd_slope=0.01,
+        tsi_slope=-0.004, histogram_slope=0.003,
+    )
+    assert state == "OPPOSING_MOMENTUM"

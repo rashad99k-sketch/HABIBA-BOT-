@@ -219,10 +219,13 @@ def evaluate_unified_momentum(frame: Any, side: str) -> dict[str, Any]:
     macd_slope = float((macd.iloc[-1] - macd.iloc[-2]) * sign)
     tsi_slope = float((tsi.iloc[-1] - tsi.iloc[-2]) * sign)
     histogram_slope = float((histogram.iloc[-1] - histogram.iloc[-2]) * sign)
-    improving = macd_slope > 0 and tsi_slope > 0
-    expanding = macd_gap > 0 and tsi_gap > 0 and improving and histogram_slope > 0
-    opposing = (macd_gap < 0 and tsi_gap < 0 and macd_slope < 0
-                and tsi_slope < 0 and histogram_slope < 0)
+    state = _classify_expansion_state(
+        macd_gap=macd_gap, tsi_gap=tsi_gap,
+        macd_slope=macd_slope, tsi_slope=tsi_slope,
+        histogram_slope=histogram_slope,
+    )
+    opposing = state == "OPPOSING_MOMENTUM"
+    expanding = state in {"EARLY_EXPANSION", "CONFIRMED_EXPANSION"}
 
     atr_value = float(atr.iloc[-1])
     ema9 = _ema(close, EMA_REFERENCE)
@@ -240,16 +243,16 @@ def evaluate_unified_momentum(frame: Any, side: str) -> dict[str, Any]:
 
     if opposing:
         state = "OPPOSING_MOMENTUM"
-    elif ema9_extension > MAX_EMA9_EXTENSION_ATR:
+    elif ema9_extension > MAX_EMA9_EXTENSION_ATR and expanding:
         state = "EXTENDED_WAIT_RETEST"
-    elif expanding and macd_cross_age is not None and tsi_cross_age is not None:
-        state = "CONFIRMED_EXPANSION"
-    elif expanding or improving:
-        state = "EARLY_EXPANSION"
-    elif macd_slope > 0 or tsi_slope > 0 or histogram_slope > 0:
-        state = "EARLY_TURN"
     else:
-        state = "WAIT"
+        state = _classify_expansion_state(
+            macd_gap=macd_gap, tsi_gap=tsi_gap,
+            macd_slope=macd_slope, tsi_slope=tsi_slope,
+            histogram_slope=histogram_slope,
+        )
+        if ema9_extension > MAX_EMA9_EXTENSION_ATR and state in {"EARLY_TURN", "WAIT"}:
+            state = "EXTENDED_WAIT_RETEST"
 
     timestamp = None
     if "timestamp" in frame.columns and len(frame):
@@ -274,3 +277,37 @@ def evaluate_unified_momentum(frame: Any, side: str) -> dict[str, Any]:
             "source": "TRUSTED_CLOSED_CANDLE_CALCULATION"},
         "closed_candle_timestamp": timestamp,
     }
+
+
+def _classify_expansion_state(
+    *, macd_gap: float, tsi_gap: float, macd_slope: float,
+    tsi_slope: float, histogram_slope: float,
+) -> str:
+    """Distinguish a neutral/improving indicator from genuinely opposing momentum.
+
+    A neutral gap with an improving directional slope can support EARLY_EXPANSION.
+    An indicator opposes only when its gap is against the trade and its slope is
+    flat or worsening. Clear opposition from either indicator blocks entry.
+    """
+    macd_opposing = macd_gap < 0 and macd_slope <= 0
+    tsi_opposing = tsi_gap < 0 and tsi_slope <= 0
+    if macd_opposing or tsi_opposing:
+        return "OPPOSING_MOMENTUM"
+
+    macd_support = macd_gap > 0 or macd_slope > 0
+    tsi_support = tsi_gap > 0 or tsi_slope > 0
+    directional_progress = macd_slope > 0 or tsi_slope > 0
+    confirmed = (
+        macd_gap > 0 and tsi_gap > 0 and macd_slope > 0
+        and tsi_slope > 0 and histogram_slope > 0
+    )
+    early_expansion = (
+        macd_support and tsi_support and directional_progress and histogram_slope > 0
+    )
+    if confirmed:
+        return "CONFIRMED_EXPANSION"
+    if early_expansion:
+        return "EARLY_EXPANSION"
+    if directional_progress or histogram_slope > 0:
+        return "EARLY_TURN"
+    return "WAIT"
