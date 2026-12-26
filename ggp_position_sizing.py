@@ -254,7 +254,7 @@ def validate_execution_size(
         risk_balance = _finite_positive(sizing_balance_usdt, "sizing_balance_usdt")
         cap_pct = float(max_risk_pct)
         if not isfinite(cap_pct) or not (0 < cap_pct <= MAX_ACCOUNT_RISK_PCT):
-            raise ValueError("max_risk_pct must be > 0 and <= 2.0")
+            raise ValueError("max_risk_pct must be > 0 and <= 7.0")
         risk_pct = estimated_stop_loss / risk_balance * 100.0
         if risk_pct > cap_pct + 1e-8:
             raise ValueError(
