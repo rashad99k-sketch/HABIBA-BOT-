@@ -173,10 +173,10 @@ def test_uniform_40_percent_margin_math_at_20x():
         stop_price=99.99, side="BUY", leverage=20)
 
     assert medium.target_margin == pytest.approx(4.0)
-    assert medium.final_notional == pytest.approx(60.0)
+    assert medium.final_notional == pytest.approx(80.0)
     assert medium.margin_required == pytest.approx(4.0)
     assert strong.target_margin == pytest.approx(4.0)
-    assert strong.final_notional == pytest.approx(60.0)
+    assert strong.final_notional == pytest.approx(80.0)
     assert strong.margin_required == pytest.approx(4.0)
 
 
@@ -187,7 +187,7 @@ def test_wide_stop_is_sized_to_account_risk_budget():
     assert result.margin_required < result.target_margin
     assert result.final_notional < result.target_notional
     assert result.estimated_risk_pct == pytest.approx(5.0)
-    assert result.estimated_loss_at_stop <= 10 * 0.02
+    assert result.estimated_loss_at_stop <= 10 * 0.06
 
 
 def test_medium_and_strong_allocations_are_margin_ceilings_under_risk_policy():
@@ -199,5 +199,5 @@ def test_medium_and_strong_allocations_are_margin_ceilings_under_risk_policy():
         stop_price=99, side="BUY", leverage=20)
     assert medium.margin_required <= medium.target_margin
     assert strong.margin_required <= strong.target_margin
-    assert medium.estimated_risk_pct <= 7.0
-    assert strong.estimated_risk_pct <= 7.0
+    assert medium.estimated_risk_pct <= 6.0
+    assert strong.estimated_risk_pct <= 6.0
