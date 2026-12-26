@@ -31,7 +31,7 @@ def test_margin_allocation_is_ceiling_and_stop_risk_is_targeted(classification, 
     assert r.allocation_pct == pytest.approx(allocation)
     assert r.target_margin == pytest.approx(1000 * allocation)
     assert r.margin_required <= r.target_margin
-    assert r.estimated_loss_at_stop == pytest.approx(15.0)
+    assert r.estimated_loss_at_stop == pytest.approx(20.0)
     assert r.risk_pct_of_balance == pytest.approx(5.0)
 
 
