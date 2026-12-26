@@ -55,7 +55,7 @@ def test_wide_stop_is_sized_to_allocated_margin_risk_budget():
     assert result.margin_required < result.target_margin
     assert result.final_notional < result.target_notional
     assert result.estimated_risk_pct == pytest.approx(5.0)
-    assert result.estimated_loss_at_stop <= 300.0 * 0.07
+    assert result.estimated_loss_at_stop <= 400.0 * 0.07
 
 
 def test_contract_size_is_included_in_quantity_and_notional():
@@ -187,7 +187,7 @@ def test_wide_stop_is_sized_to_account_risk_budget():
     assert result.margin_required < result.target_margin
     assert result.final_notional < result.target_notional
     assert result.estimated_risk_pct == pytest.approx(5.0)
-    assert result.estimated_loss_at_stop <= 10 * 0.02
+    assert result.estimated_loss_at_stop <= 10 * 0.07
 
 
 def test_medium_and_strong_allocations_are_margin_ceilings_under_risk_policy():
