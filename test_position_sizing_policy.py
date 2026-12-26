@@ -35,6 +35,14 @@ def test_margin_allocation_is_ceiling_and_stop_risk_is_targeted(classification, 
     assert r.risk_pct_of_balance == pytest.approx(5.0)
 
 
+def test_twelve_usdt_wallet_uses_4_80_margin_cap_and_0_24_target_stop_risk():
+    r = _size(balance=12.0, entry=100.0, stop_pct=1.0)
+    assert r.target_margin == pytest.approx(4.80)
+    assert r.risk_budget_usdt == pytest.approx(0.24)
+    assert r.estimated_loss_at_stop == pytest.approx(0.24)
+    assert r.estimated_loss_at_stop <= r.target_margin * 0.07
+
+
 def test_wider_structural_stop_reduces_quantity_with_allocated_margin_risk_budget():
     narrow = _size(balance=100, entry=100, stop_pct=.5)
     wide = _size(balance=100, entry=100, stop_pct=5.0)
