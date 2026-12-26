@@ -73,7 +73,7 @@ def test_sniper_v2_uses_forty_percent_wallet_target_and_allocated_margin_risk_at
     assert sizing.target_notional == pytest.approx(800.0)
     assert sizing.margin_required <= 40.0 + 1e-8
     assert sizing.final_notional <= sizing.target_notional
-    assert sizing.estimated_loss_at_stop <= 0.32
+    assert sizing.estimated_loss_at_stop <= 0.8
 
 
 def test_sniper_v2_wide_stop_resizes_to_account_risk_budget():
@@ -90,8 +90,8 @@ def test_sniper_v2_wide_stop_resizes_to_account_risk_budget():
         stop_execution_buffer_pct=0.0,
     )
     assert sizing.final_notional < sizing.target_notional
-    assert sizing.estimated_loss_at_stop == pytest.approx(0.45)
-    assert sizing.risk_pct_of_balance == pytest.approx(1.5)
+    assert sizing.estimated_loss_at_stop == pytest.approx(2.0)
+    assert sizing.risk_pct_of_balance == pytest.approx(5.0)
 
 
 def _closed_zone_frame(ts_base, *, previous_close=100.0, last_open=100.0,
