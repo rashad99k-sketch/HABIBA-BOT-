@@ -8,6 +8,7 @@ from ggp_position_sizing import (
     calculate_position_size,
     validate_execution_size,
 )
+)
 
 
 def _context():
@@ -25,6 +26,16 @@ def _context():
         "golden_zone": {"state": "GOLDEN_CONFLUENCE", "score": 88.0},
         "market_intelligence": {"macd_tsi_aligned": True},
     }
+
+
+def test_direct_sizing_result_defaults_to_risk_tier_three_percent():
+    result = calculate_position_size(
+        classification="TREND", available_balance=100.0,
+        entry_price=100.0, stop_price=99.0, side="BUY", leverage=POLICY_LEVERAGE,
+        stop_execution_buffer_pct=0.0,
+    )
+    assert result.selected_risk_pct == pytest.approx(3.0)
+    assert result.risk_tier == "RISK_3"
 
 
 def test_default_risk_tier_is_three_percent_when_evidence_is_missing():
