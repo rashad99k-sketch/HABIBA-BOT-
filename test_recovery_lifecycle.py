@@ -251,14 +251,41 @@ def test_restart_live_position_with_incomplete_state_holds(tmp_path, monkeypatch
 # --------------------------------------------------------------------------- #
 # 3 & 5: missing native SL and symbol-format tolerance
 # --------------------------------------------------------------------------- #
-def test_missing_native_sl_keeps_recovery_hold(tmp_path, monkeypatch):
+def test_missing_native_sl_is_recreated_from_persisted_structural_price(tmp_path, monkeypatch):
     journal, _ = _seed_journal(tmp_path)
+    exchange = MockExchange(position=_long_position(), open_orders=[])
     monkeypatch.setattr(ggpbot, "INSTITUTIONAL_TRADE_JOURNAL", journal)
-    monkeypatch.setattr(ggpbot, "ex", MockExchange(position=_long_position(), open_orders=[]))
+    monkeypatch.setattr(ggpbot, "ex", exchange)
     _fresh_state()
+
+    assert ggpbot.startup_trade_recovery() is True
+    stops = [o for o in exchange.open_orders if str(o.get("type")).upper() == "STOP_MARKET"]
+    assert len(stops) == 1
+    assert float(stops[0]["stopPrice"]) == 95.0
+    assert float(stops[0]["quantity"]) == 2.0
+    assert ggpbot.STATE["native_sl_verified"] is True
+    assert ggpbot.STATE["native_sl_status"] == "VERIFIED"
+    assert ggpbot.STATE["recovery_hold"] is False
+    assert ggpbot.RECOVERY_BLOCK_ENTRIES is False
+
+
+def test_recovery_does_not_replace_existing_mismatched_native_stop(tmp_path, monkeypatch):
+    journal, _ = _seed_journal(tmp_path)
+    stale = _native_stop(qty=1.0, trigger=94.0, order_id="existing-protection")
+    exchange = MockExchange(position=_long_position(), open_orders=[stale])
+    monkeypatch.setattr(ggpbot, "INSTITUTIONAL_TRADE_JOURNAL", journal)
+    monkeypatch.setattr(ggpbot, "ex", exchange)
+    _fresh_state()
+
     assert ggpbot.startup_trade_recovery() is False
     assert ggpbot.STATE["recovery_hold"] is True
-    assert "native_sl_missing" in str(ggpbot.STATE["recovery_reason"])
+    assert "native_sl_mismatch" in str(ggpbot.STATE["recovery_reason"])
+    assert len(exchange.open_orders) == 1
+    assert exchange.open_orders[0]["id"] == "existing-protection"
+    assert exchange.cancel_calls == []
+    assert len([c for c in exchange.create_calls if c[1] == "STOP_MARKET"]) == 0
+
+
 
 
 def test_native_sl_verifies_across_symbol_format_difference(tmp_path, monkeypatch):
