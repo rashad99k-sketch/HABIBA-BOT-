@@ -12095,6 +12095,66 @@ def _tp1_fill_verified_on_exchange(symbol, side, expected_fill_qty=None, toleran
     return False
 
 
+def _repair_missing_native_stop_for_recovery(symbol, side, trigger_price, quantity, *, mode, position_side, mark_price):
+    """Recreate only a provably missing native stop from the persisted structural price.
+
+    Never cancel or replace an existing conditional order during recovery. Unknown
+    open-order state, an existing mismatched stop, or invalid stop geometry remains
+    fail-closed in RECOVERY_HOLD.
+    """
+    if PAPER_MODE:
+        return "PAPER_SIMULATED", None
+    symbol = str(symbol or "")
+    side = str(side or "").upper()
+    trigger = safe_float(trigger_price, 0.0)
+    qty = safe_float(quantity, 0.0)
+    mark = safe_float(mark_price, 0.0)
+    position_side = str(position_side or "").upper()
+    if (not symbol or side not in {"BUY", "SELL"} or trigger <= 0 or qty <= 0
+            or mark <= 0 or position_side not in {"BOTH", "LONG", "SHORT"}):
+        return "UNKNOWN", None
+    # The persisted structural stop must still be on the protective side of the
+    # current mark. Never move it to manufacture a valid recovery.
+    if (side == "BUY" and trigger >= mark) or (side == "SELL" and trigger <= mark):
+        return "MISMATCH", None
+    try:
+        service = TradeExecutionService(
+            ex, journal=globals().get("INSTITUTIONAL_TRADE_JOURNAL"),
+            logger=lambda message: log_execution(f"[RECOVERY_NATIVE_SL] {message}", "WARN"),
+        )
+        _rows, readable = service._read_open_stop_rows(normalize_symbol(symbol))
+        if not readable:
+            return "UNKNOWN", None
+        # Any existing stop for this symbol/leg is deliberately left untouched.
+        # It may be protective even when its fields do not match the journal.
+        existing_id = service._any_active_stop_id(
+            symbol=normalize_symbol(symbol),
+            close_side="sell" if side == "BUY" else "buy",
+            position_side=position_side,
+        )
+        if existing_id:
+            return "MISMATCH", str(existing_id)
+        try:
+            mode_value = mode if isinstance(mode, PositionMode) else PositionMode(str(mode).upper())
+        except Exception:
+            return "UNKNOWN", None
+        created_id = service.place_and_verify_native_stop(
+            symbol=normalize_symbol(symbol), side=side, quantity=qty,
+            trigger_price=trigger, mode=mode_value, position_side=position_side,
+        )
+        if not created_id:
+            return "UNKNOWN", None
+        # A second independent read verifies the exact stop and full live quantity.
+        status, verified_id = verify_native_stop_loss(
+            symbol, side, trigger, qty, position_side=position_side)
+        if status != "VERIFIED" or not verified_id:
+            return "UNKNOWN", None
+        return "VERIFIED", str(verified_id)
+    except Exception as exc:
+        log_execution(f"[RECOVERY_NATIVE_SL] repair failed for {symbol}: {type(exc).__name__}: {exc}", "ERROR")
+        return "UNKNOWN", None
+
+
 def _restore_trade_from_journal(position, journal_row):
     """Restore GGP's existing LiveTradeManager from persisted facts + BingX truth."""
     try:
@@ -12199,6 +12259,18 @@ def _restore_trade_from_journal(position, journal_row):
         STATE["native_sl_verified"] = protection_status == "VERIFIED"
         if protection_id:
             STATE["native_sl_order_id"] = protection_id
+        if protection_status == "MISSING":
+            # Repair only a confirmed absence. An unreadable endpoint (UNKNOWN) or
+            # any existing mismatched conditional order must remain in Hold.
+            protection_status, protection_id = _repair_missing_native_stop_for_recovery(
+                symbol, snap.side, original_native_sl, snap.qty,
+                mode=position_mode, position_side=position_side,
+                mark_price=snap.mark_price,
+            )
+            STATE["native_sl_status"] = protection_status
+            STATE["native_sl_verified"] = protection_status == "VERIFIED"
+            if protection_id:
+                STATE["native_sl_order_id"] = protection_id
         if protection_status != "VERIFIED":
             return _recovery_hold("native_sl_" + str(protection_status).lower(),
                                   symbol=symbol, trade_id=row.get("trade_id"),
